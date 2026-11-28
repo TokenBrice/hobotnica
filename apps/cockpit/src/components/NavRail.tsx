@@ -1599,49 +1599,76 @@ export function NavRail({
           : "border-[var(--hairline-subtle)]"
       }`}
     >
-      <div className="flex h-[var(--topbar-height)] shrink-0 items-center justify-between gap-1.5 px-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <img src="/favicon.svg" alt="" className="h-4 w-4 shrink-0" />
-          <span className="truncate text-ui font-semibold tracking-tight text-[var(--ink-primary)]">
-            Хоботница
-          </span>
-        </div>
+      <div className="shrink-0 px-2 pt-2 pb-1.5">
+        <div
+          data-slot="sidebar-brand-banner"
+          className="cockpit-brand-banner relative flex items-center justify-between gap-2 overflow-hidden px-2 py-2 pl-2.5"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <img
+              src="/favicon.svg"
+              alt=""
+              className="h-10 w-10 shrink-0 rounded-[9px] shadow-[0_2px_10px_rgba(0,0,0,0.55)]"
+            />
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="cockpit-brand-wordmark truncate text-base leading-[1.05] font-bold tracking-[-0.025em]">
+                Хоботница
+              </span>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="inline-flex shrink-0 items-center gap-[2.5px]" aria-hidden="true">
+                  <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-claude)]" />
+                  <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-gemini)]" />
+                  <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-codex)]" />
+                  <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-glm)]" />
+                  <span className="h-1 w-1 rounded-[1px] bg-[var(--status-success)]" />
+                </span>
+                <span className="truncate font-mono text-[9px] font-medium tracking-[0.09em] text-[var(--ink-muted)] uppercase">
+                  cockpit
+                </span>
+              </div>
+            </div>
+          </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {globalNeedsYouCount > 0 ? (
-            <button
-              type="button"
-              onClick={handleJumpNeedsYou}
-              aria-label={`Needs You (${globalNeedsYouCount})`}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-2 py-0.5 text-2xs font-medium text-[var(--status-needs-you)] tabular-nums hover:brightness-110"
-            >
-              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>{globalNeedsYouCount}</span>
-            </button>
-          ) : null}
+          <div
+            className={`flex shrink-0 flex-col items-end ${
+              globalNeedsYouCount > 0 ? "justify-between gap-1 self-stretch" : "justify-center"
+            }`}
+          >
+            {isOverlay && onCloseOverlay ? (
+              <button
+                type="button"
+                onClick={onCloseOverlay}
+                aria-label="Close navigation"
+                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setNavOverlayOpen(false);
+                  toggleSidebarCollapsed();
+                }}
+                aria-label="Collapse sidebar"
+                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <PanelLeftClose className="h-3.5 w-3.5" />
+              </button>
+            )}
 
-          {isOverlay && onCloseOverlay ? (
-            <button
-              type="button"
-              onClick={onCloseOverlay}
-              aria-label="Close navigation"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setNavOverlayOpen(false);
-                toggleSidebarCollapsed();
-              }}
-              aria-label="Collapse sidebar"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <PanelLeftClose className="h-3.5 w-3.5" />
-            </button>
-          )}
+            {globalNeedsYouCount > 0 ? (
+              <button
+                type="button"
+                onClick={handleJumpNeedsYou}
+                aria-label={`Needs You (${globalNeedsYouCount})`}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-needs-you)] tabular-nums hover:brightness-110"
+              >
+                <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                <span>{globalNeedsYouCount}</span>
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -1899,7 +1926,6 @@ export function NavRail({
             if (isOverlay) onCloseOverlay?.();
           }}
           aria-label="Open settings"
-          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces Settings shortcut hint on hover
           title="Settings (Ctrl+,)"
           className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
@@ -1913,7 +1939,6 @@ export function NavRail({
             if (isOverlay) onCloseOverlay?.();
           }}
           aria-label={`Providers (${providerSummary.ready}/${providerSummary.total} ready)`}
-          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces provider readiness summary on hover
           title={`Providers (${providerSummary.ready}/${providerSummary.total} ready)`}
           className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
@@ -1940,7 +1965,6 @@ export function NavRail({
             if (isOverlay) onCloseOverlay?.();
           }}
           aria-label="Keyboard shortcuts"
-          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces keyboard shortcuts label on hover
           title="Keyboard shortcuts"
           className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
@@ -1954,7 +1978,6 @@ export function NavRail({
             if (isOverlay) onCloseOverlay?.();
           }}
           aria-label="Open command palette"
-          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces Command Palette shortcut hint on hover
           title="Command palette (Ctrl+K)"
           className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >

@@ -736,6 +736,12 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
     });
 
+    // Sidebar brand banner renders enlarged logo + stylized Cyrillic wordmark.
+    const brandBanner = container.querySelector('[data-slot="sidebar-brand-banner"]');
+    expect(brandBanner).not.toBeNull();
+    expect(brandBanner?.querySelector('img[src="/favicon.svg"]')).not.toBeNull();
+    expect(brandBanner?.textContent).toContain("Хоботница");
+
     // Inline desktop collapse button.
     const collapseBtn = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Collapse sidebar"]',

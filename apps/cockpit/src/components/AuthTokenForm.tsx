@@ -56,9 +56,9 @@ export function AuthTokenForm() {
       <div className="flex min-h-full w-full items-center justify-center py-6">
         <div className="w-full max-w-md rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] p-6 shadow-[var(--shadow-dialog)]">
           <div className="flex items-center gap-3 border-b border-[var(--hairline-subtle)] pb-4">
-            <img src="/favicon.svg" alt="" className="h-8 w-8 shrink-0" />
+            <img src="/favicon.svg" alt="" className="h-10 w-10 shrink-0 rounded-[9px]" />
             <div>
-              <h1 className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+              <h1 className="cockpit-brand-wordmark text-base font-bold tracking-[-0.02em]">
                 Хоботница
               </h1>
               <p className="text-xs text-[var(--ink-secondary)]">
