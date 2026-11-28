@@ -285,6 +285,35 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
     }),
   );
 
+  it.effect("prefers hobotnica.json over t3.json when ignoring repositories", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* makeTempDir;
+      for (const folder of ["api/.git", "web/.git", "docs/.git"]) {
+        yield* fileSystem.makeDirectory(path.join(workspaceRoot, folder), { recursive: true });
+      }
+      const discoveredNames = Effect.map(WorkspaceFolders.discoverFolders(workspaceRoot), (list) =>
+        list.map((folder) => folder.name),
+      );
+
+      yield* fileSystem.writeFileString(
+        path.join(workspaceRoot, "hobotnica.json"),
+        JSON.stringify({ ignoreRepositories: ["api"] }),
+      );
+      assert.deepEqual(yield* discoveredNames, ["docs", "web"]);
+
+      yield* fileSystem.writeFileString(
+        path.join(workspaceRoot, "t3.json"),
+        JSON.stringify({ ignoreRepositories: ["web"] }),
+      );
+      assert.deepEqual(yield* discoveredNames, ["docs", "web"]);
+
+      yield* fileSystem.remove(path.join(workspaceRoot, "hobotnica.json"));
+      assert.deepEqual(yield* discoveredNames, ["api", "docs"]);
+    }),
+  );
+
   it.effect("keeps the folders someone added when a project holds more than fit", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

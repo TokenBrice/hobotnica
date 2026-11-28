@@ -964,6 +964,60 @@ it.effect("a launch that omits its workspace follows the new-threads-in-a-worktr
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("prefers hobotnica.json over t3.json for defaultThreadEnvMode", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const repo = yield* fileSystem.makeTempDirectoryScoped({ prefix: "hobotnica-launch-env-" });
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+      workspaceRoot: repo,
+    });
+    const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(dependencies));
+    for (const args of [
+      ["init", "-b", "main"],
+      ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+    ]) {
+      yield* git.execute({ operation: "test.setupRepo", cwd: repo, args });
+    }
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const launchDefault = () =>
+      toolkit
+        .handle("hobotnica_thread_launch", { title: "Fix", projectId })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+    yield* fileSystem.writeFileString(
+      `${repo}/hobotnica.json`,
+      JSON.stringify({ defaultThreadEnvMode: "worktree" }),
+    );
+    yield* launchDefault();
+
+    yield* fileSystem.writeFileString(
+      `${repo}/t3.json`,
+      JSON.stringify({ defaultThreadEnvMode: "worktree" }),
+    );
+    yield* fileSystem.writeFileString(
+      `${repo}/hobotnica.json`,
+      JSON.stringify({ defaultThreadEnvMode: "local" }),
+    );
+    yield* launchDefault();
+
+    yield* fileSystem.remove(`${repo}/hobotnica.json`);
+    yield* launchDefault();
+
+    expect(launched.map((launch) => launch.workspaceStrategy.type)).toEqual([
+      "worktree",
+      "root",
+      "worktree",
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("a defaulted worktree launch stays shared only when Git says HEAD has no commit", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

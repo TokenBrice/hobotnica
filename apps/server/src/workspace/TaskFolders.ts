@@ -17,7 +17,7 @@ import {
   type VcsCreateWorktreeResult,
   type WorkspaceLayoutCommandsResult,
   type WorktreeLayoutCommandKind,
-  T3_PROJECT_FILE_NAME,
+  PROJECT_FILE_NAMES,
 } from "@hobotnica/contracts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import {
@@ -204,7 +204,7 @@ export class TaskFolders extends Context.Service<
       readonly branch: string;
       readonly recreate: (checkout: TaskFolderCheckout) => Effect.Effect<void, E>;
     }) => Effect.Effect<void, TaskFolderError | E>;
-    /** The project's layout commands as its `t3.json` holds them now, and whether each is approved. */
+    /** The project's layout commands as its `hobotnica.json` (or `t3.json`) holds them now, and whether each is approved. */
     readonly layoutCommands: (
       projectId: ProjectId,
     ) => Effect.Effect<WorkspaceLayoutCommandsResult, TaskFolderError>;
@@ -269,7 +269,7 @@ interface ClearedLayoutCommand {
 }
 
 const layoutRefusedDetail = (refusal: string) =>
-  `This project lays out its worktrees with its own command (worktreeLayout in ${T3_PROJECT_FILE_NAME}), ${refusal}`;
+  `This project lays out its worktrees with its own command (worktreeLayout in ${PROJECT_FILE_NAMES.join(" or ")}), ${refusal}`;
 
 const failureDetail = (cause: unknown) =>
   typeof cause === "object" &&
@@ -379,12 +379,16 @@ const make = Effect.gen(function* () {
     (cause: unknown): TaskFolderError =>
       new TaskFolderError({ operation, detail: `${prefix}: ${failureDetail(cause)}`, cause });
 
-  // A project that lays its own thread folder out says so in its `t3.json`.
-  const projectFile = (projectRoot: string) =>
-    fileSystem.readFileString(path.join(projectRoot, T3_PROJECT_FILE_NAME)).pipe(
-      Effect.map(parseT3ProjectFile),
-      Effect.orElseSucceed(() => null),
-    );
+  // A project that lays its own thread folder out says so in hobotnica.json (or t3.json).
+  const projectFile = Effect.fnUntraced(function* (projectRoot: string) {
+    for (const fileName of PROJECT_FILE_NAMES) {
+      const contents = yield* fileSystem
+        .readFileString(path.join(projectRoot, fileName))
+        .pipe(Effect.option);
+      if (Option.isSome(contents)) return parseT3ProjectFile(contents.value);
+    }
+    return null;
+  });
   const worktreeLayout = (projectRoot: string) =>
     projectFile(projectRoot).pipe(Effect.map((config) => config?.worktreeLayout ?? null));
   /**

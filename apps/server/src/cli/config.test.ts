@@ -12,7 +12,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
@@ -318,89 +317,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           new RegExp(`open --base-dir (${homePattern}|'${homePattern}')`),
         );
       }
-    }),
-  );
-
-  it.effect("enables a trimmed reusable auth token only for web dev mode", () =>
-    Effect.gen(function* () {
-      const baseDir = yield* FileSystem.FileSystem.pipe(
-        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-dev-auth-" })),
-      );
-      const flags = {
-        mode: Option.some("web" as const),
-        port: Option.some(8788),
-        host: Option.none<string>(),
-        baseDir: Option.some(baseDir),
-        cwd: Option.none<string>(),
-        devUrl: Option.some(new URL("http://127.0.0.1:5173")),
-        noBrowser: Option.none<boolean>(),
-        bootstrapFd: Option.none<number>(),
-        autoBootstrapProjectFromCwd: Option.none<boolean>(),
-        logWebSocketEvents: Option.none<boolean>(),
-      };
-      const layerConfig = ConfigProvider.layer(
-        ConfigProvider.fromEnv({
-          env: {
-            HOBOTNICA_DEV_AUTH_TOKEN: "  reusable-dev-auth-token-that-is-long-enough  ",
-          },
-        }),
-      );
-      const web = yield* resolveServerConfig(flags, Option.none()).pipe(
-        Effect.provide(Layer.mergeAll(layerConfig, NetService.layer)),
-      );
-      const desktop = yield* resolveServerConfig(
-        { ...flags, mode: Option.some("desktop" as const) },
-        Option.none(),
-      ).pipe(Effect.provide(Layer.mergeAll(layerConfig, NetService.layer)));
-
-      expect(web.devAuthToken).toBeDefined();
-      if (web.devAuthToken === undefined) {
-        return yield* Effect.die("Expected reusable dev auth token.");
-      }
-      expect(Redacted.value(web.devAuthToken)).toBe("reusable-dev-auth-token-that-is-long-enough");
-      expect(desktop.devAuthToken).toBeUndefined();
-    }),
-  );
-
-  it.effect("does not expose an invalid reusable auth token", () =>
-    Effect.gen(function* () {
-      const secret = "short-secret";
-      const baseDir = yield* FileSystem.FileSystem.pipe(
-        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-dev-auth-invalid-" })),
-      );
-      const flags = {
-        mode: Option.some("web" as const),
-        port: Option.some(8788),
-        host: Option.none<string>(),
-        baseDir: Option.some(baseDir),
-        cwd: Option.none<string>(),
-        devUrl: Option.some(new URL("http://127.0.0.1:5173")),
-        noBrowser: Option.none<boolean>(),
-        bootstrapFd: Option.none<number>(),
-        autoBootstrapProjectFromCwd: Option.none<boolean>(),
-        logWebSocketEvents: Option.none<boolean>(),
-      };
-      const layerConfig = ConfigProvider.layer(
-        ConfigProvider.fromEnv({ env: { HOBOTNICA_DEV_AUTH_TOKEN: secret } }),
-      );
-      const error = yield* resolveServerConfig(flags, Option.none()).pipe(
-        Effect.provide(Layer.mergeAll(layerConfig, NetService.layer)),
-        Effect.flip,
-      );
-      const desktop = yield* resolveServerConfig(
-        { ...flags, mode: Option.some("desktop" as const) },
-        Option.none(),
-      ).pipe(Effect.provide(Layer.mergeAll(layerConfig, NetService.layer)));
-      const staticWeb = yield* resolveServerConfig(
-        { ...flags, devUrl: Option.none() },
-        Option.none(),
-      ).pipe(Effect.provide(Layer.mergeAll(layerConfig, NetService.layer)));
-
-      expect(String(error)).not.toContain(secret);
-      const serialized = yield* encodeUnknownJson(error);
-      expect(serialized).not.toContain(secret);
-      expect(desktop.devAuthToken).toBeUndefined();
-      expect(staticWeb.devAuthToken).toBeUndefined();
     }),
   );
 
@@ -771,6 +687,40 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         autoBootstrapProjectFromCwd: false,
         logWebSocketEvents: false,
       });
+
+      const managed = yield* resolveServerConfig(
+        {
+          mode: Option.none(),
+          port: Option.some(3773),
+          host: Option.none(),
+          baseDir: Option.some(baseDir),
+          cwd: Option.none(),
+          devUrl: Option.none(),
+          noBrowser: Option.none(),
+          bootstrapFd: Option.none(),
+          autoBootstrapProjectFromCwd: Option.none(),
+          logWebSocketEvents: Option.none(),
+        },
+        Option.none(),
+        {
+          startupPresentation: "headless",
+        },
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: {
+                  HOBOTNICA_SERVICE_MANAGED: "1",
+                },
+              }),
+            ),
+            NetService.layer,
+          ),
+        ),
+      );
+
+      expect(managed.serviceManaged).toBe(true);
     }),
   );
 

@@ -21,7 +21,8 @@ export class T3ProjectFileLoadError extends Schema.TaggedError<T3ProjectFileLoad
   },
 ) {
   override get message(): string {
-    return `Failed to ${this.operation} ${T3_PROJECT_FILE_NAME} at ${this.filePath}.`;
+    const fileName = this.filePath.split(/[\\/]/u).at(-1) || T3_PROJECT_FILE_NAME;
+    return `Failed to ${this.operation} ${fileName} at ${this.filePath}.`;
   }
 }
 

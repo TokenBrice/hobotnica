@@ -1492,3 +1492,33 @@ it.live.each([
     }),
   ),
 );
+
+it.live("loads worktreeLayout from hobotnica.json with precedence over t3.json", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, repository } = yield* fixture;
+      const project = yield* repository("project");
+      state.workspaceRoot = project;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+
+      yield* fileSystem.writeFileString(
+        path.join(project, "t3.json"),
+        JSON.stringify({ worktreeLayout: { create: "echo legacy" } }),
+      );
+      assert.deepEqual(yield* taskFolders.layoutCommands(projectId), {
+        commands: [{ kind: "create", command: "echo legacy", approved: false }],
+      });
+
+      yield* fileSystem.writeFileString(
+        path.join(project, "hobotnica.json"),
+        JSON.stringify({ worktreeLayout: { create: "echo hobotnica" } }),
+      );
+      assert.deepEqual(yield* taskFolders.layoutCommands(projectId), {
+        commands: [{ kind: "create", command: "echo hobotnica", approved: false }],
+      });
+
+      yield* fileSystem.writeFileString(path.join(project, "hobotnica.json"), JSON.stringify({}));
+      assert.deepEqual(yield* taskFolders.layoutCommands(projectId), { commands: [] });
+    }),
+  ),
+);

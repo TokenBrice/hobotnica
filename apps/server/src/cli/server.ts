@@ -75,7 +75,7 @@ const { autoBootstrapProjectFromCwd: _, ...serveCommandFlags } = sharedServerCom
 export const serveCommand = Command.make("serve", serveCommandFlags).pipe(
   Command.withShortDescription("Run Hobotnica in this terminal, with no browser."),
   Command.withDescription(
-    "Run Hobotnica in this terminal without opening a browser, and print pairing details. The background service runs this too, without printing them: pair with `hobotnica pair`.",
+    "Run Hobotnica in this terminal without opening a browser, and print a single-use launch URL. The background service runs this too, without printing a nonce: open it with `hobotnica open`.",
   ),
   Command.withHandler((flags) =>
     runServerCommand(

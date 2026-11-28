@@ -39,5 +39,15 @@ it.layer(layerTest)("T3ProjectFileLoader", (it) => {
         expect(Option.isNone(loaded)).toBe(true);
       }),
     );
+
+    it("uses the actual project filename in T3ProjectFileLoadError.message", () => {
+      const error = new T3ProjectFileLoader.T3ProjectFileLoadError({
+        operation: "decode",
+        workspaceRoot: "/repo",
+        filePath: "/repo/hobotnica.json",
+        cause: new Error("bad json"),
+      });
+      expect(error.message).toBe("Failed to decode hobotnica.json at /repo/hobotnica.json.");
+    });
   });
 });

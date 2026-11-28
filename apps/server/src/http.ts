@@ -585,10 +585,9 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const staticDir =
       config.staticDir ?? (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
     if (!staticDir && config.devUrl) {
-      // `vp run dev --share --built` prints the pairing URL before its first
-      // web build lands in apps/web/dist. Reload until it does.
+      // Wait until the first cockpit build lands in apps/cockpit/dist or apps/server/dist/client.
       return HttpServerResponse.text(
-        '<!doctype html><meta http-equiv="refresh" content="2"><p>Waiting for the first web build. This page reloads by itself.</p>',
+        '<!doctype html><meta http-equiv="refresh" content="2"><p>Waiting for the first cockpit build. This page reloads by itself.</p>',
         { status: 503, contentType: "text/html", headers: { "Retry-After": "2" } },
       );
     }

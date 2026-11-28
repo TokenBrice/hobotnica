@@ -65,6 +65,31 @@ const EXCLUDED_DIRS = new Set([
   "oxlint-plugin-t3code",
 ]);
 
+const APP_AND_PACKAGE_EXTENSIONS = new Set([".ts", ".tsx", ".rs"]);
+const PACKAGING_LINUX_EXTENSIONS = new Set([".sh", ".lua", ".service", ".desktop"]);
+const SCRIPT_EXTENSIONS = new Set([".ts", ".mjs", ".sh"]);
+const TEST_FILE_PATTERN = /\.(?:test|testkit)\.[^.]+$/u;
+
+function walkMatchingFiles(
+  rootDir: string,
+  extensions: ReadonlySet<string>,
+  results: Array<string>,
+): void {
+  if (!NodeFS.existsSync(rootDir)) return;
+  for (const item of NodeFS.readdirSync(rootDir, { withFileTypes: true })) {
+    if (item.isDirectory()) {
+      if (!EXCLUDED_DIRS.has(item.name)) {
+        walkMatchingFiles(NodePath.join(rootDir, item.name), extensions, results);
+      }
+      continue;
+    }
+    if (!item.isFile()) continue;
+    const ext = NodePath.extname(item.name);
+    if (!extensions.has(ext) || TEST_FILE_PATTERN.test(item.name)) continue;
+    results.push(NodePath.join(rootDir, item.name));
+  }
+}
+
 function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
   const results: Array<string> = [];
   for (const parent of ["apps", "packages"]) {
@@ -72,28 +97,19 @@ function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
     if (!NodeFS.existsSync(parentDir)) continue;
     for (const entry of NodeFS.readdirSync(parentDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || EXCLUDED_DIRS.has(entry.name)) continue;
-      const srcDir = NodePath.join(parentDir, entry.name, "src");
-      if (!NodeFS.existsSync(srcDir)) continue;
-      const walk = (dir: string): void => {
-        for (const item of NodeFS.readdirSync(dir, { withFileTypes: true })) {
-          if (item.isDirectory()) {
-            if (!EXCLUDED_DIRS.has(item.name)) walk(NodePath.join(dir, item.name));
-            continue;
-          }
-          if (!item.name.endsWith(".ts") && !item.name.endsWith(".tsx")) continue;
-          if (
-            item.name.endsWith(".test.ts") ||
-            item.name.endsWith(".test.tsx") ||
-            item.name.endsWith(".testkit.ts")
-          ) {
-            continue;
-          }
-          results.push(NodePath.join(dir, item.name));
-        }
-      };
-      walk(srcDir);
+      walkMatchingFiles(
+        NodePath.join(parentDir, entry.name, "src"),
+        APP_AND_PACKAGE_EXTENSIONS,
+        results,
+      );
     }
   }
+  walkMatchingFiles(
+    NodePath.join(repoRoot, "packaging/linux"),
+    PACKAGING_LINUX_EXTENSIONS,
+    results,
+  );
+  walkMatchingFiles(NodePath.join(repoRoot, "scripts"), SCRIPT_EXTENSIONS, results);
   return results;
 }
 
@@ -102,6 +118,14 @@ describe("Stage 1c-4 zero-phone-home audit", () => {
     const repoRoot = NodePath.resolve(import.meta.dirname, "../../../..");
     const files = collectProductionSourceFiles(repoRoot);
     expect(files.length).toBeGreaterThan(200);
+    const relativeFiles = files.map((file) =>
+      NodePath.relative(repoRoot, file).replaceAll("\\", "/"),
+    );
+    expect(
+      relativeFiles.some((file) => file.startsWith("apps/desktop/src/") && file.endsWith(".rs")),
+    ).toBe(true);
+    expect(relativeFiles.some((file) => file.startsWith("packaging/linux/"))).toBe(true);
+    expect(relativeFiles.some((file) => file.startsWith("scripts/"))).toBe(true);
 
     const violations: Array<string> = [];
     for (const absolutePath of files) {
