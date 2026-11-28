@@ -365,6 +365,7 @@ describe("SettingsModal", () => {
     });
     expect(container.textContent).toContain("Loopback default (127.0.0.1:4000)");
     expect(container.textContent).toContain("hobotnica-telemetry.v1");
+    expect(container.textContent).toContain("hobotnica-desktop");
     expect(container.textContent).toContain("chrome-127.0.0.1__-Hobotnica");
 
     // Switch back to Providers -> re-subscribes
@@ -748,6 +749,7 @@ describe("SettingsModal", () => {
 
     expect(container.textContent).toContain("Loopback default (127.0.0.1:4000)");
     expect(container.textContent).toContain("hobotnica-telemetry.v1");
+    expect(container.textContent).toContain("hobotnica-desktop");
     expect(container.textContent).toContain("chrome-127.0.0.1__-Hobotnica");
     expect(container.textContent).toContain("$HOBOTNICA_HOME/userdata/claudeville-bridge-token");
     expect(container.textContent).toContain("2");

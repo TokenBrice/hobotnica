@@ -12,6 +12,8 @@
     "start": "vp run --filter hobotnica start",
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "build": "vp run --filter './apps/*' build",
+    "desktop:build": "cargo build --release --manifest-path apps/desktop/Cargo.toml",
+    "desktop:test": "cargo test --manifest-path apps/desktop/Cargo.toml",
     "smoke:artifact": "node scripts/smoke-installed-artifact.ts",
     "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
     "tc": "vp run -r --cache --concurrency-limit 4 typecheck",

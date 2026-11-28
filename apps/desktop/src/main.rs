@@ -1,0 +1,186 @@
+mod config;
+
+use config::{
+    encode_uri_component, is_allowed_external_url, is_same_app_origin, is_server_reachable,
+    DesktopConfig,
+};
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use tauri::webview::NewWindowResponse;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use url::Url;
+
+const INIT_SCRIPT: &str = r#"
+(() => {
+  if (window.__hobotnicaDesktopGuardInstalled) return;
+  window.__hobotnicaDesktopGuardInstalled = true;
+
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      const key = (event.key || "").toLowerCase();
+      // Block accidental browser tab-close and reload shortcuts while keeping Ctrl+Shift+R.
+      if (event.ctrlKey && !event.altKey && !event.metaKey) {
+        if (!event.shiftKey && (key === "w" || key === "r")) {
+          event.preventDefault();
+          return;
+        }
+      }
+      // Block browser Back/Forward history navigation.
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        (event.key === "ArrowLeft" || event.key === "ArrowRight")
+      ) {
+        event.preventDefault();
+      }
+    },
+    true,
+  );
+})();
+"#;
+
+fn ensure_private_dir(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path)
+        .map_err(|err| format!("failed to create {}: {err}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .map_err(|err| format!("failed to set permissions on {}: {err}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn open_external_url(url: &Url) {
+    if !is_allowed_external_url(url) {
+        return;
+    }
+    let _ = Command::new("xdg-open")
+        .arg(url.as_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_webview(window: &tauri::WebviewWindow, devtools_enabled: bool) {
+    use gtk::gdk::ModifierType;
+    use gtk::glib::Propagation;
+    use gtk::prelude::WidgetExt;
+    use webkit2gtk::{SettingsExt, WebViewExt};
+
+    let _ = window.with_webview(move |platform_webview| {
+        let webview = platform_webview.inner();
+        if let Some(settings) = WebViewExt::settings(&webview) {
+            settings.set_enable_developer_extras(devtools_enabled);
+        }
+    });
+
+    if devtools_enabled {
+        if let Ok(gtk_window) = window.gtk_window() {
+            let toggle_window = window.clone();
+            gtk_window.connect_key_press_event(move |_, key_event| {
+                let keyval = key_event.keyval();
+                let state = key_event.state();
+                let is_f12 = keyval == gtk::gdk::keys::constants::F12;
+                let is_ctrl_shift_i =
+                    state.contains(ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
+                        && matches!(
+                            keyval,
+                            gtk::gdk::keys::constants::I | gtk::gdk::keys::constants::i
+                        );
+
+                if is_f12 || is_ctrl_shift_i {
+                    if toggle_window.is_devtools_open() {
+                        toggle_window.close_devtools();
+                    } else {
+                        toggle_window.open_devtools();
+                    }
+                    return Propagation::Stop;
+                }
+                Propagation::Proceed
+            });
+        }
+    }
+}
+
+fn main() {
+    let config = match DesktopConfig::from_env() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            std::process::exit(1);
+        }
+    };
+
+    if let Err(err) = ensure_private_dir(&config.webview_data_dir) {
+        eprintln!("Error: {err}");
+        std::process::exit(1);
+    }
+
+    let app_result = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .setup(move |app| {
+            let initial_url = if is_server_reachable(&config.base_url, Duration::from_millis(300)) {
+                WebviewUrl::External(config.launch_url.clone())
+            } else {
+                let encoded = encode_uri_component(config.base_url.as_str());
+                WebviewUrl::App(format!("index.html?target={encoded}").into())
+            };
+
+            let nav_base = config.base_url.clone();
+            let nav_allow_non_loopback = config.allow_non_loopback;
+            let popup_base = config.base_url.clone();
+            let popup_allow_non_loopback = config.allow_non_loopback;
+
+            let window = WebviewWindowBuilder::new(app, "main", initial_url)
+                .title("Хоботница")
+                .inner_size(1440.0, 920.0)
+                .min_inner_size(480.0, 420.0)
+                .background_color(tauri::window::Color(6, 6, 7, 255))
+                .data_directory(config.webview_data_dir.clone())
+                .initialization_script(INIT_SCRIPT)
+                .on_navigation(move |url| {
+                    if is_same_app_origin(url, &nav_base, nav_allow_non_loopback) {
+                        return true;
+                    }
+                    if is_allowed_external_url(url) {
+                        open_external_url(url);
+                    }
+                    false
+                })
+                .on_new_window(move |url, _features| {
+                    if is_same_app_origin(&url, &popup_base, popup_allow_non_loopback) {
+                        return NewWindowResponse::Allow;
+                    }
+                    if is_allowed_external_url(&url) {
+                        open_external_url(&url);
+                    }
+                    NewWindowResponse::Deny
+                })
+                .build()?;
+
+            #[cfg(target_os = "linux")]
+            configure_linux_webview(&window, config.devtools_enabled);
+
+            Ok(())
+        })
+        .run(tauri::generate_context!());
+
+    if let Err(err) = app_result {
+        eprintln!("Error: failed to run hobotnica-desktop: {err}");
+        std::process::exit(1);
+    }
+}

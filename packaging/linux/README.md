@@ -1,14 +1,15 @@
 # Hobotnica Linux Production Cutover
 
-Opt-in `systemd --user`, isolated native Wayland Chrome app launcher, XDG desktop entry, and Hyprland Lua window rules for running Hobotnica alongside ClaudeVille without touching stock `~/.t3`.
+Opt-in `systemd --user`, native Wayland Tauri v2 desktop shell (`hobotnica-desktop`) with isolated Chrome `--app` fallback, XDG desktop entry, and Hyprland Lua window rules for running Hobotnica alongside ClaudeVille without touching stock `~/.t3`.
 
-## 1. Build the server and cockpit bundle
+## 1. Build the server, cockpit, and desktop shell
 
 ```bash
 vp run --filter hobotnica build
+vp run desktop:build
 ```
 
-This creates `apps/server/dist/bin.mjs` and bundles the cockpit UI under `apps/server/dist/client/`.
+The first command creates `apps/server/dist/bin.mjs` and bundles the cockpit UI under `apps/server/dist/client/`. The second builds the native Linux/Wayland Tauri v2 shell at `apps/desktop/target/release/hobotnica-desktop` (optional: if omitted, `hobotnica-open` falls back to Chrome `--app`).
 
 ## 2. Preview with `--dry-run`
 
@@ -18,7 +19,7 @@ This creates `apps/server/dist/bin.mjs` and bundles the cockpit UI under `apps/s
 
 Verify the rendered `hobotnica.service`, `hobotnica.desktop`, `ExecStart`, `PATH`, and target paths before writing anything. Use `--port <port>` if you want a port other than `3873`.
 
-## 3. Install user service, launcher, and desktop entry
+## 3. Install user service, launcher, desktop shell, and desktop entry
 
 ```bash
 ./packaging/linux/install-user-service.sh
@@ -29,6 +30,7 @@ This installs:
 - `~/.config/systemd/user/hobotnica.service`
 - `~/.local/share/applications/hobotnica.desktop`
 - `~/.local/bin/hobotnica-open`
+- `~/.local/bin/hobotnica-desktop` (when `apps/desktop/target/release/hobotnica-desktop` is built)
 
 Pass `--no-enable` to install files for manual inspection without acting on service enablement.
 
@@ -40,17 +42,20 @@ systemctl --user status hobotnica.service
 journalctl --user -u hobotnica.service -f
 ```
 
-Launch the isolated Chrome cockpit window:
+Launch the Hobotnica cockpit window:
 
 ```bash
 ~/.local/bin/hobotnica-open
 ```
 
-`hobotnica-open` launches Chromium with a dedicated user data dir (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica`, producing the unique window class `chrome-127.0.0.1__-Hobotnica`. It also requests a fresh single-use `#nonce=` launch URL via `hobotnica open --print` (falling back to `http://127.0.0.1:3873` if already signed in).
+`hobotnica-open` honors `HOBOTNICA_LAUNCHER` (`auto`, `desktop`, or `chrome`; default `auto`):
 
-### Wayland / Ozone platform selection (`HOBOTNICA_OZONE_PLATFORM`)
+- **`desktop` (default when `hobotnica-desktop` is built):** launches the native Wayland Tauri v2 shell (`class: hobotnica-desktop`) with an isolated WebKitGTK profile (`~/.local/share/hobotnica/desktop-webview`), persistent `HttpOnly` cookies, single-instance focus, and automatic `#nonce=` minting via `hobotnica open --print`.
+- **`chrome` (automatic fallback, or forced with `HOBOTNICA_LAUNCHER=chrome`):** launches Chromium with a dedicated user data dir (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica`, producing the unique window class `chrome-127.0.0.1__-Hobotnica`. It also requests a fresh single-use `#nonce=` launch URL via `hobotnica open --print` (falling back to `http://127.0.0.1:3873` if already signed in).
 
-`hobotnica-open` honors `HOBOTNICA_OZONE_PLATFORM` (`auto`, `wayland`, or `x11`; default `auto`):
+### Wayland / Ozone platform selection for Chrome fallback (`HOBOTNICA_OZONE_PLATFORM`)
+
+When using the Chrome fallback, `hobotnica-open` honors `HOBOTNICA_OZONE_PLATFORM` (`auto`, `wayland`, or `x11`; default `auto`):
 
 - `auto` (default): when `WAYLAND_DISPLAY` is set, appends `--ozone-platform=wayland --disable-features=Vulkan` after wrapper flags so native Wayland overrides any `~/.config/chrome-flags.conf` forcing `--ozone-platform=x11`.
 - `wayland`: always appends `--ozone-platform=wayland --disable-features=Vulkan`.
@@ -74,7 +79,7 @@ After launching Hobotnica once, verify the window class:
 hyprctl clients | grep -i hobotnica
 ```
 
-By default, `POST /api/cockpit/focus` targets `chrome-127.0.0.1__-Hobotnica` when `HOBOTNICA_HYPRLAND_FOCUS=1`. On Hyprland `>= 0.57`, the server automatically dispatches via Lua (`hyprctl dispatch 'hl.dsp.focus({ window = "class:^(chrome-127\\.0\\.0\\.1__-Hobotnica)$" })'`), falling back to legacy `hyprctl dispatch focuswindow` on older releases. To override the target window class, set a systemd override:
+By default, `POST /api/cockpit/focus` matches both `hobotnica-desktop` and `chrome-127.0.0.1__-Hobotnica` when `HOBOTNICA_HYPRLAND_FOCUS=1`. On Hyprland `>= 0.57`, the server automatically dispatches via Lua (`hyprctl dispatch 'hl.dsp.focus({ window = "class:^(hobotnica-desktop|chrome-127\\\\.0\\\\.0\\\\.1__-Hobotnica)$" })'`), falling back to legacy `hyprctl dispatch focuswindow` on older releases. To override the target window class, set a systemd override:
 
 ```bash
 systemctl --user edit hobotnica.service

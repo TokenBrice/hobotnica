@@ -5,7 +5,11 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
-export const DEFAULT_HYPRLAND_WINDOW_CLASS = "chrome-127.0.0.1__-Hobotnica";
+export const DEFAULT_HYPRLAND_WINDOW_CLASS = "hobotnica-desktop";
+export const DEFAULT_HYPRLAND_WINDOW_CLASSES: ReadonlyArray<string> = [
+  "hobotnica-desktop",
+  "chrome-127.0.0.1__-Hobotnica",
+];
 export const HYPRLAND_FOCUS_DEBOUNCE_MS = 500;
 const HYPRLAND_WINDOW_CLASS_PATTERN = /^[A-Za-z0-9._:@-]{1,128}$/;
 const HYPRLAND_FOCUS_TIMEOUT_MS = 1_500;
@@ -55,16 +59,26 @@ export function validateHyprlandWindowClass(raw: string): string | null {
   return trimmed;
 }
 
+function resolveHyprlandFocusWindowClasses(input: {
+  readonly platform: NodeJS.Platform;
+  readonly env: NodeJS.ProcessEnv;
+}): ReadonlyArray<string> | null {
+  if (input.platform !== "linux") return null;
+  if (input.env.HOBOTNICA_HYPRLAND_FOCUS?.trim() !== "1") return null;
+  const configured = input.env.HOBOTNICA_HYPRLAND_WINDOW_CLASS?.trim();
+  if (configured !== undefined && configured.length > 0) {
+    const validated = validateHyprlandWindowClass(configured);
+    return validated === null ? null : [validated];
+  }
+  return DEFAULT_HYPRLAND_WINDOW_CLASSES;
+}
+
 export function resolveHyprlandFocusWindowClass(input: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
 }): string | null {
-  if (input.platform !== "linux") return null;
-  if (input.env.HOBOTNICA_HYPRLAND_FOCUS?.trim() !== "1") return null;
-  const configured = input.env.HOBOTNICA_HYPRLAND_WINDOW_CLASS?.trim();
-  const candidate =
-    configured !== undefined && configured.length > 0 ? configured : DEFAULT_HYPRLAND_WINDOW_CLASS;
-  return validateHyprlandWindowClass(candidate);
+  const classes = resolveHyprlandFocusWindowClasses(input);
+  return classes?.[0] ?? null;
 }
 
 function isAtLeastLuaVersion(majorText: string, minorText: string): boolean {
@@ -118,10 +132,13 @@ export function parseHyprlandUsesLuaDispatch(versionJsonOrText: string): boolean
 }
 
 export function buildHyprlandFocusArgs(
-  windowClass: string,
+  windowClass: string | ReadonlyArray<string>,
   useLua: boolean,
 ): ReadonlyArray<string> {
-  const regexEscaped = windowClass.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const classes = typeof windowClass === "string" ? [windowClass] : windowClass;
+  const regexEscaped = classes
+    .map((entry) => entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
   if (useLua) {
     // Double-escape backslashes for the Lua double-quoted string so Hyprland's regex engine sees `\.`.
     const luaStringEscaped = regexEscaped
@@ -154,8 +171,8 @@ export const triggerHyprlandFocus = Effect.fn("HyprlandFocus.trigger")(function*
 ) {
   const platform = yield* HostProcess.Platform;
   const env = yield* HostProcess.Environment;
-  const windowClass = resolveHyprlandFocusWindowClass({ platform, env });
-  if (windowClass === null) {
+  const windowClasses = resolveHyprlandFocusWindowClasses({ platform, env });
+  if (windowClasses === null) {
     return false;
   }
   const nowMs = yield* Clock.currentTimeMillis;
@@ -177,7 +194,7 @@ export const triggerHyprlandFocus = Effect.fn("HyprlandFocus.trigger")(function*
   } as const;
   const dispatchWithMode = (useLua: boolean) => {
     try {
-      execFile("hyprctl", buildHyprlandFocusArgs(windowClass, useLua), execOptions, onComplete);
+      execFile("hyprctl", buildHyprlandFocusArgs(windowClasses, useLua), execOptions, onComplete);
       if (execFile.length < 4) {
         onComplete();
       }

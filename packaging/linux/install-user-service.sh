@@ -72,11 +72,13 @@ reject_control_chars() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 HOBOTNICA_BIN="${HOBOTNICA_BIN:-${REPO_ROOT}/apps/server/dist/bin.mjs}"
+HOBOTNICA_DESKTOP_BIN="${HOBOTNICA_DESKTOP_BIN:-${REPO_ROOT}/apps/desktop/target/release/hobotnica-desktop}"
 HOBOTNICA_HOME="${HOBOTNICA_HOME:-${HOME}/.local/share/hobotnica}"
 
 reject_control_chars "HOME" "$HOME"
 reject_control_chars "HOBOTNICA_HOME" "$HOBOTNICA_HOME"
 reject_control_chars "HOBOTNICA_BIN" "$HOBOTNICA_BIN"
+reject_control_chars "HOBOTNICA_DESKTOP_BIN" "$HOBOTNICA_DESKTOP_BIN"
 reject_control_chars "REPO_ROOT" "$REPO_ROOT"
 
 if [[ "$HOBOTNICA_HOME" == "~" ]]; then
@@ -120,6 +122,12 @@ is_forbidden_stock_path() {
 if is_forbidden_stock_path "$HOBOTNICA_HOME"; then
   printf 'Error: refusing HOBOTNICA_HOME=%s because it resolves inside stock %s/.t3.\n' \
     "$HOBOTNICA_HOME" "${HOME%/}" >&2
+  exit 1
+fi
+
+if is_forbidden_stock_path "$HOBOTNICA_DESKTOP_BIN"; then
+  printf 'Error: refusing HOBOTNICA_DESKTOP_BIN=%s because it resolves inside a forbidden path.\n' \
+    "$HOBOTNICA_DESKTOP_BIN" >&2
   exit 1
 fi
 
@@ -332,6 +340,20 @@ EXTRA_PATH="$(collect_extra_path)"
 TARGET_SERVICE="${HOME}/.config/systemd/user/hobotnica.service"
 TARGET_DESKTOP="${HOME}/.local/share/applications/hobotnica.desktop"
 TARGET_OPEN_BIN="${HOME}/.local/bin/hobotnica-open"
+TARGET_DESKTOP_BIN="${HOME}/.local/bin/hobotnica-desktop"
+
+HAS_DESKTOP_BIN=0
+if [[ -f "$HOBOTNICA_DESKTOP_BIN" && -x "$HOBOTNICA_DESKTOP_BIN" ]]; then
+  HAS_DESKTOP_BIN=1
+fi
+
+if ((HAS_DESKTOP_BIN == 1)); then
+  DESKTOP_WM_CLASS="hobotnica-desktop"
+  OPEN_DESKTOP_BIN="$TARGET_DESKTOP_BIN"
+else
+  DESKTOP_WM_CLASS="chrome-127.0.0.1__-Hobotnica"
+  OPEN_DESKTOP_BIN=""
+fi
 
 ICON_PATH="${REPO_ROOT}/apps/cockpit/public/favicon.svg"
 if [[ ! -f "$ICON_PATH" ]]; then
@@ -369,26 +391,35 @@ fi
 
 DESKTOP_OPEN_BIN="$(escape_desktop_exec_arg "$TARGET_OPEN_BIN")"
 DESKTOP_ICON="$(escape_desktop_string "$ICON_PATH")"
+DESKTOP_WM_CLASS_ESCAPED="$(escape_desktop_string "$DESKTOP_WM_CLASS")"
 
 RENDERED_DESKTOP="$DESKTOP_TEMPLATE"
 RENDERED_DESKTOP="${RENDERED_DESKTOP//"@HOBOTNICA_OPEN_BIN@"/$DESKTOP_OPEN_BIN}"
 RENDERED_DESKTOP="${RENDERED_DESKTOP//"@HOBOTNICA_ICON@"/$DESKTOP_ICON}"
+RENDERED_DESKTOP="${RENDERED_DESKTOP//"@HOBOTNICA_WM_CLASS@"/$DESKTOP_WM_CLASS_ESCAPED}"
 
 SH_NODE_BIN="$(escape_sh_single_quoted "$NODE_BIN")"
 SH_HOBOTNICA_BIN="$(escape_sh_single_quoted "$HOBOTNICA_BIN")"
 SH_HOBOTNICA_HOME="$(escape_sh_single_quoted "$RESOLVED_HOBOTNICA_HOME")"
+SH_DESKTOP_BIN="$(escape_sh_single_quoted "$OPEN_DESKTOP_BIN")"
 
 RENDERED_OPEN="$OPEN_TEMPLATE"
 RENDERED_OPEN="${RENDERED_OPEN//"@HOBOTNICA_HOME@"/$SH_HOBOTNICA_HOME}"
 RENDERED_OPEN="${RENDERED_OPEN//"@NODE_BIN@"/$SH_NODE_BIN}"
 RENDERED_OPEN="${RENDERED_OPEN//"@HOBOTNICA_BIN@"/$SH_HOBOTNICA_BIN}"
+RENDERED_OPEN="${RENDERED_OPEN//"@HOBOTNICA_DESKTOP_BIN@"/$SH_DESKTOP_BIN}"
 RENDERED_OPEN="${RENDERED_OPEN//"HOBOTNICA_PORT:-3873"/"HOBOTNICA_PORT:-${PORT}"}"
 
 if ((DRY_RUN == 1)); then
   printf '=== DRY RUN (no files written) ===\n'
   printf 'Target service:  %s\n' "$TARGET_SERVICE"
   printf 'Target desktop:  %s\n' "$TARGET_DESKTOP"
-  printf 'Target launcher: %s\n\n' "$TARGET_OPEN_BIN"
+  printf 'Target launcher: %s\n' "$TARGET_OPEN_BIN"
+  if ((HAS_DESKTOP_BIN == 1)); then
+    printf 'Target shell:    %s (from %s)\n\n' "$TARGET_DESKTOP_BIN" "$HOBOTNICA_DESKTOP_BIN"
+  else
+    printf 'Target shell:    not built (%s); hobotnica-open will fall back to Chrome --app\n\n' "$HOBOTNICA_DESKTOP_BIN"
+  fi
   printf -- '--- %s ---\n%s\n\n' "$TARGET_SERVICE" "$RENDERED_SERVICE"
   printf -- '--- %s ---\n%s\n' "$TARGET_DESKTOP" "$RENDERED_DESKTOP"
   print_glm_diagnostic
@@ -416,10 +447,24 @@ chmod 0644 "$TARGET_DESKTOP"
 printf '%s\n' "$RENDERED_OPEN" >"$TARGET_OPEN_BIN"
 chmod 0755 "$TARGET_OPEN_BIN"
 
+if ((HAS_DESKTOP_BIN == 1)); then
+  if [[ "$(resolve_canonical_path "$HOBOTNICA_DESKTOP_BIN")" != "$(resolve_canonical_path "$TARGET_DESKTOP_BIN")" ]]; then
+    TMP_DESKTOP_BIN="${TARGET_DESKTOP_BIN}.tmp.$$"
+    cp "$HOBOTNICA_DESKTOP_BIN" "$TMP_DESKTOP_BIN"
+    chmod 0755 "$TMP_DESKTOP_BIN"
+    mv -f "$TMP_DESKTOP_BIN" "$TARGET_DESKTOP_BIN"
+  fi
+fi
+
 printf 'Installed:\n'
 printf '  %s\n' "$TARGET_SERVICE"
 printf '  %s\n' "$TARGET_DESKTOP"
-printf '  %s\n\n' "$TARGET_OPEN_BIN"
+printf '  %s\n' "$TARGET_OPEN_BIN"
+if ((HAS_DESKTOP_BIN == 1)); then
+  printf '  %s\n\n' "$TARGET_DESKTOP_BIN"
+else
+  printf '\nNote: desktop shell not built (%s); hobotnica-open will fall back to Chrome --app (build with: vp run desktop:build).\n\n' "$HOBOTNICA_DESKTOP_BIN"
+fi
 
 if ((NO_ENABLE == 1)); then
   printf 'Skipping service enablement (--no-enable). When ready, run:\n'

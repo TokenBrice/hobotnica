@@ -8,4 +8,4 @@ Icon=@HOBOTNICA_ICON@
 Terminal=false
 Categories=Development;IDE;
 StartupNotify=true
-StartupWMClass=chrome-127.0.0.1__-Hobotnica
+StartupWMClass=@HOBOTNICA_WM_CLASS@

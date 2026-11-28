@@ -1354,7 +1354,15 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
     "validates Hyprland window classes strictly and dispatches Lua (>=0.57) or legacy (<0.57) hyprctl focus behind linux + HOBOTNICA_HYPRLAND_FOCUS=1",
     () =>
       Effect.gen(function* () {
-        assert.equal(HyprlandFocus.DEFAULT_HYPRLAND_WINDOW_CLASS, "chrome-127.0.0.1__-Hobotnica");
+        assert.equal(HyprlandFocus.DEFAULT_HYPRLAND_WINDOW_CLASS, "hobotnica-desktop");
+        assert.deepStrictEqual(HyprlandFocus.DEFAULT_HYPRLAND_WINDOW_CLASSES, [
+          "hobotnica-desktop",
+          "chrome-127.0.0.1__-Hobotnica",
+        ]);
+        assert.equal(
+          HyprlandFocus.validateHyprlandWindowClass("hobotnica-desktop"),
+          "hobotnica-desktop",
+        );
         assert.equal(
           HyprlandFocus.validateHyprlandWindowClass("chrome-127.0.0.1__-Hobotnica"),
           "chrome-127.0.0.1__-Hobotnica",
@@ -1434,6 +1442,24 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           HyprlandFocus.buildHyprlandFocusArgs("chrome-127.0.0.1__-Hobotnica", false),
           ["dispatch", "focuswindow", "class:^(chrome-127\\.0\\.0\\.1__-Hobotnica)$"],
         );
+        assert.deepStrictEqual(
+          HyprlandFocus.buildHyprlandFocusArgs(HyprlandFocus.DEFAULT_HYPRLAND_WINDOW_CLASSES, true),
+          [
+            "dispatch",
+            'hl.dsp.focus({ window = "class:^(hobotnica-desktop|chrome-127\\\\.0\\\\.0\\\\.1__-Hobotnica)$" })',
+          ],
+        );
+        assert.deepStrictEqual(
+          HyprlandFocus.buildHyprlandFocusArgs(
+            HyprlandFocus.DEFAULT_HYPRLAND_WINDOW_CLASSES,
+            false,
+          ),
+          [
+            "dispatch",
+            "focuswindow",
+            "class:^(hobotnica-desktop|chrome-127\\.0\\.0\\.1__-Hobotnica)$",
+          ],
+        );
 
         const calls: Array<{
           readonly file: string;
@@ -1506,7 +1532,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           file: "hyprctl",
           args: [
             "dispatch",
-            'hl.dsp.focus({ window = "class:^(chrome-127\\\\.0\\\\.0\\\\.1__-Hobotnica)$" })',
+            'hl.dsp.focus({ window = "class:^(hobotnica-desktop|chrome-127\\\\.0\\\\.0\\\\.1__-Hobotnica)$" })',
           ],
           options: { timeout: 1_500, windowsHide: true },
         });
@@ -1562,7 +1588,11 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
         });
         assert.deepStrictEqual(calls[4], {
           file: "hyprctl",
-          args: ["dispatch", "focuswindow", "class:^(chrome-127\\.0\\.0\\.1__-Hobotnica)$"],
+          args: [
+            "dispatch",
+            "focuswindow",
+            "class:^(hobotnica-desktop|chrome-127\\.0\\.0\\.1__-Hobotnica)$",
+          ],
           options: { timeout: 1_500, windowsHide: true },
         });
 

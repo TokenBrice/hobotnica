@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Hobotnica",
+  "mainBinaryName": "hobotnica-desktop",
+  "version": "0.1.0",
+  "identifier": "dev.hobotnica.desktop",
+  "build": {
+    "frontendDist": "fallback"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/128x128.png", "icons/icon.png"]
+  }
+}

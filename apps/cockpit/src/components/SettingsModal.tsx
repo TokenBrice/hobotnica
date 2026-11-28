@@ -68,7 +68,7 @@ const GLM_API_KEY_HINT =
 
 const CLAUDEVILLE_LOOPBACK_URL = "Loopback default (127.0.0.1:4000)";
 const CLAUDEVILLE_PROTOCOL = "hobotnica-telemetry.v1";
-const CLAUDEVILLE_HYPRLAND_WMCLASS = "chrome-127.0.0.1__-Hobotnica";
+const CLAUDEVILLE_HYPRLAND_WMCLASS = "hobotnica-desktop | chrome-127.0.0.1__-Hobotnica";
 const CLAUDEVILLE_TOKEN_PATH_HINT = "$HOBOTNICA_HOME/userdata/claudeville-bridge-token";
 
 interface CanonicalProviderCardSpec {

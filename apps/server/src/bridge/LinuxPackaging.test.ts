@@ -51,7 +51,7 @@ describe("Linux production cutover packaging", () => {
     expect(NodeFS.existsSync(LEGACY_HYPRLAND_RULES)).toBe(false);
 
     const desktopTemplateText = NodeFS.readFileSync(DESKTOP_TEMPLATE, "utf8");
-    expect(desktopTemplateText).toContain("StartupWMClass=chrome-127.0.0.1__-Hobotnica");
+    expect(desktopTemplateText).toContain("StartupWMClass=@HOBOTNICA_WM_CLASS@");
 
     const readmeText = NodeFS.readFileSync(PACKAGING_README, "utf8");
     expect(readmeText).not.toContain("chrome-127.0.0.1__3873-Default");
@@ -59,7 +59,9 @@ describe("Linux production cutover packaging", () => {
     expect(readmeText).not.toContain("exec-once = systemctl");
     expect(readmeText).toContain("hyprland-rules.lua");
     expect(readmeText).toContain("dofile(");
+    expect(readmeText).toContain("hobotnica-desktop");
     expect(readmeText).toContain("chrome-127.0.0.1__-Hobotnica");
+    expect(readmeText).toContain("HOBOTNICA_LAUNCHER");
     expect(readmeText).toContain("HOBOTNICA_OZONE_PLATFORM");
     expect(readmeText).toContain(
       "systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY",
@@ -180,6 +182,7 @@ describe("Linux production cutover packaging", () => {
           HOME: tempHome,
           PATH: `${spacedBinDir}:${hostEnv.PATH ?? "/usr/bin:/bin"}`,
           HOBOTNICA_BIN: mockBin,
+          HOBOTNICA_DESKTOP_BIN: NodePath.join(tempRoot, "not-built-hobotnica-desktop"),
           HOBOTNICA_HOME: customDataHome,
         };
 
@@ -219,6 +222,7 @@ describe("Linux production cutover packaging", () => {
         expect(openText).not.toContain("@HOBOTNICA_BIN@");
         expect(openText).not.toContain("@NODE_BIN@");
         expect(openText).not.toContain("@HOBOTNICA_HOME@");
+        expect(openText).not.toContain("@HOBOTNICA_DESKTOP_BIN@");
 
         // Validate rendered systemd unit and desktop entry if system tools are available.
         const sdCheck = NodeChildProcess.spawnSync(
@@ -337,6 +341,135 @@ describe("Linux production cutover packaging", () => {
         expect(reinstall.stdout).toContain(".bak");
         expect(NodeFS.existsSync(`${servicePath}.bak`)).toBe(true);
         expect(NodeFS.readFileSync(`${servicePath}.bak`, "utf8")).toContain("# local override");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "installs and launches hobotnica-desktop by default when built, with HOBOTNICA_LAUNCHER fallback and guards",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-pkg-desktop-" });
+        const tempHome = NodePath.join(tempRoot, "home");
+        const customDataHome = NodePath.join(tempRoot, "data", "hobotnica");
+        const nodeBinDir = NodePath.join(tempRoot, "bin");
+        const stubNode = NodePath.join(nodeBinDir, "node");
+        const stubBin = NodePath.join(tempRoot, "bin.mjs");
+        const desktopLog = NodePath.join(tempRoot, "desktop-launch.txt");
+        const browserLog = NodePath.join(tempRoot, "browser-launch.txt");
+        const stubDesktop = NodePath.join(tempRoot, "stub-hobotnica-desktop");
+        const stubBrowser = NodePath.join(tempRoot, "stub-browser.sh");
+
+        NodeFS.mkdirSync(tempHome, { recursive: true });
+        NodeFS.mkdirSync(customDataHome, { recursive: true });
+        NodeFS.mkdirSync(nodeBinDir, { recursive: true });
+        NodeFS.symlinkSync(process.execPath, stubNode);
+        NodeFS.writeFileSync(stubBin, "#!/usr/bin/env node\n", "utf8");
+        NodeFS.writeFileSync(
+          stubDesktop,
+          [
+            "#!/usr/bin/env bash",
+            `printf 'HOME=%s\\nHOST=%s\\nPORT=%s\\nNODE=%s\\nBIN=%s\\nARGS=%s\\n' \\`,
+            '  "${HOBOTNICA_HOME:-}" "${HOBOTNICA_HOST:-}" "${HOBOTNICA_PORT:-}" \\',
+            `  "\${HOBOTNICA_NODE_BIN:-}" "\${HOBOTNICA_BIN:-}" "$*" > ${JSON.stringify(desktopLog)}`,
+          ].join("\n"),
+          { encoding: "utf8", mode: 0o755 },
+        );
+        NodeFS.writeFileSync(
+          stubBrowser,
+          `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > ${JSON.stringify(browserLog)}\n`,
+          { encoding: "utf8", mode: 0o755 },
+        );
+
+        const hostEnv = yield* HostProcess.Environment;
+        const installEnv: NodeJS.ProcessEnv = {
+          HOME: tempHome,
+          PATH: `${nodeBinDir}:${hostEnv.PATH ?? "/usr/bin:/bin"}`,
+          HOBOTNICA_BIN: stubBin,
+          HOBOTNICA_DESKTOP_BIN: stubDesktop,
+          HOBOTNICA_HOME: customDataHome,
+        };
+
+        const installed = runScript(INSTALL_SCRIPT, ["--no-enable", "--port", "3915"], installEnv);
+        expect(installed.status, installed.stderr).toBe(0);
+
+        const desktopEntryPath = NodePath.join(
+          tempHome,
+          ".local",
+          "share",
+          "applications",
+          "hobotnica.desktop",
+        );
+        const openBinPath = NodePath.join(tempHome, ".local", "bin", "hobotnica-open");
+        const installedDesktopBin = NodePath.join(tempHome, ".local", "bin", "hobotnica-desktop");
+
+        expect(NodeFS.existsSync(installedDesktopBin)).toBe(true);
+        expect(NodeFS.statSync(installedDesktopBin).mode & 0o111).toBeGreaterThan(0);
+        const desktopEntryText = NodeFS.readFileSync(desktopEntryPath, "utf8");
+        expect(desktopEntryText).toContain("StartupWMClass=hobotnica-desktop");
+
+        const desktopCheck = NodeChildProcess.spawnSync(
+          "desktop-file-validate",
+          [desktopEntryPath],
+          { encoding: "utf8" },
+        );
+        if (desktopCheck.error === undefined) {
+          expect(desktopCheck.status, desktopCheck.stderr).toBe(0);
+        }
+
+        // Default auto mode launches installed hobotnica-desktop with exported server metadata.
+        const autoLaunch = NodeChildProcess.spawnSync(openBinPath, ["--flag"], {
+          cwd: tempHome,
+          env: { HOME: tempHome, PATH: "/usr/bin:/bin" },
+          encoding: "utf8",
+        });
+        expect(autoLaunch.status, autoLaunch.stderr).toBe(0);
+        const launchOut = NodeFS.readFileSync(desktopLog, "utf8");
+        expect(launchOut).toContain(`HOME=${customDataHome}`);
+        expect(launchOut).toContain("HOST=127.0.0.1");
+        expect(launchOut).toContain("PORT=3915");
+        expect(launchOut).toContain(`NODE=${stubNode}`);
+        expect(launchOut).toContain(`BIN=${stubBin}`);
+        expect(launchOut).toContain("ARGS=--flag");
+
+        // Explicit HOBOTNICA_LAUNCHER=chrome bypasses desktop shell and launches browser fallback.
+        const chromeLaunch = NodeChildProcess.spawnSync(openBinPath, [], {
+          cwd: tempHome,
+          env: {
+            HOME: tempHome,
+            PATH: "/usr/bin:/bin",
+            HOBOTNICA_LAUNCHER: "chrome",
+            HOBOTNICA_BROWSER_EXECUTABLE: stubBrowser,
+          },
+          encoding: "utf8",
+        });
+        expect(chromeLaunch.status, chromeLaunch.stderr).toBe(0);
+        expect(NodeFS.readFileSync(browserLog, "utf8")).toContain("--app=http://127.0.0.1:3915");
+
+        // Invalid launcher value fails non-zero.
+        const invalidLauncher = NodeChildProcess.spawnSync(openBinPath, [], {
+          cwd: tempHome,
+          env: {
+            HOME: tempHome,
+            PATH: "/usr/bin:/bin",
+            HOBOTNICA_LAUNCHER: "bogus",
+          },
+          encoding: "utf8",
+        });
+        expect(invalidLauncher.status).not.toBe(0);
+
+        // Explicit HOBOTNICA_LAUNCHER=desktop fails non-zero when desktop binary is missing.
+        NodeFS.rmSync(installedDesktopBin);
+        const missingDesktop = NodeChildProcess.spawnSync(openBinPath, [], {
+          cwd: tempHome,
+          env: {
+            HOME: tempHome,
+            PATH: "/usr/bin:/bin",
+            HOBOTNICA_LAUNCHER: "desktop",
+          },
+          encoding: "utf8",
+        });
+        expect(missingDesktop.status).not.toBe(0);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -505,6 +638,8 @@ describe("Linux production cutover packaging", () => {
 
         const hobotnicaRule = luaClassPatterns[0]!;
         const localhostRule = luaClassPatterns[1]!;
+        expect(hobotnicaRule.test("hobotnica-desktop")).toBe(true);
+        expect(hobotnicaRule.test("hobotnica-desktop-other")).toBe(false);
         expect(hobotnicaRule.test("chrome-127.0.0.1__-Hobotnica")).toBe(true);
         expect(hobotnicaRule.test("Hobotnica")).toBe(true);
         expect(hobotnicaRule.test("chrome-127X0X0X1__-Hobotnica")).toBe(false);
@@ -556,6 +691,13 @@ describe("Linux production cutover packaging", () => {
           expect(openAttempt.status).not.toBe(0);
           expect(openAttempt.stderr).toMatch(/refusing HOBOTNICA_HOME/i);
         }
+
+        const forbiddenDesktopBinAttempt = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+          ...sharedEnv,
+          HOBOTNICA_DESKTOP_BIN: NodePath.join(syntheticT3, "hobotnica-desktop"),
+        });
+        expect(forbiddenDesktopBinAttempt.status).not.toBe(0);
+        expect(forbiddenDesktopBinAttempt.stderr).toMatch(/refusing HOBOTNICA_DESKTOP_BIN/i);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

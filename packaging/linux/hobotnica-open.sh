@@ -4,9 +4,11 @@ set -euo pipefail
 _default_hobotnica_home='@HOBOTNICA_HOME@'
 _default_node_bin='@NODE_BIN@'
 _default_hobotnica_bin='@HOBOTNICA_BIN@'
+_default_desktop_bin='@HOBOTNICA_DESKTOP_BIN@'
 
 HOBOTNICA_HOST="${HOBOTNICA_HOST:-127.0.0.1}"
 HOBOTNICA_PORT="${HOBOTNICA_PORT:-3873}"
+HOBOTNICA_LAUNCHER="${HOBOTNICA_LAUNCHER:-auto}"
 HOBOTNICA_OZONE_PLATFORM="${HOBOTNICA_OZONE_PLATFORM:-auto}"
 _unexpanded_home='@''HOBOTNICA_HOME''@'
 if [[ -z "${HOBOTNICA_HOME:-}" ]]; then
@@ -52,6 +54,64 @@ reject_stock_t3_home() {
   fi
 }
 
+resolve_node_and_cli_bins() {
+  local node_bin="$HOBOTNICA_NODE_BIN"
+  local cli_bin="$HOBOTNICA_BIN"
+  local node_placeholder='@''NODE_BIN''@'
+  local bin_placeholder='@''HOBOTNICA_BIN''@'
+
+  if [[ -z "$node_bin" || "$node_bin" == "$node_placeholder" || ! -x "$node_bin" ]]; then
+    node_bin="$(command -v node 2>/dev/null || true)"
+  fi
+  if [[ -z "$cli_bin" || "$cli_bin" == "$bin_placeholder" || ! -f "$cli_bin" ]]; then
+    local script_dir
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [[ -f "${script_dir}/../../apps/server/dist/bin.mjs" ]]; then
+      cli_bin="${script_dir}/../../apps/server/dist/bin.mjs"
+    else
+      cli_bin=""
+    fi
+  fi
+
+  RESOLVED_NODE_BIN="$node_bin"
+  RESOLVED_CLI_BIN="$cli_bin"
+}
+
+resolve_desktop_binary() {
+  local desktop_placeholder='@''HOBOTNICA_DESKTOP_BIN''@'
+
+  if [[ -n "${HOBOTNICA_DESKTOP_BIN:-}" ]]; then
+    if [[ -f "$HOBOTNICA_DESKTOP_BIN" && -x "$HOBOTNICA_DESKTOP_BIN" ]]; then
+      printf '%s\n' "$HOBOTNICA_DESKTOP_BIN"
+      return 0
+    fi
+    printf 'Error: HOBOTNICA_DESKTOP_BIN is not executable: %s\n' \
+      "$HOBOTNICA_DESKTOP_BIN" >&2
+    exit 1
+  fi
+
+  if [[ -n "$_default_desktop_bin" && "$_default_desktop_bin" != "$desktop_placeholder" \
+     && -f "$_default_desktop_bin" && -x "$_default_desktop_bin" ]]; then
+    printf '%s\n' "$_default_desktop_bin"
+    return 0
+  fi
+
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local repo_desktop_bin="${script_dir}/../../apps/desktop/target/release/hobotnica-desktop"
+  if [[ -f "$repo_desktop_bin" && -x "$repo_desktop_bin" ]]; then
+    printf '%s\n' "$repo_desktop_bin"
+    return 0
+  fi
+
+  if command -v hobotnica-desktop >/dev/null 2>&1; then
+    command -v hobotnica-desktop
+    return 0
+  fi
+
+  return 1
+}
+
 detect_browser() {
   if [[ -n "${HOBOTNICA_BROWSER_EXECUTABLE:-}" ]]; then
     if [[ -x "$HOBOTNICA_BROWSER_EXECUTABLE" ]]; then
@@ -76,27 +136,11 @@ detect_browser() {
 }
 
 mint_launch_url() {
-  local node_bin="$HOBOTNICA_NODE_BIN"
-  local cli_bin="$HOBOTNICA_BIN"
-  local node_placeholder='@''NODE_BIN''@'
-  local bin_placeholder='@''HOBOTNICA_BIN''@'
   local minted=""
+  resolve_node_and_cli_bins
 
-  if [[ -z "$node_bin" || "$node_bin" == "$node_placeholder" || ! -x "$node_bin" ]]; then
-    node_bin="$(command -v node 2>/dev/null || true)"
-  fi
-  if [[ -z "$cli_bin" || "$cli_bin" == "$bin_placeholder" || ! -f "$cli_bin" ]]; then
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    if [[ -f "${script_dir}/../../apps/server/dist/bin.mjs" ]]; then
-      cli_bin="${script_dir}/../../apps/server/dist/bin.mjs"
-    else
-      cli_bin=""
-    fi
-  fi
-
-  if [[ -n "$node_bin" && -x "$node_bin" && -n "$cli_bin" && -f "$cli_bin" ]]; then
-    minted="$("$node_bin" "$cli_bin" open --print --base-dir "$HOBOTNICA_HOME" 2>/dev/null | tail -n 1 || true)"
+  if [[ -n "$RESOLVED_NODE_BIN" && -x "$RESOLVED_NODE_BIN" && -n "$RESOLVED_CLI_BIN" && -f "$RESOLVED_CLI_BIN" ]]; then
+    minted="$("$RESOLVED_NODE_BIN" "$RESOLVED_CLI_BIN" open --print --base-dir "$HOBOTNICA_HOME" 2>/dev/null | tail -n 1 || true)"
   elif command -v hobotnica >/dev/null 2>&1; then
     minted="$(hobotnica open --print --base-dir "$HOBOTNICA_HOME" 2>/dev/null | tail -n 1 || true)"
   fi
@@ -111,6 +155,46 @@ reject_stock_t3_home "$HOBOTNICA_HOME"
 if ! [[ "$HOBOTNICA_PORT" =~ ^[1-9][0-9]*$ ]] || ((10#$HOBOTNICA_PORT < 1 || 10#$HOBOTNICA_PORT > 65535)); then
   printf 'Error: invalid HOBOTNICA_PORT=%s (expected 1-65535).\n' "$HOBOTNICA_PORT" >&2
   exit 1
+fi
+
+DESKTOP_BIN=""
+case "$HOBOTNICA_LAUNCHER" in
+  auto)
+    if [[ -z "${HOBOTNICA_BROWSER_EXECUTABLE:-}" ]]; then
+      DESKTOP_BIN="$(resolve_desktop_binary || true)"
+    fi
+    ;;
+  desktop)
+    DESKTOP_BIN="$(resolve_desktop_binary || true)"
+    if [[ -z "$DESKTOP_BIN" ]]; then
+      printf 'Error: hobotnica-desktop binary not found (build with: vp run desktop:build, or set HOBOTNICA_LAUNCHER=chrome).\n' >&2
+      exit 1
+    fi
+    ;;
+  chrome)
+    DESKTOP_BIN=""
+    ;;
+  *)
+    printf 'Error: invalid HOBOTNICA_LAUNCHER=%s (expected auto, desktop, or chrome).\n' \
+      "$HOBOTNICA_LAUNCHER" >&2
+    exit 1
+    ;;
+esac
+
+if [[ -n "$DESKTOP_BIN" ]]; then
+  resolve_node_and_cli_bins
+  export HOBOTNICA_HOME HOBOTNICA_HOST HOBOTNICA_PORT
+  if [[ -n "$RESOLVED_NODE_BIN" && -x "$RESOLVED_NODE_BIN" ]]; then
+    export HOBOTNICA_NODE_BIN="$RESOLVED_NODE_BIN"
+  else
+    unset HOBOTNICA_NODE_BIN || true
+  fi
+  if [[ -n "$RESOLVED_CLI_BIN" && -f "$RESOLVED_CLI_BIN" ]]; then
+    export HOBOTNICA_BIN="$RESOLVED_CLI_BIN"
+  else
+    unset HOBOTNICA_BIN || true
+  fi
+  exec "$DESKTOP_BIN" "$@"
 fi
 
 BROWSER="$(detect_browser)"

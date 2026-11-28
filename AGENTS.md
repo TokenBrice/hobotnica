@@ -6,6 +6,7 @@ Hobotnica is a local-first GUI and event-sourced Node WebSocket server for orche
 
 - `apps/server` (`hobotnica`) — Effect-based HTTP/WebSocket server, event-sourced orchestration (`orchestration-v2`), provider drivers (`provider/Drivers/`), local auth & loopback guard (`security/`), MCP server (`mcp/`), checkpointing, and the ClaudeVille/Hyprland bridge (`bridge/`). Read [02_effect-services.md](docs/internals/02_effect-services.md) and `.repos/effect/LLMS.md`.
 - `apps/cockpit` (`@hobotnica/cockpit`) — Lightweight, zero-Effect React + Tailwind + Zustand cockpit UI, bundled into `apps/server/dist/client/` during build.
+- `apps/desktop` (`hobotnica-desktop`) — Thin Linux/Wayland Tauri v2 desktop shell loading the local loopback server with isolated WebKitGTK storage and zero JS→Rust IPC (`vp run desktop:build`, `vp run desktop:test`).
 - `packages/contracts` — Effect/Schema wire contracts plus type-only cockpit wire definitions (`cockpitWireTypes.ts`). No heavy runtime logic.
 - `packages/shared` — Shared runtime utilities with explicit subpath exports (no barrel).
 - `packages/provider-*`, `packages/effect-acp`, `packages/effect-codex-app-server` — Provider core, ACP/Codex protocol bindings, and testing harnesses.

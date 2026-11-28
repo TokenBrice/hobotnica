@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Хоботница — Connecting</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        background: #060607;
+        color: #eaebed;
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+        display: grid;
+        place-items: center;
+      }
+      .card {
+        width: min(440px, calc(100vw - 48px));
+        padding: 24px;
+        border-radius: 12px;
+        border: 1px solid rgba(255, 255, 255, 0.095);
+        background: #111214;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0 0 14px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #a8a9ac;
+      }
+      code {
+        display: block;
+        padding: 10px 12px;
+        margin: 0 0 16px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.065);
+        background: #0a0b0c;
+        color: #eaebed;
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-size: 12px;
+        overflow-x: auto;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      button {
+        cursor: pointer;
+        border: 0;
+        border-radius: 6px;
+        background: #eaebed;
+        color: #0a0b0c;
+        padding: 8px 14px;
+        font-size: 13px;
+        font-weight: 500;
+      }
+      button:hover {
+        background: #ffffff;
+      }
+      .status {
+        font-size: 12px;
+        color: #8a8b8f;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Hobotnica server is unreachable</h1>
+      <p>
+        Could not connect to <strong id="target-url">http://127.0.0.1:3873</strong>. Start your
+        local user service and retry:
+      </p>
+      <code>systemctl --user start hobotnica.service</code>
+      <div class="row">
+        <button id="retry-btn" type="button">Retry now</button>
+        <span class="status" id="status-text">Checking every 2s…</span>
+      </div>
+    </div>
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const rawTarget = params.get("target") || "http://127.0.0.1:3873";
+      const targetUrl = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):[0-9]+([/?#].*)?$/.test(
+        rawTarget,
+      )
+        ? rawTarget
+        : "http://127.0.0.1:3873";
+      document.getElementById("target-url").textContent = targetUrl;
+      const statusText = document.getElementById("status-text");
+
+      function tryNavigate() {
+        statusText.textContent = "Connecting…";
+        window.location.replace(targetUrl);
+      }
+
+      document.getElementById("retry-btn").addEventListener("click", tryNavigate);
+
+      async function poll() {
+        try {
+          await fetch(targetUrl, { mode: "no-cors", cache: "no-store" });
+          tryNavigate();
+        } catch {
+          statusText.textContent = "Waiting for server…";
+        }
+      }
+      setInterval(poll, 2000);
+    </script>
+  </body>
+</html>
