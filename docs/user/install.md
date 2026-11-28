@@ -2,10 +2,26 @@
 
 Hobotnica runs coding agents on your machine via a local Node server (`hobotnica`) and serves the browser-based Cockpit UI over loopback (`127.0.0.1`, default port `3873`).
 
+> **Source-built locally:** Hobotnica is built from source on your machine and ships no prebuilt remote binary downloads (`scripts/install.sh` intentionally refuses remote downloads to preserve the zero phone-home guarantee).
+
 ## Requirements
 
-- **Node.js / Vite+ (`vp`)**: Install [Vite+](https://viteplus.dev/guide/) (`vp` manages the pinned Node runtime from `package.json`).
+### To run (built artifact)
+
+- **Node.js `^22.16 || ^23.11 || >=24.10`**
+- **Git** (plus **`gh` `>= 2.81`** for GitHub PR and issue integration)
 - **At least one installed, authenticated coding agent**: Hobotnica drives agent harnesses already installed on your machine—**Claude Code**, **Codex**, **Antigravity**, or any **ACP** agent. You can start Hobotnica first and finish provider setup in **Settings → Providers & Auth** (`Ctrl+,`).
+- **Chrome / Chromium**: Required for server-side headless HTML render previews or the Linux Chrome `--app` launcher fallback.
+
+### To build / develop from source
+
+- **Node.js `26.13.1`** (matching `engines.node` in `package.json`)
+- **[Vite+ (`vp`)](https://viteplus.dev/guide/)**: Manages workspace builds, tests, and `pnpm@12.14.0`.
+
+### Optional Linux desktop shell (`apps/desktop`)
+
+- **Rust toolchain** (`rustc` / `cargo`, MSRV 1.90+)
+- Native WebKitGTK / GTK / D-Bus development packages: `pkg-config`, `libdbus-1-dev`, `libwebkit2gtk-4.1-dev`, and `libgtk-3-dev` (or distro equivalents)
 
 ## Build and run from source
 
@@ -16,13 +32,14 @@ vp run --filter hobotnica build
 node apps/server/dist/bin.mjs
 ```
 
-This builds `apps/server/dist/bin.mjs` alongside the bundled Cockpit UI in `apps/server/dist/client/` and opens Hobotnica in your browser with a single-use `#nonce=` launch URL.
+`vp run --filter hobotnica build` builds `apps/server/dist/bin.mjs` alongside the bundled Cockpit UI in `apps/server/dist/client/`. Running `node apps/server/dist/bin.mjs` (or `vp run start`) starts the standalone production server on `127.0.0.1:3873` and opens Hobotnica in your browser with a single-use `#nonce=` launch URL.
 
 | Task                                         | Command                                                                          |
 | -------------------------------------------- | -------------------------------------------------------------------------------- |
-| Start server and open Cockpit in browser     | `hobotnica` (or `hobotnica ./my-project`)                                        |
+| Start server and open Cockpit in browser     | `node apps/server/dist/bin.mjs` or `hobotnica` (or `hobotnica ./my-project`)     |
 | Start server headless (no browser)           | `hobotnica serve`                                                                |
 | Mint a fresh launch URL for a running server | `hobotnica open` (or `hobotnica open --print`)                                   |
+| Build optional Linux Tauri v2 desktop shell  | `vp run desktop:build`                                                           |
 | Inspect and compact SQLite database          | `hobotnica doctor` ([Details](./background-service.md#reclaim-database-space))   |
 | Install Linux `systemd --user` service       | `./packaging/linux/install-user-service.sh` ([Details](./background-service.md)) |
 
@@ -30,16 +47,18 @@ Production state defaults to `~/.local/share/hobotnica/userdata` (configurable v
 
 If `hobotnica` reports a server is already running for that data directory, run `hobotnica open` to mint a fresh launch URL, or pass a separate `--base-dir`. Run `hobotnica --help` for all commands.
 
-## Linux user service and Wayland launcher
+## Linux user service, desktop shell, and Wayland launcher
 
-On Linux (especially Wayland / Hyprland), use the opt-in installer in `packaging/linux/`:
+On Linux (especially Wayland / Hyprland), optionally build the native Tauri v2 desktop shell (`apps/desktop`) and use the opt-in installer in `packaging/linux/`:
 
 ```bash
+vp run --filter hobotnica build
+vp run desktop:build   # optional: builds apps/desktop/target/release/hobotnica-desktop
 ./packaging/linux/install-user-service.sh --dry-run
 ./packaging/linux/install-user-service.sh
 ```
 
-This installs `hobotnica.service` (`systemd --user`), `~/.local/bin/hobotnica-open` (isolated native Wayland Chromium window launcher), and `~/.local/share/applications/hobotnica.desktop`. See [Linux background service & Hyprland](./background-service.md) and [packaging/linux/README.md](../../packaging/linux/README.md) for details.
+This installs `hobotnica.service` (`systemd --user`), `~/.local/bin/hobotnica-open`, `~/.local/bin/hobotnica-desktop` (when built), and `~/.local/share/applications/hobotnica.desktop`. If `hobotnica-desktop` is omitted, `hobotnica-open` automatically falls back to an isolated native Wayland Chromium `--app` window. See [Linux background service & Hyprland](./background-service.md) and [packaging/linux/README.md](../../packaging/linux/README.md) for details.
 
 ## Providers
 

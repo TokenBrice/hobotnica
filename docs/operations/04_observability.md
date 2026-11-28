@@ -7,7 +7,7 @@ Server observability has three outputs: pretty stdout logs (captured by `journal
 Default trace paths (`server.trace.ndjson`):
 
 - Production / explicit `--base-dir` / `HOBOTNICA_HOME`: `<home>/userdata/logs/server.trace.ndjson` (default `~/.local/share/hobotnica/userdata/logs/server.trace.ndjson`)
-- Development run (`vp run dev`): `<repo>/.hobotnica/dev/logs/server.trace.ndjson` (or `<home>/dev/logs/server.trace.ndjson` when `HOBOTNICA_HOME` is unset)
+- Development run (`vp run dev`): `<repo>/.hobotnica/dev/userdata/logs/server.trace.ndjson` (or `<home>/dev/logs/server.trace.ndjson` when running the server directly with `--dev-url` and no explicit `HOBOTNICA_HOME`)
 
 Logs emitted inside an active span (`Effect.log*`) attach as span events unless `HOBOTNICA_OTLP_LOGS_URL` is configured (which exports all log records directly to avoid duplicates).
 

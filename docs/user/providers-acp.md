@@ -8,7 +8,7 @@ Hobotnica negotiates ACP v2 preview when supported and falls back to ACP v1 auto
 
 Cockpit's **Settings → Providers & Auth** (`Ctrl+,`) includes a dedicated **GLM (Z.AI)** local ACP configuration card:
 
-1. Install `glm-acp-agent` (or point **Command path** to your local ACP executable and optional **Arguments**).
+1. Install `glm-acp-agent` (auto-discovered on `PATH` or under `$XDG_DATA_HOME/glm-acp-agent`, or override with the absolute path in `HOBOTNICA_GLM_ACP_AGENT`, or set **Command path** and optional **Arguments** in Settings).
 2. Provide `Z_AI_API_KEY` (or `ZAI_API_KEY`) in the Hobotnica server environment (for the Linux user service, add an `Environment=` line via `systemctl --user edit hobotnica.service` and restart).
 3. Save and click **Refresh** to verify binary status and load models.
 
@@ -39,4 +39,4 @@ File reads and searches never wait for approval.
 
 ## Checkpoints
 
-Checkpoint rollback restores workspace files as usual. Because generic ACP agents cannot rewind their own conversation state, the next turn starts a fresh session with the kept conversation history.
+Checkpoint rollback is currently a server-side capability (not yet exposed as a rewind button in the Cockpit UI). When invoked on the server, it restores workspace files as usual; because generic ACP agents cannot rewind their own conversation state, the next turn starts a fresh session with the kept conversation history.

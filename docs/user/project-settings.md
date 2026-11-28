@@ -8,16 +8,16 @@ Open **Settings** anytime with `Ctrl+,` (`Cmd+,` on macOS) or from the Navigatio
 
 - **Providers & Auth**: Inspect binary version, authentication status, and model count for **Codex**, **Claude**, **Antigravity**, **GLM (Z.AI)**, and any extra configured instances; sign in/out of Antigravity (Google OAuth or `agy` CLI import); configure local ACP command path/arguments; and trigger **Refresh All**.
 - **General**:
-  - **Defaults for new threads**: Default model, permission mode (`Supervised`, `Auto-accept edits`, `Auto`, `Full access`), and workspace mode (`Local` vs `Worktree`).
-  - **Workspace paths & registered projects**: Displays new-projects root, worktrees directory, and active projects.
+  - **Defaults for new threads**: Default model, permission mode (`Supervised`, `Auto-accept edits`, `Auto`, `Full access`), workspace mode (`Local` vs `Worktree`), and **New worktrees fetch latest remote ref**.
+  - **Workspace paths & registered projects**: Configure the **Clone / Add Project base directory**, inspect the worktrees directory, and view registered projects.
   - **Timeline & Cockpit**:
     - **Stream width**: `Comfortable` (744px), `Wide` (1152px), or `Full` (100%).
-    - **Auto-settle inactive threads after (days)**: Blank disables; positive integer settles idle threads automatically.
+    - **Auto-settle inactive threads after (days)**: Blank disables; whole number from `1` to `90` days settles idle threads automatically.
     - **Auto-settle thread on PR merge**: Automatically settles a thread once its linked GitHub PR merges.
     - **Show raw delegation tool calls in timeline**: Displays low-level subagent dispatch/status tool rows alongside delegation wave cards.
   - **Open settings.json in editor**: Opens `userdata/settings.json` directly in your configured editor for advanced server settings.
 - **Keybindings**: Physical-key (`event.code`) shortcut reference, live validation issues for `userdata/keybindings.json`, and **Open keybindings.json**.
-- **ClaudeVille Bridge**: Displays loopback target (`127.0.0.1:4000`), telemetry protocol (`hobotnica-telemetry.v1`), expected Hyprland window class, live eligible subagent count, bridge token path, and a **Test Connection / Focus ClaudeVille** button.
+- **ClaudeVille Bridge**: Displays loopback target (`127.0.0.1:4000`), telemetry protocol (`hobotnica-telemetry.v1`), expected Hyprland window class, live eligible subagent count, bridge token path, a **Show ClaudeVille agent portraits** toggle (displays villager portraits in the navigation rail, fleet, waves, and inspector when ClaudeVille is running on loopback), and a **Test Connection / Focus ClaudeVille** button.
 
 ## Inheritance order
 

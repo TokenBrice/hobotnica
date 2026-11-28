@@ -19,7 +19,7 @@ New to Hobotnica? Start with the **[User Guide & Index](./user/README.md)** for 
 ### Operations & integrations
 
 - [Outside agents (MCP & `hobotnica thread`)](./user/outside-agents.md) · [Secrets](./user/secrets.md)
-- [Linux background service & Hyprland](./user/background-service.md) · [CLI reference (`hobotnica`)](./user/cli.md)
+- [Linux background service, desktop shell & Hyprland](./user/background-service.md) · [CLI reference (`hobotnica`)](./user/cli.md)
 
 ### Providers
 

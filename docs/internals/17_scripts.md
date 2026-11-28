@@ -22,8 +22,8 @@ Repository and package scripts are written in TypeScript with Effect and `effect
 
 Pre-commit formats and lints staged files. CI and `vp run check:changed` check for unused files and
 dependencies with `knip:check:files`. Run `vp run knip:check:exports` separately to audit exports.
-Changes under `apps/desktop/` also run the desktop Cargo tests in `check:changed`.
+Changes under `apps/desktop/` also run the desktop Cargo test, clippy, and rustfmt checks in `check:changed`.
 
 ## Exceptions
 
-Thin bootstrap and packaging shell scripts that run before dependencies exist (such as [`scripts/install.sh`](../../scripts/install.sh) and [`packaging/linux/install-user-service.sh`](../../packaging/linux/install-user-service.sh)) and Node startup profiling utilities ([`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)) do not use `effect/cli`.
+Thin bootstrap and packaging shell scripts that run before dependencies exist (such as [`scripts/install.sh`](../../scripts/install.sh) and [`packaging/linux/install-user-service.sh`](../../packaging/linux/install-user-service.sh)), plain-Node verification utilities ([`scripts/smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts)), and Node startup profiling utilities ([`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)) do not use `effect/cli`.

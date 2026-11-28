@@ -44,6 +44,8 @@ Type `/` at the start of the composer to filter built-in Cockpit commands and pr
 
 Provider-specific slash commands (such as `/compact` or Claude/Antigravity skills) also appear in the `/` menu when advertised by the active provider.
 
+> Note: `/clear` resets provider conversation context without modifying repository files; checkpoint rollback is currently a server-side capability and is not yet exposed as a Cockpit rewind button.
+
 ## Goals
 
 With Claude, Codex, and supported Antigravity runtimes, send `/goal <criteria>` so the agent keeps working across turns until the goal is satisfied (e.g. `/goal all tests in packages/contracts pass`).

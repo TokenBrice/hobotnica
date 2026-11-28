@@ -4,9 +4,9 @@ Hobotnica is a local-first GUI and event-sourced Node WebSocket server for orche
 
 ## Workspace map
 
-- `apps/server` (`hobotnica`) — Effect-based HTTP/WebSocket server, event-sourced orchestration (`orchestration-v2`), provider drivers (`provider/Drivers/`), local auth & loopback guard (`security/`), MCP server (`mcp/`), checkpointing, and the ClaudeVille/Hyprland bridge (`bridge/`). Read [02_effect-services.md](docs/internals/02_effect-services.md) and `.repos/effect/LLMS.md`.
+- `apps/server` (`hobotnica`) — Effect-based HTTP/WebSocket server, event-sourced orchestration (`orchestration-v2`), provider drivers (`provider/Drivers/`), local auth & loopback guard (`security/`), MCP server (`mcp/`), checkpointing, and the ClaudeVille/Hyprland bridge (`bridge/`). Also reference `.repos/effect/LLMS.md`.
 - `apps/cockpit` (`@hobotnica/cockpit`) — Lightweight, zero-Effect React + Tailwind + Zustand cockpit UI, bundled into `apps/server/dist/client/` during build.
-- `apps/desktop` (`hobotnica-desktop`) — Thin Linux/Wayland Tauri v2 desktop shell loading the local loopback server with isolated WebKitGTK storage and zero JS→Rust IPC (`vp run desktop:build`, `vp run desktop:test`).
+- `apps/desktop` (`hobotnica-desktop`) — Thin Linux/Wayland Tauri v2 desktop shell loading the local loopback server with isolated WebKitGTK storage and zero JS→Rust IPC.
 - `packages/contracts` — Effect/Schema wire contracts plus type-only cockpit wire definitions (`cockpitWireTypes.ts`). No heavy runtime logic.
 - `packages/shared` — Shared runtime utilities with explicit subpath exports (no barrel).
 - `packages/provider-*`, `packages/effect-acp`, `packages/effect-codex-app-server` — Provider core, ACP/Codex protocol bindings, and testing harnesses.
@@ -20,14 +20,14 @@ Hobotnica is a local-first GUI and event-sourced Node WebSocket server for orche
 1. **Never kill by pattern.** Never run `pkill -f`, `pgrep | kill`, or kill PIDs matched by path or worktree name — your own agent process has this path in its argv. Kill only a PID you captured at spawn, or the port owner from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your checkout.
 2. **Never touch live state or stock `~/.t3`.** Never start a server against, write to, or clean up `~/.local/share/hobotnica` or `~/.t3`. Hobotnica's runtime, dev runner, installer, and launcher hard-fail if any path resolves into `~/.t3` or hardlinks to a stock `~/.t3` SQLite DB. Dev runs automatically use `.hobotnica/dev` inside the checkout.
 3. **Never bake origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev or reference them in `apps/cockpit/src`. Dev is single-origin: Vite proxies `/api` and `/ws` to the local backend (`13873` behind `5833`).
-4. **Zero phone-home.** Production code under `apps/` and `packages/` must not call external upstream services, telemetry endpoints, or remote manifest/update hosts (`apps/server/src/security/noPhoneHome.test.ts` enforces the blocklist).
+4. **Zero phone-home.** Production code under `apps/`, `packages/`, `packaging/linux/`, and non-test `scripts/` must not call external upstream services, telemetry endpoints, or remote manifest/update hosts (`apps/server/src/security/noPhoneHome.test.ts` enforces the blocklist).
 5. **Process lifecycle.** Start dev servers and builds from your own shell so they exit with your session — never detach with `systemd-run`, `nohup`, `setsid`, or `tmux` unless explicitly requested.
 
 ## Cockpit budgets and rendering rules (`apps/cockpit`)
 
 All cockpit changes are audited by `scripts/smoke-installed-artifact.ts`, `apps/cockpit/src/styles/cssAudit.test.ts`, and `apps/cockpit/src/components/ProviderIcons.test.tsx`:
 
-- **Zero Effect runtime.** Never import runtime code from `effect`, `@effect/*`, or `@hobotnica/*` in `apps/cockpit/src`. Only `import type` from `@hobotnica/*` is allowed (enforced by lint and verified against built `.map` sourcemaps).
+- **Zero Effect runtime.** Never import runtime code from `effect`, `@effect/*`, or `@hobotnica/*` in `apps/cockpit/src` (`import type` is allowed; enforced by lint, and `smoke:artifact` scans built `.map` sourcemaps for `effect`/`@effect`).
 - **Strict gzip budgets.** Keep built assets within:
   - `entryJsGz <= 175 KB` (`175_000` bytes)
   - `entryCssGz <= 15 KB` (`15_000` bytes)
@@ -35,39 +35,34 @@ All cockpit changes are audited by `scripts/smoke-installed-artifact.ts`, `apps/
 - **No expensive or unsafe CSS/HTML.**
   - No `backdrop-filter` or Tailwind `backdrop-blur*`.
   - No `@keyframes`, infinite animations, or looping Tailwind classes (`animate-spin`, `animate-pulse`, `animate-bounce`, `animate-ping`).
+  - Every `<textarea>` must include `overflow-x-hidden` (`cssAudit.test.ts` enforces this against fractional zoom scrollbars).
   - No baked `data:image/` URLs in icon/component source (`ProviderIcons.tsx`, `ProjectMonogram.tsx`).
   - No `allow-same-origin` on untrusted HTML render iframe sandboxes.
 
 ## Environment quirks
 
-- Set `TMPDIR=/tmp` when running `scripts/smoke-installed-artifact.ts` or temp-heavy tests if the default temp directory is constrained.
-- Prepend `PATH="$PWD/node_modules/.bin:$PATH"` if invoking workspace binaries directly outside `vp`.
+- Set `TMPDIR=/tmp` when running `smoke:artifact` or temp-heavy tests if the default temp directory is constrained, and bound Vitest concurrency with `--maxWorkers=4` on large runs.
 - Server and workspace typechecking runs through `effect-tsgo tsrs --noEmit` (`vp run typecheck`).
-- Bound Vitest concurrency with `--maxWorkers=4` on large test runs to avoid memory pressure.
-- Run `node -e` snippets from the owning package directory (`effect` does not resolve from the repo root).
-- Worktree setup: wait if `.t3/setup-running` names a live PID before running `vp i`.
+- Outside `vp`, prepend `PATH="$PWD/node_modules/.bin:$PATH"` and run `node -e` snippets from the owning package directory (`effect` does not resolve from the repo root).
+- Worktree setup: wait if `.hobotnica/setup-running` names a live PID before running `vp i` (setup finishes with `.hobotnica/setup-done` or `.hobotnica/setup-failed`).
 
 ## Verifying changes
 
-- Before pushing, run `vp run check:changed` (do not run repo-wide `vp run -r test` unless asked).
+- Before pushing, run `vp run check:changed` (do not run repo-wide `vp run -r test` unless asked). It runs format, lint, `knip:check:files`, affected typechecks, sibling tests plus `AgentContextBudget`, `cssAudit`, `noPhoneHome`, and desktop checks; full server shards, server browser tests, and `build`/`smoke:artifact` run in CI or explicitly.
 - Iterate on focused tests with `vp test run <files>` (add `-t "<name>"` or `--maxWorkers=4`), and run `vp run typecheck` and `vp run build` as needed.
-- After modifying server bundling, cockpit assets, CSS, or auth routes, run the staged artifact smoke gate:
-
-```bash
-vp run build && TMPDIR=/tmp node scripts/smoke-installed-artifact.ts
-```
-
-- Follow [15_testing.md](docs/internals/15_testing.md) for bug-fix proof, draining async work with `TestClock` (no sleeps or polling loops), and avoiding wall-clock assertions.
+- After modifying server bundling, cockpit assets, CSS, or auth routes, run `vp run build && TMPDIR=/tmp vp run smoke:artifact`. Note that `vp run build` covers JS apps only; for `apps/desktop`, run `vp run desktop:build`, `vp run desktop:test`, `vp run desktop:clippy`, and `vp run desktop:fmt:check`.
+- Prove bug fixes with deterministic tests using `TestClock` (no sleeps, polling loops, or wall-clock assertions).
 
 ## Architecture and coding conventions
 
-- **Effect services.** Server features are Effect services using `Effect.fn("Service.operation")` with thin HTTP/WebSocket transport handlers; see [02_effect-services.md](docs/internals/02_effect-services.md).
+- **Effect services.** Server features are Effect services using `Effect.fn("Service.operation")` with thin HTTP/WebSocket transport handlers.
 - **Contracts.** Wire changes go in `packages/contracts` (updating `cockpitWireTypes.ts` for type-only cockpit use) so server and cockpit stay aligned.
-- **Agents & MCP.** Capabilities exposed to agents go through service methods and `McpToolAccess` declarations (never raw MCP registration outside `McpHttpServer.ts`). Preserve the subagent-only credential and `hiddenFromSubagents` boundaries.
+- **Agents & MCP.** Expose agent capabilities through service methods and `McpToolAccess` declarations (never raw MCP registration outside `McpHttpServer.ts`). Per-thread credentials carry `subagent?: boolean` (enforced via `hiddenFromSubagents`), alongside `hiddenFromOutsideClients` and local owner bearer auth; prompt and tool edits are gated by `AgentContextBudget.test.ts` and `AgentInstructionsSmoke.test.ts`.
 - **Providers.** Consider every active provider driver (Claude Code, Codex, Antigravity, ACP) when changing provider-facing behavior.
 - **Types & comments.** Prefer inferred types over annotations; avoid `any`. Default to no comments; write one only for a constraint, external quirk, or invariant the code cannot express (1–4 lines max).
 - **React effects.** Use effects only to synchronize with external systems; derive in render and act in handlers. Any remaining state-sync effect must state its reason via `// oxlint-disable-next-line t3code/no-unreasoned-state-sync -- <why>`.
-- **Security.** Read [SECURITY.md](SECURITY.md) before auditing or changing auth, loopback, MCP, asset, or bridge boundaries.
+- **Lint & static guardrails.** Avoid traps enforced by oxlint and Effect-LS: `t3code/no-em-dash-copy` (no `—` in non-test strings/JSX), `t3code/require-suppression-reason` (`-- <reason>` mandatory; unused disables fail lint), `t3code/no-low-value-comments`, `t3code/no-global-process-runtime` (use `HostProcess`), and Effect-LS rules (`nodeBuiltinImport`, `globalDate`, `globalConsole`, `processEnvInEffect`, `preferSchemaTaggedError`).
+- **Security.** Review the security doc below before auditing or changing auth, loopback, MCP, asset, desktop shell, or bridge boundaries.
 
 ## Documentation hygiene
 
@@ -84,6 +79,8 @@ Read the matching doc before changing code in that area:
 | Area                            | Read first                                                                                               |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | Development setup & dev runner  | [00_development.md](docs/operations/00_development.md)                                                   |
+| Observability & tracing         | [04_observability.md](docs/operations/04_observability.md)                                               |
+| Linux packaging & desktop shell | [packaging/linux/README.md](packaging/linux/README.md)                                                   |
 | Architecture & orchestration    | [00_glossary.md](docs/internals/00_glossary.md), [01_architecture.md](docs/internals/01_architecture.md) |
 | Server Effect services & errors | [02_effect-services.md](docs/internals/02_effect-services.md)                                            |
 | Providers & ACP                 | [03_providers.md](docs/internals/03_providers.md)                                                        |

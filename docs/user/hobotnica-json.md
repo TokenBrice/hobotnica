@@ -9,7 +9,7 @@ Check a `hobotnica.json` file into your repository root to share project actions
 Settings that `hobotnica.json` can declare resolve in this order (first non-inherited value wins):
 
 1. **Project override** in server `userdata/settings.json`
-2. **Environment setting** in server `userdata/settings.json`
+2. **Server default** in server `userdata/settings.json`
 3. **`hobotnica.json`** (or fallback `t3.json`) in the repository root
 4. **Built-in default**
 

@@ -22,9 +22,13 @@ to the service; the capability itself is the method.
 ```ts
 // ws.ts: a thin handler
 [WS_METHODS.projectsCreateNew]: (input) =>
-  projectFolders
+  managedFolders
     .createNamedProject(input)
-    .pipe(Effect.mapError((cause) => new ProjectCreateNewError({ cause }))),
+    .pipe(
+      Effect.mapError(
+        (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+      ),
+    ),
 ```
 
 Handlers don't add their own spans or request metrics. Server middleware authenticates requests
@@ -79,7 +83,8 @@ export const layer = Layer.effect(Foo, make);
   APIs. Tests may pass service instances directly. Configuration, immutable values, and deliberate
   callbacks are fine as parameters; they aren't services.
 - **`make`** exists when the module owns construction and stays private unless another module
-  imports it. Knip fails CI on an unused export. Don't write `make = Effect.succeed(...)` to force
+  imports it. CI gates unused files and dependencies with `vp run knip:check:files`; run
+  `vp run knip:check:exports` manually to catch unused exports. Don't write `make = Effect.succeed(...)` to force
   `Layer.effect`; use the constructor that fits, like `Layer.succeed` or `Layer.sync`.
 - **Names.** A module named for its implementation uses plain `make` and `layer`. A port module
   that also holds implementations names them explicitly.
@@ -154,6 +159,6 @@ runtime.
 - Does any handler you touched do more than decode, call, and map errors?
 - Could an agent (MCP) or the CLI use this capability? If not, is that deliberate?
 - Did you extend the domain's existing service before adding a new one?
-- Did you run knip (`vp run knip:check`)? A new export with no importer fails it.
+- Did you run knip? CI and `vp run check:changed` gate `vp run knip:check:files`; run `vp run knip:check:exports` manually to audit unused exports.
 - Does every directive you added that disables a lint, type-checker, or LSP diagnostic say why, in
   a `-- reason` suffix or a comment above it?

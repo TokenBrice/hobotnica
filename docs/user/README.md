@@ -4,7 +4,7 @@ Welcome to Hobotnica. This guide explains how Hobotnica works, what you need bef
 
 ## How Hobotnica works
 
-Hobotnica is a local, loopback-first control plane and multi-agent cockpit for coding agents. A Node HTTP/WebSocket server (`hobotnica` in `apps/server`) drives the coding agents installed on your machine and serves a fast, zero-Effect React cockpit (`@hobotnica/cockpit` in `apps/cockpit`) in your browser or an isolated Linux Wayland Chromium app window.
+Hobotnica is a local, loopback-first control plane and multi-agent cockpit for coding agents. A Node HTTP/WebSocket server (`hobotnica` in `apps/server`) drives the coding agents installed on your machine and serves a fast, zero-Effect React cockpit (`@hobotnica/cockpit` in `apps/cockpit`) in your browser, in the thin Linux/Wayland Tauri v2 desktop shell (`hobotnica-desktop` in `apps/desktop`), or in an isolated Linux Wayland Chromium `--app` window fallback.
 
 ### Core concepts
 
@@ -27,7 +27,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 1. **Build and install Hobotnica** ([Install Hobotnica](./install.md)).
 2. **Set up at least one agent** via **Settings → Providers & Auth** (`Ctrl+,`), or sign in from your terminal (`claude auth login`, `codex login`).
 3. **Add or clone a project** and start a thread ([Working with threads](./thread-sidebar.md)).
-4. **Optional — Linux user service & Hyprland**: Install the `systemd --user` service and native Wayland Chromium launcher ([Linux background service](./background-service.md)).
+4. **Optional — Linux user service, desktop shell & Hyprland**: Install the `systemd --user` service, optional `hobotnica-desktop` Tauri v2 shell, and `hobotnica-open` launcher ([Linux background service](./background-service.md)).
 
 ---
 
@@ -40,8 +40,8 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 
 ### Everyday workflow
 
-- [Working with threads](./thread-sidebar.md) — Starting threads, worktrees, pinning, settling, archiving, and searching.
-- [Messages and context](./composer.md) — Composer, attachments, queueing/steering, slash commands, model picker, and rewind.
+- [Working with threads](./thread-sidebar.md) — Starting threads, worktrees, pinning, settling, forking, and searching.
+- [Messages and context](./composer.md) — Composer, attachments, queueing/steering, slash commands, and model picker.
 - [Permission modes](./permission-modes.md) — Supervised, Auto-accept edits, Auto, Full access, push-hook prompts, and provider differences.
 - [Subagents and Fleet Rail](./subagents.md) — Parallel delegated and provider-native subagents, Live Child Inspector, Council Compare, and ClaudeVille bridge.
 - [Source control (GitHub)](./source-control.md) — GitHub authentication, adding/cloning projects, PR pills, linked PRs, and PR watching.
@@ -67,5 +67,5 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 
 - [Outside agents](./outside-agents.md) — Connecting local MCP clients to `/mcp` with bearer auth, plus `hobotnica thread` host scripting.
 - [Secrets](./secrets.md) — Private in-thread agent secret request cards (`request_secret`).
-- [Linux background service & Hyprland](./background-service.md) — `systemd --user` service, Wayland Chrome launcher, ClaudeVille bridge, and `hobotnica doctor`.
+- [Linux background service & Hyprland](./background-service.md) — `systemd --user` service, `hobotnica-desktop` Tauri v2 shell and Wayland Chrome fallback, ClaudeVille bridge, and `hobotnica doctor`.
 - [CLI reference (`hobotnica`)](./cli.md) — Complete overview of `hobotnica` subcommands.

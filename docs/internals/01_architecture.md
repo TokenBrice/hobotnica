@@ -18,13 +18,18 @@ importing Effect or duplicating server domain logic.
 - **Providers (`packages/provider-*` and `apps/server/src/provider/Drivers`).** Provider-specific
   protocols and quirks stay behind an adapter. Orchestration and clients read declared capabilities,
   never provider names. See [providers](./03_providers.md).
-- **Linux packaging (`packaging/linux`).** Opt-in `systemd --user` unit, native Wayland Chromium
-  app launcher (`hobotnica-open`), XDG desktop entry, and Hyprland Lua rules.
+- **Desktop shell (`apps/desktop`).** Thin Linux/Wayland Tauri v2 window (`hobotnica-desktop`)
+  loading the local cockpit origin with isolated `0700` WebKitGTK storage (`desktop-webview`),
+  `withGlobalTauri: false` (zero JS->Rust IPC), same-origin navigation lock, and Chromium `--app`
+  fallback when not built.
+- **Linux packaging (`packaging/linux`).** Opt-in `systemd --user` unit, `hobotnica-open` launcher
+  (preferring `hobotnica-desktop` with isolated Chromium `--app` fallback), XDG desktop entry, and
+  Hyprland Lua rules.
 
 ## Runtime home isolation and loopback boundary
 
 - **Strict `~/.t3` isolation.** Production state lives under `~/.local/share/hobotnica/userdata`
-  and development runs default to `<repo>/.hobotnica/dev`. `assertNotStockT3Home` and
+  and `vp run dev` defaults to `<repo>/.hobotnica/dev/userdata`. `assertNotStockT3Home` and
   `assertNoStockSqliteHardlink` in [`devHome.ts`](../../packages/shared/src/devHome.ts) reject any
   path, symlink traversal, or SQLite hardlink pointing into stock `~/.t3` before creating directories
   or locks.
@@ -34,6 +39,29 @@ importing Effect or duplicating server domain logic.
 - **Environment ID stability.** [`ServerEnvironment.ts`](../../apps/server/src/environment/ServerEnvironment.ts)
   publishes the environment ID atomically and retains repair state so concurrent initializers choose
   the same winner; do not sweep that recovery state as temp cleanup.
+
+## Cockpit rendering and sandboxing invariants (`apps/cockpit`)
+
+- **Zero Effect runtime.** `apps/cockpit/src` never imports runtime code from `effect`, `@effect/*`,
+  or `@hobotnica/*`; wire shapes enter via type-only imports from
+  [`cockpitWireTypes.ts`](../../packages/contracts/src/cockpitWireTypes.ts) (enforced by lint and
+  verified against built `.map` sourcemaps by `smoke:artifact`).
+- **Markdown and iframe confinement.** [`sanitizeHtml.ts`](../../apps/cockpit/src/markdown/sanitizeHtml.ts)
+  blocks all remote `http(s)://` `<img src>` URLs, permitting only minted `/api/assets/*` URLs and
+  safe base64 raster data URIs. Untrusted HTML renders stay inside sandboxed iframes without
+  `allow-same-origin`, and client calls use single-origin relative paths (never baked origins).
+
+## ClaudeVille and Hyprland bridge (`apps/server/src/bridge/`)
+
+- **Opt-in loopback telemetry.** Disabled by default (`HOBOTNICA_CLAUDEVILLE_BRIDGE=1` to enable).
+  Outbound snapshots enforce a `240 KiB` trim target and `256 KiB` hard cap, authenticating over
+  loopback with a `0600` shared bearer token (`userdata/secrets/claudeville-bridge-token`) validated
+  with `lstat`/`open(O_NOFOLLOW)`/`fstat` so symlinks cannot bypass ownership or mode checks.
+  Upstream portrait reads are loopback-only unauthenticated GETs and never carry the bridge token.
+- **Hyprland focus dispatch.** Enabled via `HOBOTNICA_HYPRLAND_FOCUS=1`; validates window-class
+  names, targets `hobotnica-desktop` and the Chromium fallback class, and uses Lua dispatch
+  (`hl.dsp.focus`) on Hyprland `>= 0.57` with automatic fallback to legacy `focuswindow` on older
+  releases.
 
 ## Settings ownership
 

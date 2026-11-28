@@ -84,4 +84,4 @@ Hobotnica executes `worktreeLayout` commands only after a human session approves
 ## Limits
 
 - Only the project folder's `hobotnica.json` (or fallback `t3.json`) is read; nested repository config files are ignored.
-- Checkpoint rollbacks restore every repository with an earlier snapshot; plain-folder files outside repositories keep their current contents.
+- Checkpoint rollback is currently a server-side capability (not yet exposed as a Cockpit rewind button). When invoked, it restores every repository with an earlier snapshot while plain-folder files outside repositories keep their current contents.

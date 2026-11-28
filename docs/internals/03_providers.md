@@ -78,8 +78,7 @@ the capability and permission claims match what the protocol can enforce.
 ## Model manifest
 
 The bundled [`model-manifest.json`](../../apps/server/src/provider/model-manifest.json) provides
-offline model metadata (Hobotnica enforces zero phone-home to remote manifest hosts). **Bump
-`updatedAt` on every edit** so bundled metadata stays authoritative over any cached copy. Declare
+offline model metadata (Hobotnica enforces zero phone-home to remote manifest hosts). Declare
 broken-version minimums in the manifest policy rather than as driver constants. Test catalog and
 adapter semantics with synthetic model names so adding a model never requires duplicating config in
 tests.

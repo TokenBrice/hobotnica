@@ -16,11 +16,10 @@ The Navigation Rail on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus s
 - **Project switcher**: Filter the rail to a single project or view all projects.
 - **Status badges**: Each thread row shows live state—**Approval** or **Input** (needs attention), **Setting up**, **Goal**, **Working**, **Waiting**, **Limited** (quota exhausted), **Failed**, or **Done**—along with elapsed run time, active subagent count, provider icons, and linked GitHub PR status.
 - **Needs You jump**: Press `Alt+U` to jump directly to the next thread with a pending approval, question, or secret request.
-- **Pin, settle, and archive**:
+- **Pin, settle, and fork**:
   - **Pin**: Keep important threads at the top of the rail.
-  - **Settle**: Move finished work to the **Settled** section (remains searchable; sending a new message reactivates it, and any `runOnSettle` / `stopOnSettle` project scripts run). You can also send `/settle` in the composer.
-  - **Archive**: Hide threads from the active rail while preserving history.
-- **Fork**: Fork an existing thread from the latest stable run via the stream header or `/fork` in the composer.
+  - **Settle / Unsettle**: Move finished work to the **Settled** section (remains searchable; sending a new message or unsettling reactivates it, and any `runOnSettle` / `stopOnSettle` project scripts run). You can also send `/settle` in the composer.
+  - **Fork**: Fork an existing thread from the latest stable run via the stream header or `/fork` in the composer.
 
 ### Automatic settlement
 

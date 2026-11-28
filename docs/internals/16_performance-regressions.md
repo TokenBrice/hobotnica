@@ -2,10 +2,10 @@
 
 Wire payload budgets and startup profiling keep Hobotnica's server and cockpit responsive:
 
-| Checks                 | Run                                                                                                      | Source                                                                       |
-| :--------------------- | :------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------- |
-| Thread payload budgets | `vp test run apps/server/integration/transferBudgetV2.integration.test.ts` (CI `thread-transfer-report`) | [`apps/server/integration`](../../apps/server/integration) `TransferBudget*` |
-| Cold start             | `vp run profile:startup`                                                                                 | [`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)           |
+| Checks                 | Run                                                                        | Source                                                                       |
+| :--------------------- | :------------------------------------------------------------------------- | :--------------------------------------------------------------------------- |
+| Thread payload budgets | `vp test run apps/server/integration/transferBudgetV2.integration.test.ts` | [`apps/server/integration`](../../apps/server/integration) `TransferBudget*` |
+| Cold start             | `vp run profile:startup`                                                   | [`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)           |
 
 ## Wire and payload budgets
 

@@ -5,16 +5,17 @@ Shared vocabulary across Hobotnica. Architecture and lifecycle constraints belon
 
 ## Workspace and conversation
 
-| Term           | Meaning                                                                                                                               |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Environment    | One running Hobotnica server and the local machine, credentials, workspace access, and state it owns.                                 |
-| Cockpit        | The browser-based React UI (`apps/cockpit`) connected to the server over authenticated HTTP/WebSocket.                                |
-| Project        | A server-local workspace record rooted at a directory.                                                                                |
-| Workspace root | The project's base filesystem directory on the host.                                                                                  |
-| Worktree       | A separate Git checkout a thread can use instead of the project's main checkout.                                                      |
-| Thread         | The durable conversation and work history for a project. Survives provider process exits.                                             |
-| Turn           | One user-to-agent cycle (a run). Provider work can end before checkpoint and diff work settles.                                       |
-| Hobotnica home | The base data directory (`~/.local/share/hobotnica` in production, `.hobotnica/dev` in dev). State lives under `userdata` (or `dev`). |
+| Term                                | Meaning                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Environment                         | One running Hobotnica server and the local machine, credentials, workspace access, and state it owns.                                                                                                                                                                                                         |
+| Cockpit                             | The browser-based React UI (`apps/cockpit`) connected to the server over authenticated HTTP/WebSocket.                                                                                                                                                                                                        |
+| Desktop shell (`hobotnica-desktop`) | Thin Linux/Wayland Tauri v2 shell (`apps/desktop`) loading the local cockpit origin with isolated WebKitGTK storage and zero JS->Rust IPC.                                                                                                                                                                    |
+| Project                             | A server-local workspace record rooted at a directory.                                                                                                                                                                                                                                                        |
+| Workspace root                      | The project's base filesystem directory on the host.                                                                                                                                                                                                                                                          |
+| Worktree                            | A separate Git checkout a thread can use instead of the project's main checkout.                                                                                                                                                                                                                              |
+| Thread                              | The durable conversation and work history for a project. Survives provider process exits.                                                                                                                                                                                                                     |
+| Turn                                | One user-to-agent cycle (a run). Provider work can end before checkpoint and diff work settles.                                                                                                                                                                                                               |
+| Hobotnica home                      | The base data directory (`~/.local/share/hobotnica` in production, `<repo>/.hobotnica/dev` in `vp run dev`). State lives under `userdata` (`<repo>/.hobotnica/dev/userdata` under `vp run dev`; `<home>/dev` only occurs when running the server directly with `--dev-url` and no explicit `HOBOTNICA_HOME`). |
 
 ## Orchestration
 

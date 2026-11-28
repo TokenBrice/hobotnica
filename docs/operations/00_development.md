@@ -29,17 +29,6 @@ Open the single-use `#nonce=` launch URL printed by the dev runner (the bare ori
 
 `vp run dev` registers `Replay (dev)` ([dev-replay-agent.ts](../../apps/server/scripts/dev-replay-agent.ts)), a local ACP agent that streams recorded transcripts without calling a paid model. Add scenarios under `SCENARIOS` pointing at a generic ACP fixture (`registry_transcript.ndjson`) or a file in `apps/server/scripts/dev-replay`.
 
-### Reusable dev credential
-
-Only use this on a hostname where you trust every service (browsers share cookies across ports on the same hostname). Generate one secret once and put it in the gitignored `.env`:
-
-```sh
-openssl rand -hex 32
-# Add to .env: HOBOTNICA_DEV_AUTH_TOKEN=<value>
-```
-
-Never commit or publish the token or startup URLs. Non-dev servers ignore it; see [environment auth](../internals/04_environment-auth.md#reusable-dev-credential).
-
 ## Checks
 
 - `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, affected typechecks, and nearby tests).
@@ -61,4 +50,4 @@ TMPDIR=/tmp node scripts/smoke-installed-artifact.ts
 # or: vp run smoke:artifact
 ```
 
-To install the built bundle as a Linux `systemd --user` service with the native Wayland Chromium launcher and Hyprland rules, see [Linux packaging](../../packaging/linux/README.md).
+To build the native Linux/Wayland Tauri v2 desktop shell (`apps/desktop`, `vp run desktop:build` -> `hobotnica-desktop`) and install the bundle as a `systemd --user` service with Chromium `--app` fallback and Hyprland rules, see [Linux packaging](../../packaging/linux/README.md).

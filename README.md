@@ -2,91 +2,138 @@
   <img src="./apps/cockpit/public/favicon.svg" width="80" height="80" alt="Hobotnica logo" />
 </p>
 
-<h1 align="center">Hobotnica (Хоботница) <code>v0.1</code></h1>
+<h1 align="center">Hobotnica (Хоботница)</h1>
 
 <p align="center">
-  Local-first, high-performance GUI and event-sourced Node WebSocket server for orchestrating coding agents.
+  Local-first, loopback-only GUI and event-sourced Node WebSocket server for orchestrating parallel coding agents across Git worktrees.
 </p>
 
 <p align="center">
   <a href="#quickstart"><strong>Quickstart</strong></a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="./packaging/linux/README.md">Linux Service</a> ·
+  <a href="./docs/user/README.md">User Guide</a> ·
+  <a href="./packaging/linux/README.md">Linux Desktop</a> ·
   <a href="./docs/README.md">Docs</a> ·
   <a href="./SECURITY.md">Security</a>
 </p>
 
-Hobotnica runs your locally installed coding agents — **Claude Code**, **Codex**, **Antigravity**, and **ACP** providers — behind a single loopback-first server and a minimal, zero-Effect React cockpit. Bring your own subscriptions and CLI logins; Hobotnica does not resell tokens or phone home.
+## Who Hobotnica Is For & Platform Support
 
-## Highlights
+Hobotnica is built for developers orchestrating parallel local coding agents — **Claude Code**, **Codex**, **Google Antigravity**, and **ACP / GLM** agents — across Git worktrees who want a fast, low-overhead local cockpit without Electron bloat or cloud relays. Bring your own CLI logins and subscriptions: Hobotnica does not resell tokens, run hosted proxies, or phone home.
 
-- **Zero-Effect React cockpit with hard size and render budgets.** `apps/cockpit` ships without the Effect runtime and is verified on every build against strict gzip caps (`entryJsGz <= 175 KB`, `entryCssGz <= 15 KB`, lazy `@pierre/words` chunk `<= 95 KB`).
-- **Flat obsidian UI built for daily focus.** Dark-first surfaces, per-repository favicons (auto-discovered or pinned via `hobotnica.json`), zero `backdrop-filter`, and zero continuously repainting animations.
-- **Lineage Fleet & Council Compare.** Orchestrate parallel multi-agent delegation waves, inspect live child runs in the fleet rail, and compare multiple agent responses side by side before committing to a direction.
-- **Subagent-only MCP policy.** `/mcp` admits only per-thread bearer credentials issued by `McpSessionRegistry`, rejects browser cookies and `Origin` headers, enforces runtime-mode ceilings, and hides parent-only tools from delegated subagents.
-- **First-class Linux desktop integration.** Ships with an opt-in `systemd --user` service, an isolated native Wayland Chrome app launcher (`hobotnica-open`), an XDG desktop entry, and Hyprland Lua window rules with focus dispatch.
-- **Optional ClaudeVille bridge.** Loopback-only telemetry and focus bridge (`HOBOTNICA_CLAUDEVILLE_BRIDGE=1`) authenticated with a `0600` shared bearer token.
-- **Strict isolation from stock `~/.t3`.** Runtime startup, the dev runner, the Linux installer, and the launcher all hard-fail if `HOBOTNICA_HOME` or any state path resolves into `~/.t3` or hardlinks to a stock `~/.t3` database.
+Hobotnica is an independent, unofficial open-source fork of T3 Code, engineered with strict hard-fail runtime isolation from stock `~/.t3` so both tools can coexist safely on the same machine.
 
-## Architecture
+| Platform            | Support Level | Details                                                                                                                                                                                                                                                        |
+| ------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Linux / Wayland** | First-class   | Opt-in `systemd --user` background service, thin native Wayland Tauri v2 desktop shell ([`apps/desktop`](./apps/desktop) / `hobotnica-desktop`) with isolated Chromium `--app` fallback, XDG desktop entry, and Hyprland Lua window rules with focus dispatch. |
+| **macOS & Windows** | Browser-only  | Local loopback Node server (`127.0.0.1:3873`) opened in your regular browser; no native desktop installer or OS packaging yet.                                                                                                                                 |
 
-| Path                                   | Role                                                                                                                                                                                                                                                                                                                                       |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [`apps/server`](./apps/server)         | Event-sourced Node HTTP/WebSocket server (`hobotnica` CLI), orchestration engine, provider drivers (Claude Code, Codex, Antigravity, ACP), checkpointing, local auth & loopback guard, MCP server, and ClaudeVille/Hyprland bridge.                                                                                                        |
-| [`apps/cockpit`](./apps/cockpit)       | Lightweight, zero-Effect React + Tailwind + Zustand cockpit UI bundled into `apps/server/dist/client/` for production serving.                                                                                                                                                                                                             |
-| [`packages/*`](./packages)             | Shared workspace packages: wire schemas & type-only cockpit contracts (`contracts`), shared utilities (`shared`), provider/ACP runtimes (`provider-core`, `provider-acp`, `provider-acp-registry`, `effect-acp`, `effect-codex-app-server`), secret providers (`secret-provider-*`), and source control integrations (`source-control-*`). |
-| [`packaging/linux`](./packaging/linux) | Opt-in `systemd --user` service template, isolated Wayland Chrome launcher (`hobotnica-open.sh`), `install-user-service.sh`, XDG `.desktop` entry, and Hyprland Lua rules.                                                                                                                                                                 |
+> **Source-built locally:** Hobotnica is built from source on your machine and ships no prebuilt remote binary downloads (`scripts/install.sh` intentionally refuses remote downloads to uphold the zero phone-home guarantee).
+
+## Key Features
+
+- **Multi-provider threads with BYO CLIs.** Drive **Claude Code**, **Codex**, **Google Antigravity**, and any **ACP** agent (including GLM / Z.AI) from one cockpit, with seamless mid-thread provider and model handoff.
+- **Parallel orchestration & Git workflow.** Spawn isolated Git worktrees per task, monitor parallel delegation waves in the **Fleet Rail**, drill into subagent streams in the **Live Child Inspector**, compare outputs side by side in **Council Compare**, and track linked GitHub PRs and issues.
+- **Flat obsidian UI built for daily focus.** Dark-first surfaces, per-repository favicons (auto-discovered or pinned via `hobotnica.json`), sandboxed inline HTML visual replies (charts, diagrams, mockups), and masked private in-thread secret request cards.
+- **First-class Linux desktop & Hyprland integration.** Run the local server under `systemd --user` and launch into the thin native Wayland Tauri v2 shell (`hobotnica-desktop`), with automatic fallback to an isolated native Wayland Chromium `--app` window.
+- **Optional ClaudeVille bridge (off by default).** ClaudeVille is an optional local companion pixel-art villager dashboard on `127.0.0.1:4000` that receives live agent telemetry, triggers cockpit focus, and serves optional agent portraits over loopback using a `0600` shared bearer token. It is disabled by default (`HOBOTNICA_CLAUDEVILLE_BRIDGE=0`) and completely safe to ignore if you do not use ClaudeVille.
+
+## Requirements
+
+### To run (built artifact)
+
+- **Node.js `^22.16 || ^23.11 || >=24.10`**
+- **Git** (plus **`gh` `>= 2.81`** for GitHub PR and issue integration)
+- **At least one authenticated coding agent CLI** (`claude`, `codex`, Antigravity, or an ACP agent)
+- **Chrome / Chromium** (needed for headless HTML render previews or the Chrome `--app` launcher fallback)
+
+### To build / develop from source
+
+- **Node.js `26.13.1`** (matching `engines.node` in [`package.json`](./package.json))
+- **[Vite+ (`vp`)](https://viteplus.dev/guide/)** (manages workspace tasks and `pnpm@12.14.0`)
+
+### Optional Linux desktop shell (`apps/desktop`)
+
+- **Rust toolchain** (`rustc` / `cargo`, MSRV 1.90+)
+- Native WebKitGTK / GTK / D-Bus development headers: `pkg-config`, `libdbus-1-dev`, `libwebkit2gtk-4.1-dev`, and `libgtk-3-dev` (or your distro's equivalents)
 
 ## Quickstart
 
-### Prerequisites
-
-- **Node.js `26.13.1`** for monorepo development (matching `engines.node` in [`package.json`](./package.json); the bundled server supports Node `^22.16 || ^23.11 || >=24.10`).
-- **[Vite+ (`vp`)](https://vite.plus)** (manages workspace tasks and `pnpm@12.14.0`).
-- At least one installed and authenticated coding agent CLI (for example `claude`, `codex`, or an ACP agent).
-
-### Clone and run in development
+### 1. Clone, build, and run locally
 
 ```bash
 git clone https://github.com/TokenBrice/hobotnica.git
 cd hobotnica
 vp i
+vp run build
+```
+
+Run the standalone production server (default loopback `127.0.0.1:3873`, state under `~/.local/share/hobotnica`):
+
+```bash
+node apps/server/dist/bin.mjs
+# or:
+vp run start
+```
+
+Or run the live development stack (`5833` Vite proxy → `13873` server, isolated dev state in `.hobotnica/dev` inside the checkout):
+
+```bash
 vp run dev
 ```
 
-`vp run dev` starts the server on port `13873` and the cockpit Vite dev server on port `5833` in single-origin proxy mode, storing isolated development state in `.hobotnica/dev` inside the checkout. Open the launch URL printed in the terminal.
+Open the single-use `#nonce=` launch URL printed in the terminal.
 
-### Build and verify the production artifact
+### 2. Install the Linux user service & desktop shell
 
-```bash
-vp run build
-TMPDIR=/tmp node scripts/smoke-installed-artifact.ts
-```
-
-`vp run build` compiles the cockpit and packs `apps/server/dist/bin.mjs` with the static cockpit under `apps/server/dist/client/`. The smoke script stages the artifact in an isolated temporary directory and verifies the CLI, zero-Effect client sourcemaps, CSS discipline, gzip budgets, helper workers, and authenticated/unauthenticated HTTP routes.
-
-### Install as a Linux user service
-
-For daily use on Linux (including native Wayland Chrome app launch, Hyprland Lua rules, and optional ClaudeVille coexistence), follow [`packaging/linux/README.md`](./packaging/linux/README.md):
+For daily use on Linux (including the native Wayland Tauri v2 shell, isolated Chrome fallback, Hyprland Lua rules, and optional ClaudeVille coexistence), see [`packaging/linux/README.md`](./packaging/linux/README.md):
 
 ```bash
 vp run --filter hobotnica build
+vp run desktop:build   # optional: builds apps/desktop/target/release/hobotnica-desktop
 ./packaging/linux/install-user-service.sh --dry-run
 ./packaging/linux/install-user-service.sh
 ```
 
+### 3. Verify the production artifact
+
+```bash
+vp run build && TMPDIR=/tmp vp run smoke:artifact
+```
+
+This packs `apps/server/dist/bin.mjs` with the static cockpit under `apps/server/dist/client/`, stages the artifact in an isolated temporary directory, and verifies the CLI, zero-Effect client sourcemaps, CSS rules, gzip budgets, helper workers, and authenticated/unauthenticated HTTP routes.
+
+## Architecture & Security Invariants
+
+| Path                                   | Role                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`apps/server`](./apps/server)         | Event-sourced Node HTTP/WebSocket server (`hobotnica` CLI), orchestration engine, provider drivers (Claude Code, Codex, Antigravity, ACP), checkpointing, local auth & loopback guard, MCP server, and optional ClaudeVille/Hyprland bridge.                                                                                               |
+| [`apps/cockpit`](./apps/cockpit)       | Lightweight, zero-Effect React + Tailwind + Zustand cockpit UI bundled into `apps/server/dist/client/` for production serving.                                                                                                                                                                                                             |
+| [`apps/desktop`](./apps/desktop)       | Thin Linux/Wayland Tauri v2 desktop shell (`hobotnica-desktop`) loading the local loopback server with isolated WebKitGTK storage, native zoom controls, single-instance focus, and zero JS→Rust IPC.                                                                                                                                      |
+| [`packages/*`](./packages)             | Shared workspace packages: wire schemas & type-only cockpit contracts (`contracts`), shared utilities (`shared`), provider/ACP runtimes (`provider-core`, `provider-acp`, `provider-acp-registry`, `effect-acp`, `effect-codex-app-server`), secret providers (`secret-provider-*`), and source control integrations (`source-control-*`). |
+| [`packaging/linux`](./packaging/linux) | Opt-in `systemd --user` service template, desktop/Chrome launcher (`hobotnica-open.sh`), `install-user-service.sh`, XDG `.desktop` entry, and Hyprland Lua window rules.                                                                                                                                                                   |
+
+Key engineering and security invariants enforced by tests and build gates:
+
+- **Zero-Effect cockpit with hard gzip budgets:** `apps/cockpit` never imports runtime code from `effect` or `@hobotnica/*`, and every build is gated against `entryJsGz <= 175 KB`, `entryCssGz <= 15 KB`, and lazy `@pierre/words <= 95 KB`.
+- **Lean rendering discipline:** Zero `backdrop-filter`, zero `@keyframes` or continuously looping animations, and untrusted HTML render iframes run sandboxed without `allow-same-origin`.
+- **Strict `/mcp` authentication boundary:** `/mcp` admits per-thread bearer credentials issued by `McpSessionRegistry` (enforcing `subagent` runtime ceilings and `hiddenFromSubagents` tool filtering) and the durable local owner token (used by `hobotnica thread` and external local MCP clients), while rejecting browser cookies and `Origin` headers.
+- **Hard `~/.t3` isolation:** The server runtime, dev runner, Linux installer, desktop shell, and launcher all hard-fail if `HOBOTNICA_HOME` or any state path resolves into `~/.t3` or hardlinks to a stock `~/.t3` database.
+
 ## Configuration
 
-- **Repository configuration (`hobotnica.json`).** Place a `hobotnica.json` at the root of any repository to configure its icon (`iconPath`), worktree setup scripts, and project actions (see [`./hobotnica.json`](./hobotnica.json)). Existing `t3.json` files remain supported as an automatic fallback.
-- **Environment variables (`.env.example`).** All server, logging, OTLP, launcher, Hyprland, and ClaudeVille bridge options are optional and documented in [`./.env.example`](./.env.example).
+- **Repository configuration (`hobotnica.json`):** Place a `hobotnica.json` at the root of any repository to configure its icon (`iconPath`), worktree defaults, setup/cleanup scripts, and multi-repo rules (see [`./hobotnica.json`](./hobotnica.json) and [Project configuration](./docs/user/hobotnica-json.md)). Existing `t3.json` files remain supported as an automatic fallback.
+- **Environment variables (`.env.example`):** All server, logging, OTLP, desktop/launcher, provider, Hyprland, and ClaudeVille bridge options are optional and documented in [`./.env.example`](./.env.example).
 
 ## Documentation
 
-- [Documentation index](./docs/README.md)
+- [User Guide & feature index](./docs/user/README.md)
+- [Documentation index (user, internals, runbooks)](./docs/README.md)
 - [Development runbook](./docs/operations/00_development.md)
-- [Linux production service & Wayland launcher](./packaging/linux/README.md)
+- [Linux user service, desktop shell & Hyprland packaging](./packaging/linux/README.md)
 - [Contributing guide](./CONTRIBUTING.md)
 - [Security policy & threat model](./SECURITY.md)
+- [Changelog](./CHANGELOG.md)
+- [Code of Conduct](./CODE_OF_CONDUCT.md)
 
 ## License & Upstream Attribution
 

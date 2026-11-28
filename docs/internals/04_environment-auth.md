@@ -19,20 +19,13 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
 - **Local owner token and browser sessions.** [`LocalAuth.ts`](../../apps/server/src/security/LocalAuth.ts)
   and [`localAuthHttp.ts`](../../apps/server/src/security/localAuthHttp.ts) manage two credential
   types:
-  1. **Owner bearer token** (`userdata/secrets/owner-token`, mode `0600`): durable per-home secret
-     used by local CLI commands (`hobotnica open`, `hobotnica project`, `hobotnica thread`) and
-     local MCP clients.
+  1. **Owner bearer token** (`userdata/secrets/owner-token.bin`, mode `0600`; 32 raw bytes,
+     base64url-encoded when sent as a bearer token): durable per-home secret used by local CLI
+     commands (`hobotnica open`, `hobotnica project`, `hobotnica thread`) and local MCP clients.
   2. **Browser session cookie** (`HttpOnly`, `SameSite=Strict`, port-scoped name, 30-day TTL):
      issued when the cockpit exchanges either a single-use 5-minute launch nonce (`#nonce=` printed
      by startup or `hobotnica open`) or the owner token via the auth endpoint. Launch nonces are
      consumed atomically on first use and stripped from the URL fragment.
-
-### Reusable dev credential
-
-Development web servers (`vp run dev`) can accept a fixed `HOBOTNICA_DEV_AUTH_TOKEN` (at least 32
-characters) across worktrees and ports on one hostname (see the
-[development runbook](../operations/00_development.md#reusable-dev-credential)). It is ignored by
-non-development servers.
 
 ## MCP clients (`/mcp`)
 
