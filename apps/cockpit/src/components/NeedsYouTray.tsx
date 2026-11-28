@@ -25,20 +25,20 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
+import { newClientId } from "../state/cockpitHelpers.ts";
+import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
 import {
   buildSecretRequestAnswerPayload,
   buildUserInputAnswersPayload,
   createInitialQuestionDrafts,
-  newClientId,
   validateQuestionDrafts,
   type QuestionDraftAnswer,
-} from "../state/cockpitHelpers.ts";
-import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
+} from "../state/questionDrafts.ts";
 import {
   selectChildPendingOperatorActionsForRoot,
   type ChildPendingOperatorAction,
 } from "../state/shellReducer.ts";
-import { formatCompactModelEffort } from "../state/subagentFormat.ts";
+import { formatCompactModelEffort } from "../state/subagentDetails.ts";
 import {
   selectPendingOperatorActions,
   type ThreadPendingOperatorAction,

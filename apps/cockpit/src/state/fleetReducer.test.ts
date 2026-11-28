@@ -31,12 +31,11 @@ import {
 } from "./fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "./fleetWaveLabel.ts";
 import {
-  describeAgentStatus,
   detectWorkingSetCollisions,
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
-  summarizeFleet,
-} from "./subagentFormat.ts";
+} from "./subagentDetails.ts";
+import { describeAgentStatus, summarizeFleet } from "./subagentFormat.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T0_MS = Date.parse(T0);

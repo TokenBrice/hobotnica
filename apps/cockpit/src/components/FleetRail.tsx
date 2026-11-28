@@ -53,13 +53,12 @@ import {
   summarizeProviderQuota,
 } from "../state/providerOptions.ts";
 import {
-  describeAgentStatus,
   detectWorkingSetCollisions,
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
-  summarizeFleet,
   type WorkingSetCollision,
-} from "../state/subagentFormat.ts";
+} from "../state/subagentDetails.ts";
+import { describeAgentStatus, summarizeFleet } from "../state/subagentFormat.ts";
 import {
   selectActiveRun,
   selectContextWindowUsage,

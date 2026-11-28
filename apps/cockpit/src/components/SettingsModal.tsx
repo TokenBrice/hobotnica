@@ -38,11 +38,7 @@ import {
   refreshClaudeVillePortraitStatus,
   useClaudeVillePortraitStatus,
 } from "../state/claudevillePortraitCache.ts";
-import {
-  deriveSettingsPath,
-  findProviderForCanonicalKey,
-  resolvePreferredEditor,
-} from "../state/cockpitHelpers.ts";
+import { findProviderForCanonicalKey, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type SettingsModalTab } from "../state/cockpitStore.ts";
 import type { CockpitStreamWidth } from "../state/localPersistence.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
@@ -55,6 +51,19 @@ import { readViewportWidth } from "../state/workspaceLayout.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
+
+export function deriveSettingsPath(
+  keybindingsConfigPath: string | null | undefined,
+): string | null {
+  if (!keybindingsConfigPath || keybindingsConfigPath.trim().length === 0) {
+    return null;
+  }
+  const trimmed = keybindingsConfigPath.trim();
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (lastSlash === -1) return "settings.json";
+  const sep = trimmed[lastSlash] ?? "/";
+  return `${trimmed.slice(0, lastSlash)}${sep}settings.json`;
+}
 
 export interface SettingsModalProps {
   readonly open: boolean;

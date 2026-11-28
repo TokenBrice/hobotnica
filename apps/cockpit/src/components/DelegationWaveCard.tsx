@@ -19,9 +19,11 @@ import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectChildPendingOperatorActionsForRoot } from "../state/shellReducer.ts";
 import {
-  describeAgentStatus,
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
+} from "../state/subagentDetails.ts";
+import {
+  describeAgentStatus,
   summarizeFleet,
   type AgentStatusDescription,
 } from "../state/subagentFormat.ts";

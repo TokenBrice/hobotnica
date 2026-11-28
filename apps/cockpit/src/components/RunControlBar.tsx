@@ -18,11 +18,8 @@ import {
   type FleetAgentEntry,
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
-import {
-  describeAgentStatus,
-  resolveFirstOperatorPendingRequestId,
-  summarizeFleet,
-} from "../state/subagentFormat.ts";
+import { resolveFirstOperatorPendingRequestId } from "../state/subagentDetails.ts";
+import { describeAgentStatus, summarizeFleet } from "../state/subagentFormat.ts";
 import {
   selectActiveRun,
   selectPendingOperatorActions,

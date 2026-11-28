@@ -30,8 +30,8 @@ import {
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
+import { GitHubLogoIcon, GitLogoIcon } from "./GitIcons.tsx";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
-import { GitHubLogoIcon, GitLogoIcon } from "./ProviderIcons.tsx";
 
 export interface AddProjectModalProps {
   readonly open: boolean;
