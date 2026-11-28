@@ -5,7 +5,15 @@ import type {
   WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { X } from "lucide-react";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 
 import { AuthGate } from "./components/AuthGate.tsx";
 import { Composer, type ComposerSubmitPayload } from "./components/Composer.tsx";
@@ -28,6 +36,9 @@ const AddProjectModal = retryableLazy(() =>
 );
 const CommandPalette = retryableLazy(() =>
   import("./components/CommandPalette.tsx").then((mod) => ({ default: mod.CommandPalette })),
+);
+const ContextMenu = retryableLazy(() =>
+  import("./components/ContextMenu.tsx").then((mod) => ({ default: mod.ContextMenu })),
 );
 const CouncilCompare = retryableLazy(() =>
   import("./components/CouncilCompare.tsx").then((mod) => ({ default: mod.CouncilCompare })),
@@ -69,6 +80,12 @@ import {
   type LightboxImage,
 } from "./state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "./state/cockpitStore.ts";
+import {
+  closeContextMenu,
+  isNativeEditableContextTarget,
+  openContextMenu,
+  useContextMenuState,
+} from "./state/contextMenu.ts";
 import { selectFleetAgentsForThread, type FleetAgentEntry } from "./state/fleetReducer.ts";
 import { selectActiveRun } from "./state/threadSync.ts";
 import {
@@ -161,6 +178,7 @@ function CockpitWorkspace() {
   const [draftSelectionNonce, setDraftSelectionNonce] = useState(0);
   const [modelPickerOpenNonce, setModelPickerOpenNonce] = useState(0);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const contextMenu = useContextMenuState();
 
   const navSearchRef = useRef<HTMLInputElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -546,6 +564,19 @@ function CockpitWorkspace() {
           shiftKey: event.shiftKey,
         })
       ) {
+        closeContextMenu();
+        event.preventDefault();
+        return;
+      }
+
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        (matchesLetterShortcut(event, "s", "KeyS") ||
+          matchesLetterShortcut(event, "p", "KeyP") ||
+          matchesLetterShortcut(event, "u", "KeyU"))
+      ) {
         event.preventDefault();
         return;
       }
@@ -787,6 +818,19 @@ function CockpitWorkspace() {
     }).catch(() => undefined);
   };
 
+  const handleWorkspaceContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.shiftKey || isNativeEditableContextTarget(event.target)) {
+      return;
+    }
+    event.preventDefault();
+    openContextMenu(event.clientX, event.clientY, {
+      kind: "workspace",
+      target: event.target instanceof Element ? event.target : null,
+      isDesktopSidebarCollapsed,
+      onStartDraft: handleStartDraft,
+    });
+  };
+
   return (
     <>
       <div
@@ -794,6 +838,7 @@ function CockpitWorkspace() {
         data-half-tile={layout.isHalfTile ? "true" : "false"}
         inert={isWorkspaceInert}
         aria-hidden={isWorkspaceInert || undefined}
+        onContextMenu={handleWorkspaceContextMenu}
         style={{ gridTemplateColumns: layout.gridTemplateColumns }}
         className="relative grid h-full overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
       >
@@ -1086,6 +1131,11 @@ function CockpitWorkspace() {
             />
           </Suspense>
         </PanelErrorBoundary>
+      ) : null}
+      {contextMenu ? (
+        <Suspense fallback={null}>
+          <ContextMenu key={contextMenu.id} menu={contextMenu} />
+        </Suspense>
       ) : null}
     </>
   );

@@ -32,7 +32,16 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type MouseEvent as ReactMouseEvent,
+  type RefObject,
+} from "react";
 
 import {
   findProviderForCanonicalKey,
@@ -41,6 +50,7 @@ import {
   selectNextNeedsYouThreadId,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { isNativeEditableContextTarget, openContextMenu } from "../state/contextMenu.ts";
 import { CANONICAL_PROVIDER_LIST, type CanonicalProviderKey } from "../state/providerOptions.ts";
 import {
   createSettledNavSummaryFromAppThread,
@@ -149,12 +159,27 @@ function resolvePullRequestColorClass(
 function ThreadCardStatusBadge({
   status,
   updatedAt,
+  snoozedUntil,
   nowMs,
 }: {
   readonly status: ThreadCardStatus;
   readonly updatedAt: string;
+  readonly snoozedUntil?: string | null | undefined;
   readonly nowMs: number;
 }) {
+  if (
+    (status.kind === "idle" || status.kind === "done") &&
+    snoozedUntil &&
+    Date.parse(snoozedUntil) > nowMs
+  ) {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+        <CircleDotDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>Snoozed</span>
+      </span>
+    );
+  }
+
   switch (status.kind) {
     case "approval":
       return (
@@ -262,29 +287,51 @@ function ThreadCardStatusBadge({
   }
 }
 
-function ThreadCard({
-  summary,
-  telemetrySummary,
-  lastVisitedAt,
-  nowMs,
-  isSelected,
-  onSelect,
-  onTogglePin,
-  onToggleSettle,
-  onDelete,
+function InlineTitleRenameForm({
+  initialTitle,
+  inputClassName,
+  onEnd,
 }: {
-  readonly summary: FlatNavThreadSummary;
-  readonly telemetrySummary: TelemetryChildSummary | undefined;
-  readonly lastVisitedAt: string | null;
-  readonly nowMs: number;
-  readonly isSelected: boolean;
-  readonly onSelect: (threadId: string) => void;
-  readonly onTogglePin: (summary: FlatNavThreadSummary) => void;
-  readonly onToggleSettle: (summary: FlatNavThreadSummary) => void;
-  readonly onDelete: (threadId: string) => void;
+  readonly initialTitle: string;
+  readonly inputClassName: string;
+  readonly onEnd: (nextTitle?: string) => void;
 }) {
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [actionsFocused, setActionsFocused] = useState(false);
+  const commit = (raw: string) => {
+    const trimmed = raw.trim();
+    onEnd(trimmed.length > 0 && trimmed !== initialTitle ? trimmed : undefined);
+  };
+
+  return (
+    <form
+      onSubmit={(event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        const input = event.currentTarget.elements.namedItem("title") as HTMLInputElement | null;
+        commit(input?.value ?? "");
+      }}
+      className="min-w-0 flex-1"
+    >
+      <input
+        name="title"
+        type="text"
+        autoFocus
+        defaultValue={initialTitle}
+        onFocus={(event) => event.currentTarget.select()}
+        onBlur={(event) => commit(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            onEnd();
+          }
+        }}
+        aria-label="Rename thread title"
+        className={`w-full rounded border border-[var(--hairline-focus)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[var(--ink-primary)] focus:outline-none ${inputClassName}`}
+      />
+    </form>
+  );
+}
+
+function useRowDeleteFocus(confirmDelete: boolean) {
   const cancelDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
   const deleteTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreDeleteFocusRef = useRef(false);
@@ -298,6 +345,90 @@ function ThreadCard({
       deleteTriggerButtonRef.current?.focus();
     }
   }, [confirmDelete]);
+
+  return { cancelDeleteButtonRef, deleteTriggerButtonRef, restoreDeleteFocusRef };
+}
+
+function RowDeleteConfirm({
+  className,
+  cancelButtonRef,
+  onConfirm,
+  onCancel,
+}: {
+  readonly className: string;
+  readonly cancelButtonRef: RefObject<HTMLButtonElement | null>;
+  readonly onConfirm: () => void;
+  readonly onCancel: () => void;
+}) {
+  return (
+    <div
+      data-thread-delete-confirm="true"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+      className={`absolute z-10 flex h-5 items-center gap-1 ${className}`}
+    >
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          onConfirm();
+        }}
+        className="cursor-pointer rounded bg-[var(--status-failed-solid)] px-1.5 py-0.5 text-[10px] font-semibold text-white hover:brightness-110"
+      >
+        Del
+      </button>
+      <button
+        ref={cancelButtonRef}
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          onCancel();
+        }}
+        className="cursor-pointer rounded bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+      >
+        No
+      </button>
+    </div>
+  );
+}
+
+function ThreadCard({
+  summary,
+  telemetrySummary,
+  lastVisitedAt,
+  nowMs,
+  isSelected,
+  isRenaming,
+  confirmDelete,
+  onSelect,
+  onTogglePin,
+  onToggleSettle,
+  onConfirmDeleteChange,
+  onDelete,
+  onRenameEnd,
+}: {
+  readonly summary: FlatNavThreadSummary;
+  readonly telemetrySummary: TelemetryChildSummary | undefined;
+  readonly lastVisitedAt: string | null;
+  readonly nowMs: number;
+  readonly isSelected: boolean;
+  readonly isRenaming: boolean;
+  readonly confirmDelete: boolean;
+  readonly onSelect: (threadId: string) => void;
+  readonly onTogglePin: (summary: FlatNavThreadSummary) => void;
+  readonly onToggleSettle: (summary: FlatNavThreadSummary) => void;
+  readonly onConfirmDeleteChange: (open: boolean) => void;
+  readonly onDelete: (threadId: string) => void;
+  readonly onRenameEnd: (nextTitle?: string) => void;
+}) {
+  const [actionsFocused, setActionsFocused] = useState(false);
+  const { cancelDeleteButtonRef, deleteTriggerButtonRef, restoreDeleteFocusRef } =
+    useRowDeleteFocus(confirmDelete);
 
   const { thread, project, settled, activeSubagentCount, primaryPullRequest } = summary;
   const effectiveActiveChildCount = Math.max(
@@ -334,38 +465,39 @@ function ThreadCard({
   const showBranch =
     primaryPullRequest === null && Boolean(thread.branch && thread.branch.length > 0);
 
-  return (
-    <div
-      data-thread-card={thread.id}
-      className={`group relative rounded-md transition-colors ${
-        isSelected ? "bg-[var(--surface-active)]" : "bg-transparent hover:bg-[var(--surface-hover)]"
-      }`}
-    >
-      <button
-        type="button"
-        onClick={() => onSelect(thread.id)}
-        aria-current={isSelected ? "page" : undefined}
-        className="block w-full cursor-pointer rounded-md px-2.5 py-2 text-left focus:outline-none"
-      >
-        <div className="flex h-5 items-center gap-1.5">
-          <ProjectFavicon project={project} title={project?.title ?? "Scratch"} size="xs" />
-          {isPinned ? (
-            <Pin className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
-          ) : null}
-          <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--ink-muted)]">
-            {project?.title ?? "No project"}
-          </span>
-          <div
-            data-thread-status-slot="true"
-            className={`relative ml-auto flex shrink-0 items-center transition-opacity ${
-              confirmDelete || actionsFocused ? "opacity-0" : "group-hover:opacity-0"
-            }`}
-          >
-            <ThreadCardStatusBadge status={status} updatedAt={thread.updatedAt} nowMs={nowMs} />
-          </div>
+  const cardInner = (
+    <>
+      <div className="flex h-5 items-center gap-1.5">
+        <ProjectFavicon project={project} title={project?.title ?? "Scratch"} size="xs" />
+        {isPinned ? (
+          <Pin className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+        ) : null}
+        <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--ink-muted)]">
+          {project?.title ?? "No project"}
+        </span>
+        <div
+          data-thread-status-slot="true"
+          className={`relative ml-auto flex shrink-0 items-center transition-opacity ${
+            confirmDelete || actionsFocused || isRenaming ? "opacity-0" : "group-hover:opacity-0"
+          }`}
+        >
+          <ThreadCardStatusBadge
+            status={status}
+            updatedAt={thread.updatedAt}
+            snoozedUntil={thread.snoozedUntil}
+            nowMs={nowMs}
+          />
         </div>
+      </div>
 
-        <div className="mt-0.5 flex min-w-0 items-center">
+      <div className="mt-0.5 flex min-w-0 items-center">
+        {isRenaming ? (
+          <InlineTitleRenameForm
+            initialTitle={thread.title}
+            inputClassName="text-[13px] leading-[1.3]"
+            onEnd={onRenameEnd}
+          />
+        ) : (
           <span
             className={`min-w-0 flex-1 truncate text-[13.5px] leading-[1.3] ${
               isEmphasizedTitle
@@ -375,86 +507,84 @@ function ThreadCard({
           >
             {thread.title || "Untitled thread"}
           </span>
-        </div>
+        )}
+      </div>
 
-        <div className="mt-1 flex h-4 items-center gap-2 text-[11px]">
-          {effectiveActiveChildCount > 0 ? (
-            <span
-              aria-label={`${effectiveActiveChildCount} active subagents`}
-              className={`inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-medium tabular-nums ${
-                effectiveChildNeedsApproval
-                  ? "text-[var(--status-needs-you)]"
-                  : effectiveChildNeedsInput
-                    ? "text-[var(--status-input)]"
-                    : "text-[var(--status-success)]"
-              }`}
-            >
-              <CircleDot className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>{effectiveActiveChildCount}</span>
-            </span>
-          ) : null}
-
-          {primaryPullRequest !== null ? (
-            <span
-              className={`inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px] tabular-nums ${resolvePullRequestColorClass(primaryPullRequest)}`}
-            >
-              <GitPullRequest className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span>#{primaryPullRequest.number}</span>
-            </span>
-          ) : showBranch ? (
-            <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ink-muted)]">
-              <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span className="max-w-[96px] truncate">{thread.branch}</span>
-            </span>
-          ) : null}
-
-          <span className="ml-auto flex shrink-0 items-center gap-1">
-            {priorProviders.map((prior) => (
-              <ProviderIcon key={prior} provider={prior} size={12} colored className="opacity-50" />
-            ))}
-            <ProviderIcon provider={providerKey} size={13} colored />
+      <div className="mt-1 flex h-4 items-center gap-2 text-[11px]">
+        {effectiveActiveChildCount > 0 ? (
+          <span
+            aria-label={`${effectiveActiveChildCount} active subagents`}
+            className={`inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-medium tabular-nums ${
+              effectiveChildNeedsApproval
+                ? "text-[var(--status-needs-you)]"
+                : effectiveChildNeedsInput
+                  ? "text-[var(--status-input)]"
+                  : "text-[var(--status-success)]"
+            }`}
+          >
+            <CircleDot className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{effectiveActiveChildCount}</span>
           </span>
-        </div>
-      </button>
+        ) : null}
+
+        {primaryPullRequest !== null ? (
+          <span
+            className={`inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px] tabular-nums ${resolvePullRequestColorClass(primaryPullRequest)}`}
+          >
+            <GitPullRequest className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+            <span>#{primaryPullRequest.number}</span>
+          </span>
+        ) : showBranch ? (
+          <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ink-muted)]">
+            <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+            <span className="max-w-[96px] truncate">{thread.branch}</span>
+          </span>
+        ) : null}
+
+        <span className="ml-auto flex shrink-0 items-center gap-1">
+          {priorProviders.map((prior) => (
+            <ProviderIcon key={prior} provider={prior} size={12} colored className="opacity-50" />
+          ))}
+          <ProviderIcon provider={providerKey} size={13} colored />
+        </span>
+      </div>
+    </>
+  );
+
+  return (
+    <div
+      data-thread-card={thread.id}
+      className={`group relative rounded-md transition-colors ${
+        isSelected ? "bg-[var(--surface-active)]" : "bg-transparent hover:bg-[var(--surface-hover)]"
+      }`}
+    >
+      {isRenaming ? (
+        <div className="block w-full rounded-md px-2.5 py-2 text-left">{cardInner}</div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => onSelect(thread.id)}
+          aria-current={isSelected ? "page" : undefined}
+          className="block w-full cursor-pointer rounded-md px-2.5 py-2 text-left focus:outline-none"
+        >
+          {cardInner}
+        </button>
+      )}
 
       {confirmDelete ? (
-        <div
-          data-thread-delete-confirm="true"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              restoreDeleteFocusRef.current = true;
-              setConfirmDelete(false);
-            }
+        <RowDeleteConfirm
+          className="top-2 right-2"
+          cancelButtonRef={cancelDeleteButtonRef}
+          onConfirm={() => {
+            onConfirmDeleteChange(false);
+            onDelete(thread.id);
           }}
-          className="absolute top-2 right-2 z-10 flex h-5 items-center gap-1"
-        >
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              setConfirmDelete(false);
-              onDelete(thread.id);
-            }}
-            className="cursor-pointer rounded bg-[var(--status-failed-solid)] px-1.5 py-0.5 text-[10px] font-semibold text-white hover:brightness-110"
-          >
-            Del
-          </button>
-          <button
-            ref={cancelDeleteButtonRef}
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              restoreDeleteFocusRef.current = true;
-              setConfirmDelete(false);
-            }}
-            className="cursor-pointer rounded bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-          >
-            No
-          </button>
-        </div>
-      ) : (
+          onCancel={() => {
+            restoreDeleteFocusRef.current = true;
+            onConfirmDeleteChange(false);
+          }}
+        />
+      ) : isRenaming ? null : (
         <div
           data-thread-row-actions="true"
           onFocus={() => setActionsFocused(true)}
@@ -493,7 +623,7 @@ function ThreadCard({
             onClick={(event) => {
               event.stopPropagation();
               setActionsFocused(false);
-              setConfirmDelete(true);
+              onConfirmDeleteChange(true);
             }}
             aria-label="Delete thread"
             className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
@@ -510,35 +640,39 @@ function SettledThreadRow({
   summary,
   nowMs,
   isSelected,
+  isRenaming,
+  confirmDelete,
   onSelect,
   onToggleSettle,
+  onConfirmDeleteChange,
   onDelete,
+  onRenameEnd,
 }: {
   readonly summary: FlatNavThreadSummary;
   readonly nowMs: number;
   readonly isSelected: boolean;
+  readonly isRenaming: boolean;
+  readonly confirmDelete: boolean;
   readonly onSelect: (threadId: string) => void;
   readonly onToggleSettle: (summary: FlatNavThreadSummary) => void;
+  readonly onConfirmDeleteChange: (open: boolean) => void;
   readonly onDelete: (threadId: string) => void;
+  readonly onRenameEnd: (nextTitle?: string) => void;
 }) {
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [actionsFocused, setActionsFocused] = useState(false);
-  const cancelDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
-  const deleteTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
-  const restoreDeleteFocusRef = useRef(false);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps keyboard focus inside settled row delete confirmation and restores focus on cancel
-  useEffect(() => {
-    if (confirmDelete) {
-      cancelDeleteButtonRef.current?.focus();
-    } else if (restoreDeleteFocusRef.current) {
-      restoreDeleteFocusRef.current = false;
-      deleteTriggerButtonRef.current?.focus();
-    }
-  }, [confirmDelete]);
+  const { cancelDeleteButtonRef, deleteTriggerButtonRef, restoreDeleteFocusRef } =
+    useRowDeleteFocus(confirmDelete);
 
   const { thread, project } = summary;
   const ageTimestamp = thread.settledAt ?? thread.updatedAt;
+  const favicon = (
+    <ProjectFavicon
+      project={project}
+      title={project?.title ?? "Scratch"}
+      size="xs"
+      className="opacity-65"
+    />
+  );
 
   return (
     <div
@@ -547,74 +681,56 @@ function SettledThreadRow({
         isSelected ? "bg-[var(--surface-active)]" : "bg-transparent hover:bg-[var(--surface-hover)]"
       }`}
     >
-      <button
-        type="button"
-        onClick={() => onSelect(thread.id)}
-        aria-current={isSelected ? "page" : undefined}
-        className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 text-left focus:outline-none"
-      >
-        <ProjectFavicon
-          project={project}
-          title={project?.title ?? "Scratch"}
-          size="xs"
-          className="opacity-65"
-        />
-        <span
-          className={`min-w-0 flex-1 truncate text-xs ${
-            isSelected
-              ? "font-medium text-[var(--ink-primary)]"
-              : "text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]"
-          }`}
-        >
-          {thread.title || "Untitled thread"}
-        </span>
-        <span
-          className={`ml-auto shrink-0 text-[11px] text-[var(--ink-muted)] tabular-nums transition-opacity ${
-            confirmDelete || actionsFocused ? "opacity-0" : "group-hover:opacity-0"
-          }`}
-        >
-          {formatRelativeAge(ageTimestamp, nowMs)}
-        </span>
-      </button>
-
-      {confirmDelete ? (
-        <div
-          data-thread-delete-confirm="true"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              restoreDeleteFocusRef.current = true;
-              setConfirmDelete(false);
-            }
-          }}
-          className="absolute right-1.5 z-10 flex h-5 items-center gap-1"
-        >
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              setConfirmDelete(false);
-              onDelete(thread.id);
-            }}
-            className="cursor-pointer rounded bg-[var(--status-failed-solid)] px-1.5 py-0.5 text-[10px] font-semibold text-white hover:brightness-110"
-          >
-            Del
-          </button>
-          <button
-            ref={cancelDeleteButtonRef}
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              restoreDeleteFocusRef.current = true;
-              setConfirmDelete(false);
-            }}
-            className="cursor-pointer rounded bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-          >
-            No
-          </button>
+      {isRenaming ? (
+        <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2">
+          {favicon}
+          <InlineTitleRenameForm
+            initialTitle={thread.title}
+            inputClassName="text-xs"
+            onEnd={onRenameEnd}
+          />
         </div>
       ) : (
+        <button
+          type="button"
+          onClick={() => onSelect(thread.id)}
+          aria-current={isSelected ? "page" : undefined}
+          className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 text-left focus:outline-none"
+        >
+          {favicon}
+          <span
+            className={`min-w-0 flex-1 truncate text-xs ${
+              isSelected
+                ? "font-medium text-[var(--ink-primary)]"
+                : "text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            {thread.title || "Untitled thread"}
+          </span>
+          <span
+            className={`ml-auto shrink-0 text-[11px] text-[var(--ink-muted)] tabular-nums transition-opacity ${
+              confirmDelete || actionsFocused ? "opacity-0" : "group-hover:opacity-0"
+            }`}
+          >
+            {formatRelativeAge(ageTimestamp, nowMs)}
+          </span>
+        </button>
+      )}
+
+      {confirmDelete ? (
+        <RowDeleteConfirm
+          className="right-1.5"
+          cancelButtonRef={cancelDeleteButtonRef}
+          onConfirm={() => {
+            onConfirmDeleteChange(false);
+            onDelete(thread.id);
+          }}
+          onCancel={() => {
+            restoreDeleteFocusRef.current = true;
+            onConfirmDeleteChange(false);
+          }}
+        />
+      ) : isRenaming ? null : (
         <div
           data-thread-row-actions="true"
           onFocus={() => setActionsFocused(true)}
@@ -642,7 +758,7 @@ function SettledThreadRow({
             onClick={(event) => {
               event.stopPropagation();
               setActionsFocused(false);
-              setConfirmDelete(true);
+              onConfirmDeleteChange(true);
             }}
             aria-label="Delete thread"
             className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
@@ -689,6 +805,8 @@ export function NavRail({
   const [query, setQuery] = useState("");
   const [scopeOpen, setScopeOpen] = useState(false);
   const [remoteSearch, setRemoteSearch] = useState<RemoteNavSearchState | null>(null);
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
+  const [confirmDeleteThreadId, setConfirmDeleteThreadId] = useState<string | null>(null);
 
   const scopeContainerRef = useRef<HTMLDivElement | null>(null);
   const scopeTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -919,6 +1037,45 @@ export function NavRail({
       .catch(() => undefined);
   };
 
+  const handleRenameEnd = (threadId: string, nextTitle?: string) => {
+    setRenamingThreadId(null);
+    if (!nextTitle) return;
+    void dispatchCommand({
+      type: "thread.metadata.update",
+      commandId: newClientId("cmd"),
+      threadId,
+      title: nextTitle,
+    }).catch(() => undefined);
+  };
+
+  const handleNavContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
+    if (event.shiftKey || isNativeEditableContextTarget(event.target)) return;
+    const rowEl =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>(
+            "[data-thread-card],[data-settled-thread-row],[data-remote-active-row],[data-remote-settled-row]",
+          )
+        : null;
+    if (!rowEl) return;
+    event.preventDefault();
+    openContextMenu(event.clientX, event.clientY, {
+      kind: "nav-row",
+      rowEl,
+      nowMs,
+      onStartDraft: handleStartDraftFromNav,
+      onSelect: handleSelectThread,
+      onRename: (id) => {
+        setConfirmDeleteThreadId(null);
+        setRenamingThreadId(id);
+      },
+      onRequestDelete: (id) => {
+        setRenamingThreadId(null);
+        setConfirmDeleteThreadId(id);
+      },
+      ...(isOverlay && onCloseOverlay ? { onCloseOverlay } : {}),
+    });
+  };
+
   const normalizedQuery = query.trim();
   const normalizedQueryLower = normalizedQuery.toLowerCase();
   const olderSettledBefore = shell.olderSettled?.before;
@@ -1121,6 +1278,8 @@ export function NavRail({
         type="button"
         data-remote-active-row={section === "active" ? row.threadId : undefined}
         data-remote-settled-row={section === "settled" ? row.threadId : undefined}
+        data-remote-title={row.title}
+        data-remote-project={row.project?.id}
         aria-current={isSelected ? "page" : undefined}
         onClick={() => handleSelectThread(row.threadId)}
         className={`flex w-full cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus:outline-none ${
@@ -1157,6 +1316,30 @@ export function NavRail({
       </button>
     );
   };
+
+  const renderThreadCard = (summary: FlatNavThreadSummary) => (
+    <ThreadCard
+      key={summary.thread.id}
+      summary={summary}
+      telemetrySummary={telemetryByRootThreadId.get(summary.thread.id)}
+      lastVisitedAt={
+        lastVisitedAtByThreadId[summary.thread.id] ?? summary.thread.lastVisitedAt ?? null
+      }
+      nowMs={nowMs}
+      isSelected={summary.thread.id === activeThreadId}
+      isRenaming={renamingThreadId === summary.thread.id}
+      confirmDelete={confirmDeleteThreadId === summary.thread.id}
+      onSelect={handleSelectThread}
+      onTogglePin={handleTogglePin}
+      onToggleSettle={handleToggleSettle}
+      onConfirmDeleteChange={(open) => {
+        if (open) setRenamingThreadId(null);
+        setConfirmDeleteThreadId(open ? summary.thread.id : null);
+      }}
+      onDelete={handleDeleteThread}
+      onRenameEnd={(nextTitle) => handleRenameEnd(summary.thread.id, nextTitle)}
+    />
+  );
 
   const railContent = (
     <aside
@@ -1349,7 +1532,11 @@ export function NavRail({
         </button>
       </div>
 
-      <nav aria-label="Threads" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-1">
+      <nav
+        aria-label="Threads"
+        onContextMenu={handleNavContextMenu}
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-1"
+      >
         {!shell.synchronized &&
         !hasVisibleActiveThreads &&
         settledRows.length === 0 &&
@@ -1391,24 +1578,7 @@ export function NavRail({
           <div>
             {flatThreads.pinned.length > 0 ? (
               <div className="space-y-0.5" data-thread-section="pinned">
-                {flatThreads.pinned.map((summary) => (
-                  <ThreadCard
-                    key={summary.thread.id}
-                    summary={summary}
-                    telemetrySummary={telemetryByRootThreadId.get(summary.thread.id)}
-                    lastVisitedAt={
-                      lastVisitedAtByThreadId[summary.thread.id] ??
-                      summary.thread.lastVisitedAt ??
-                      null
-                    }
-                    nowMs={nowMs}
-                    isSelected={summary.thread.id === activeThreadId}
-                    onSelect={handleSelectThread}
-                    onTogglePin={handleTogglePin}
-                    onToggleSettle={handleToggleSettle}
-                    onDelete={handleDeleteThread}
-                  />
-                ))}
+                {flatThreads.pinned.map(renderThreadCard)}
               </div>
             ) : null}
 
@@ -1419,24 +1589,7 @@ export function NavRail({
 
             {flatThreads.active.length > 0 || remoteActiveSearchRows.length > 0 ? (
               <div className="space-y-0.5" data-thread-section="active">
-                {flatThreads.active.map((summary) => (
-                  <ThreadCard
-                    key={summary.thread.id}
-                    summary={summary}
-                    telemetrySummary={telemetryByRootThreadId.get(summary.thread.id)}
-                    lastVisitedAt={
-                      lastVisitedAtByThreadId[summary.thread.id] ??
-                      summary.thread.lastVisitedAt ??
-                      null
-                    }
-                    nowMs={nowMs}
-                    isSelected={summary.thread.id === activeThreadId}
-                    onSelect={handleSelectThread}
-                    onTogglePin={handleTogglePin}
-                    onToggleSettle={handleToggleSettle}
-                    onDelete={handleDeleteThread}
-                  />
-                ))}
+                {flatThreads.active.map(renderThreadCard)}
                 {remoteActiveSearchRows.map((row) => renderRemoteSearchRow(row, "active"))}
               </div>
             ) : null}
@@ -1471,9 +1624,16 @@ export function NavRail({
                   summary={summary}
                   nowMs={nowMs}
                   isSelected={summary.thread.id === activeThreadId}
+                  isRenaming={renamingThreadId === summary.thread.id}
+                  confirmDelete={confirmDeleteThreadId === summary.thread.id}
                   onSelect={handleSelectThread}
                   onToggleSettle={handleToggleSettle}
+                  onConfirmDeleteChange={(open) => {
+                    if (open) setRenamingThreadId(null);
+                    setConfirmDeleteThreadId(open ? summary.thread.id : null);
+                  }}
                   onDelete={handleDeleteThread}
+                  onRenameEnd={(nextTitle) => handleRenameEnd(summary.thread.id, nextTitle)}
                 />
               ))}
               {isSettledShelfOpen

@@ -29,11 +29,12 @@ import {
   isUltrathinkActive,
   resolveModelOptionDescriptors,
   RUNTIME_MODE_OPTIONS,
+  selectProviderQuotaWindows,
   setOptionValue,
   type CanonicalProviderKey,
 } from "../state/providerOptions.ts";
 import { GlmIcon, ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
-import { QuotaMicroBars, selectProviderQuotaWindows } from "./QuotaMicroBars.tsx";
+import { QuotaMicroBars } from "./QuotaMicroBars.tsx";
 
 const FAVORITES_RAIL_ID = "__favorites__";
 const UNCONFIGURED_GLM_RAIL_ID = "__unconfigured_glm__";

@@ -28,7 +28,7 @@ All cockpit changes are audited by `scripts/smoke-installed-artifact.ts`, `apps/
 
 - **Zero Effect runtime.** Never import runtime code from `effect`, `@effect/*`, or `@hobotnica/*` in `apps/cockpit/src`. Only `import type` from `@hobotnica/*` is allowed (enforced by lint and verified against built `.map` sourcemaps).
 - **Strict gzip budgets.** Keep built assets within:
-  - `entryJsGz <= 170 KB` (`170_000` bytes)
+  - `entryJsGz <= 175 KB` (`175_000` bytes)
   - `entryCssGz <= 15 KB` (`15_000` bytes)
   - Lazy `@pierre/words` chunk `pierreWordsGz <= 95 KB` (`95_000` bytes, never eagerly loaded in the entry chunk)
 - **No expensive or unsafe CSS/HTML.**

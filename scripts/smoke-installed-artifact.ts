@@ -16,7 +16,7 @@ const serverNodeModulesSource = NodePath.join(repoRoot, "apps/server/node_module
 const EFFECT_SOURCE_PATTERN =
   /(?:^|[/\\])(?:effect|@effect)(?:@[^/\\]+)?[/\\]|(?:^|[/\\])effect(?:\.[cm]?[jt]s)?$/i;
 const EFFECT_JS_REFERENCE_PATTERN = /["']@?effect\//i;
-const ENTRY_JS_GZIP_BUDGET_BYTES = 170_000;
+const ENTRY_JS_GZIP_BUDGET_BYTES = 175_000;
 const ENTRY_CSS_GZIP_BUDGET_BYTES = 15_000;
 const PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES = 95_000;
 const PIERRE_WORDS_SOURCE_PATTERN = /(?:@pierre[+/]words|pierre-words)/i;

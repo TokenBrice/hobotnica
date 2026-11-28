@@ -1,56 +1,12 @@
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { useMemo } from "react";
 
-import {
-  QUOTA_WARNING_COLOR,
-  summarizeProviderQuota,
-  type QuotaWindowEvaluation,
-} from "../state/providerOptions.ts";
-
-export interface QuotaMicroBarWindow extends QuotaWindowEvaluation {
-  readonly shortLabel: string;
-}
+import { QUOTA_WARNING_COLOR, selectProviderQuotaWindows } from "../state/providerOptions.ts";
 
 export interface QuotaMicroBarsProps {
   readonly provider: WireProviderStatus | null;
   readonly layout?: "inline" | "stacked" | undefined;
   readonly className?: string | undefined;
-}
-
-function resolveShortLabel(win: QuotaWindowEvaluation): string {
-  if (win.kind === "session") return "5h";
-  if (win.kind === "weekly") return "7d";
-  if (win.kind === "monthly") return "30d";
-  return win.label;
-}
-
-export function selectProviderQuotaWindows(
-  provider: WireProviderStatus | null,
-): ReadonlyArray<QuotaMicroBarWindow> {
-  if (!provider?.usageLimits?.windows.length) return [];
-  const anchorMs = Date.parse(provider.usageLimits.checkedAt);
-  if (!Number.isFinite(anchorMs)) return [];
-  const all = summarizeProviderQuota(provider, anchorMs);
-  const session = all.find((win) => win.kind === "session");
-  const weekly = all.find((win) => win.kind === "weekly");
-  const primary = [session, weekly].filter(
-    (win): win is QuotaWindowEvaluation => win !== undefined,
-  );
-  const selected = primary.length > 0 ? primary : all.slice(0, 2);
-  return selected.map((win) => ({
-    ...win,
-    shortLabel: resolveShortLabel(win),
-  }));
-}
-
-export function selectPrimaryWarningQuotaWindow(
-  provider: WireProviderStatus | null,
-): QuotaMicroBarWindow | null {
-  const warnings = selectProviderQuotaWindows(provider).filter((win) => win.isWarning);
-  if (warnings.length === 0) return null;
-  return warnings.reduce((lowest, candidate) =>
-    candidate.remainingPercent < lowest.remainingPercent ? candidate : lowest,
-  );
 }
 
 export function QuotaMicroBars({ provider, layout = "inline", className }: QuotaMicroBarsProps) {

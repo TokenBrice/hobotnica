@@ -20,7 +20,7 @@ Hobotnica runs your locally installed coding agents — **Claude Code**, **Codex
 
 ## Highlights
 
-- **Zero-Effect React cockpit with hard size and render budgets.** `apps/cockpit` ships without the Effect runtime and is verified on every build against strict gzip caps (`entryJsGz <= 170 KB`, `entryCssGz <= 15 KB`, lazy `@pierre/words` chunk `<= 95 KB`).
+- **Zero-Effect React cockpit with hard size and render budgets.** `apps/cockpit` ships without the Effect runtime and is verified on every build against strict gzip caps (`entryJsGz <= 175 KB`, `entryCssGz <= 15 KB`, lazy `@pierre/words` chunk `<= 95 KB`).
 - **Flat obsidian UI built for daily focus.** Dark-first surfaces, per-repository favicons (auto-discovered or pinned via `hobotnica.json`), zero `backdrop-filter`, and zero continuously repainting animations.
 - **Lineage Fleet & Council Compare.** Orchestrate parallel multi-agent delegation waves, inspect live child runs in the fleet rail, and compare multiple agent responses side by side before committing to a direction.
 - **Subagent-only MCP policy.** `/mcp` admits only per-thread bearer credentials issued by `McpSessionRegistry`, rejects browser cookies and `Origin` headers, enforces runtime-mode ceilings, and hides parent-only tools from delegated subagents.

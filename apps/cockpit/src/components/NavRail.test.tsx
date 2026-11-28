@@ -9,9 +9,27 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { closeContextMenu, useContextMenuState } from "../state/contextMenu.ts";
 import { applyOlderSettledThreadsPage, createInitialShellState } from "../state/shellReducer.ts";
 import { CommandPalette } from "./CommandPalette.tsx";
+import { ContextMenu } from "./ContextMenu.tsx";
 import { NavRail } from "./NavRail.tsx";
+
+function NavRailWithContextMenu({
+  searchInputRef,
+  onStartDraft,
+}: {
+  readonly searchInputRef: React.RefObject<HTMLInputElement | null>;
+  readonly onStartDraft: (projectId?: string | null) => void;
+}) {
+  const menu = useContextMenuState();
+  return (
+    <>
+      <NavRail searchInputRef={searchInputRef} onStartDraft={onStartDraft} />
+      {menu ? <ContextMenu key={menu.id} menu={menu} /> : null}
+    </>
+  );
+}
 
 const T0 = "2026-11-28T00:00:00.000Z";
 const T1 = "2026-11-28T00:05:00.000Z";
@@ -1285,5 +1303,259 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const settledToggle = settledShelf?.querySelector("button[aria-expanded]");
     expect(settledToggle?.textContent).toContain("Settled");
     expect(settledToggle?.textContent).toContain("1");
+  });
+
+  it("opens a custom context menu on thread right-click with rename, regenerate title, snooze, auto-settle, filter, and safe delete", () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({});
+    const onStartDraft = vi.fn();
+    const openSettingsModal = vi.fn();
+    const activeThread = makeThread("t-ctx", "proj-1", {
+      title: "Smooth Main Bridge",
+      branch: "feat/hobotnica",
+      updatedAt: T2,
+    });
+
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject("proj-1", "claude-ville") },
+        threadsById: { "t-ctx": activeThread },
+      },
+      dispatchCommand,
+      openSettingsModal,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(
+        <NavRailWithContextMenu searchInputRef={searchRef} onStartDraft={onStartDraft} />,
+      );
+    });
+
+    const card = container.querySelector<HTMLElement>('[data-thread-card="t-ctx"]')!;
+
+    // Shift+Right-Click preserves native DevTools escape hatch.
+    const shiftEvent = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+      clientX: 40,
+      clientY: 60,
+    });
+    act(() => {
+      card.dispatchEvent(shiftEvent);
+    });
+    expect(shiftEvent.defaultPrevented).toBe(false);
+    expect(container.querySelector('[data-context-menu="primary"]')).toBeNull();
+
+    // Plain Right-Click suppresses Chrome menu and opens custom thread actions.
+    const ctxEvent = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 40,
+      clientY: 60,
+    });
+    act(() => {
+      card.dispatchEvent(ctxEvent);
+    });
+    expect(ctxEvent.defaultPrevented).toBe(true);
+    const primaryMenu = container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
+    expect(primaryMenu).not.toBeNull();
+    expect(primaryMenu.textContent).toContain("New thread in claude-ville");
+    expect(primaryMenu.textContent).toContain("Pin thread");
+    expect(primaryMenu.textContent).toContain("Settle thread");
+    expect(primaryMenu.textContent).toContain("Snooze");
+    expect(primaryMenu.textContent).toContain("Rename thread");
+    expect(primaryMenu.textContent).toContain("Regenerate title");
+    expect(primaryMenu.textContent).toContain("Filter by claude-ville");
+    expect(primaryMenu.textContent).toContain("Auto-settle behavior");
+    expect(primaryMenu.textContent).toContain("Copy");
+    expect(primaryMenu.textContent).toContain("Project settings");
+    expect(primaryMenu.textContent).toContain("Delete");
+
+    // 1. Regenerate title dispatches thread.metadata.update with regenerateTitle: true.
+    const clickMenuItem = (label: string, scope: ParentNode = container) => {
+      const btn = Array.from(scope.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+        (item) => item.textContent?.trim() === label,
+      );
+      expect(btn, `menu item "${label}" should exist`).toBeDefined();
+      act(() => {
+        btn!.click();
+      });
+    };
+
+    clickMenuItem("Regenerate title");
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "thread.metadata.update",
+        threadId: "t-ctx",
+        regenerateTitle: true,
+      }),
+    );
+
+    // 2. Snooze > For 1 hour dispatches thread.snooze with a future ISO timestamp.
+    act(() => {
+      card.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 40,
+          clientY: 60,
+        }),
+      );
+    });
+    clickMenuItem("Snooze");
+    const snoozeSubmenu = container.querySelector<HTMLElement>('[data-context-menu="submenu"]')!;
+    expect(snoozeSubmenu).not.toBeNull();
+    clickMenuItem("For 1 hour", snoozeSubmenu);
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "thread.snooze",
+        threadId: "t-ctx",
+        snoozedUntil: expect.any(String),
+      }),
+    );
+
+    // 3. Auto-settle behavior > Keep active dispatches thread.auto-settle.set (enabled: false).
+    act(() => {
+      card.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 40,
+          clientY: 60,
+        }),
+      );
+    });
+    clickMenuItem("Auto-settle behavior");
+    const autoSettleSubmenu = container.querySelector<HTMLElement>(
+      '[data-context-menu="submenu"]',
+    )!;
+    clickMenuItem("Keep active", autoSettleSubmenu);
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "thread.auto-settle.set",
+        threadId: "t-ctx",
+        enabled: false,
+      }),
+    );
+
+    // 4. Rename thread opens inline input outside <button> and commits on form submit.
+    act(() => {
+      card.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 40,
+          clientY: 60,
+        }),
+      );
+    });
+    clickMenuItem("Rename thread");
+    const renameInput = card.querySelector<HTMLInputElement>(
+      'input[aria-label="Rename thread title"]',
+    );
+    expect(renameInput).not.toBeNull();
+    expect(renameInput!.closest("button")).toBeNull();
+
+    act(() => {
+      setNativeInputValue(renameInput!, "Renamed Bridge");
+      renameInput!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "thread.metadata.update",
+        threadId: "t-ctx",
+        title: "Renamed Bridge",
+      }),
+    );
+
+    // 5. Delete opens safe inline confirmation without immediately dispatching thread.delete.
+    const deleteCallsBefore = dispatchCommand.mock.calls.filter(
+      (call) => (call[0] as { type?: string }).type === "thread.delete",
+    ).length;
+    act(() => {
+      card.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 40,
+          clientY: 60,
+        }),
+      );
+    });
+    clickMenuItem("Delete");
+    expect(card.querySelector('[data-thread-delete-confirm="true"]')).not.toBeNull();
+    const deleteCallsAfter = dispatchCommand.mock.calls.filter(
+      (call) => (call[0] as { type?: string }).type === "thread.delete",
+    ).length;
+    expect(deleteCallsAfter).toBe(deleteCallsBefore);
+
+    closeContextMenu();
+  });
+
+  it("displays Snoozed badge and Unsnooze menu item for actively snoozed threads", () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({});
+    const futureSnooze = "2099-01-01T00:00:00.000Z";
+    const snoozedThread = makeThread("t-snoozed", "proj-1", {
+      title: "Waiting on CI",
+      snoozedUntil: futureSnooze,
+      updatedAt: T2,
+    });
+
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        threadsById: { "t-snoozed": snoozedThread },
+      },
+      dispatchCommand,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRailWithContextMenu searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const card = container.querySelector<HTMLElement>('[data-thread-card="t-snoozed"]')!;
+    expect(card.textContent).toContain("Snoozed");
+
+    act(() => {
+      card.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 30,
+          clientY: 30,
+        }),
+      );
+    });
+    const snoozedTrigger = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.trim() === "Snoozed");
+    expect(snoozedTrigger).toBeDefined();
+    act(() => {
+      snoozedTrigger!.click();
+    });
+
+    const submenu = container.querySelector<HTMLElement>('[data-context-menu="submenu"]')!;
+    const unsnoozeBtn = Array.from(
+      submenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.trim() === "Unsnooze");
+    expect(unsnoozeBtn).toBeDefined();
+    act(() => {
+      unsnoozeBtn!.click();
+    });
+
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "thread.unsnooze",
+        threadId: "t-snoozed",
+        reason: "user",
+      }),
+    );
+    closeContextMenu();
   });
 });

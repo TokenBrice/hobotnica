@@ -146,6 +146,7 @@ const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
   "run.interrupt",
   "runtime-request.respond",
   "subagent.stop",
+  "thread.auto-settle.set",
   "thread.create",
   "thread.delete",
   "thread.fork",
@@ -155,8 +156,10 @@ const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
   "thread.pin",
   "thread.runtime-mode.set",
   "thread.settle",
+  "thread.snooze",
   "thread.unpin",
   "thread.unsettle",
+  "thread.unsnooze",
   "thread.user-input.dismiss",
   "thread.visit",
 ] as const;
@@ -220,6 +223,36 @@ describe("mounted WS RPC surface", () => {
     }
 
     const decode = Schema.decodeUnknownExit(dispatchRpc.payloadSchema);
+    expect(
+      Exit.isSuccess(
+        decode({
+          type: "thread.snooze",
+          commandId: "cmd-snooze",
+          threadId: "thread-1",
+          snoozedUntil: "2099-01-01T00:00:00.000Z",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decode({
+          type: "thread.unsnooze",
+          commandId: "cmd-unsnooze",
+          threadId: "thread-1",
+          reason: "user",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decode({
+          type: "thread.auto-settle.set",
+          commandId: "cmd-auto-settle-set",
+          threadId: "thread-1",
+          enabled: false,
+        }),
+      ),
+    ).toBe(true);
     expect(
       Exit.isFailure(
         decode({

@@ -3252,6 +3252,27 @@ const ThreadUnsettleCommand = Schema.Struct({
   restoreUnsettledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
 
+const ThreadSnoozeCommand = Schema.Struct({
+  type: Schema.Literal("thread.snooze"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  snoozedUntil: IsoDateTime,
+});
+
+const ThreadUnsnoozeCommand = Schema.Struct({
+  type: Schema.Literal("thread.unsnooze"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  reason: Schema.Literal("user"),
+});
+
+const ThreadAutoSettleSetCommand = Schema.Struct({
+  type: Schema.Literal("thread.auto-settle.set"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  enabled: Schema.Boolean,
+});
+
 const ThreadPinCommand = Schema.Struct({
   type: Schema.Literal("thread.pin"),
   commandId: CommandId,
@@ -3493,6 +3514,9 @@ export const PublicOrchestrationV2Command = Schema.Union([
   ThreadUnpinCommand,
   ThreadSettleCommand,
   ThreadUnsettleCommand,
+  ThreadSnoozeCommand,
+  ThreadUnsnoozeCommand,
+  ThreadAutoSettleSetCommand,
   ThreadDeleteCommand,
   ThreadForkCommand,
   ThreadModelSelectionSetCommand,
@@ -3560,24 +3584,9 @@ export const OrchestrationV2Command = Schema.Union([
     settledAt: Schema.optional(Schema.DateTimeUtc),
   }),
   ThreadUnsettleCommand,
-  Schema.Struct({
-    type: Schema.Literal("thread.snooze"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    snoozedUntil: IsoDateTime,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.unsnooze"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    reason: Schema.Literal("user"),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.auto-settle.set"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    enabled: Schema.Boolean,
-  }),
+  ThreadSnoozeCommand,
+  ThreadUnsnoozeCommand,
+  ThreadAutoSettleSetCommand,
   ThreadPinCommand,
   ThreadUnpinCommand,
   Schema.Struct({

@@ -48,13 +48,13 @@ import {
   resolveModelOptionDescriptors,
   resolveProviderVisualMeta,
   RUNTIME_MODE_OPTIONS,
+  selectPrimaryWarningQuotaWindow,
   setOptionValue,
   type CockpitSlashCommandDefinition,
 } from "../state/providerOptions.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
-import { selectPrimaryWarningQuotaWindow } from "./QuotaMicroBars.tsx";
 
 export interface ComposerSubmitPayload {
   readonly text: string;

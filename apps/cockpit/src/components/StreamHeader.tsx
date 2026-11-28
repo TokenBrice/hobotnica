@@ -354,7 +354,10 @@ export function StreamHeader({
         </div>
       ) : null}
 
-      <header className="h-12 shrink-0 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)] px-3.5 @container/header">
+      <header
+        data-stream-header={thread.id}
+        className="h-12 shrink-0 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)] px-3.5 @container/header"
+      >
         <div className="flex h-full w-full flex-nowrap items-center justify-between gap-2.5">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {showNavToggle && onOpenNav ? (

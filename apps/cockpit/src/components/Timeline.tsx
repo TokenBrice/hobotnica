@@ -148,7 +148,11 @@ const UserMessageRow = memo(function UserMessageRow({
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div data-message-role="user" className="group flex flex-col items-end py-1.5">
+    <div
+      data-message-role="user"
+      data-message-item-id={item.id}
+      className="group flex flex-col items-end py-1.5"
+    >
       <div className="max-w-[82%] rounded-2xl bg-[var(--surface-message)] px-3.5 py-2.5 text-sm leading-relaxed text-[var(--ink-primary)]">
         {item.text ? (
           <div>
@@ -243,7 +247,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   };
 
   return (
-    <div data-message-role="assistant" className="group py-1.5">
+    <div data-message-role="assistant" data-message-item-id={item.id} className="group py-1.5">
       <MarkdownContent markdown={item.text} projectRoot={projectRoot} onOpenImage={onOpenImage} />
 
       {item.attachments && item.attachments.length > 0 ? (

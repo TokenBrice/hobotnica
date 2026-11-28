@@ -3180,6 +3180,27 @@ export interface WireThreadUnsettleCommand {
   readonly restoreUnsettledAt?: WireIsoDateTime | null;
 }
 
+export interface WireThreadSnoozeCommand {
+  readonly type: "thread.snooze";
+  readonly commandId: string;
+  readonly threadId: string;
+  readonly snoozedUntil: WireIsoDateTime;
+}
+
+export interface WireThreadUnsnoozeCommand {
+  readonly type: "thread.unsnooze";
+  readonly commandId: string;
+  readonly threadId: string;
+  readonly reason: "user";
+}
+
+export interface WireThreadAutoSettleSetCommand {
+  readonly type: "thread.auto-settle.set";
+  readonly commandId: string;
+  readonly threadId: string;
+  readonly enabled: boolean;
+}
+
 export interface WireThreadDeleteCommand {
   readonly type: "thread.delete";
   readonly commandId: string;
@@ -3299,7 +3320,7 @@ export interface WirePreparedRunRetryCommand {
   readonly runId: string;
 }
 
-/** Browser-callable command allowlist (exact 25 discriminants) for `orchestration.dispatchCommand`. */
+/** Browser-callable command allowlist (exact 28 discriminants) for `orchestration.dispatchCommand`. */
 export type WirePublicOrchestrationV2Command =
   | WireThreadCreateCommand
   | WirePublicMessageDispatchCommand
@@ -3311,6 +3332,9 @@ export type WirePublicOrchestrationV2Command =
   | WireThreadUnpinCommand
   | WireThreadSettleCommand
   | WireThreadUnsettleCommand
+  | WireThreadSnoozeCommand
+  | WireThreadUnsnoozeCommand
+  | WireThreadAutoSettleSetCommand
   | WireThreadDeleteCommand
   | WireThreadForkCommand
   | WireThreadModelSelectionSetCommand
