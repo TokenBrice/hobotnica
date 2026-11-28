@@ -1,6 +1,12 @@
 {
   "name": "@hobotnica/scripts",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TokenBrice/hobotnica.git",
+    "directory": "scripts"
+  },
   "type": "module",
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit",

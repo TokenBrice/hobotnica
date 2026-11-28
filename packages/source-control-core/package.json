@@ -1,6 +1,12 @@
 {
   "name": "@hobotnica/source-control-core",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TokenBrice/hobotnica.git",
+    "directory": "packages/source-control-core"
+  },
   "type": "module",
   "exports": {
     "./shared/definition": {

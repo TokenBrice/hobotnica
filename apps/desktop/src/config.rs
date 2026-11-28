@@ -151,7 +151,10 @@ fn non_empty_env(name: &str) -> Option<String> {
 }
 
 fn parse_bool_flag(raw: Option<&str>, default: bool) -> bool {
-    match raw.map(|value| value.trim().to_ascii_lowercase()).as_deref() {
+    match raw
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
         Some("1" | "true" | "yes" | "on") => true,
         Some("0" | "false" | "no" | "off") => false,
         _ => default,
@@ -215,11 +218,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     normalized
 }
 
-pub fn reject_stock_t3_path(
-    label: &str,
-    candidate: &Path,
-    home_dir: &Path,
-) -> Result<(), String> {
+pub fn reject_stock_t3_path(label: &str, candidate: &Path, home_dir: &Path) -> Result<(), String> {
     let raw_stock = normalize_lexical(&home_dir.join(".t3"));
     let canonical_stock = canonicalize_best_effort(&raw_stock);
     let lexical_candidate = normalize_lexical(candidate);
@@ -335,7 +334,9 @@ pub fn url_origin_root(url: &Url) -> Url {
 /// Allow same-origin Hobotnica navigation, Tauri's local fallback page, and internal `about:` frames.
 pub fn is_same_app_origin(candidate: &Url, allowed_base: &Url, allow_non_loopback: bool) -> bool {
     match candidate.scheme() {
-        "about" => return candidate.as_str() == "about:blank" || candidate.as_str() == "about:srcdoc",
+        "about" => {
+            return candidate.as_str() == "about:blank" || candidate.as_str() == "about:srcdoc"
+        }
         "blob" => {
             return Url::parse(candidate.path())
                 .map(|inner| is_same_app_origin(&inner, allowed_base, allow_non_loopback))
@@ -456,10 +457,7 @@ fn mint_launch_url(
         .or_else(find_relative_server_bin);
 
     let output = if let Some(bin_path) = cli_bin {
-        let node_bin = env
-            .hobotnica_node_bin
-            .as_deref()
-            .unwrap_or("node");
+        let node_bin = env.hobotnica_node_bin.as_deref().unwrap_or("node");
         let mut cmd = Command::new(node_bin);
         cmd.arg(bin_path)
             .arg("open")

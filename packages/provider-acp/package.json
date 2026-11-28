@@ -1,6 +1,12 @@
 {
   "name": "@hobotnica/provider-acp",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TokenBrice/hobotnica.git",
+    "directory": "packages/provider-acp"
+  },
   "type": "module",
   "exports": {
     "./server/AcpSessionRuntime": {

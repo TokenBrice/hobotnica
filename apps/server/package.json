@@ -1,8 +1,27 @@
 {
   "name": "hobotnica",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Hobotnica local server and CLI",
+  "keywords": [
+    "acp",
+    "agents",
+    "claude",
+    "cli",
+    "codex",
+    "hobotnica",
+    "mcp",
+    "orchestration"
+  ],
+  "homepage": "https://github.com/TokenBrice/hobotnica#readme",
+  "bugs": {
+    "url": "https://github.com/TokenBrice/hobotnica/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TokenBrice/hobotnica.git",
+    "directory": "apps/server"
+  },
   "bin": {
     "hobotnica": "./dist/bin.mjs"
   },
@@ -17,8 +36,8 @@
     "build:exe": "node scripts/cli.ts build-exe",
     "start": "node dist/bin.mjs",
     "test": "vp test run",
-    "record:codex-replay": "bun scripts/record-codex-app-server-replay-fixture.ts",
-    "record:claude-replay": "bun scripts/record-claude-agent-sdk-replay-fixture.ts"
+    "record:codex-replay": "node scripts/record-codex-app-server-replay-fixture.ts",
+    "record:claude-replay": "node scripts/record-claude-agent-sdk-replay-fixture.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.321",

@@ -140,9 +140,9 @@ fn configure_linux_webview(
 
                 if devtools_enabled {
                     let is_f12 = keyval == keys::constants::F12;
-                    let is_ctrl_shift_i =
-                        state.contains(ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
-                            && matches!(keyval, keys::constants::I | keys::constants::i);
+                    let is_ctrl_shift_i = state
+                        .contains(ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
+                        && matches!(keyval, keys::constants::I | keys::constants::i);
 
                     if is_f12 || is_ctrl_shift_i {
                         if toggle_window.is_devtools_open() {
@@ -243,7 +243,11 @@ fn main() {
                 .build()?;
 
             #[cfg(target_os = "linux")]
-            configure_linux_webview(&window, config.webview_data_dir.clone(), config.devtools_enabled);
+            configure_linux_webview(
+                &window,
+                config.webview_data_dir.clone(),
+                config.devtools_enabled,
+            );
 
             Ok(())
         })

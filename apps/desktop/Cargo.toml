@@ -1,9 +1,12 @@
 [package]
 name = "hobotnica-desktop"
-version = "0.1.0"
+version = "0.1.2"
 description = "Thin Linux/Hyprland Tauri v2 desktop shell for Hobotnica"
 edition = "2021"
+rust-version = "1.90"
 license = "MIT"
+repository = "https://github.com/TokenBrice/hobotnica"
+homepage = "https://github.com/TokenBrice/hobotnica#readme"
 publish = false
 
 [build-dependencies]
