@@ -219,13 +219,18 @@ function mergeAcpAppContext(
 }
 
 function sendPromptWhenIdle<A>(
-  turn: { readonly interrupted: boolean; readonly finalized: boolean },
+  turn: Pick<ActiveAcpTurn, "interrupted" | "finalized" | "promptDispatched">,
   prompt: () => Effect.Effect<A, EffectAcpErrors.AcpError>,
   superseded: () => boolean = () => false,
 ): Effect.Effect<A, EffectAcpErrors.AcpError> {
   // A Stop or a prompt-steer can land during the wait, so both are rechecked before each resend.
   const stopped = () => turn.interrupted || turn.finalized || superseded();
   return prompt().pipe(
+    Effect.tapError((error) =>
+      isAgentBusyPromptError(error)
+        ? Deferred.succeed(turn.promptDispatched, undefined)
+        : Effect.void,
+    ),
     Effect.catchIf(
       (error) => isAgentBusyPromptError(error) && !stopped(),
       (error) =>
@@ -3377,7 +3382,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? {}
               : { processEnvironment: mcpContext.processEnvironment }),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
-            interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
+            ...(flavor.interruptPromptOnCancel === undefined
+              ? {}
+              : { interruptPromptOnCancel: flavor.interruptPromptOnCancel }),
             clientCapabilities: {
               fs: {
                 readTextFile: flavor.clientFileSystem !== undefined,
@@ -8034,6 +8041,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* markSessionCompacted(normalized.sessionId, normalized.update.compactionId);
               }
               yield* handleSessionUpdate(normalized);
+              // A tool keeps the clock paused through projection of its terminal update.
+              if (
+                normalized.update.sessionUpdate === "tool_call" ||
+                normalized.update.sessionUpdate === "tool_call_update"
+              ) {
+                yield* notePromptProgress(normalized);
+              }
             },
             Effect.mapError(
               (cause) =>
@@ -11420,8 +11434,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               return yield* Effect.uninterruptibleMask((restore) =>
                 Effect.gen(function* () {
                   yield* restore(runtimeTransitionPermit.take(1));
-                  // Stop's caller times out on this call. The transition runs in its own fiber so
-                  // a stalled hard teardown keeps its state and permit without holding the caller.
+                  // The runtime owns Stop through native confirmation or teardown, even if its caller leaves.
                   const transitionFiber = yield* Effect.gen(function* () {
                     const transition = yield* Effect.gen(function* () {
                       const interruptContext = yield* Ref.get(activeTurn);
@@ -11678,7 +11691,29 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       } else {
                         // Settled soft interrupts have no prompt to cancel; cancel could kill background subagents.
                         if (!settledSoftInterrupt && (yield* promptStillRunsAfterHold(context))) {
-                          yield* runtime.cancel;
+                          // Stop can win the race with the forked prompt fiber.
+                          const admitted = yield* Effect.raceFirst(
+                            Effect.raceFirst(
+                              Deferred.await(context.promptDispatched),
+                              Deferred.await(context.promptWireSettled),
+                            ).pipe(Effect.as(true)),
+                            Deferred.await(context.completed).pipe(Effect.as(false)),
+                          ).pipe(Effect.timeoutOption(ACP_STOP_CONFIRM_TIMEOUT_MS));
+                          if (Option.isNone(admitted)) {
+                            yield* runtimeCallbackPermit.withPermit(
+                              Effect.gen(function* () {
+                                const generation = yield* Ref.get(runtimeCallbackGeneration);
+                                yield* quarantineNativeTransportAtGeneration(generation);
+                                yield* advanceRuntimeCallbackGeneration;
+                                yield* Ref.set(runtimeRestartRequired, true);
+                                yield* finalizeTurn(context, "interrupted");
+                              }),
+                            );
+                            if (runtimeScope !== undefined)
+                              yield* Scope.close(runtimeScope, Exit.void);
+                          } else if (admitted.value) {
+                            yield* runtime.cancel;
+                          }
                         }
                         if (restartRuntime && flavor.restartRuntimeAfterInterrupt === true) {
                           yield* Ref.set(runtimeRestartRequired, true);
@@ -11719,11 +11754,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     Effect.ensuring(runtimeTransitionPermit.release(1)),
                     Effect.forkIn(sessionScope, { startImmediately: true, uninterruptible: true }),
                   );
-                  return yield* restore(Fiber.join(transitionFiber)).pipe(
-                    Effect.onInterrupt(() =>
-                      Fiber.interrupt(transitionFiber).pipe(Effect.forkDetach, Effect.asVoid),
-                    ),
-                  );
+                  return yield* restore(Fiber.join(transitionFiber));
                 }),
               );
             },

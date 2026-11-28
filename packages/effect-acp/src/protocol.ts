@@ -25,6 +25,7 @@ import { CLIENT_METHODS } from "./_generated/meta.gen.ts";
 import * as AcpError from "./errors.ts";
 import { isolateNotificationHandler } from "./_internal/shared.ts";
 const isAcpError = Schema.is(AcpError.AcpError);
+const isAcpProtocolParseError = Schema.is(AcpError.AcpProtocolParseError);
 
 export interface AcpProtocolLogEvent {
   readonly direction: "incoming" | "outgoing";
@@ -74,6 +75,7 @@ export interface AcpStdio extends Omit<Stdio.Stdio, "stdin"> {
 
 export interface AcpPatchedProtocolOptions {
   readonly stdio: AcpStdio;
+  readonly maxIncomingLineBytes?: number;
   readonly terminationError?: Effect.Effect<AcpError.AcpError>;
   readonly serverRequestMethods: ReadonlySet<string>;
   readonly logIncoming?: boolean;
@@ -199,12 +201,14 @@ const decodeElicitationComplete = Schema.decodeUnknownEffect(
   AcpSchema.CompleteElicitationNotification,
 );
 const parserFactory = RpcSerialization.ndJsonRpc();
+const MAX_INCOMING_LINE_BYTES = 64 * 1024 * 1024;
 // ndJsonRpc skips lines that are not JSON. A malformed agent line has to end the
 // session, so frames are split here and each nonblank one goes through the strict codec.
-const makeStrictNdJsonRpcParser = () => {
+const makeStrictNdJsonRpcParser = (maxLineBytes: number) => {
   const codec = RpcSerialization.jsonRpc().makeUnsafe();
   const decoder = new TextDecoder();
   let buffer = "";
+  let lineBytes = 0;
   const decodeLine = (line: string): ReadonlyArray<AcpDecodedWireMessage> =>
     codec.decode(line).map((message) => ({
       message: normalizeAcpJsonRpcError(
@@ -214,8 +218,24 @@ const makeStrictNdJsonRpcParser = () => {
     }));
   return {
     // Every message in a batch line is charged the whole line.
-    decode: (bytes: Uint8Array | string): ReadonlyArray<AcpDecodedWireMessage> => {
-      const chunk = typeof bytes === "string" ? bytes : decoder.decode(bytes, { stream: true });
+    decode: (bytes: Uint8Array): ReadonlyArray<AcpDecodedWireMessage> => {
+      for (let start = 0; start < bytes.length;) {
+        const newline = bytes.indexOf(10, start);
+        lineBytes += (newline === -1 ? bytes.length : newline) - start;
+        if (lineBytes > maxLineBytes) {
+          buffer = "";
+          lineBytes = 0;
+          throw new AcpError.AcpProtocolParseError({
+            operation: "decode-wire-message",
+            issueSummary: `Incoming ACP line exceeded ${maxLineBytes} bytes`,
+            cause: undefined,
+          });
+        }
+        if (newline === -1) break;
+        lineBytes = 0;
+        start = newline + 1;
+      }
+      const chunk = decoder.decode(bytes, { stream: true });
       const lastNewline = chunk.lastIndexOf("\n");
       // Splitting the whole buffer per chunk is quadratic for multi-megabyte lines.
       if (lastNewline === -1) {
@@ -336,7 +356,7 @@ function normalizeAcpJsonRpcError(
 export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(function* (
   options: AcpPatchedProtocolOptions,
 ): Effect.fn.Return<AcpPatchedProtocol, never, Scope.Scope> {
-  const parser = makeStrictNdJsonRpcParser();
+  const parser = makeStrictNdJsonRpcParser(options.maxIncomingLineBytes ?? MAX_INCOMING_LINE_BYTES);
   const serverQueue = yield* Queue.unbounded<RpcMessage.FromClientEncoded>();
   const clientQueue = yield* Queue.unbounded<RpcMessage.FromServerEncoded>();
   const rawNotifications = yield* Queue.unbounded<AcpBufferedRawNotification, Cause.Done<void>>();
@@ -843,10 +863,12 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
           Effect.try({
             try: () => parser.decode(data),
             catch: (cause) =>
-              new AcpError.AcpProtocolParseError({
-                operation: "decode-wire-message",
-                cause,
-              }),
+              isAcpProtocolParseError(cause)
+                ? cause
+                : new AcpError.AcpProtocolParseError({
+                    operation: "decode-wire-message",
+                    cause,
+                  }),
           }),
         ),
         Effect.tap((decoded) =>

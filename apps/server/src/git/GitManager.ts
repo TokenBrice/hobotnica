@@ -3837,6 +3837,22 @@ export const make = Effect.gen(function* () {
         localBranches,
       );
 
+      const fetchPullRequestHeadCommit = (cwd: string) =>
+        changeRequestHeadRef(cwd, pullRequest.number).pipe(
+          Effect.flatMap((ref) => gitCore.fetchRefCommit({ cwd, ref })),
+          Effect.filterOrFail(
+            (resolved) =>
+              pullRequestSummary.headSha === undefined ||
+              resolved.commitSha === pullRequestSummary.headSha,
+            () =>
+              new GitManagerError({
+                operation: "preparePullRequestThread",
+                cwd,
+                detail: "The fetched ref does not match the pull request head.",
+              }),
+          ),
+        );
+
       // Git refuses to move checked-out branches; advance reused checkouts from inside their worktree.
       const reuseExistingWorktree = Effect.fn("reuseExistingWorktree")(function* (
         worktreePath: string,
@@ -3866,8 +3882,7 @@ export const make = Effect.gen(function* () {
         // head. The branch's upstream does not: configuring it is best-effort, so a branch cut
         // from `origin/main` whose head branch has since been deleted still resolves — and
         // following it would move the checkout onto main and call that the pull request.
-        const refreshed = yield* changeRequestHeadRef(worktreePath, pullRequest.number).pipe(
-          Effect.flatMap((ref) => gitCore.fetchRefCommit({ cwd: worktreePath, ref })),
+        const refreshed = yield* fetchPullRequestHeadCommit(worktreePath).pipe(
           // A host that publishes no head ref leaves the remote-tracking branch,
           // taken only where it is the head branch's own rather than whatever the checkout
           // happened to be cut from.
@@ -3884,10 +3899,18 @@ export const make = Effect.gen(function* () {
                   detail: "The pull request head could not be resolved for this checkout.",
                 });
               }
-              return yield* gitCore.resolveCommit({
+              const target = yield* gitCore.resolveCommit({
                 cwd: worktreePath,
                 revision: details.upstreamRef,
               });
+              if (target.commitSha !== pullRequestSummary.headSha) {
+                return yield* new GitManagerError({
+                  operation: "preparePullRequestThread",
+                  cwd: worktreePath,
+                  detail: "The configured upstream does not match the pull request head.",
+                });
+              }
+              return target;
             }),
           ),
           Effect.flatMap((target) =>
@@ -3969,19 +3992,7 @@ export const make = Effect.gen(function* () {
           pullRequestWithRemoteInfo,
           localPullRequestBranch,
         );
-        const target = yield* changeRequestHeadRef(cwd, pullRequest.number).pipe(
-          Effect.flatMap((ref) => gitCore.fetchRefCommit({ cwd, ref })),
-          Effect.filterOrFail(
-            (resolved) =>
-              pullRequestSummary.headSha === undefined ||
-              resolved.commitSha === pullRequestSummary.headSha,
-            () =>
-              new GitManagerError({
-                operation: "preparePullRequestThread",
-                cwd,
-                detail: "The fetched ref does not match the pull request head.",
-              }),
-          ),
+        const target = yield* fetchPullRequestHeadCommit(cwd).pipe(
           Effect.catch(() =>
             gitCore.resolveCommit({ cwd, revision: "@{upstream}" }).pipe(
               Effect.filterOrFail(

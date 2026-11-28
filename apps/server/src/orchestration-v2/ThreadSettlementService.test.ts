@@ -1,7 +1,9 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { SourceControlProviderKind } from "@hobotnica/contracts";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import {
+  CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitManagerError,
@@ -16,7 +18,6 @@ import {
   TurnItemId,
   type OrchestrationProjectShell,
   type OrchestrationV2AppThread,
-  type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
@@ -28,6 +29,8 @@ import { applyServerSettingsPatch } from "@hobotnica/shared/serverSettings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -46,9 +49,13 @@ import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
@@ -483,7 +490,10 @@ describe("autoSettlementSettingsKey", () => {
   });
 });
 
-type AutoSettleCommand = Extract<OrchestrationV2Command, { readonly type: "thread.auto-settle" }>;
+type AutoSettleCommand = Extract<
+  Parameters<Orchestrator.OrchestratorV2Shape["dispatch"]>[0],
+  { readonly type: "thread.auto-settle" }
+>;
 
 const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
 
@@ -587,9 +597,6 @@ interface HarnessOptions {
   readonly existingWorktreePaths?: ReadonlyArray<string>;
   readonly unreadablePaths?: ReadonlyArray<string>;
   readonly onDispatch?: (command: AutoSettleCommand) => Effect.Effect<void>;
-  readonly onScriptRun?: (
-    input: WorktreeSetupRunner.WorktreeSetupRunnerInput,
-  ) => Effect.Effect<void>;
   readonly onStopOnSettle?: (threadId: string) => Effect.Effect<void>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
   readonly projections?: ProjectionStore.ProjectionStoreV2Shape;
@@ -735,13 +742,11 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
         Stream.tap((event) => Queue.offer(observedEvents, event.id)),
       ),
       dispatch,
+      latestThreadEventSequence: Effect.succeed(13),
     }),
     Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
       runForThread: (input) =>
-        Queue.offer(scriptRuns, input).pipe(
-          Effect.andThen(options.onScriptRun?.(input) ?? Effect.void),
-          Effect.as({ status: "no-script" } as const),
-        ),
+        Queue.offer(scriptRuns, input).pipe(Effect.as({ status: "no-script" } as const)),
       stopOnSettle: (threadId) =>
         Queue.offer(stoppedOnSettle, { threadId }).pipe(
           Effect.andThen(options.onStopOnSettle?.(threadId) ?? Effect.void),
@@ -802,6 +807,10 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       number: 42,
       mergedAt: NOW,
     }),
+    layerCleanup: ThreadSettlementService.layerCleanup.pipe(
+      Layer.provide(layerDependencies),
+      Layer.provideMerge(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+    ),
     layer: Layer.effect(
       ThreadSettlementService.ThreadSettlementServiceV2,
       ThreadSettlementService.make,
@@ -861,6 +870,252 @@ const settledEvent = (thread: OrchestrationV2AppThread): OrchestrationV2DomainEv
   occurredAt: DateTime.makeUnsafe(NOW),
   payload: thread,
 });
+
+const runSettlementCleanup = Effect.fn("runSettlementCleanup")(function* (
+  thread: OrchestrationV2AppThread,
+) {
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const cleanup = yield* ThreadSettlementService.ThreadSettlementCleanup;
+  const workerId = "settle-test-worker";
+  const effectId = `effect:${thread.id}`;
+  const settledAtMs = DateTime.toEpochMillis(thread.settledAt!);
+  yield* outbox.enqueue([
+    {
+      id: effectId,
+      threadId: thread.id,
+      commandId: CommandId.make(`command:${thread.id}`),
+      request: { type: "thread.settle-cleanup", settledAtMs },
+    },
+  ]);
+  assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, effectId);
+  yield* cleanup.cleanUpSettledThread({ threadId: thread.id, settledAtMs, effectId, workerId });
+  assert.isTrue(yield* outbox.succeed({ effectId, workerId }));
+});
+
+const createSettlementThread = (thread: OrchestrationV2AppThread) =>
+  Orchestrator.OrchestratorV2.use((orchestrator) =>
+    orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`create:${thread.id}`),
+      threadId: thread.id,
+      projectId: thread.projectId,
+      title: thread.title,
+      modelSelection: thread.modelSelection,
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+      branch: thread.branch,
+      worktreePath: thread.worktreePath,
+      createdBy: "user",
+      creationSource: "web",
+    }),
+  );
+
+const makeSettlementReplayLayer = (
+  options?: Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2],
+) =>
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "thread-settlement" },
+    ProviderAdapterRegistry.layerFromAdapters([]),
+    { ...options, runEffectWorker: false },
+  );
+
+it.effect.each([false, true])(
+  "rejects settlement when a same-ms pin advanced the sequence (unpinned again: %s)",
+  (unpin) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const thread = appThread("settlement-pin-race", null);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* createSettlementThread(thread);
+      const observedSequence = yield* orchestrator.latestThreadEventSequence;
+      const snapshot = yield* orchestrator.getThreadProjection(thread.id);
+      yield* orchestrator.dispatch({
+        type: "thread.pin",
+        commandId: CommandId.make("pin-race"),
+        threadId: thread.id,
+      });
+      if (unpin) {
+        yield* orchestrator.dispatch({
+          type: "thread.unpin",
+          commandId: CommandId.make("unpin-race"),
+          threadId: thread.id,
+        });
+      }
+      const result = yield* orchestrator
+        .dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make("settle-race"),
+          threadId: thread.id,
+          snapshotAt: snapshot.thread.updatedAt,
+          observedSequence,
+        })
+        .pipe(Effect.exit);
+      const current = (yield* orchestrator.getThreadProjection(thread.id)).thread;
+      assert.isTrue(Exit.isFailure(result));
+      assert.deepEqual(current.updatedAt, snapshot.thread.updatedAt);
+      assert.deepEqual(current.pinnedAt ?? null, unpin ? null : snapshot.thread.updatedAt);
+      assert.isNull(current.settledAt);
+    }).pipe(Effect.provide(makeSettlementReplayLayer())),
+);
+
+it.effect(
+  "drains settlement cleanup after reopening SQLite and warns about an interrupted launch",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const worktreePath = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-settlement-" });
+      const database = SqlitePersistence.layerFromPath(
+        path.join(worktreePath, "state.sqlite"),
+      ).pipe(Layer.provide(NodeServices.layer));
+      const thread = appThread("durable-settlement", null, worktreePath);
+      const settle = {
+        type: "thread.settle",
+        commandId: CommandId.make("settle-durable"),
+        threadId: thread.id,
+      } as const;
+      const actions = yield* Ref.make<readonly string[]>([]);
+      const attempts = yield* Ref.make(0);
+      const launched = yield* Deferred.make<void>();
+      const warnings: unknown[] = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") warnings.push(message);
+      });
+      const scripts = Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
+        stopOnSettle: (threadId) =>
+          Ref.update(actions, (entries) => [...entries, `stop:${threadId}`]),
+        runForThread: (input) =>
+          Effect.gen(function* () {
+            assert.equal(input.threadId, thread.id);
+            assert.equal(input.worktreePath, worktreePath);
+            if ((yield* Ref.updateAndGet(attempts, (count) => count + 1)) === 1) {
+              return yield* new WorktreeSetupRunner.WorktreeSetupOperationError({
+                threadId: thread.id,
+                worktreePath,
+                operation: "spawn",
+                cause: "simulated launch failure",
+              });
+            }
+            yield* Ref.update(actions, (entries) => [...entries, input.trigger!]);
+            yield* Deferred.succeed(launched, undefined);
+            return yield* Effect.never;
+          }),
+      });
+      const replayLayer = makeSettlementReplayLayer({ databaseLayer: database });
+      const cleanup = ThreadSettlementService.layerCleanup.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            EffectOutbox.layer,
+            ProjectionStore.layer,
+            ProjectStore.layer,
+            ServerSettings.layerTest(),
+            scripts,
+          ).pipe(Layer.provide(database)),
+        ),
+        Layer.provide(NodeServices.layer),
+      );
+      const workerLayer = replayLayer.pipe(Layer.provide(cleanup), Layer.provideMerge(database));
+
+      const effectId = yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        yield* createSettlementThread(thread);
+        const receipt = yield* orchestrator.dispatch(settle);
+        assert.isTrue(receipt.storedEvents.some(({ event }) => event.type === "thread.settled"));
+        const [effect] = yield* outbox.listByCommandId(settle.commandId);
+        assert.equal(effect?.request.type, "thread.settle-cleanup");
+        assert.equal(effect?.status, "pending");
+        assert.equal(
+          Option.getOrThrow(yield* outbox.claimNext({ workerId: "exited" })).id,
+          effect?.id,
+        );
+        return effect!.id;
+      }).pipe(Effect.provide(replayLayer));
+      assert.deepEqual(yield* Ref.get(actions), []);
+
+      yield* Effect.gen(function* () {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        assert.deepEqual(yield* outbox.reconcileAfterProcessLoss, { requeued: 1, cancelled: 0 });
+        assert.equal(yield* worker.drain(), 1);
+        assert.equal(Option.getOrThrow(yield* outbox.get(effectId)).status, "pending");
+        yield* TestClock.adjust("200 millis");
+        const running = yield* worker.drain().pipe(Effect.forkScoped);
+        yield* Deferred.await(launched);
+        yield* Fiber.interrupt(running);
+        const effect = Option.getOrThrow(yield* outbox.get(effectId));
+        assert.equal(effect.status, "running");
+        assert.deepInclude(effect.request, { scriptClaimed: true });
+      }).pipe(Effect.provide(workerLayer));
+
+      yield* Effect.gen(function* () {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        assert.deepEqual(yield* outbox.reconcileAfterProcessLoss, { requeued: 1, cancelled: 0 });
+        yield* orchestrator.dispatch({
+          ...settle,
+          commandId: CommandId.make("settle-durable-repeat"),
+        });
+        assert.equal(yield* worker.drain(), 1);
+        assert.equal(Option.getOrThrow(yield* outbox.get(effectId)).status, "succeeded");
+      }).pipe(
+        Effect.provide(
+          workerLayer.pipe(
+            Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
+          ),
+        ),
+      );
+      assert.equal(yield* Ref.get(attempts), 2);
+      assert.deepEqual(yield* Ref.get(actions), [
+        `stop:${thread.id}`,
+        `stop:${thread.id}`,
+        "settle",
+      ]);
+      assert.deepEqual(warnings, [
+        [
+          "Settle script launch skipped after an interrupted claim with an uncertain outcome",
+          { threadId: thread.id, effectId, settledAtMs: Date.parse(NOW) },
+        ],
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("enqueues cleanup when a thread re-settles at the same time", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(NOW));
+    const thread = appThread("re-settle-cleanup", null);
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    yield* createSettlementThread(thread);
+    const settle = {
+      type: "thread.settle",
+      commandId: CommandId.make("settle-first"),
+      threadId: thread.id,
+      settledAt: DateTime.makeUnsafe(NOW),
+    } as const;
+    yield* orchestrator.dispatch(settle);
+    const workerId = "resettle-test";
+    const first = Option.getOrThrow(yield* outbox.claimNext({ workerId }));
+    assert.isTrue(yield* outbox.succeed({ effectId: first.id, workerId }));
+    yield* orchestrator.dispatch({
+      type: "thread.unsettle",
+      commandId: CommandId.make("unsettle"),
+      threadId: thread.id,
+      reason: "user",
+    });
+    const resettle = { ...settle, commandId: CommandId.make("settle-again") };
+    yield* orchestrator.dispatch(resettle);
+    yield* orchestrator.dispatch(resettle);
+    const effects = yield* outbox.listByCommandId(resettle.commandId);
+    assert.lengthOf(effects, 1);
+    const second = Option.getOrThrow(yield* outbox.claimNext({ workerId }));
+    assert.equal(second.id, effects[0]?.id);
+    assert.notEqual(second.id, first.id);
+    assert.deepEqual(second.request, first.request);
+  }).pipe(Effect.provide(makeSettlementReplayLayer())),
+);
 
 describe("ThreadSettlementServiceV2 worker", () => {
   it.effect("skips settings and PR decisions for recent branchless threads", () =>
@@ -1084,13 +1339,11 @@ describe("ThreadSettlementServiceV2 worker", () => {
         const empty = child("empty");
         const recent = child("recent");
         const busy = child("busy");
-        const marker = appThread("marker", "settled");
         for (const thread of [
           parent,
           empty,
           recent,
           busy,
-          marker,
           child("pinned", { pinnedAt: DateTime.makeUnsafe(NOW) }),
           child("opted-out", { autoSettleDisabledAt: DateTime.makeUnsafe(NOW) }),
         ]) {
@@ -1155,6 +1408,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
           ]);
           for (const command of commands) {
             expect(command.snapshotAt).toEqual(DateTime.makeUnsafe(NOW));
+            expect(command.observedSequence).toBe(13);
             expect(command.settledAt).toBeUndefined();
           }
           const finished: OrchestrationV2DomainEvent = {
@@ -1166,9 +1420,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
           };
           yield* store.apply(finished);
           yield* fixture.publishEvent(finished);
-          // Cleanup of the following event marks delivery of the run event before draining.
-          yield* fixture.publishEvent(settledEvent(marker));
-          expect(yield* Queue.take(fixture.stoppedOnSettle)).toEqual({ threadId: marker.id });
+          yield* Queue.take(fixture.snapshotReads);
           yield* service.drain;
           expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
             empty.id,
@@ -1258,8 +1510,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
             relationshipToParent: "subagent" as const,
           },
         };
-        const marker = appThread("marker", "settled");
-        for (const thread of [parent, child, marker]) {
+        for (const thread of [parent, child]) {
           yield* store.apply({
             type: "thread.created",
             id: EventId.make(`created:${thread.id}`),
@@ -1304,9 +1555,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
           });
           yield* store.apply(event);
           yield* fixture.publishEvent(event);
-          yield* fixture.publishEvent(settledEvent(marker));
-          expect(yield* Queue.take(fixture.stoppedOnSettle)).toEqual({ threadId: parent.id });
-          expect(yield* Queue.take(fixture.stoppedOnSettle)).toEqual({ threadId: marker.id });
+          yield* Queue.take(fixture.snapshotReads);
           yield* service.drain;
           expect(yield* Ref.get(fixture.commands)).toEqual([
             expect.objectContaining({
@@ -2383,23 +2632,17 @@ describe("ThreadSettlementServiceV2 terminals", () => {
           state === "re-engaged"
             ? { ...settled, settledOverride: "active" as const }
             : { ...settled, deletedAt: DateTime.makeUnsafe(NOW) };
-        const marker = appThread("marker-thread", "settled", "/worktrees/marker");
         const fixture = yield* makeHarness({
           snapshot: makeSnapshot([]),
-          currentThreads: [current, marker],
-          existingWorktreePaths: ["/worktrees/stale", "/worktrees/marker"],
+          currentThreads: [current],
+          existingWorktreePaths: ["/worktrees/stale"],
         });
 
         yield* Effect.gen(function* () {
-          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-          yield* fixture.publishEvent(settledEvent(settled));
-          yield* fixture.publishEvent(settledEvent(marker));
-          assert.deepStrictEqual(yield* Queue.take(fixture.stoppedOnSettle), {
-            threadId: marker.id,
-          });
-          assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
-        }).pipe(Effect.provide(fixture.layer));
+          yield* runSettlementCleanup(settled);
+          assert.strictEqual(yield* Queue.size(fixture.stoppedOnSettle), 0);
+          assert.strictEqual(yield* Queue.size(fixture.scriptRuns), 0);
+        }).pipe(Effect.provide(fixture.layerCleanup));
       }),
   );
 
@@ -2432,23 +2675,24 @@ describe("ThreadSettlementServiceV2 terminals", () => {
       });
 
       yield* Effect.gen(function* () {
-        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-        yield* fixture.publishEvent(settledEvent(shared));
-        yield* fixture.publishEvent(settledEvent(missing));
-        yield* fixture.publishEvent(settledEvent(missingScriptless));
-        yield* fixture.publishEvent(settledEvent(worktree));
+        yield* runSettlementCleanup(shared);
+        yield* runSettlementCleanup(missing);
+        yield* runSettlementCleanup(missingScriptless);
+        yield* runSettlementCleanup(worktree);
         const run = yield* Queue.take(fixture.scriptRuns);
         assert.strictEqual(run.threadId, worktree.id);
         assert.strictEqual(run.worktreePath, "/worktrees/thread");
         assert.strictEqual(run.trigger, "settle");
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const effect = Option.getOrThrow(yield* outbox.get(`effect:${worktree.id}`));
+        assert.deepInclude(effect.request, { scriptClaimed: false });
         // A removed worktree skips a configured settle script; the log is its only trace.
         assert.strictEqual(warnings.length, 1);
         assert.include(warnings[0], missing.id);
         assert.include(warnings[0], "/worktrees/removed");
       }).pipe(
         Effect.provide(
-          fixture.layer.pipe(
+          fixture.layerCleanup.pipe(
             Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
           ),
         ),
@@ -2461,12 +2705,11 @@ describe("ThreadSettlementServiceV2 terminals", () => {
     (state) =>
       Effect.gen(function* () {
         const settled = appThread("stale-thread", "settled", "/worktrees/stale");
-        const marker = appThread("marker-thread", "settled", "/worktrees/marker");
-        const currentThreads = [settled, marker];
+        const currentThreads = [settled];
         const fixture = yield* makeHarness({
           snapshot: makeSnapshot([]),
           currentThreads,
-          existingWorktreePaths: ["/worktrees/stale", "/worktrees/marker"],
+          existingWorktreePaths: ["/worktrees/stale"],
           onStopOnSettle: () =>
             Effect.sync(() => {
               currentThreads[0] =
@@ -2477,12 +2720,10 @@ describe("ThreadSettlementServiceV2 terminals", () => {
         });
 
         yield* Effect.gen(function* () {
-          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-          yield* fixture.publishEvent(settledEvent(settled));
-          yield* fixture.publishEvent(settledEvent(marker));
-          assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
-        }).pipe(Effect.provide(fixture.layer));
+          yield* runSettlementCleanup(settled);
+          assert.strictEqual(yield* Queue.size(fixture.stoppedOnSettle), 1);
+          assert.strictEqual(yield* Queue.size(fixture.scriptRuns), 0);
+        }).pipe(Effect.provide(fixture.layerCleanup));
       }),
   );
 
@@ -2506,65 +2747,12 @@ describe("ThreadSettlementServiceV2 terminals", () => {
       });
 
       yield* Effect.gen(function* () {
-        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-        // Events run in order, so the first run belongs to the second event
-        // only if the shared-worktree child was skipped. Both still close.
-        yield* fixture.publishEvent(settledEvent(shared));
-        yield* fixture.publishEvent(settledEvent(own));
+        yield* runSettlementCleanup(shared);
+        yield* runSettlementCleanup(own);
         assert.deepStrictEqual(yield* Queue.take(fixture.stoppedOnSettle), { threadId: shared.id });
         assert.deepStrictEqual(yield* Queue.take(fixture.stoppedOnSettle), { threadId: own.id });
         assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, own.id);
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("runs the settle script once when a settlement is re-emitted", () =>
-    Effect.gen(function* () {
-      const repeated = appThread("repeated-thread", "settled", "/worktrees/repeated");
-      const marker = appThread("marker-thread", "settled", "/worktrees/marker");
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([]),
-        currentThreads: [repeated, marker],
-        existingWorktreePaths: ["/worktrees/repeated", "/worktrees/marker"],
-      });
-
-      yield* Effect.gen(function* () {
-        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-        yield* fixture.publishEvent(settledEvent(repeated));
-        yield* fixture.publishEvent(settledEvent(repeated));
-        yield* fixture.publishEvent(settledEvent(marker));
-        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, repeated.id);
-        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("retries the settle script on a re-emitted settlement after a failed start", () =>
-    Effect.gen(function* () {
-      const thread = appThread("failed-start-thread", "settled", "/worktrees/failed-start");
-      const starts = yield* Ref.make(0);
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([]),
-        currentThreads: [thread],
-        existingWorktreePaths: ["/worktrees/failed-start"],
-        onScriptRun: () =>
-          Ref.updateAndGet(starts, (count) => count + 1).pipe(
-            Effect.flatMap((count) =>
-              count === 1 ? Effect.die(new Error("terminal failed to open")) : Effect.void,
-            ),
-          ),
-      });
-
-      yield* Effect.gen(function* () {
-        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-        yield* fixture.publishEvent(settledEvent(thread));
-        yield* fixture.publishEvent(settledEvent(thread));
-        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, thread.id);
-        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, thread.id);
-      }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provide(fixture.layerCleanup));
     }),
   );
 });

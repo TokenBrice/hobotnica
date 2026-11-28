@@ -32,6 +32,8 @@ import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 
+const BLOCKING_SETUP_TIMEOUT = "10 minutes";
+
 export class WorktreeMcpService extends Context.Service<
   WorktreeMcpService,
   {
@@ -274,7 +276,10 @@ const make = Effect.gen(function* () {
               {
                 readonly path: string;
                 readonly refName: string;
-                readonly taskFolder: string | null;
+                readonly taskFolder: {
+                  readonly root: string;
+                  readonly createdBranchIn: ReadonlyMap<string, string>;
+                } | null;
               },
               GitCommandError | TaskFolderError
             > =>
@@ -306,7 +311,10 @@ const make = Effect.gen(function* () {
                         return {
                           path: created.taskFolder.projectPath,
                           refName: created.branch,
-                          taskFolder: created.taskFolder.root,
+                          taskFolder: {
+                            root: created.taskFolder.root,
+                            createdBranchIn: created.createdBranchIn,
+                          },
                         };
                       }),
                     ),
@@ -316,6 +324,8 @@ const make = Effect.gen(function* () {
 
         const reportFailed = (logMessage: string) =>
           Effect.catchCause((cause: Cause.Cause<unknown>) => {
+            if (Cause.hasInterruptsOnly(cause))
+              return Effect.failCause(cause as Cause.Cause<never>);
             const detail = errorMessage(Cause.squash(cause));
             return Effect.logWarning(logMessage, {
               threadId: scope.thread.threadId,
@@ -342,16 +352,16 @@ const make = Effect.gen(function* () {
                     ),
                   )
               : taskFolders.remove({
-                  root: createdTaskFolder,
+                  root: createdTaskFolder.root,
                   force: true,
                   forget: true,
                   projectCommands: projectCommandsNow,
                   deleteBranch: worktree.refName,
+                  deleteBranchIn: createdTaskFolder.createdBranchIn,
                 }),
         ).pipe(Effect.ignoreCause({ log: true }));
 
-        const recheckAndBind = Effect.gen(function* () {
-          // A concurrent UI binding may have landed during git work; do not orphan a second worktree.
+        const recheckAttachment = Effect.fn("WorktreeMcpService.recheckAttachment")(function* () {
           const recheck = yield* loadThread(scope);
           if (recheck.thread.worktreePath !== null) {
             return yield* alreadyInWorktree(recheck.thread.worktreePath);
@@ -362,6 +372,85 @@ const make = Effect.gen(function* () {
               `Thread '${scope.thread.threadId}' was archived while the worktree was being created; the handoff was rolled back.`,
             );
           }
+          return recheck.thread;
+        });
+        const thread = yield* recheckAttachment().pipe(Effect.onError(() => removeCreatedWorktree));
+        let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
+        const setupRequested = input.runSetupScript ?? true;
+        // The saved setup script is the project's code too: below Full access it waits for a person.
+        const setupWaitsForFullAccess =
+          setupRequested &&
+          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
+            "agent-below-full-access";
+        const runSetup = setupRequested && !setupWaitsForFullAccess;
+        const cancelSetup = runSetup
+          ? Effect.suspend(() => setupScriptRunner.cancel(scope.thread.threadId)).pipe(
+              Effect.ignoreCause({ log: true }),
+            )
+          : Effect.void;
+        const cancelAndRemove = cancelSetup.pipe(Effect.andThen(removeCreatedWorktree));
+        if (runSetup) {
+          setupScript = yield* setupScriptRunner
+            .runForThread({
+              threadId: scope.thread.threadId,
+              projectId: projection.thread.projectId,
+              projectCwd,
+              worktreePath,
+              project: {
+                id: project.id,
+                workspaceRoot: project.workspaceRoot,
+                scripts: project.scripts,
+              },
+              observeCompletion: {},
+            })
+            .pipe(
+              Effect.flatMap(
+                Effect.fnUntraced(
+                  function* (result): Effect.fn.Return<WorktreeMcpSetupScriptStatus> {
+                    if (result.status === "no-script") return { status: "no-script" };
+                    if (result.status === "skipped-for-link") return { status: "skipped" };
+                    if (!result.async) {
+                      const completed = yield* restore(
+                        (result.completion ?? Effect.undefined).pipe(
+                          Effect.timeoutOption(BLOCKING_SETUP_TIMEOUT),
+                        ),
+                      );
+                      if (Option.isNone(completed)) {
+                        yield* cancelSetup;
+                        return {
+                          status: "failed",
+                          detail: `The blocking setup script timed out after ${BLOCKING_SETUP_TIMEOUT}.`,
+                        };
+                      }
+                      const exitCode = completed.value?.exitCode;
+                      if (exitCode !== 0) {
+                        return {
+                          status: "failed",
+                          detail:
+                            exitCode == null
+                              ? "The blocking setup script did not complete successfully."
+                              : `The blocking setup script exited with code ${exitCode}.`,
+                        };
+                      }
+                    }
+                    return {
+                      status: "started",
+                      scriptName: result.scriptName,
+                      terminalId: result.terminalId,
+                    };
+                  },
+                ),
+              ),
+              Effect.onError(() => cancelSetup),
+              reportFailed("worktree handoff setup script failed"),
+              Effect.onInterrupt(() => removeCreatedWorktree),
+            );
+        }
+        const continuationPrompt =
+          setupScript.status === "failed" ? undefined : input.continuationPrompt;
+
+        const recheckAndBind = Effect.gen(function* () {
+          if (runSetup) yield* recheckAttachment().pipe(Effect.onError(() => cancelAndRemove));
           return yield* threadManagement
             .dispatch({
               type: "thread.metadata.update",
@@ -371,12 +460,12 @@ const make = Effect.gen(function* () {
               worktreePath,
               expectedWorktreePath: null,
               // Binding detaches the session and ends the caller; a later send could lose the race.
-              ...(input.continuationPrompt === undefined
+              ...(continuationPrompt === undefined
                 ? {}
                 : {
                     continuation: {
                       messageId: ids.continuationMessageId,
-                      text: input.continuationPrompt,
+                      text: continuationPrompt,
                     },
                   }),
             })
@@ -391,17 +480,16 @@ const make = Effect.gen(function* () {
                       ),
                     ),
               ),
+              // An interrupted dispatch may have committed the binding, so keep the checkout.
+              Effect.onError((cause) =>
+                Cause.hasInterruptsOnly(cause) ? cancelSetup : cancelAndRemove,
+              ),
             );
-        }).pipe(
-          // Do not remove on interruption alone; the thread binding may already have committed.
-          Effect.onError((cause) =>
-            Cause.hasInterruptsOnly(cause) ? Effect.void : removeCreatedWorktree,
-          ),
-        );
+        });
 
         const bound = yield* recheckAndBind;
         const continuation: WorktreeMcpContinuationStatus =
-          input.continuationPrompt === undefined
+          continuationPrompt === undefined
             ? { status: "skipped" }
             : {
                 status: "scheduled",
@@ -416,40 +504,6 @@ const make = Effect.gen(function* () {
           .refreshStatus(worktreePath)
           .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach);
 
-        let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
-        // The saved setup script is the project's code too: below Full access it waits for a person.
-        const setupWaitsForFullAccess =
-          (input.runSetupScript ?? true) &&
-          (yield* projectCommandsNow) === "agent-below-full-access";
-        if ((input.runSetupScript ?? true) && !setupWaitsForFullAccess) {
-          setupScript = yield* setupScriptRunner
-            .runForThread({
-              threadId: scope.thread.threadId,
-              projectId: projection.thread.projectId,
-              projectCwd,
-              worktreePath,
-              project: {
-                id: project.id,
-                workspaceRoot: project.workspaceRoot,
-                scripts: project.scripts,
-              },
-            })
-            .pipe(
-              Effect.map((result): WorktreeMcpSetupScriptStatus =>
-                result.status === "started"
-                  ? {
-                      status: "started",
-                      scriptName: result.scriptName,
-                      terminalId: result.terminalId,
-                    }
-                  : result.status === "skipped-for-link"
-                    ? { status: "skipped" }
-                    : { status: "no-script" },
-              ),
-              reportFailed("worktree handoff setup script failed"),
-            );
-        }
-
         const result: WorktreeMcpHandoffResult = {
           worktreePath,
           branch: worktree.refName,
@@ -460,7 +514,9 @@ const make = Effect.gen(function* () {
           note: `${
             continuation.status === "scheduled"
               ? "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn inside the worktree with the conversation preserved. The worktree is not removed automatically when the thread is deleted."
-              : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues inside the worktree when the thread receives its next message. Pass continuationPrompt to resume automatically. The worktree is not removed automatically when the thread is deleted."
+              : setupScript.status === "failed"
+                ? "Handoff recorded. The project setup failed. Resolve the setup failure before resuming the thread in the worktree."
+                : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues inside the worktree when the thread receives its next message. Pass continuationPrompt to resume automatically. The worktree is not removed automatically when the thread is deleted."
           }${
             setupWaitsForFullAccess
               ? " Project setup scripts do not run for a handoff from a thread below Full access."

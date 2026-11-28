@@ -65,10 +65,13 @@ const EXCLUDED_DIRS = new Set([
   "oxlint-plugin-t3code",
 ]);
 
-const APP_AND_PACKAGE_EXTENSIONS = new Set([".ts", ".tsx", ".rs"]);
+const APP_AND_PACKAGE_EXTENSIONS = new Set([".ts", ".tsx", ".rs", ".css", ".html"]);
 const PACKAGING_LINUX_EXTENSIONS = new Set([".sh", ".lua", ".service", ".desktop"]);
 const SCRIPT_EXTENSIONS = new Set([".ts", ".mjs", ".sh"]);
 const TEST_FILE_PATTERN = /\.(?:test|testkit)\.[^.]+$/u;
+const WEB_SOURCE_FILE = /\.(?:css|html)$/i;
+const WEB_URL = /(?:https?:\/\/|(?<=[\s"'(=])\/\/)([^/\s"'<>\x60)]+)/gi;
+const LOOPBACK_AUTHORITY = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
 
 function walkMatchingFiles(
   rootDir: string,
@@ -91,7 +94,10 @@ function walkMatchingFiles(
 }
 
 function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
-  const results: Array<string> = [];
+  const results = [
+    NodePath.join(repoRoot, "apps/cockpit/index.html"),
+    NodePath.join(repoRoot, "apps/desktop/fallback/index.html"),
+  ];
   for (const parent of ["apps", "packages"]) {
     const parentDir = NodePath.join(repoRoot, parent);
     if (!NodeFS.existsSync(parentDir)) continue;
@@ -126,12 +132,23 @@ describe("Stage 1c-4 zero-phone-home audit", () => {
     ).toBe(true);
     expect(relativeFiles.some((file) => file.startsWith("packaging/linux/"))).toBe(true);
     expect(relativeFiles.some((file) => file.startsWith("scripts/"))).toBe(true);
+    expect(relativeFiles).toContain("apps/cockpit/index.html");
+    expect(relativeFiles).toContain("apps/cockpit/src/styles/tokens.css");
+    expect(relativeFiles).toContain("apps/desktop/fallback/index.html");
 
     const violations: Array<string> = [];
     for (const absolutePath of files) {
       const relativePath = NodePath.relative(repoRoot, absolutePath).replaceAll("\\", "/");
+      const webSource = WEB_SOURCE_FILE.test(relativePath);
       const lines = NodeFS.readFileSync(absolutePath, "utf8").split(/\r?\n/u);
       lines.forEach((line, index) => {
+        if (webSource) {
+          for (const [url, authority] of line.matchAll(WEB_URL)) {
+            if (!LOOPBACK_AUTHORITY.test(authority!)) {
+              violations.push(`${relativePath}:${index + 1} [external URL]: ${url}`);
+            }
+          }
+        }
         for (const { label, regex } of FORBIDDEN_UPSTREAM_PATTERNS) {
           if (regex.test(line)) {
             violations.push(`${relativePath}:${index + 1} [${label}]: ${line.trim()}`);

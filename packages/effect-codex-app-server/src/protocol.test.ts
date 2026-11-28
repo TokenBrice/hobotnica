@@ -630,6 +630,53 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
     }),
   );
 
+  it.effect("drops a queued reply when Codex resolves its request before stdin writes it", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const writerStarted = yield* Deferred.make<void>();
+      const releaseWriter = yield* Deferred.make<void>();
+      const replyEncoded = yield* Deferred.make<void>();
+      const written = yield* Deferred.make<void, CodexError.CodexAppServerError>();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        logOutgoing: true,
+        logger: (event) =>
+          event.stage === "decoded" &&
+          typeof event.payload === "object" &&
+          event.payload !== null &&
+          "result" in event.payload
+            ? Deferred.succeed(replyEncoded, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+        onRequest: () =>
+          CodexProtocol.trackServerRequestResponse(written).pipe(Effect.as({ decision: "accept" })),
+      }).pipe(
+        Effect.provideService(CodexProtocol.CodexAppServerOutputWriter, (frame) =>
+          Deferred.succeed(writerStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseWriter)),
+            Effect.andThen(Queue.offer(output, frame)),
+            Effect.asVoid,
+          ),
+        ),
+      );
+      const emit = (message: unknown) =>
+        Queue.offer(input, encoder.encode(`${encodeUnknownJsonString(message)}\n`));
+      yield* transport.notify("block-writer");
+      yield* Deferred.await(writerStarted);
+      yield* emit({ id: 1, method: "item/commandExecution/requestApproval", params: {} });
+      yield* Deferred.await(replyEncoded);
+      yield* emit({
+        method: "serverRequest/resolved",
+        params: { threadId: "thread-1", requestId: 1 },
+      });
+      const replyFailure = yield* Deferred.await(written).pipe(Effect.flip);
+      assert.instanceOf(replyFailure, CodexError.CodexAppServerRequestError);
+      yield* transport.notify("next-write");
+      yield* Deferred.succeed(releaseWriter, undefined);
+      assert.deepEqual(yield* decodeJson(yield* Queue.take(output)), { method: "block-writer" });
+      assert.deepEqual(yield* decodeJson(yield* Queue.take(output)), { method: "next-write" });
+    }),
+  );
+
   it.effect("interrupts pending request handlers when the protocol terminates", () =>
     Effect.gen(function* () {
       const { stdio, input } = yield* makeInMemoryStdio();

@@ -1,0 +1,321 @@
+import {
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSessionId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@hobotnica/contracts";
+import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
+import { AcpProviderCapabilitiesV2, makeAcpAdapterV2 } from "./adapter.ts";
+
+const makePeer = Effect.fnUntraced(function* () {
+  const outgoing = yield* Queue.unbounded<{ readonly method: string; readonly id?: number }>();
+  const incoming = yield* Queue.unbounded<Uint8Array>();
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const send = (frame: object) =>
+    Queue.offer(incoming, encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`));
+  const reply = (id: number, result: unknown) => send({ id, result });
+  const killed = yield* Deferred.make<void>();
+  const spawner = ChildProcessSpawner.make((command) =>
+    Effect.sync(() => {
+      if (!ChildProcess.isStandardCommand(command)) throw new Error("Expected a standard command");
+      assert.equal(command.options.forceKillAfter, "1 second");
+      return ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(123),
+        exitCode: Effect.never,
+        isRunning: Effect.succeed(true),
+        kill: () => Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
+        unref: Effect.succeed(Effect.void),
+        stdin: Sink.forEach((bytes: Uint8Array) => {
+          const frame = JSON.parse(decoder.decode(bytes)) as {
+            readonly method: string;
+            readonly id?: number;
+          };
+          if (frame.id !== undefined) {
+            if (frame.method === "initialize") return reply(frame.id, { protocolVersion: 2 });
+            if (frame.method === "session/new") return reply(frame.id, { sessionId: "native" });
+          }
+          return Queue.offer(outgoing, frame);
+        }),
+        stdout: Stream.fromQueue(incoming),
+        stderr: Stream.empty,
+        all: Stream.empty,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+      });
+    }),
+  );
+  return {
+    outgoing,
+    reply,
+    send,
+    spawner,
+    killed,
+    makeRuntime: (input?: Partial<AcpSessionRuntime.AcpSessionRuntimeOptions>) =>
+      AcpSessionRuntime.make({
+        spawn: { command: "mock-acp", args: [] },
+        cwd: "/workspace",
+        clientInfo: { name: "test", version: "0.0.0" },
+        ...input,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+  };
+});
+
+const openRuntime = Effect.fnUntraced(function* (
+  requestLogger?: AcpSessionRuntime.AcpSessionRuntimeOptions["requestLogger"],
+) {
+  const peer = yield* makePeer();
+  const runtime = yield* peer
+    .makeRuntime(requestLogger === undefined ? undefined : { requestLogger })
+    .pipe(Effect.provide(NodeCrypto.layer));
+  yield* runtime.start();
+  yield* runtime.getEvents().pipe(
+    Stream.runForEach((event) =>
+      event._tag === "EventStreamBarrier"
+        ? Deferred.succeed(event.acknowledge, undefined)
+        : Effect.void,
+    ),
+    Effect.forkScoped,
+  );
+  return { ...peer, runtime };
+});
+
+it.effect("holds generic Stop until prompt admission and the agent response", () =>
+  Effect.gen(function* () {
+    const sendPrompt = yield* Deferred.make<void>();
+    const { runtime, outgoing, reply } = yield* openRuntime((event) =>
+      event.method === "session/prompt" && event.status === "started"
+        ? Deferred.await(sendPrompt)
+        : Effect.void,
+    );
+    const dispatched = yield* Deferred.make<void>();
+    const prompt = yield* runtime
+      .prompt({ prompt: [{ type: "text", text: "Hello" }] }, { dispatched })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(dispatched);
+    const stop = yield* runtime.cancel.pipe(Effect.forkChild({ startImmediately: true }));
+    assert.equal(yield* Queue.size(outgoing), 0);
+    yield* Deferred.succeed(sendPrompt, undefined);
+    const request = yield* Queue.take(outgoing);
+    assert.equal(request.method, "session/prompt");
+    const cancel = yield* Queue.take(outgoing);
+    assert.equal(cancel.method, "session/cancel");
+    assert.isUndefined(stop.pollUnsafe());
+    assert.isUndefined(prompt.pollUnsafe());
+
+    assert.isDefined(request.id);
+    const nativeResult = { stopReason: "cancelled", _meta: { native: true } };
+    yield* reply(request.id!, nativeResult);
+    assert.deepEqual(yield* Fiber.join(prompt), nativeResult);
+    yield* Fiber.join(stop);
+  }),
+);
+
+it.effect.each(["session/set_config_option", "session/fork"] as const)(
+  "bounds an unanswered %s call",
+  (method) =>
+    Effect.gen(function* () {
+      const { runtime, outgoing } = yield* openRuntime();
+      const call = yield* (
+        method === "session/set_config_option"
+          ? runtime
+              .setConfigOption("model", "selected", { allowUnlistedValue: true })
+              .pipe(Effect.asVoid)
+          : runtime.forkSession("native").pipe(Effect.asVoid)
+      ).pipe(Effect.flip, Effect.forkChild);
+      assert.equal((yield* Queue.take(outgoing)).method, method);
+      yield* TestClock.adjust("90 seconds");
+      const error = yield* Fiber.join(call);
+      assert.equal(error._tag, "AcpTransportError");
+      assert.include(error.message, `${method} timed out waiting for RPC response`);
+    }),
+);
+
+it.effect("retires the child when a native cancellation never finishes", () =>
+  Effect.gen(function* () {
+    const { runtime, outgoing, killed } = yield* openRuntime();
+    yield* runtime
+      .prompt({ prompt: [{ type: "text", text: "Hello" }] })
+      .pipe(Effect.ignore, Effect.forkScoped);
+    assert.equal((yield* Queue.take(outgoing)).method, "session/prompt");
+    const stop = yield* runtime.cancel.pipe(Effect.flip, Effect.forkChild);
+    assert.equal((yield* Queue.take(outgoing)).method, "session/cancel");
+    yield* TestClock.adjust("15 seconds");
+    const error = yield* Fiber.join(stop);
+    assert.equal(error._tag, "AcpTransportError");
+    assert.include(error.message, "did not finish cancellation");
+    assert.isTrue(yield* Deferred.isDone(killed));
+  }),
+);
+
+it.effect(
+  "pauses prompt inactivity during a foreground tool and resets it when the tool ends",
+  () =>
+    Effect.gen(function* () {
+      const peer = yield* makePeer();
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-foreground-" });
+      const instanceId = ProviderInstanceId.make("acp-foreground");
+      const threadId = ThreadId.make("thread:acp-foreground");
+      const modelSelection = { instanceId, model: "default" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd,
+      });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: { command: "hobotnica", entrypoint: undefined },
+        flavor: {
+          driver: ProviderDriverKind.make("acp"),
+          capabilities: AcpProviderCapabilitiesV2,
+          promptInactivityTimeout: "15 minutes",
+          makeRuntime: (input) => peer.makeRuntime(input),
+        },
+      }).pipe(
+        Effect.provide(
+          Layer.mock(ProviderHost.ProviderHost)({
+            settings: {
+              get: Effect.die("unused settings"),
+              withSnapshot: () => Effect.die("unused settings"),
+              changes: Stream.never,
+              subscribe: Effect.die("unused settings"),
+            },
+            resolveAttachmentPath: () => null,
+            paths: {
+              cwd,
+              baseDir: cwd,
+              stateDir: cwd,
+              providerStatusCacheDir: cwd,
+              attachmentsDir: cwd,
+            },
+          }),
+        ),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner),
+      );
+      const base = { threadId, modelSelection, runtimePolicy };
+      const runtime = yield* adapter.openSession({
+        ...base,
+        providerSessionId: ProviderSessionId.make("session:acp-foreground"),
+      });
+      const providerThread = yield* runtime.ensureThread(base);
+      const toolUpdates = yield* Queue.unbounded<string>();
+      const terminal = yield* Deferred.make<string>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) => {
+          if (event.type === "turn.terminal") return Deferred.succeed(terminal, event.status);
+          if (
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "tool"
+          ) {
+            return Queue.offer(toolUpdates, event.turnItem.status);
+          }
+          return Effect.void;
+        }),
+        Effect.forkScoped,
+      );
+      const now = yield* DateTime.now;
+      yield* runtime.startTurn({
+        ...base,
+        providerThread,
+        appThread: {
+          id: threadId,
+          createdBy: "user",
+          creationSource: "web",
+          projectId: ProjectId.make("project:acp-foreground"),
+          title: "Foreground tool",
+          providerInstanceId: instanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: providerThread.id,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+        runId: RunId.make("run:acp-foreground"),
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId: RunAttemptId.make("attempt:acp-foreground"),
+        rootNodeId: NodeId.make("node:acp-foreground"),
+        message: {
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make("message:acp-foreground"),
+          text: "Run the foreground tool.",
+          attachments: [],
+        },
+      });
+      const prompt = yield* Queue.take(peer.outgoing);
+      assert.equal(prompt.method, "session/prompt");
+      yield* peer.send({
+        method: "session/update",
+        params: {
+          sessionId: "native",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tool",
+            title: "Build",
+            status: "in_progress",
+          },
+        },
+      });
+      assert.equal(yield* Queue.take(toolUpdates), "running");
+      yield* TestClock.adjust("20 minutes");
+      assert.isFalse(yield* Deferred.isDone(terminal));
+      yield* peer.send({
+        method: "session/update",
+        params: {
+          sessionId: "native",
+          update: { sessionUpdate: "tool_call_update", toolCallId: "tool", status: "completed" },
+        },
+      });
+      assert.equal(yield* Queue.take(toolUpdates), "completed");
+      yield* TestClock.adjust("14 minutes");
+      assert.isFalse(yield* Deferred.isDone(terminal));
+      assert.isDefined(prompt.id);
+      yield* peer.reply(prompt.id!, { stopReason: "end_turn" });
+      assert.equal(yield* Deferred.await(terminal), "completed");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
+);

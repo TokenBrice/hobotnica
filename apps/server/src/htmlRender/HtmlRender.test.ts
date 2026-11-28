@@ -129,6 +129,47 @@ describe("HtmlRender", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.skipIf(!symlinksSupported)("checks local image containment after resolving links", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const workspace = path.join(directory, "workspace");
+      yield* fileSystem.makeDirectory(workspace);
+      const image = path.join(directory, "fixture.png");
+      const link = path.join(workspace, "fixture.png");
+      yield* fileSystem.writeFile(image, PNG_BYTES);
+      yield* fileSystem.symlink(image, link);
+
+      const html = `<img src="${link}">`;
+      const error = yield* htmlRender.prepare(html, Effect.succeed(workspace)).pipe(Effect.flip);
+      expect(error._tag).toBe("HtmlRenderLocalImageAccessError");
+      expect(yield* htmlRender.prepare(html)).toContain(
+        `data:image/png;base64,${Base64.encode(PNG_BYTES)}`,
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("denies workspace images hardlinked to a file outside the workspace", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const workspace = path.join(directory, "workspace");
+      yield* fileSystem.makeDirectory(workspace);
+      const image = path.join(directory, "fixture.png");
+      const link = path.join(workspace, "fixture.png");
+      yield* fileSystem.writeFile(image, PNG_BYTES);
+      yield* fileSystem.link(image, link);
+
+      const html = `<img src="${link}">`;
+      const error = yield* htmlRender.prepare(html, Effect.succeed(workspace)).pipe(Effect.flip);
+      expect(error._tag).toBe("HtmlRenderLocalImageAccessError");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("inlines an SVG behind processing instructions and a doctype subset", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

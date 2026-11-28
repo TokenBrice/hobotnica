@@ -1421,6 +1421,35 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
     }),
   );
 
+  it.effect("caps a fragmented NDJSON line by UTF-8 bytes and resets at each newline", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const terminated = yield* Deferred.make<AcpError.AcpError>();
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        maxIncomingLineBytes: 64,
+        serverRequestMethods: new Set(),
+        onTermination: (error) => Deferred.succeed(terminated, error).pipe(Effect.asVoid),
+      });
+      const valid = '{"jsonrpc":"2.0","method":"x/test","params":{"text":"🐙"}}';
+      const frame = encoder.encode(valid + "\n");
+      yield* Queue.offer(input, frame.slice(0, frame.length - 5));
+      yield* Queue.offer(input, frame.slice(frame.length - 5));
+      yield* Queue.offer(input, frame);
+      const messages = yield* transport.incoming.pipe(Stream.take(2), Stream.runCollect);
+      assert.lengthOf(messages, 2);
+
+      const oversized = encoder.encode('"' + "🐙".repeat(16));
+      yield* Queue.offer(input, oversized.slice(0, 64));
+      assert.isFalse(yield* Deferred.isDone(terminated));
+      // There is still no newline. The last byte alone puts the line over the limit.
+      yield* Queue.offer(input, oversized.slice(64));
+      const error = yield* Deferred.await(terminated);
+      assert.equal(error._tag, "AcpProtocolParseError");
+      assert.include(error.message, "Incoming ACP line exceeded 64 bytes");
+    }),
+  );
+
   it.effect("does not emit a second process-exit error after a decode failure", () =>
     Effect.gen(function* () {
       const handle = yield* makeHandle({

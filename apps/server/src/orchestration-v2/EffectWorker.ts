@@ -32,6 +32,7 @@ import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { ThreadSettlementCleanup } from "./ThreadSettlementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 
@@ -89,6 +90,17 @@ const isTerminalSteerControlFailure = (cause: Cause.Cause<unknown>) =>
     ),
   );
 
+const isRestartInterruptTimeout = (cause: Cause.Cause<unknown>) =>
+  Cause.findErrorOption(cause).pipe(
+    Option.exists(
+      (error) =>
+        isOrchestrationEffectExecutionError(error) &&
+        isProviderTurnControlError(error.cause) &&
+        error.cause.operation === "restart" &&
+        error.cause.unresponsive === true,
+    ),
+  );
+
 export interface OrchestrationEffectExecutorV2Shape {
   readonly execute: (
     effect: EffectOutbox.OrchestrationEffectV2,
@@ -136,6 +148,7 @@ export const layerExecutor: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const settlementCleanup = yield* Effect.serviceOption(ThreadSettlementCleanup);
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -470,7 +483,8 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
-          case "provider-turn.restart":
+          case "provider-turn.restart": {
+            const request = effect.request;
             return providerTurnControl
               .interruptAndAwaitTerminal({
                 threadId: effect.threadId,
@@ -486,6 +500,27 @@ export const layerExecutor: Layer.Layer<
                   : {}),
               })
               .pipe(
+                Effect.catch((error) =>
+                  Effect.gen(function* () {
+                    if (!willRetry && error.unresponsive === true) {
+                      const run = yield* projectionStore.getRun(effect.threadId, request.runId);
+                      if (
+                        run?.status === "starting" &&
+                        run.rootNodeId !== null &&
+                        run.activeAttemptId !== null &&
+                        run.activeAttemptId !== request.interruptedAttemptId
+                      ) {
+                        yield* providerTurnStart.failStartingRun({
+                          threadId: effect.threadId,
+                          runId: run.id,
+                          attemptId: run.activeAttemptId,
+                          rootNodeId: run.rootNodeId,
+                        });
+                      }
+                    }
+                    return yield* error;
+                  }),
+                ),
                 Effect.andThen(
                   effect.request.sessionTransition?.type === "replace"
                     ? providerSessions.detach({
@@ -514,6 +549,38 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          }
+          case "thread.settle-cleanup": {
+            const { settledAtMs, scriptClaimed } = effect.request;
+            const { id: effectId, leaseOwner: workerId, threadId } = effect;
+            if (scriptClaimed === true) {
+              return Effect.logWarning(
+                "Settle script launch skipped after an interrupted claim with an uncertain outcome",
+                { threadId, effectId, settledAtMs },
+              );
+            }
+            if (Option.isNone(settlementCleanup) || workerId === null) {
+              return Effect.fail(
+                new OrchestrationEffectExecutionError({
+                  effectId,
+                  effectType: effect.request.type,
+                  cause: "Settlement cleanup requires a configured handler and an active lease.",
+                }),
+              );
+            }
+            return settlementCleanup.value
+              .cleanUpSettledThread({ threadId, settledAtMs, effectId, workerId })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationEffectExecutionError({
+                      effectId,
+                      effectType: effect.request.type,
+                      cause,
+                    }),
+                ),
+              );
+          }
           case "runtime-request.respond": {
             const requestId = effect.request.requestId;
             return runtimeRequests
@@ -964,16 +1031,21 @@ export const layerWithOptions = (
           const terminalSteerFailure =
             effect.request.type === "provider-turn.steer" &&
             isTerminalSteerControlFailure(exit.cause);
+          const terminalRestartTimeout =
+            effect.request.type === "provider-turn.restart" &&
+            effect.attemptCount >= maxAttempts &&
+            isRestartInterruptTimeout(exit.cause);
           yield* Effect.logWarning("Orchestration effect execution failed", {
             effectId: effect.id,
             effectType: effect.request.type,
             attemptCount: effect.attemptCount,
-            nonRetryable: nonRetryable || terminalSteerFailure,
+            nonRetryable: nonRetryable || terminalSteerFailure || terminalRestartTimeout,
             error,
           });
           const settledOutcome = nonRetryable
             ? ("succeeded" as const)
             : terminalSteerFailure ||
+                terminalRestartTimeout ||
                 (effect.attemptCount >= maxAttempts &&
                   (!ownsStartingRun(effect.request.type) || cannotSettleRun(exit.cause)))
               ? ("failed" as const)

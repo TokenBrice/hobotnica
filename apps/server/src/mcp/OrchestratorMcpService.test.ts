@@ -1647,6 +1647,7 @@ describe("OrchestratorMcpService provider resolution", () => {
 
   it.effect.each([
     "parent completion",
+    "interrupted completion delivery",
     "nested child completion",
     "child run completion",
     "child question",
@@ -1656,17 +1657,22 @@ describe("OrchestratorMcpService provider resolution", () => {
     Effect.gen(function* () {
       const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
       const subscribed = yield* Deferred.make<void>();
+      const closingWait = yield* Deferred.make<void>();
+      const releaseWait = yield* Deferred.make<void>();
+      let acknowledgements = 0;
+      let holdAcknowledgement = wake === "interrupted completion delivery";
+      const parentCompletion = wake === "parent completion" || holdAcknowledgement;
       const nestedId = NodeId.make("node:mcp-wait-nested");
       const childRunId = RunId.make("run:mcp-wait-child");
       const childRootId = NodeId.make("node:mcp-wait-child-root");
-      const eventThreadId = wake === "parent completion" ? parentThreadId : childThreadId;
+      const eventThreadId = parentCompletion ? parentThreadId : childThreadId;
       const eventType =
         wake === "child run completion"
           ? "run.updated"
           : wake === "child question" || wake === "child approval"
             ? "runtime-request.updated"
             : "subagent.updated";
-      const terminal = wake.endsWith("completion");
+      const terminal = parentCompletion || wake.endsWith("completion");
       let ready = false;
       const task = () => ({
         id: taskId,
@@ -1679,7 +1685,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         childThreadId,
         model: "gpt-5.4",
         status: ready && terminal ? "completed" : "running",
-        result: ready && wake === "parent completion" ? "done" : null,
+        result: ready && parentCompletion ? "done" : null,
       });
       const child = () =>
         ({
@@ -1729,13 +1735,26 @@ describe("OrchestratorMcpService provider resolution", () => {
               ? Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
                   Stream.drain,
                   Stream.concat(Stream.fromQueue(events)),
+                  Stream.ensuring(
+                    Effect.suspend(() =>
+                      !holdAcknowledgement
+                        ? Effect.void
+                        : Deferred.succeed(closingWait, undefined).pipe(
+                            Effect.andThen(Deferred.await(releaseWait)),
+                          ),
+                    ),
+                  ),
                 )
               : Stream.never,
-          dispatch: () =>
-            Effect.succeed({
-              sequence: 1,
-              storedEvents: [{ event: { type: "subagent.updated", payload: task() } }],
-            } as never),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              if (command.type === "delegated_task.completion-delivery.acknowledge")
+                acknowledgements++;
+              return {
+                sequence: 1,
+                storedEvents: [{ event: { type: "subagent.updated", payload: task() } }],
+              } as never;
+            }),
         }),
         ServerSettings.layerTest(),
         providerRegistryLayer([
@@ -1774,7 +1793,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           return;
         }
         ready = true;
-        if (wake === "parent completion") {
+        if (parentCompletion) {
           yield* Queue.offer(events, {
             sequence: 2,
             event: {
@@ -1789,9 +1808,25 @@ describe("OrchestratorMcpService provider resolution", () => {
           event: {
             type: eventType,
             threadId: eventThreadId,
-            payload: { id: wake === "parent completion" ? taskId : nestedId },
+            payload: { id: parentCompletion ? taskId : nestedId },
           },
         } as unknown as OrchestrationV2StoredEvent);
+        if (holdAcknowledgement) {
+          yield* Deferred.await(closingWait);
+          const beforeReturn = acknowledgements;
+          const stopped = yield* Fiber.interrupt(waiting).pipe(
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* Deferred.succeed(releaseWait, undefined);
+          yield* Fiber.join(stopped);
+          assert.equal(beforeReturn, 0);
+          assert.equal(acknowledgements, 0);
+          holdAcknowledgement = false;
+          const result = yield* service.taskStatus(scope, taskId);
+          assert.equal(result.summary, "done");
+          assert.equal(acknowledgements, 1);
+          return;
+        }
         const result = yield* Fiber.join(waiting);
         assert.isFalse(result.waitTimedOut);
         if (terminal) {

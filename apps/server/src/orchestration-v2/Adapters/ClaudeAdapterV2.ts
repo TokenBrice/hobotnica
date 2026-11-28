@@ -388,6 +388,8 @@ const CLAUDE_SCRIPT_EXTENSIONS = [".js", ".mjs", ".tsx", ".ts", ".jsx"];
 // The SDK has no control-request deadline; the CLI waits up to 30 s per MCP server.
 const CLAUDE_MCP_REGISTRATION_TIMEOUT = "90 seconds";
 const CLAUDE_BOOT_TIMEOUT = "5 minutes";
+const CLAUDE_LIVE_SELECTION_TIMEOUT = "30 seconds";
+const CLAUDE_STARTUP_DISPOSE_TIMEOUT = "10 seconds";
 // Claude can consume a subagent result before the launching turn ends, leaving
 // its notification with no native wake turn to answer the continuation.
 const CLAUDE_WAKE_TURN_START_DEADLINE = "2 minutes";
@@ -1906,25 +1908,30 @@ export const layerQueryRunner: Layer.Layer<
             ).pipe(
               Effect.onError(() =>
                 Queue.shutdown(promptQueue).pipe(
-                  // SDK disposal can return before process exit; await the owned child's exit before retrying.
                   Effect.andThen(
-                    Effect.tryPromise({
-                      try: async () => {
-                        if (spawnedProcess !== undefined && !processExited) {
-                          spawnedProcess.kill("SIGKILL");
-                        }
-                        await processExit;
-                      },
-                      catch: (cause) => queryRunnerError(cause, "close"),
-                    }).pipe(Effect.timeout("10 seconds")),
-                  ),
-                  Effect.ensuring(
                     Effect.tryPromise({
                       try: () => queryRuntime[Symbol.asyncDispose](),
                       catch: (cause) => queryRunnerError(cause, "close"),
-                    }).pipe(Effect.orDie),
+                    }).pipe(
+                      Effect.timeoutOption(CLAUDE_STARTUP_DISPOSE_TIMEOUT),
+                      Effect.ignore,
+                      // SDK disposal can return before process exit; await the owned child before retrying.
+                      Effect.andThen(
+                        Effect.tryPromise({
+                          try: async () => {
+                            if (spawnedProcess !== undefined && !processExited) {
+                              spawnedProcess.kill("SIGKILL");
+                            }
+                            await processExit;
+                          },
+                          catch: (cause) => queryRunnerError(cause, "close"),
+                        }).pipe(Effect.timeoutOption("10 seconds"), Effect.ignore),
+                      ),
+                      // The cleanup has its own interruptible deadlines even when startup was interrupted.
+                      Effect.forkChild({ uninterruptible: false }),
+                      Effect.flatMap(Fiber.join),
+                    ),
                   ),
-                  Effect.orDie,
                 ),
               ),
             ),
@@ -13844,6 +13851,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ).pipe(
             Effect.andThen(
               live.query.applyFlagSettings(claudeLiveSelectionFlagSettings(selection)),
+            ),
+            Effect.timeout(CLAUDE_LIVE_SELECTION_TIMEOUT),
+            Effect.mapError((cause) =>
+              cause._tag === "TimeoutError" ? queryRunnerError(cause, "applySelectionLive") : cause,
             ),
             Effect.tapError(() =>
               Effect.sync(() => {

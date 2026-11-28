@@ -4366,11 +4366,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                       UNION
                       SELECT run_id FROM (
                         SELECT run_id FROM orchestration_v2_projection_runs
+                          INDEXED BY orchestration_v2_projection_runs_last_executed_idx
                         WHERE thread_id = ${threadId}
                           AND status <> 'queued'
+                          -- SQLite satisfies this exact predicate from the forced partial index.
                           AND NOT (
                             status = 'cancelled'
-                            AND ${displayJsonField("payload_json", "$.startedAt")} IS NULL
+                            AND json_extract(payload_json, '$.startedAt') IS NULL
                           )
                         -- latestExecutedRun: the run that ended last (runRanAfter).
                         ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC,
@@ -5144,11 +5146,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           FROM orchestration_v2_projection_threads t
           INNER JOIN orchestration_v2_projection_runs r ON r.run_id = (
             SELECT latest.run_id FROM orchestration_v2_projection_runs latest
+              INDEXED BY orchestration_v2_projection_runs_last_executed_idx
             WHERE latest.thread_id = t.thread_id
               AND latest.status <> 'queued'
+              -- SQLite satisfies this exact predicate from the forced partial index.
               AND NOT (
                 latest.status = 'cancelled'
-                AND ${displayJsonField("latest.payload_json", "$.startedAt")} IS NULL
+                AND json_extract(latest.payload_json, '$.startedAt') IS NULL
               )
             -- latestExecutedRun: the run that ended last (runRanAfter).
             ORDER BY latest.completed_at IS NULL DESC, latest.completed_at DESC,

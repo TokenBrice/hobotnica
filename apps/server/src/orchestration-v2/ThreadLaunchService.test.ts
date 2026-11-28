@@ -2782,6 +2782,7 @@ const withLayoutProject = <A, E>(
   test: (context: {
     readonly ran: Effect.Effect<string>;
     readonly harness: ReturnType<typeof makeHarness>;
+    readonly runGit: (...args: ReadonlyArray<string>) => Effect.Effect<string, GitCommandError>;
   }) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof makeHarness>["layer"]>>,
   options: Omit<HarnessOptions, "taskFolders"> = {},
 ) => {
@@ -2803,6 +2804,10 @@ const withLayoutProject = <A, E>(
     );
     const shop = path.join(tmp, "shop");
     const ran = path.join(tmp, "ran");
+    const runGit = (...args: ReadonlyArray<string>) =>
+      git
+        .execute({ operation: "launch-test", cwd: shop, args })
+        .pipe(Effect.map((result) => result.stdout.trim()));
     yield* fileSystem.makeDirectory(shop);
     for (const args of [
       ["init", "-b", "main"],
@@ -2810,13 +2815,16 @@ const withLayoutProject = <A, E>(
       ["config", "user.name", "Launch"],
       ["commit", "--allow-empty", "-m", "initial"],
     ]) {
-      yield* git.execute({ operation: "launch-test", cwd: shop, args });
+      yield* runGit(...args);
     }
     yield* fileSystem.writeFileString(
       path.join(shop, "t3.json"),
       JSON.stringify({
         worktreeLayout: {
-          create: `echo create >> "${ran}" && git worktree add -q -b "$HOBOTNICA_WORKTREE_BRANCH" "$HOBOTNICA_WORKTREE_PROJECT_PATH"`,
+          create: [
+            `echo create >> "${ran}"`,
+            'if git show-ref --verify --quiet "refs/heads/$HOBOTNICA_WORKTREE_BRANCH"; then git worktree add -q "$HOBOTNICA_WORKTREE_PROJECT_PATH" "$HOBOTNICA_WORKTREE_BRANCH"; else git worktree add -q -b "$HOBOTNICA_WORKTREE_BRANCH" "$HOBOTNICA_WORKTREE_PROJECT_PATH"; fi',
+          ].join(" && "),
         },
       }),
     );
@@ -2831,10 +2839,52 @@ const withLayoutProject = <A, E>(
       return yield* test({
         ran: fileSystem.readFileString(ran).pipe(Effect.orElseSucceed(() => "")),
         harness,
+        runGit,
       }).pipe(Effect.provide(harness.layer));
     }).pipe(Effect.provide(layerTaskFolders));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, layerGit)), Effect.scoped);
 };
+
+it.live("preserves a pre-existing task folder branch when workspace binding fails", () =>
+  withLayoutProject(
+    ({ runGit, ran }) =>
+      Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const branch = "feature/existing";
+        yield* runGit("branch", branch);
+        const initial = yield* runGit("rev-parse", branch);
+        const launched = yield* launches.launch(
+          launchInput({
+            command: "launch:fail-workspace-bind",
+            thread: "thread:fail-workspace-bind",
+            message: "Start",
+            workspace: { type: "worktree", baseRef: "main", branch },
+          }),
+        );
+
+        const result = yield* preparationSettled(launched.threadId);
+        assert.equal(result.runs[0]?.status, "failed");
+        assert.isNull(result.thread.worktreePath);
+        assert.equal(yield* ran, "create\n");
+        assert.equal(yield* runGit("rev-parse", branch), initial);
+        assert.notInclude(
+          yield* runGit("worktree", "list", "--porcelain"),
+          `branch refs/heads/${branch}`,
+        );
+      }),
+    {
+      dispatch: (command, next) =>
+        command.commandId === "launch:fail-workspace-bind:workspace"
+          ? Effect.fail(
+              new Orchestrator.OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+              }),
+            )
+          : next(command),
+    },
+  ),
+);
 
 it.live(
   "a thread started through a link below full access gets no worktree from a project's layout command",

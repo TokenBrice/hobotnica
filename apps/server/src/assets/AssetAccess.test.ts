@@ -1071,32 +1071,35 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("keeps in-place edits readable but requires a new URL after atomic replacement", () =>
+  it.effect.each([
+    { kind: "media-file" as const, name: "recording.mp4" },
+    { kind: "workspace-file" as const, name: "document.pdf" },
+  ])("$kind keeps in-place edits readable and rejects atomic replacements", ({ kind, name }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-media-replacement-" });
-      const filePath = path.join(root, "recording.mp4");
+      const filePath = path.join(root, name);
       yield* fs.writeFileString(filePath, "original");
       const input = {
         resource: {
-          _tag: "media-file" as const,
+          _tag: kind,
           threadId: ThreadId.make("thread-1"),
           path: filePath,
         },
+        workspaceRoot: root,
       };
       const original = yield* issueAssetUrl(input);
       const suffix = original.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
       const separator = suffix.indexOf("/");
       const token = suffix.slice(0, separator);
-      const name = suffix.slice(separator + 1);
       yield* fs.writeFileString(filePath, "in-place edit");
       const edited = yield* resolveAsset(token, name);
       if (edited?.kind !== "file") throw new Error("Expected the edited media file");
       const editedResponse = HttpServerResponse.toWeb(yield* assetFileResponse(edited));
       expect(yield* Effect.promise(() => editedResponse.text())).toBe("in-place edit");
 
-      const replacement = path.join(root, "replacement.mp4");
+      const replacement = path.join(root, "replacement");
       yield* fs.writeFileString(replacement, "replacement");
       yield* fs.rename(replacement, filePath);
       expect(yield* resolveAsset(token, name)).toBeNull();
@@ -1582,7 +1585,11 @@ describe("AssetAccess", () => {
           const result = yield* issueAssetUrl({ resource, workspaceRoot: root });
           const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
           const token = suffix.slice(0, suffix.indexOf("/"));
-          expect(yield* resolveAsset(token, name)).toEqual({ kind: "file", path: canonicalPath });
+          expect(yield* resolveAsset(token, name)).toMatchObject({
+            kind: "file",
+            path: canonicalPath,
+            file: expect.anything(),
+          });
           expect(yield* resolveAsset(token, siblingName)).toBeNull();
           expect(yield* resolveAsset(token, "private.docx")).toBeNull();
           expect(yield* resolveAsset(token, `../${name}`)).toBeNull();
@@ -1634,7 +1641,11 @@ describe("AssetAccess", () => {
         const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
         const token = suffix.slice(0, suffix.indexOf("/"));
 
-        expect(yield* resolveAsset(token, name)).toEqual({ kind: "file", path: canonicalFile });
+        expect(yield* resolveAsset(token, name)).toMatchObject({
+          kind: "file",
+          path: canonicalFile,
+          file: expect.anything(),
+        });
         if (name.endsWith(".png")) {
           expect(yield* resolveAsset(token, "other.png")).toBeNull();
         }

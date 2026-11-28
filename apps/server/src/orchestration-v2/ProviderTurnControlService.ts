@@ -23,17 +23,6 @@ import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
-const yieldToRuntime = Effect.yieldNow.pipe(
-  Effect.andThen(
-    Effect.promise(
-      () =>
-        new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        }),
-    ),
-  ),
-);
-
 export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnControlError>()(
   "ProviderTurnControlError",
   {
@@ -219,26 +208,30 @@ export const layer: Layer.Layer<
     const awaitSettled = Effect.fn("ProviderTurnControlService.awaitSettled")(function* (
       threadId: ThreadId,
       target: ProjectionStore.ProjectionProviderControlTarget,
+      requireRecords = false,
     ) {
       const isSettled = projections
         .getProviderControlContext(threadId, target)
         .pipe(
           Effect.map(
             ({ providerTurn, attempt }) =>
-              providerTurn?.status !== "running" && attempt?.status !== "running",
+              providerTurn?.status !== "running" &&
+              attempt?.status !== "running" &&
+              (!requireRecords || (providerTurn !== undefined && attempt !== undefined)),
           ),
         );
       const afterSequence = yield* eventSink.latestSequence({ threadId });
-      if (yield* isSettled) return;
-      yield* eventSink.stream({ threadId, afterSequence }).pipe(
+      if (yield* isSettled) return true;
+      const settled = yield* eventSink.stream({ threadId, afterSequence }).pipe(
         Stream.filter(
           ({ event }) =>
             event.type === "provider-turn.updated" || event.type === "run-attempt.updated",
         ),
         Stream.mapEffect(() => isSettled),
-        Stream.takeUntil((settled) => settled),
-        Stream.runDrain,
+        Stream.filter((settled) => settled),
+        Stream.runHead,
       );
+      return Option.isSome(settled);
     });
 
     return ProviderTurnControlServiceV2.of({
@@ -371,35 +364,41 @@ export const layer: Layer.Layer<
             return;
           }
 
-          yield* loaded.session.value.interruptTurn({
-            providerThread: loaded.providerThread,
-            providerTurnId: loaded.providerTurn.id,
-          });
-
-          for (let remaining = 1_000; remaining > 0; remaining -= 1) {
-            const { providerTurn, attempt } = yield* projections.getProviderControlContext(
-              input.threadId,
-              {
-                providerThreadId: input.providerThreadId,
-                providerTurnId: input.providerTurnId,
-                attemptId: input.interruptedAttemptId,
-              },
+          yield* loaded.session.value
+            .interruptTurn({
+              providerThread: loaded.providerThread,
+              providerTurnId: loaded.providerTurn.id,
+            })
+            .pipe(
+              Effect.catchTags({
+                ProviderAdapterInterruptTimeoutError: (cause) =>
+                  Effect.fail(
+                    new ProviderTurnControlError({
+                      threadId: input.threadId,
+                      operation: "restart",
+                      providerTurnId: input.providerTurnId,
+                      unresponsive: true,
+                      cause,
+                    }),
+                  ),
+              }),
             );
-            if (
-              providerTurn !== undefined &&
-              providerTurn.status !== "running" &&
-              attempt !== undefined &&
-              attempt.status !== "running"
-            ) {
-              return;
-            }
-            // Yield through Node's event loop; detached ingestion cannot advance a deterministic Effect clock.
-            yield* yieldToRuntime;
-          }
+
+          const settled = yield* awaitSettled(
+            input.threadId,
+            {
+              providerThreadId: input.providerThreadId,
+              providerTurnId: input.providerTurnId,
+              attemptId: input.interruptedAttemptId,
+            },
+            true,
+          ).pipe(Effect.timeoutOption("2 seconds"));
+          if (Option.getOrElse(settled, () => false)) return;
           return yield* new ProviderTurnControlError({
             threadId: input.threadId,
             operation: "restart",
             providerTurnId: input.providerTurnId,
+            unresponsive: true,
             cause: `Provider turn ${input.providerTurnId} did not terminalize before restart.`,
           });
         },

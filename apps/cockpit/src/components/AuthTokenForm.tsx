@@ -85,7 +85,8 @@ export function AuthTokenForm() {
                   spellCheck={false}
                   value={tokenInput}
                   onChange={(event) => setTokenInput(event.target.value)}
-                  placeholder="Paste token from server startup output"
+                  placeholder="Paste local owner token"
+                  aria-describedby="cockpit-owner-token-hint"
                   className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
                 />
                 <button
@@ -98,6 +99,10 @@ export function AuthTokenForm() {
                   {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
               </div>
+              <p id="cockpit-owner-token-hint" className="text-xs text-[var(--ink-secondary)]">
+                Use the base64url-encoded contents of secrets/owner-token.bin in your Hobotnica data
+                directory.
+              </p>
             </div>
 
             {submitError || lastError ? (
@@ -132,7 +137,7 @@ export function AuthTokenForm() {
           <div className="mt-5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] p-3">
             <p className="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
               <Terminal className="h-3.5 w-3.5" />
-              Or open a fresh one-time launch URL from your terminal:
+              Close and reopen Hobotnica Desktop or sign in from your terminal.
             </p>
             <div className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5">
               <code className="font-mono text-xs text-[var(--ink-primary)]">hobotnica open</code>

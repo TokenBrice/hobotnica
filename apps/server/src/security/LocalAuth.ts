@@ -7,6 +7,7 @@ import {
   type ServerAuthDescriptor,
   type ServerAuthSessionMethod,
 } from "@hobotnica/contracts";
+import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -15,8 +16,12 @@ import * as Duration from "effect/Duration";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import * as HttpServer from "effect/http/HttpServer";
@@ -88,6 +93,24 @@ interface StoredSession {
   readonly invalidated: Deferred.Deferred<void>;
 }
 
+const PersistedSessions = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({
+      sessionId: AuthSessionId,
+      tokenHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+      expiresAtMs: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8.64e15 })),
+    }),
+  ).check(Schema.isMaxLength(MAX_SESSIONS)),
+);
+const decodePersistedSessions = Schema.decodeUnknownEffect(PersistedSessions);
+const encodePersistedSessions = Schema.encodeEffect(PersistedSessions);
+
+class SessionFileError extends Schema.TaggedError<SessionFileError>()("SessionFileError", {}) {
+  override get message(): string {
+    return "Refused an unsafe browser session file.";
+  }
+}
+
 const bytesToHex = (bytes: Uint8Array): string =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
@@ -127,14 +150,15 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
-  const maybeConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const config = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const maybeHttpServer = yield* Effect.serviceOption(HttpServer.HttpServer);
   const boundPort =
     Option.isSome(maybeHttpServer) && NetAddress.isInetAddress(maybeHttpServer.value.address)
       ? maybeHttpServer.value.address.port
       : undefined;
-  const configuredPort =
-    Option.isSome(maybeConfig) && maybeConfig.value.port > 0 ? maybeConfig.value.port : undefined;
+  const configuredPort = config.port > 0 ? config.port : undefined;
   const cookieName = sessionCookieName(boundPort ?? configuredPort);
   const environmentId: EnvironmentId | undefined = Option.isSome(environment)
     ? yield* environment.value.getEnvironmentId
@@ -142,7 +166,146 @@ export const make = Effect.gen(function* () {
   const ownerToken = yield* readOwnerToken();
 
   const noncesRef = yield* SynchronizedRef.make<ReadonlyMap<string, number>>(new Map());
-  const sessionsRef = yield* SynchronizedRef.make<ReadonlyMap<string, StoredSession>>(new Map());
+  const sessionsPath = path.join(config.secretsDir, "sessions.json");
+  const inspectSessionsFile = Effect.gen(function* () {
+    yield* assertNotStockT3Home(sessionsPath);
+    const info = yield* fs.lstat(sessionsPath).pipe(
+      Effect.asSome,
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeedNone,
+      ),
+    );
+    if (
+      Option.isSome(info) &&
+      (info.value.type !== "File" || Option.getOrElse(info.value.nlink, () => 1n) !== 1n)
+    ) {
+      return yield* new SessionFileError();
+    }
+    return info;
+  });
+
+  const syncSessionsDirectory = Effect.scoped(
+    Effect.gen(function* () {
+      const directory = yield* fs.open(config.secretsDir, { flag: "r" });
+      yield* directory.sync;
+    }),
+  ).pipe(
+    Effect.catchIf(
+      ({ reason: { cause } }) =>
+        Predicate.hasProperty(cause, "code") &&
+        (cause.code === "EINVAL" || cause.code === "EISDIR" || cause.code === "EPERM"),
+      () => Effect.void,
+    ),
+  );
+
+  const persistSessions = (sessions: ReadonlyMap<string, StoredSession>) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* inspectSessionsFile;
+        const body = yield* encodePersistedSessions(
+          Array.from(sessions.values(), ({ sessionId, tokenHash, expiresAtMs }) => ({
+            sessionId,
+            tokenHash,
+            expiresAtMs,
+          })),
+        );
+        const tempDir = yield* fs.makeTempDirectoryScoped({
+          directory: config.secretsDir,
+          prefix: ".sessions-",
+        });
+        const tempPath = path.join(tempDir, "sessions.json");
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const file = yield* fs.open(tempPath, { flag: "wx", mode: 0o600 });
+            yield* fs.chmod(tempPath, 0o600);
+            yield* file.writeAll(new TextEncoder().encode(body));
+            yield* file.sync;
+          }),
+        );
+        yield* fs.rename(tempPath, sessionsPath);
+        yield* syncSessionsDirectory;
+      }),
+    );
+
+  const loadedSessions = yield* Effect.gen(function* () {
+    const sessions = new Map<string, StoredSession>();
+    const info = yield* inspectSessionsFile;
+    if (Option.isNone(info)) return sessions;
+    if ((info.value.mode & 0o777) !== 0o600 || info.value.size > 64n * 1024n) {
+      return yield* new SessionFileError();
+    }
+    const body = yield* fs.readFileString(sessionsPath);
+    const records = yield* decodePersistedSessions(body);
+    const nowMs = yield* Clock.currentTimeMillis;
+    for (const record of records) {
+      if (record.expiresAtMs <= nowMs) continue;
+      sessions.set(record.tokenHash, {
+        ...record,
+        expiresAt: DateTime.makeUnsafe(record.expiresAtMs),
+        invalidated: yield* Deferred.make<void>(),
+      });
+    }
+    if (sessions.size !== records.length) {
+      yield* persistSessions(sessions).pipe(
+        Effect.catch(() => Effect.logWarning("Could not prune the browser session file.")),
+      );
+    }
+    return sessions;
+  }).pipe(
+    Effect.catch(() =>
+      Effect.logWarning("Could not load the browser session file. Starting without sessions.").pipe(
+        Effect.as(new Map<string, StoredSession>()),
+      ),
+    ),
+  );
+  const sessionsRef =
+    yield* SynchronizedRef.make<ReadonlyMap<string, StoredSession>>(loadedSessions);
+
+  const updateSessions = (
+    update: (sessions: Map<string, StoredSession>) => void,
+    persist: boolean,
+  ) =>
+    SynchronizedRef.modifyEffect(sessionsRef, (current) =>
+      Effect.gen(function* () {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const next = new Map(current);
+        for (const [key, session] of next) {
+          if (session.expiresAtMs <= nowMs) next.delete(key);
+        }
+        update(next);
+        const removed = Array.from(current.values()).filter(
+          (session) => !next.has(session.tokenHash),
+        );
+        let persisted = true;
+        if (persist && (removed.length > 0 || next.size !== current.size)) {
+          persisted = Exit.isSuccess(yield* Effect.exit(persistSessions(next)));
+          if (!persisted) {
+            yield* Effect.logWarning("Could not persist browser sessions.");
+            if (removed.length > 0) {
+              yield* assertNotStockT3Home(config.secretsDir).pipe(
+                Effect.andThen(fs.remove(sessionsPath, { force: true })),
+                Effect.andThen(syncSessionsDirectory),
+                Effect.catchCause(() =>
+                  Effect.logError("Could not durably remove the stale browser session file."),
+                ),
+              );
+            }
+            for (const key of next.keys()) {
+              if (!current.has(key)) next.delete(key);
+            }
+          }
+        }
+        return [{ removed, persisted }, next];
+      }),
+    ).pipe(
+      Effect.tap(({ removed }) =>
+        Effect.forEach(removed, (session) => Deferred.succeed(session.invalidated, undefined), {
+          discard: true,
+        }),
+      ),
+      Effect.uninterruptible,
+    );
 
   const hashToken = (token: string) =>
     digest
@@ -221,29 +384,15 @@ export const make = Effect.gen(function* () {
       );
       const tokenHash = yield* hashToken(sessionToken);
       const invalidated = yield* Deferred.make<void>();
-      const evicted: Array<Deferred.Deferred<void>> = [];
-
-      yield* SynchronizedRef.update(sessionsRef, (current) => {
-        const next = new Map<string, StoredSession>();
-        for (const [key, session] of current) {
-          if (session.expiresAtMs > nowMs) {
-            next.set(key, session);
-          } else {
-            evicted.push(session.invalidated);
-          }
-        }
-        while (next.size >= MAX_SESSIONS) {
-          const oldestEntry = next.entries().next().value;
-          if (oldestEntry === undefined) break;
-          next.delete(oldestEntry[0]);
-          evicted.push(oldestEntry[1].invalidated);
+      const { persisted } = yield* updateSessions((next) => {
+        if (next.size >= MAX_SESSIONS) {
+          const oldest = next.keys().next().value;
+          if (oldest !== undefined) next.delete(oldest);
         }
         next.set(tokenHash, { sessionId, tokenHash, expiresAtMs, expiresAt, invalidated });
-        return next;
-      });
-
-      for (const deferred of evicted) {
-        yield* Deferred.succeed(deferred, undefined).pipe(Effect.ignore);
+      }, true);
+      if (!persisted) {
+        return yield* Effect.die(new Error("Could not persist browser sessions."));
       }
 
       return { sessionId, sessionToken, expiresAt };
@@ -255,16 +404,8 @@ export const make = Effect.gen(function* () {
   )(function* (sessionToken: string) {
     if (sessionToken.trim().length === 0) return false;
     const tokenHash = yield* hashToken(sessionToken);
-    const removed = yield* SynchronizedRef.modify(sessionsRef, (current) => {
-      const existing = current.get(tokenHash);
-      if (existing === undefined) return [undefined, current] as const;
-      const next = new Map(current);
-      next.delete(tokenHash);
-      return [existing, next] as const;
-    });
-    if (removed === undefined) return false;
-    yield* Deferred.succeed(removed.invalidated, undefined).pipe(Effect.ignore);
-    return true;
+    const { removed } = yield* updateSessions((next) => next.delete(tokenHash), true);
+    return removed.some((session) => session.tokenHash === tokenHash);
   });
 
   const awaitExpiry = Effect.fn("LocalAuth.awaitExpiry")(function* (expiresAtMs: number) {
@@ -279,16 +420,7 @@ export const make = Effect.gen(function* () {
   const expireSessionIfStillPresent = Effect.fn("LocalAuth.expireSessionIfStillPresent")(function* (
     tokenHash: string,
   ) {
-    const removed = yield* SynchronizedRef.modify(sessionsRef, (current) => {
-      const existing = current.get(tokenHash);
-      if (existing === undefined) return [undefined, current] as const;
-      const next = new Map(current);
-      next.delete(tokenHash);
-      return [existing, next] as const;
-    });
-    if (removed !== undefined) {
-      yield* Deferred.succeed(removed.invalidated, undefined).pipe(Effect.ignore);
-    }
+    yield* updateSessions((next) => next.delete(tokenHash), false);
   });
 
   const awaitSessionInvalidation: LocalAuth["Service"]["awaitSessionInvalidation"] = Effect.fn(
@@ -347,38 +479,21 @@ export const make = Effect.gen(function* () {
 
     const tokenHash = yield* hashToken(cookieToken);
     const nowMs = yield* Clock.currentTimeMillis;
-    type SessionLookup =
-      | { readonly _tag: "missing" }
-      | { readonly _tag: "expired"; readonly session: StoredSession }
-      | { readonly _tag: "valid"; readonly session: StoredSession };
-    const matched = yield* SynchronizedRef.modify(
-      sessionsRef,
-      (current): readonly [SessionLookup, ReadonlyMap<string, StoredSession>] => {
-        const existing = current.get(tokenHash);
-        if (existing === undefined) return [{ _tag: "missing" }, current];
-        if (existing.expiresAtMs <= nowMs) {
-          const next = new Map(current);
-          next.delete(tokenHash);
-          return [{ _tag: "expired", session: existing }, next];
-        }
-        return [{ _tag: "valid", session: existing }, current];
-      },
-    );
-
-    if (matched._tag === "missing") {
+    const matched = (yield* SynchronizedRef.get(sessionsRef)).get(tokenHash);
+    if (matched === undefined) {
       return yield* new LocalAuthCredentialError({ reason: "invalid_credential" });
     }
-    if (matched._tag === "expired") {
-      yield* Deferred.succeed(matched.session.invalidated, undefined).pipe(Effect.ignore);
+    if (matched.expiresAtMs <= nowMs) {
+      yield* expireSessionIfStillPresent(tokenHash);
       return yield* new LocalAuthCredentialError({ reason: "invalid_credential" });
     }
 
     return {
-      sessionId: matched.session.sessionId,
+      sessionId: matched.sessionId,
       subject: "local-browser",
       method: "browser-session-cookie",
       scopes: AuthAdministrativeClientScopes,
-      expiresAt: matched.session.expiresAt,
+      expiresAt: matched.expiresAt,
     } satisfies LocalAuthSession;
   });
 

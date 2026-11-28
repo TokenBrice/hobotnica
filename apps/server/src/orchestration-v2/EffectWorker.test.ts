@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  MessageId,
   NodeId,
   ProjectId,
   ProviderInstanceId,
@@ -39,6 +40,7 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 
 const threadId = ThreadId.make("thread:effect-worker-restart");
 const oldSessionId = ProviderSessionId.make("provider-session:effect-worker-restart:old");
@@ -87,6 +89,9 @@ function layerExecutorFor(input: {
   readonly threads?: Partial<ThreadManagementService.ThreadManagementService["Service"]>;
   readonly continueAfterRestart?: boolean;
   readonly interrupt?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interrupt"];
+  readonly interruptAndAwaitTerminal?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interruptAndAwaitTerminal"];
+  readonly failStartingRun?: ProviderTurnStartService.ProviderTurnStartServiceV2["Service"]["failStartingRun"];
+  readonly getRun?: ProjectionStore.ProjectionStoreV2["Service"]["getRun"];
   readonly respond?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["respond"];
 }) {
   const record = (event: string) => Ref.update(input.events, (events) => [...events, event]);
@@ -99,6 +104,7 @@ function layerExecutorFor(input: {
         applyModelSelection: () => Effect.void,
         applyThreadTitle: () => Effect.void,
         interruptAndAwaitTerminal: (request) =>
+          input.interruptAndAwaitTerminal?.(request) ??
           record(
             request.replacementProviderSessionId === undefined
               ? "interrupt"
@@ -126,7 +132,7 @@ function layerExecutorFor(input: {
     Layer.succeed(
       ProviderTurnStartService.ProviderTurnStartServiceV2,
       ProviderTurnStartService.ProviderTurnStartServiceV2.of({
-        failStartingRun: () => Effect.void,
+        failStartingRun: input.failStartingRun ?? (() => Effect.void),
         start: () =>
           Effect.gen(function* () {
             yield* record("start");
@@ -164,7 +170,7 @@ function layerExecutorFor(input: {
       Layer.mergeAll(
         layerDependencies,
         Layer.mock(ThreadManagementService.ThreadManagementService)(input.threads ?? {}),
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)(input.getRun ? { getRun: input.getRun } : {}),
         Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
         ServerSettings.layerTest(
           input.continueAfterRestart === true ? { continueThreadsAfterServerUpdate: true } : {},
@@ -173,6 +179,121 @@ function layerExecutorFor(input: {
     ),
   );
 }
+
+it.effect.each([
+  {
+    name: "dead-letters a restart after its interrupt times out on every attempt",
+    transient: false,
+  },
+  { name: "keeps a restart retryable when settling its replacement first fails", transient: true },
+])("$name", ({ transient }) =>
+  Effect.gen(function* () {
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const runStatus = yield* Ref.make<"starting" | "failed">("starting");
+    const failSettlement = yield* Ref.make(transient);
+    const now = yield* DateTime.now;
+    const restart = restartEffect(now, { type: "detach" });
+    const replacementAttemptId = RunAttemptId.make("run-attempt:replacement");
+    const rootNodeId = NodeId.make("node:replacement");
+    const instanceId = ProviderInstanceId.make("codex");
+    const executor = layerExecutorFor({
+      events,
+      interruptAndAwaitTerminal: () =>
+        Ref.update(events, (entries) => [...entries, "interrupt"]).pipe(
+          Effect.andThen(
+            new ProviderTurnControlService.ProviderTurnControlError({
+              threadId,
+              providerTurnId,
+              operation: "restart",
+              unresponsive: true,
+              cause: "Provider interruption timed out.",
+            }),
+          ),
+        ),
+      getRun: () =>
+        Ref.get(runStatus).pipe(
+          Effect.map((status) => ({
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId: instanceId,
+            modelSelection: { instanceId, model: "test" },
+            providerThreadId,
+            userMessageId: MessageId.make("message:restart"),
+            rootNodeId,
+            activeAttemptId: replacementAttemptId,
+            status,
+            requestedAt: now,
+            startedAt: null,
+            completedAt: null,
+            contextHandoffId: null,
+          })),
+        ),
+      failStartingRun: (input) =>
+        Effect.gen(function* () {
+          assert.deepEqual(input, { threadId, runId, attemptId: replacementAttemptId, rootNodeId });
+          if (yield* Ref.getAndSet(failSettlement, false)) {
+            return yield* new ProviderTurnStartService.ProviderTurnStartError({
+              runId,
+              cause: new SqlError.SqlError({
+                reason: new SqlError.LockTimeoutError({ cause: null }),
+              }),
+            });
+          }
+          yield* Ref.set(runStatus, "failed");
+          yield* Ref.update(events, (entries) => [...entries, "fail-replacement"]);
+        }),
+    });
+    const layer = EffectWorker.layerWithOptions({ maxAttempts: 2 }).pipe(
+      Layer.provideMerge(
+        Layer.merge(
+          executor,
+          EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const pending = {
+        id: restart.id,
+        commandId: restart.commandId,
+        threadId,
+        request: restart.request,
+      };
+      const later = {
+        ...pending,
+        id: `${restart.id}:next`,
+        request: { type: "preview.cleanup" as const },
+      };
+      yield* outbox.enqueue([pending, later]);
+      assert.equal(yield* worker.drain(), 1);
+      assert.equal(Option.getOrThrow(yield* outbox.get(restart.id)).status, "pending");
+      yield* TestClock.adjust("100 millis");
+      if (transient) {
+        assert.equal(yield* worker.drain(), 1);
+        assert.equal(Option.getOrThrow(yield* outbox.get(restart.id)).status, "pending");
+        assert.equal(Option.getOrThrow(yield* outbox.get(later.id)).status, "pending");
+        assert.equal(yield* Ref.get(runStatus), "starting");
+        yield* TestClock.adjust("200 millis");
+      }
+      assert.equal(yield* worker.drain(), 2);
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* worker.drain(), 0);
+      const failed = Option.getOrThrow(yield* outbox.get(restart.id));
+      assert.equal(failed.status, "failed");
+      assert.equal(failed.attemptCount, transient ? 3 : 2);
+      assert.equal(yield* Ref.get(runStatus), "failed");
+      assert.equal(Option.getOrThrow(yield* outbox.get(later.id)).status, "succeeded");
+      assert.deepEqual(yield* Ref.get(events), [
+        "interrupt",
+        "interrupt",
+        ...(transient ? ["interrupt"] : []),
+        "fail-replacement",
+      ]);
+    }).pipe(Effect.provide(layer));
+  }),
+);
 
 it.effect.each([
   {

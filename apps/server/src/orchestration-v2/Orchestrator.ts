@@ -404,6 +404,11 @@ export interface OrchestratorV2DispatchResult {
   readonly replayed?: true;
 }
 
+type OrchestratorDispatchCommand = OrchestrationV2ServerCommand & {
+  /** Auto-settlement's event high-water mark, read before selecting candidates. */
+  readonly observedSequence?: number;
+};
+
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
@@ -428,8 +433,9 @@ export interface OrchestratorV2Shape {
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
   readonly dispatch: (
-    command: OrchestrationV2ServerCommand,
+    command: OrchestratorDispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
+  readonly latestThreadEventSequence: Effect.Effect<number, OrchestratorV2Error>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -5647,6 +5653,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
         { concurrency: 1, discard: true },
       );
+    }
+    if (command.type === "thread.settle" && updatedThread.settledAt !== null) {
+      const settledAtMs = DateTime.toEpochMillis(updatedThread.settledAt);
+      if (thread.settledAt === null || DateTime.toEpochMillis(thread.settledAt) !== settledAtMs) {
+        yield* Ref.update(effects, (existing) => [
+          ...existing,
+          {
+            id: `effect:${command.commandId}:thread.settle-cleanup:${command.threadId}:${settledAtMs}`,
+            commandId: command.commandId,
+            threadId: command.threadId,
+            request: { type: "thread.settle-cleanup", settledAtMs },
+          } satisfies PendingOrchestrationEffectV2,
+        ]);
+      }
     }
   });
 
@@ -15516,7 +15536,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
-    command: OrchestrationV2ServerCommand,
+    command: OrchestratorDispatchCommand,
     sideChatIds: ReadonlyArray<ThreadId>,
   ): Effect.fn.Return<
     {
@@ -15572,7 +15592,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
         if (
           thread.settledOverride !== null ||
-          DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt)
+          thread.pinnedAt != null ||
+          thread.autoSettleDisabledAt != null ||
+          DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt) ||
+          (command.observedSequence !== undefined &&
+            (yield* eventSink
+              .latestSequence({ threadId: command.threadId })
+              .pipe(mapDispatchError(command))) > command.observedSequence)
         ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
@@ -16019,7 +16045,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   /** `sideChatIds` are the live side chats a delete, archive, or unarchive cascades to, read under their locks. */
   const dispatchWithReceiptEffect = Effect.fn("orchestrationV2.dispatch.withReceipt")(function* (
-    command: OrchestrationV2ServerCommand,
+    command: OrchestratorDispatchCommand,
     sideChatIds: ReadonlyArray<ThreadId> = [],
     cancelledTask?: OrchestrationV2Subagent,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
@@ -16316,7 +16342,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   // dispatchWithReceiptEffect owns the dispatch span; this wrapper selects the thread locks.
-  const dispatchWithReceipt = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+  const dispatchWithReceipt = Effect.fnUntraced(function* (command: OrchestratorDispatchCommand) {
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
@@ -16939,6 +16965,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: dispatchWithReceipt,
+    latestThreadEventSequence: eventSink
+      .latestSequence()
+      .pipe(Effect.mapError(shellProjectionError)),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

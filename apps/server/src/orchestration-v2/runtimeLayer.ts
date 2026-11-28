@@ -45,6 +45,7 @@ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadForkService from "./ThreadForkService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -328,6 +329,18 @@ export const layerProduction = Layer.mergeAll(
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
   Layer.provide(ResourceCleanupService.layer),
+  Layer.provide(
+    ThreadSettlementService.layerCleanup.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerWorktreeSetupRunner,
+          ProjectionStore.layer,
+          ProjectStore.layer,
+          EffectOutbox.layer,
+        ),
+      ),
+    ),
+  ),
   Layer.provideMerge(layerProjectService),
   Layer.provideMerge(layerEventInfrastructure),
 );

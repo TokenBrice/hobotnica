@@ -1,10 +1,12 @@
 import { assert, it } from "@effect/vitest";
 import {
+  EventId,
   MessageId,
   type ModelSelection,
   NodeId,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   ProjectId,
   ProviderDriverKind,
@@ -17,12 +19,17 @@ import {
   ThreadId,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EventSink from "./EventSink.ts";
@@ -223,9 +230,9 @@ function layerSessions(
   );
 }
 
-it.effect(
-  "interrupts the historical session only for the exact committed restart replacement",
-  () =>
+it.effect.each(["terminal event", "timeout"] as const)(
+  "interrupts only the exact historical session and waits for a %s without polling",
+  (outcome) =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
       const threadId = ThreadId.make("thread:restart-session");
@@ -264,6 +271,9 @@ it.effect(
         makeProjection({ now, threadId, providerThread, providerTurnId, attemptId }),
       );
       const interruptedThread = yield* Ref.make<OrchestrationV2ProviderThread | null>(null);
+      const controlReads = yield* Ref.make(0);
+      const subscription = yield* Deferred.make<number | undefined>();
+      const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
       const providerSession = {
         id: oldSessionId,
         driver,
@@ -286,21 +296,7 @@ it.effect(
         resumeThread: () => Effect.die("unused resumeThread"),
         startTurn: () => Effect.die("unused startTurn"),
         steerTurn: () => Effect.die("unused steerTurn"),
-        interruptTurn: ({ providerThread: target }) =>
-          Effect.all(
-            [
-              Ref.set(interruptedThread, target),
-              Ref.update(projection, (current) => ({
-                ...current,
-                providerTurns: current.providerTurns.map((turn) =>
-                  turn.id === providerTurnId
-                    ? { ...turn, status: "interrupted" as const, completedAt: now }
-                    : turn,
-                ),
-              })),
-            ],
-            { discard: true },
-          ),
+        interruptTurn: ({ providerThread: target }) => Ref.set(interruptedThread, target),
         respondToRuntimeRequest: () => Effect.die("unused respondToRuntimeRequest"),
         readThreadSnapshot: () => Effect.die("unused readThreadSnapshot"),
         rollbackThread: () => Effect.die("unused rollbackThread"),
@@ -308,6 +304,7 @@ it.effect(
       };
       const layerProjection = layerProjectionStore((_threadId, target) =>
         Ref.get(projection).pipe(
+          Effect.tap(() => Ref.update(controlReads, (count) => count + 1)),
           Effect.map((current) => ({
             providerThread: current.providerThreads.find(
               (thread) => thread.id === target.providerThreadId,
@@ -325,7 +322,15 @@ it.effect(
           Layer.mergeAll(
             layerProjection,
             layerSessionManager,
-            Layer.mock(EventSink.EventSinkV2)({}),
+            Layer.mock(EventSink.EventSinkV2)({
+              latestSequence: () => Effect.succeed(10),
+              stream: (input) =>
+                Stream.unwrap(
+                  Deferred.succeed(subscription, input?.afterSequence).pipe(
+                    Effect.as(Stream.fromQueue(events)),
+                  ),
+                ),
+            }),
           ),
         ),
       );
@@ -357,7 +362,8 @@ it.effect(
       assert.isTrue(Exit.isFailure(unrelatedRestart));
       assert.isNull(yield* Ref.get(interruptedThread));
 
-      yield* Effect.gen(function* () {
+      yield* Ref.set(controlReads, 0);
+      const waiting = yield* Effect.gen(function* () {
         const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
         yield* control.interruptAndAwaitTerminal({
           threadId,
@@ -367,7 +373,39 @@ it.effect(
           providerTurnId,
           interruptedAttemptId: attemptId,
         });
-      }).pipe(Effect.provide(layerControl));
+      }).pipe(Effect.provide(layerControl), Effect.result, Effect.forkChild);
+
+      assert.equal(yield* Deferred.await(subscription), 10);
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* Ref.get(controlReads), 2);
+      if (outcome === "timeout") {
+        yield* TestClock.adjust("1 second");
+        const result = yield* Fiber.join(waiting);
+        assert.isTrue(Result.isFailure(result) && result.failure.unresponsive === true);
+        assert.equal(yield* Ref.get(controlReads), 2);
+        return;
+      }
+      const updated = yield* Ref.updateAndGet(projection, (current) => ({
+        ...current,
+        providerTurns: current.providerTurns.map((turn) => ({
+          ...turn,
+          status: "interrupted" as const,
+          completedAt: now,
+        })),
+      }));
+      yield* Queue.offer(events, {
+        sequence: 11,
+        commandId: null,
+        event: {
+          id: EventId.make("event:restart-interrupted"),
+          type: "provider-turn.updated",
+          threadId,
+          occurredAt: now,
+          payload: updated.providerTurns[0]!,
+        },
+      });
+      assert.isTrue(Result.isSuccess(yield* Fiber.join(waiting)));
+      assert.equal(yield* Ref.get(controlReads), 3);
 
       const interrupted = yield* Ref.get(interruptedThread);
       assert.isNotNull(interrupted);

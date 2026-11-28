@@ -1,8 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Inspects 0600 secret file permissions directly on disk.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { layer as nodeCryptoLayer } from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
@@ -11,8 +12,9 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpBody, HttpClient, HttpRouter, HttpServer } from "effect/http";
+import { HttpBody, HttpClient, HttpRouter, HttpServer, HttpServerRequest } from "effect/http";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as NetAddress from "effect/net/NetAddress";
@@ -35,15 +37,19 @@ class LocalAuthTestApi extends HttpApi.make("environment")
 
 const environmentId = EnvironmentId.make("env-local-auth-test");
 
-const makeAuthTestLayer = (baseDir: string) => {
+const makeAuthTestLayer = (baseDir: string, fileSystem?: FileSystem.FileSystem) => {
   const layerConfig = ServerConfig.layerTest(process.cwd(), baseDir).pipe(
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer)),
   );
   const layerSecrets = ServerSecretStore.layer.pipe(Layer.provideMerge(layerConfig));
   const layerEnv = Layer.mock(ServerEnvironment.ServerEnvironment)({
     getEnvironmentId: Effect.succeed(environmentId),
   });
-  return LocalAuth.layer.pipe(Layer.provideMerge(layerSecrets), Layer.provide(layerEnv));
+  const layerAuth =
+    fileSystem === undefined
+      ? LocalAuth.layer
+      : LocalAuth.layer.pipe(Layer.provide(Layer.succeed(FileSystem.FileSystem, fileSystem)));
+  return layerAuth.pipe(Layer.provideMerge(layerSecrets), Layer.provide(layerEnv));
 };
 
 const makeServedHttpLayer = (baseDir: string) => {
@@ -68,6 +74,116 @@ const makeServedHttpLayer = (baseDir: string) => {
 };
 
 describe("LocalAuth", () => {
+  it.effect("persists only session digests and keeps revocation and expiry across restarts", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-auth-restart-" });
+        const restart = () => LocalAuth.LocalAuth.pipe(Effect.provide(makeAuthTestLayer(baseDir)));
+        const localAuth = yield* restart();
+        const request = (cookieName: string, token: string) =>
+          HttpServerRequest.fromWeb(
+            new Request("http://127.0.0.1/api/auth/session", {
+              headers: { cookie: `${cookieName}=${token}` },
+            }),
+          );
+        const { sessionCookieName: cookieName } = yield* localAuth.getDescriptor();
+        const [session, revoke] = yield* Effect.all(
+          [localAuth.createSession(), localAuth.createSession()],
+          { concurrency: "unbounded" },
+        );
+        const sessionsPath = NodePath.join(baseDir, "userdata", "secrets", "sessions.json");
+        const body = yield* fs.readFileString(sessionsPath);
+        const stat = NodeFS.statSync(sessionsPath);
+        expect(stat.mode & 0o777).toBe(0o600);
+        for (const { sessionToken } of [session, revoke]) {
+          expect(body).not.toContain(sessionToken);
+          expect(body).toContain(
+            NodeCrypto.createHash("sha256").update(sessionToken).digest("hex"),
+          );
+        }
+
+        const reloaded = yield* restart();
+        const activeRequest = request(cookieName, session.sessionToken);
+        const revokedRequest = request(cookieName, revoke.sessionToken);
+        expect((yield* reloaded.authenticateHttp(activeRequest)).sessionId).toBe(session.sessionId);
+        expect((yield* reloaded.authenticateHttp(revokedRequest)).sessionId).toBe(revoke.sessionId);
+        expect(yield* reloaded.revokeSessionToken(revoke.sessionToken)).toBe(true);
+        expect(NodeFS.statSync(sessionsPath).ino).not.toBe(stat.ino);
+
+        const afterRevoke = yield* restart();
+        expect((yield* afterRevoke.getSessionState(revokedRequest)).authenticated).toBe(false);
+        expect((yield* afterRevoke.getSessionState(activeRequest)).authenticated).toBe(true);
+
+        yield* TestClock.adjust("30 days");
+        const afterExpiry = yield* restart();
+        expect((yield* afterExpiry.getSessionState(activeRequest)).authenticated).toBe(false);
+        expect(JSON.parse(yield* fs.readFileString(sessionsPath))).toEqual([]);
+
+        yield* fs.writeFileString(sessionsPath, "corrupt JSON");
+        const afterCorruption = yield* restart();
+        expect((yield* afterCorruption.getSessionState(activeRequest)).authenticated).toBe(false);
+        const replacement = yield* afterCorruption.createSession();
+        const repaired = yield* restart();
+        expect(
+          (yield* repaired.getSessionState(request(cookieName, replacement.sessionToken)))
+            .authenticated,
+        ).toBe(true);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
+  );
+
+  it.effect.each([true, false])(
+    "revokes sessions on disk write failure even when removing the stale file returns %s",
+    (canRemove) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "hobotnica-auth-write-error-",
+        });
+        const sessionsPath = NodePath.join(baseDir, "userdata", "secrets", "sessions.json");
+        const ioError = (method: string) =>
+          Effect.fail(PlatformError.systemError({ _tag: "Unknown", module: "FileSystem", method }));
+        let failWrite = false;
+        const localAuth = yield* LocalAuth.LocalAuth.pipe(
+          Effect.provide(
+            makeAuthTestLayer(baseDir, {
+              ...fs,
+              rename: (source, destination) =>
+                failWrite && destination === sessionsPath
+                  ? ioError("rename")
+                  : fs.rename(source, destination),
+              remove: (path, options) =>
+                !canRemove && path === sessionsPath ? ioError("remove") : fs.remove(path, options),
+            }),
+          ),
+        );
+        const { sessionToken } = yield* localAuth.createSession();
+        const { sessionCookieName: cookieName } = yield* localAuth.getDescriptor();
+        const request = HttpServerRequest.fromWeb(
+          new Request("http://127.0.0.1/api/auth/session", {
+            headers: { cookie: `${cookieName}=${sessionToken}` },
+          }),
+        );
+        const session = yield* localAuth.authenticateHttp(request);
+        const watcher = yield* Effect.forkChild(localAuth.awaitSessionInvalidation(session), {
+          startImmediately: true,
+        });
+        failWrite = true;
+        expect(yield* localAuth.revokeSessionToken(sessionToken)).toBe(true);
+        expect((yield* localAuth.getSessionState(request)).authenticated).toBe(false);
+        yield* Fiber.join(watcher);
+        expect(yield* fs.exists(sessionsPath)).toBe(!canRemove);
+
+        if (canRemove) {
+          const reloaded = yield* LocalAuth.LocalAuth.pipe(
+            Effect.provide(makeAuthTestLayer(baseDir)),
+          );
+          expect((yield* reloaded.getSessionState(request)).authenticated).toBe(false);
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
+  );
+
   it.effect(
     "persists a durable owner token in secrets/ with 0600 permissions and never in process.env",
     () =>
@@ -104,7 +220,7 @@ describe("LocalAuth", () => {
           expect(yield* localAuth.verifyOwnerToken(token1)).toBe(true);
           expect(yield* localAuth.verifyOwnerToken("wrong-token")).toBe(false);
         }),
-      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
   );
 
   it.effect("puts single-use launch nonces in the URL fragment, never in query parameters", () =>
@@ -126,7 +242,7 @@ describe("LocalAuth", () => {
         expect(yield* localAuth.exchangeLaunchNonce(nonce!)).toBe(true);
         expect(yield* localAuth.exchangeLaunchNonce(nonce!)).toBe(false);
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
   );
 
   it.effect(
@@ -306,7 +422,7 @@ describe("LocalAuth", () => {
             ).toBe(200);
           }).pipe(Effect.provide(makeServedHttpLayer(baseDir)));
         }),
-      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
   );
 
   it.effect(
@@ -373,6 +489,6 @@ describe("LocalAuth", () => {
           expect(cliWatcher.pollUnsafe()).toBeUndefined();
           yield* Fiber.interrupt(cliWatcher);
         }),
-      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
   );
 });

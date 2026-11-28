@@ -13,6 +13,7 @@ import {
   type ThreadId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
+  type ServerSettingsError,
 } from "@hobotnica/contracts";
 import { makeDrainableWorker } from "@hobotnica/shared/DrainableWorker";
 import * as Cause from "effect/Cause";
@@ -20,10 +21,13 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
@@ -42,6 +46,7 @@ import {
   threadPullRequestKeyOf,
 } from "../sourceControl/threadPullRequests.ts";
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
@@ -358,9 +363,6 @@ export const make = Effect.gen(function* () {
     quietPausedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
     quietOpenReadAt.clear();
   });
-  const projectScripts = yield* WorktreeSetupRunner.WorktreeSetupRunner;
-  // Repeated thread.settled retains settledAt; run the action only once per settlement.
-  const settleActionRunAt = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
 
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
@@ -371,6 +373,8 @@ export const make = Effect.gen(function* () {
     if (mergedPullRequest !== null) yield* pauseQuietReads();
     const settings = yield* settingsService.getSettings;
     const automaticSettlementEnabled = autoSettlementConfigured(settings);
+    // A thread event committed after this read invalidates the candidate at dispatch.
+    const observedSequence = yield* orchestrator.latestThreadEventSequence;
     const threads = yield* projections.getSettlementCandidates(threadId);
     if (threads.length === 0) return;
     const projectShells = yield* projectStore.listShells();
@@ -399,6 +403,7 @@ export const make = Effect.gen(function* () {
             commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
             threadId: thread.id,
             snapshotAt: thread.updatedAt,
+            observedSequence,
           });
           return null;
         }
@@ -423,6 +428,7 @@ export const make = Effect.gen(function* () {
           commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
           threadId: thread.id,
           snapshotAt: thread.updatedAt,
+          observedSequence,
           settledAt,
         });
         return null;
@@ -788,80 +794,9 @@ export const make = Effect.gen(function* () {
       return sweepThread(threadId).pipe(FiberSet.run(threadSweeps), Effect.asVoid);
     });
 
-  // Skip settle scripts in shared checkouts where other threads may still work.
-  const cleanUpSettledThread = Effect.fn("ThreadSettlementServiceV2.cleanUpSettledThread")(
-    function* (threadId: ThreadId) {
-      const settled = yield* projections.getThread(threadId);
-      if (settled.deletedAt !== null || settled.settledOverride !== "settled") return;
-      if (
-        Object.hasOwn(projectScripts, "stopOnSettle") &&
-        projectScripts.stopOnSettle !== undefined
-      ) {
-        yield* projectScripts.stopOnSettle(threadId);
-      }
-      const worktreePath = settled.worktreePath;
-      if (worktreePath === null) return;
-      if (!(yield* fileSystem.exists(worktreePath))) {
-        // A settle script that tears something down would otherwise be skipped with no trace.
-        const project = Option.getOrUndefined(yield* projectStore.getShell(settled.projectId));
-        if (
-          project !== undefined &&
-          settleProjectScript(resolveProjectScripts(yield* settingsService.getSettings, project))
-        ) {
-          yield* Effect.logWarning(
-            "settle script skipped: the thread's worktree no longer exists",
-            { threadId, worktreePath },
-          );
-        }
-        return;
-      }
-      // Recheck after closing and worktree I/O; only live, settled threads may run scripts.
-      const thread = yield* projections.getThread(threadId);
-      if (thread.deletedAt !== null || thread.settledOverride !== "settled") return;
-      const settledAtMs = toMillis(thread.settledAt);
-      if (settledAtMs === null || settleActionRunAt.get(threadId) === settledAtMs) return;
-      // The parent's worktree belongs to the parent; shared-worktree children
-      // skip duplicate cleanup there.
-      if (
-        thread.lineage.relationshipToParent === "subagent" &&
-        thread.lineage.parentThreadId !== null
-      ) {
-        const parent = yield* projections.getThread(thread.lineage.parentThreadId).pipe(
-          Effect.catchTags({
-            ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
-          }),
-        );
-        if (parent?.worktreePath === worktreePath) return;
-      }
-      const run = yield* projectScripts.runForThread({
-        threadId,
-        projectId: thread.projectId,
-        worktreePath,
-        trigger: "settle",
-        observeCompletion: {},
-      });
-      settleActionRunAt.set(threadId, settledAtMs);
-      if (run.status === "started" && run.completion) {
-        yield* run.completion.pipe(Effect.forkDetach);
-      }
-    },
-    (effect, threadId) =>
-      effect.pipe(
-        Effect.catchCauseIf(
-          (cause) => !Cause.hasInterruptsOnly(cause),
-          (cause) =>
-            Effect.logWarning("cleaning up a settled thread failed", {
-              threadId,
-              cause: Cause.pretty(cause),
-            }),
-        ),
-      ),
-  );
-
   const processEvent = (event: OrchestrationV2DomainEvent) => {
     switch (event.type) {
       case "thread.settled":
-        return cleanUpSettledThread(event.threadId).pipe(Effect.andThen(enqueueFullSweep()));
       case "thread.deleted":
         return enqueueFullSweep();
       case "thread.pull-request-link-updated":
@@ -949,3 +884,122 @@ export const make = Effect.gen(function* () {
     drain: Effect.andThen(fullSweeps.drain, FiberSet.awaitEmpty(threadSweeps)),
   } satisfies ThreadSettlementServiceV2["Service"];
 });
+
+export class ThreadSettlementCleanup extends Context.Service<
+  ThreadSettlementCleanup,
+  {
+    readonly cleanUpSettledThread: (input: {
+      readonly threadId: ThreadId;
+      readonly settledAtMs: number;
+      readonly effectId: string;
+      readonly workerId: string;
+    }) => Effect.Effect<
+      void,
+      | ProjectionStore.ProjectionStoreV2Error
+      | ProjectStore.ProjectStoreV2Error
+      | ServerSettingsError
+      | PlatformError.PlatformError
+      | EffectOutbox.EffectOutboxError
+      | WorktreeSetupRunner.WorktreeSetupRunnerError
+    >;
+  }
+>()("hobotnica/orchestration-v2/ThreadSettlementService/ThreadSettlementCleanup") {}
+
+export const layerCleanup = Layer.effect(
+  ThreadSettlementCleanup,
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const projects = yield* ProjectStore.ProjectStoreV2;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const scripts = yield* WorktreeSetupRunner.WorktreeSetupRunner;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+
+    const findSettledThread = (threadId: ThreadId, settledAtMs: number) =>
+      projections.getThread(threadId).pipe(
+        Effect.map((thread) =>
+          thread.deletedAt === null &&
+          thread.settledOverride === "settled" &&
+          toMillis(thread.settledAt) === settledAtMs
+            ? thread
+            : null,
+        ),
+        Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }),
+      );
+
+    return ThreadSettlementCleanup.of({
+      cleanUpSettledThread: Effect.fn("ThreadSettlementCleanup.cleanUpSettledThread")(function* ({
+        threadId,
+        settledAtMs,
+        effectId,
+        workerId,
+      }) {
+        const settled = yield* findSettledThread(threadId, settledAtMs);
+        if (settled === null) return;
+        if (Object.hasOwn(scripts, "stopOnSettle") && scripts.stopOnSettle !== undefined) {
+          yield* scripts.stopOnSettle(threadId);
+        }
+        const worktreePath = settled.worktreePath;
+        if (worktreePath === null) return;
+        if (!(yield* fileSystem.exists(worktreePath))) {
+          const project = Option.getOrUndefined(yield* projects.getShell(settled.projectId));
+          if (
+            project !== undefined &&
+            settleProjectScript(resolveProjectScripts(yield* settings.getSettings, project))
+          ) {
+            yield* Effect.logWarning(
+              "settle script skipped: the thread's worktree no longer exists",
+              {
+                threadId,
+                worktreePath,
+              },
+            );
+          }
+          return;
+        }
+        const thread = yield* findSettledThread(threadId, settledAtMs);
+        if (thread === null || thread.worktreePath !== worktreePath) return;
+        // The parent's worktree belongs to the parent; shared-worktree children skip its script.
+        if (
+          thread.lineage.relationshipToParent === "subagent" &&
+          thread.lineage.parentThreadId !== null
+        ) {
+          const parent = yield* projections
+            .getThread(thread.lineage.parentThreadId)
+            .pipe(
+              Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }),
+            );
+          if (parent?.worktreePath === worktreePath) return;
+        }
+
+        // Persist the claim before spawning so recovery cannot start an ambiguous launch twice.
+        yield* Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            if (!(yield* outbox.setSettlementScriptClaim(effectId, workerId, true))) return;
+            const releaseClaim = outbox.setSettlementScriptClaim(effectId, workerId, false);
+            const run = yield* restore(
+              scripts.runForThread({
+                threadId,
+                projectId: thread.projectId,
+                worktreePath,
+                trigger: "settle",
+                observeCompletion: {},
+              }),
+            ).pipe(
+              Effect.onExit((exit) => {
+                // The runner only returns typed errors before a child is spawned.
+                const neverStarted = Exit.isSuccess(exit)
+                  ? exit.value.status !== "started"
+                  : Cause.hasFails(exit.cause);
+                return neverStarted ? Effect.asVoid(releaseClaim) : Effect.void;
+              }),
+            );
+            if (run.status === "started" && run.completion) {
+              yield* restore(run.completion).pipe(Effect.forkDetach);
+            }
+          }),
+        );
+      }),
+    });
+  }),
+);

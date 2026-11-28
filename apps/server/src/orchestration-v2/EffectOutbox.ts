@@ -109,6 +109,11 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     type: Schema.Literal("preview.cleanup"),
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.settle-cleanup"),
+    settledAtMs: Schema.Int,
+    scriptClaimed: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
     type: Schema.Literal("attachment.cleanup"),
     attachmentIds: Schema.Array(Schema.String),
     skipReferenced: Schema.optional(Schema.Boolean),
@@ -135,6 +140,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "provider-session.detach",
   "run.finalize",
   "preview.cleanup",
+  "thread.settle-cleanup",
   "attachment.cleanup",
   "thread-content.purge",
   "thread-title.generate",
@@ -232,6 +238,11 @@ export interface EffectOutboxV2Shape {
   readonly clearCancellation: (effectId: string) => Effect.Effect<void>;
   /** Resolves once the effect is neither pending nor running, or right away when it does not exist. */
   readonly awaitSettled: (effectId: string) => Effect.Effect<void, EffectOutboxError>;
+  readonly setSettlementScriptClaim: (
+    effectId: string,
+    workerId: string,
+    claimed: boolean,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly reconcileAfterProcessLoss: Effect.Effect<
     { readonly requeued: number; readonly cancelled: number },
     EffectOutboxError
@@ -550,6 +561,28 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         }
         yield* signalSettled([effectId]);
       }),
+      setSettlementScriptClaim: Effect.fn("EffectOutbox.setSettlementScriptClaim")(
+        function* (effectId, workerId, claimed) {
+          const rows = yield* sql<{ readonly effect_id: string }>`
+            UPDATE orchestration_v2_effect_outbox
+            SET payload_json = json_set(payload_json, '$.scriptClaimed', json(${String(claimed)}))
+            WHERE effect_id = ${effectId}
+              AND effect_type = 'thread.settle-cleanup'
+              AND status = 'running'
+              AND lease_owner = ${workerId}
+              AND coalesce(json_extract(payload_json, '$.scriptClaimed'), 0) = ${claimed ? 0 : 1}
+            RETURNING effect_id
+          `;
+          return rows.length === 1;
+        },
+        (effect, effectId) =>
+          effect.pipe(
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "settlement-script-claim", effectId, cause }),
+            ),
+          ),
+      ),
       reconcileAfterProcessLoss: Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);
         const cancelledRows = yield* sql<{ readonly effect_id: string }>`
@@ -760,7 +793,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         const cutoff = DateTime.formatIso(
           DateTime.subtractDuration(yield* DateTime.now, SETTLED_EFFECT_RETENTION),
         );
-        // Live continuations retain their preceding intent's cumulative crash budget.
+        // Keep the preceding intent's crash budget for live continuations.
         // Separate batch statements release the write lock between batches.
         const deleteBatch = sql<{ readonly effect_id: string }>`
           DELETE FROM orchestration_v2_effect_outbox

@@ -134,10 +134,10 @@ import {
   projectionFor,
 } from "../testkit/fixtures/shared.ts";
 
-vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
-  ...(await importOriginal<typeof ClaudeSdk>()),
-  resolveSettings: vi.fn(),
-}));
+vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
+  const sdk = await importOriginal<typeof ClaudeSdk>();
+  return { ...sdk, query: vi.fn(sdk.query), resolveSettings: vi.fn() };
+});
 
 beforeEach(() => {
   vi.mocked(ClaudeSdk.resolveSettings).mockReset().mockResolvedValue({
@@ -3369,6 +3369,35 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
       }),
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
+
+  it.effect("bounds hung SDK disposal before retrying failed startup", () =>
+    Effect.gen(function* () {
+      const registering = Promise.withResolvers<void>();
+      const disposing = Promise.withResolvers<void>();
+      const pending = () => new Promise<never>(() => {});
+      vi.mocked(ClaudeSdk.query).mockReturnValueOnce({
+        initializationResult: () => Promise.resolve(),
+        setMcpServers: () => {
+          registering.resolve();
+          return pending();
+        },
+        [Symbol.asyncDispose]: () => {
+          disposing.resolve();
+          return pending();
+        },
+      } as unknown as ReturnType<typeof ClaudeSdk.query>);
+      const cli = makeFakeClaudeCli();
+      const opening = yield* openWith(cli).pipe(Effect.forkChild);
+      yield* Effect.promise(() => registering.promise);
+      yield* TestClock.adjust("90 seconds");
+      yield* Effect.promise(() => disposing.promise);
+      assert.isUndefined(opening.pollUnsafe());
+      yield* TestClock.adjust("10 seconds");
+      const session = yield* Fiber.join(opening);
+      assert.lengthOf(cli.spawns, 1);
+      yield* session.close;
+    }),
+  );
 
   it.effect("commits queued delivery before interruptible protocol logging", () =>
     Effect.gen(function* () {
@@ -8862,65 +8891,75 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  it.effect("re-sends the model on the turn after a live selection change fails", () =>
-    Effect.gen(function* () {
-      let failFlags = true;
-      const harness = yield* makeWakeHarnessWithOptions({
-        applyFlagSettings: () =>
-          Effect.suspend(() => {
-            if (!failFlags) return Effect.void;
-            failFlags = false;
-            return Effect.fail(
-              new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
-                method: "applyFlagSettings",
-                cause: new Error("control request failed"),
-              }),
-            );
-          }),
-      });
-      const now = yield* DateTime.now;
-      const opus = {
-        instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
-        model: "claude-opus-5-5",
-      } satisfies ModelSelection;
-      const turn = (ordinal: number, modelSelection: ModelSelection) =>
-        makeClaudeTestTurnInput({
-          threadId: harness.threadId,
-          providerThread: harness.providerThread,
-          now,
-          attemptId: RunAttemptId.make(`attempt-failed-live-change:${ordinal}`),
-          text: `Request ${ordinal}`,
-          attachments: [],
-          providerTurnOrdinal: ordinal,
-          modelSelection,
+  it.effect.each(["failure", "timeout"] as const)(
+    "re-sends the model on the turn after a live selection $0",
+    (outcome) =>
+      Effect.gen(function* () {
+        let failFlags = true;
+        const applying = yield* Deferred.make<void>();
+        const harness = yield* makeWakeHarnessWithOptions({
+          applyFlagSettings: () =>
+            Effect.suspend(() => {
+              if (!failFlags) return Effect.void;
+              failFlags = false;
+              if (outcome === "timeout") {
+                return Deferred.succeed(applying, undefined).pipe(Effect.andThen(Effect.never));
+              }
+              return Effect.fail(
+                new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+                  method: "applyFlagSettings",
+                  cause: new Error("control request failed"),
+                }),
+              );
+            }),
         });
-      yield* harness.runtime.startTurn(turn(1, opus));
-      yield* harness.offerAndWait(turnOneResult);
-      yield* Queue.take(harness.terminalReceipts);
+        const now = yield* DateTime.now;
+        const opus = {
+          instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+          model: "claude-opus-5-5",
+        } satisfies ModelSelection;
+        const turn = (ordinal: number, modelSelection: ModelSelection) =>
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make(`attempt-failed-live-change:${ordinal}`),
+            text: `Request ${ordinal}`,
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+            modelSelection,
+          });
+        yield* harness.runtime.startTurn(turn(1, opus));
+        yield* harness.offerAndWait(turnOneResult);
+        yield* Queue.take(harness.terminalReceipts);
 
-      const failed = yield* harness.runtime
-        .startTurn(turn(2, { ...opus, model: "claude-sonnet-4-6" }))
-        .pipe(Effect.result);
-      assert.equal(failed._tag, "Failure");
+        const failed = yield* harness.runtime
+          .startTurn(turn(2, { ...opus, model: "claude-sonnet-4-6" }))
+          .pipe(Effect.result, Effect.forkChild);
+        if (outcome === "timeout") {
+          yield* Deferred.await(applying);
+          yield* TestClock.adjust("30 seconds");
+        }
+        assert.equal((yield* Fiber.join(failed))._tag, "Failure");
 
-      // The process may now run Sonnet, so returning to Opus must send it.
-      yield* harness.runtime.startTurn(turn(3, opus));
-      assert.deepEqual(harness.liveSelectionChanges, [
-        { model: "claude-sonnet-4-6" },
-        { effortLevel: "high", fastMode: null, ultracode: null },
-        { model: "claude-opus-5-5" },
-        { effortLevel: "medium", fastMode: false, ultracode: null },
-      ]);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
+        // The process may now run Sonnet, so returning to Opus must send it.
+        yield* harness.runtime.startTurn(turn(3, opus));
+        assert.deepEqual(harness.liveSelectionChanges, [
+          { model: "claude-sonnet-4-6" },
+          { effortLevel: "high", fastMode: null, ultracode: null },
+          { model: "claude-opus-5-5" },
+          { effortLevel: "medium", fastMode: false, ultracode: null },
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
         ),
       ),
-    ),
   );
 
   it.effect.each(["completed", "interrupted"] as const)(

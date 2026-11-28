@@ -87,7 +87,7 @@ export type AcpSessionRuntimeEvent =
 
 const defaultSessionLoadTimeout = Duration.seconds(90);
 // A live child that never answers the handshake would otherwise hold the start open forever.
-const startupRequestTimeout = Duration.seconds(90);
+const requestTimeout = Duration.seconds(90);
 const defaultSessionLoadReplayIdleGap = Duration.seconds(2);
 const defaultCancelTimeout = Duration.seconds(15);
 const maxStartupMetadataUpdates = 32;
@@ -1288,6 +1288,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hostPlatform = yield* HostProcess.Platform;
   const runtimeScope = yield* Scope.fork(yield* Scope.Scope);
+  const waitForPromptOnCancel =
+    options.cancelBehavior === "wait-for-prompt" ||
+    (options.cancelBehavior === undefined && options.interruptPromptOnCancel === undefined);
   const eventQueue = yield* Queue.unbounded<AcpSessionRuntimeEvent>();
   const modeStateRef = yield* Ref.make<AcpSessionModeState | undefined>(undefined);
   const toolCallsRef = yield* Ref.make(new Map<string, AcpToolCallTrackedState>());
@@ -1413,13 +1416,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       Effect.andThen(runLoggedRequest(method, payload, effect)),
     );
 
-  const withStartupTimeout = <A>(
+  const withRequestTimeout = <A>(
     method: string,
     effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
   ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
     effect.pipe(
       Effect.timeoutOrElse({
-        duration: startupRequestTimeout,
+        duration: requestTimeout,
         orElse: () =>
           Effect.fail(
             new EffectAcpErrors.AcpTransportError({
@@ -1554,6 +1557,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           ? {}
           : { detached: options.ownDetachedProcessGroup && hostPlatform !== "win32" }),
         shell: containedSpawnCommand.shell,
+        forceKillAfter: "1 second",
       }),
     )
     .pipe(
@@ -2308,7 +2312,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 runLoggedSessionWrite(
                   "session/set_config_option",
                   requestPayload,
-                  acp.agent.setSessionConfigOption(requestPayload),
+                  withRequestTimeout(
+                    "session/set_config_option",
+                    acp.agent.setSessionConfigOption(requestPayload),
+                  ),
                 ).pipe(
                   Effect.tap((response) =>
                     Ref.get(configOptionUpdates).pipe(
@@ -2336,7 +2343,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     const initializeResult = yield* runLoggedRequest(
       "initialize",
       initializePayload,
-      withStartupTimeout("initialize", acp.agent.initialize(initializePayload)),
+      withRequestTimeout("initialize", acp.agent.initialize(initializePayload)),
     );
     yield* options.onInitialized?.(initializeResult) ?? Effect.void;
     return initializeResult;
@@ -2484,7 +2491,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           sessionSetupResult = yield* runLoggedRequest(
             "session/resume",
             resumePayload,
-            withStartupTimeout("session/resume", acp.agent.resumeSession(resumePayload)),
+            withRequestTimeout("session/resume", acp.agent.resumeSession(resumePayload)),
           );
         } else {
           return yield* new EffectAcpErrors.AcpRequestError({
@@ -2501,7 +2508,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         const created = yield* runLoggedRequest(
           "session/new",
           createPayload,
-          withStartupTimeout("session/new", acp.agent.createSession(createPayload)),
+          withRequestTimeout("session/new", acp.agent.createSession(createPayload)),
         );
         sessionId = created.sessionId;
         sessionSetupResult = created;
@@ -2617,7 +2624,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   ) =>
     Fiber.join(fiber).pipe(
       Effect.catchCauseIf(
-        (cause) => options.cancelBehavior !== "wait-for-prompt" && Cause.hasInterruptsOnly(cause),
+        (cause) => !waitForPromptOnCancel && Cause.hasInterruptsOnly(cause),
         (_cause) =>
           Effect.succeed({ stopReason: "cancelled" } satisfies EffectAcpSchema.PromptResponse),
       ),
@@ -2630,16 +2637,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       sessionId: started.sessionId,
       ...(options.cancelMeta === undefined ? {} : { _meta: options.cancelMeta }),
     } satisfies EffectAcpSchema.CancelNotification;
-    // An agent drops a cancel that reaches it before the prompt it targets, so the cancel waits
-    // until the prompt is queued, for at most the cancel timeout.
-    const promptQueued = Option.isSome(activePrompt)
-      ? awaitPromptQueued(activePrompt.value).pipe(
-          Effect.timeoutOption(options.cancelTimeout ?? defaultCancelTimeout),
-        )
-      : Effect.void;
-    if (options.cancelBehavior !== "wait-for-prompt") {
+    if (!waitForPromptOnCancel) {
       if (options.interruptPromptOnCancel === false) {
-        yield* promptQueued;
+        if (Option.isSome(activePrompt)) {
+          yield* awaitPromptQueued(activePrompt.value).pipe(
+            Effect.timeoutOption(options.cancelTimeout ?? defaultCancelTimeout),
+          );
+        }
         return yield* acp.agent.cancel(cancelPayload);
       }
       if (Option.isSome(activePrompt)) {
@@ -2650,18 +2654,22 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       return;
     }
 
-    yield* promptQueued;
-    yield* acp.agent.cancel(cancelPayload);
-    if (Option.isNone(activePrompt)) {
-      return;
-    }
     const completed = yield* Effect.gen(function* () {
+      if (Option.isNone(activePrompt)) {
+        yield* acp.agent.cancel(cancelPayload);
+        return Exit.void;
+      }
+      // Queue cancel after its prompt, and keep the lane until the native prompt ends.
+      yield* awaitPromptQueued(activePrompt.value);
+      if (activePrompt.value.fiber.pollUnsafe() === undefined) {
+        yield* acp.agent.cancel(cancelPayload);
+      }
       const result = yield* Fiber.await(activePrompt.value.fiber);
       yield* Deferred.await(activePrompt.value.completed);
       if (Option.isNone(yield* Ref.get(terminationErrorRef))) {
         yield* drainEvents;
       }
-      return result;
+      return Exit.asVoid(result);
     }).pipe(Effect.timeoutOption(options.cancelTimeout ?? defaultCancelTimeout));
     if (Option.isNone(completed)) {
       const error = new EffectAcpErrors.AcpTransportError({
@@ -2758,7 +2766,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           return runLoggedRequest(
             "session/fork",
             requestPayload,
-            acp.agent.forkSession(requestPayload),
+            withRequestTimeout("session/fork", acp.agent.forkSession(requestPayload)),
           );
         }),
         Effect.flatMap((response) => adoptSession(response.sessionId, response)),
@@ -2931,7 +2939,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                   return;
                 }
                 if (
-                  options.cancelBehavior === "wait-for-prompt" &&
+                  waitForPromptOnCancel &&
                   Exit.isFailure(result) &&
                   Cause.hasInterrupts(result.cause)
                 ) {
@@ -2959,7 +2967,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     // A cancel that waits for its prompt holds the dispatch permit, so a next prompt cannot reach
     // the agent ahead of it and take the cancel meant for the prompt before.
     cancel:
-      options.cancelBehavior === "wait-for-prompt" || options.interruptPromptOnCancel === false
+      waitForPromptOnCancel || options.interruptPromptOnCancel === false
         ? promptDispatchSemaphore.withPermit(cancel)
         : cancel,
     ...(options.ownDetachedProcessGroup === true ? { terminateProcessGroup } : {}),

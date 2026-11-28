@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -102,6 +103,11 @@ interface HarnessOptions {
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly projectNewWorktreesStartFromOrigin?: boolean;
   readonly setupScript?: "started" | "no-script" | "fails" | "dies";
+  readonly setupAsync?: boolean;
+  readonly setupStarted?: Effect.Effect<void>;
+  readonly cancelSetup?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["cancel"];
+  readonly setupCompletion?: Effect.Effect<WorktreeSetupRunner.WorktreeSetupCompletion>;
+  readonly taskFolders?: Partial<TaskFolders.TaskFolders["Service"]>;
   readonly dispatchFails?: boolean;
   readonly dispatchDies?: boolean;
   readonly dispatchInterrupts?: boolean;
@@ -109,6 +115,7 @@ interface HarnessOptions {
   readonly threadAttachedOnRecheck?: boolean;
   readonly threadArchivedOnRecheck?: boolean;
   readonly threadReadFailsOnRecheck?: boolean;
+  readonly threadReadFailsAfterSetup?: boolean;
   readonly projectMissing?: boolean;
   readonly projectReadFails?: boolean;
   readonly existingBranchWorktreePath?: string | null;
@@ -124,6 +131,7 @@ interface HarnessOptions {
 const makeHarness = (options: HarnessOptions = {}) => {
   const thread = options.thread === undefined ? {} : options.thread;
   const scope = makeScope(options.capabilities ?? new Set(["preview", "worktree"]));
+  let setupHasStarted = false;
   const dispatch = vi.fn((_: unknown) =>
     (options.dispatchGate ?? Effect.void).pipe(
       Effect.andThen(
@@ -153,7 +161,10 @@ const makeHarness = (options: HarnessOptions = {}) => {
         }),
       ) as never;
     }
-    if (options.threadReadFailsOnRecheck === true && getThreadRecords.mock.calls.length > 1) {
+    if (
+      (options.threadReadFailsOnRecheck === true && getThreadRecords.mock.calls.length > 1) ||
+      (options.threadReadFailsAfterSetup === true && setupHasStarted)
+    ) {
       return Effect.fail(
         new OrchestratorDispatchError({
           commandId: CommandId.make("command:test:recheck"),
@@ -252,6 +263,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     }),
   );
   const refreshStatus = vi.fn((_: string) => Effect.die("refreshStatus stub"));
+  const cancelSetup = vi.fn(options.cancelSetup ?? (() => Effect.void));
   const runForThread = vi.fn((input: { readonly worktreePath: string }) => {
     switch (options.setupScript ?? "started") {
       case "no-script":
@@ -266,15 +278,23 @@ const makeHarness = (options: HarnessOptions = {}) => {
           }),
         );
       default:
-        return Effect.succeed({
-          status: "started",
-          async: false,
-          scriptId: "setup",
-          scriptName: "Setup",
-          scriptCommand: "vp install",
-          terminalId: "setup-terminal",
-          cwd: input.worktreePath,
-        } as const);
+        return (options.setupStarted ?? Effect.void).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              setupHasStarted = true;
+            }),
+          ),
+          Effect.as({
+            status: "started",
+            async: options.setupAsync ?? false,
+            scriptId: "setup",
+            scriptName: "Setup",
+            scriptCommand: "vp install",
+            terminalId: "setup-terminal",
+            cwd: input.worktreePath,
+            completion: options.setupCompletion ?? Effect.succeed({ exitCode: 0, durationMs: 0 }),
+          } as const),
+        );
     }
   });
 
@@ -312,10 +332,12 @@ const makeHarness = (options: HarnessOptions = {}) => {
         } satisfies Partial<GitWorkflowService.GitWorkflowService["Service"]>),
         Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
           runForThread,
+          cancel: cancelSetup,
         } satisfies Partial<WorktreeSetupRunner.WorktreeSetupRunner["Service"]>),
         Layer.mock(TaskFolders.TaskFolders)({
           plan: () => Effect.succeed(null),
           find: () => Effect.succeed(null),
+          ...options.taskFolders,
         }),
         Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
           refreshStatus,
@@ -350,6 +372,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     deleteLocalBranch,
     localStatus,
     runForThread,
+    cancelSetup,
   };
 };
 
@@ -510,6 +533,7 @@ describe("t3_worktree_handoff", () => {
         return expect.fail("expected a failure exit");
       }
       expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      expect(harness.cancelSetup).toHaveBeenCalledExactlyOnceWith(threadId);
       expect(harness.removeWorktree).not.toHaveBeenCalled();
     });
   });
@@ -548,6 +572,60 @@ describe("t3_worktree_handoff", () => {
         path: "/worktrees/project/feature/dispatch-defect",
         force: true,
       });
+    });
+  });
+
+  it.effect("limits failed handoff rollback to branches created by the task folder", () => {
+    const adopted = "/repo/adopted";
+    const created = "/repo/created";
+    const root = "/worktrees/task-folder";
+    const branch = "feature/mixed";
+    const plan = {
+      projectId,
+      projectRoot: workspaceRoot,
+      projectIsRepository: true,
+      anchor: "/repo",
+      repositories: [],
+      trackedRepositories: [adopted, created],
+    } satisfies TaskFolders.TaskFolderPlan;
+    const remove = vi.fn(() => Effect.succeed({ removed: [], kept: [] }));
+    const harness = makeHarness({
+      dispatchFails: true,
+      taskFolders: {
+        plan: () => Effect.succeed(plan),
+        create: () =>
+          Effect.succeed({
+            taskFolder: {
+              root,
+              projectId,
+              projectRoot: workspaceRoot,
+              projectPath: `${root}/project`,
+              projectIsWorktree: true,
+              anchor: plan.anchor,
+              repositories: [adopted, created].map((repositoryPath) => ({
+                repositoryPath,
+                worktreePath: `${root}/${repositoryPath.split("/").at(-1)}`,
+                name: repositoryPath,
+              })),
+            },
+            branch,
+            createdBranchIn: new Map([[created, "abc123"]]),
+            laidOutByProject: false,
+            repositoriesStartedFromOrigin: false,
+          }),
+        remove,
+      },
+    });
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(runHandoff(harness, { branch, runSetupScript: false }));
+      expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "operation_failed" });
+      expect(remove).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          root,
+          deleteBranch: branch,
+          deleteBranchIn: new Map([[created, "abc123"]]),
+        }),
+      );
     });
   });
 
@@ -598,6 +676,109 @@ describe("t3_worktree_handoff", () => {
       });
     });
   });
+
+  it.effect.each([0, 17])(
+    "awaits blocking setup before dispatch when it exits with %i",
+    (exitCode) =>
+      Effect.gen(function* () {
+        const waiting = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        const harness = makeHarness({
+          setupCompletion: Deferred.succeed(waiting, undefined).pipe(
+            Effect.andThen(Deferred.await(finish)),
+            Effect.as({ exitCode, durationMs: 0 }),
+          ),
+        });
+        const fiber = yield* runHandoff(harness, {
+          branch: "feature/blocking-setup",
+          continuationPrompt: "Keep going.",
+        }).pipe(Effect.forkChild);
+        expect(
+          yield* Effect.raceFirst(
+            Deferred.await(waiting).pipe(Effect.as("awaiting setup")),
+            Fiber.await(fiber).pipe(Effect.as("handoff ended early")),
+          ),
+        ).toBe("awaiting setup");
+        expect(harness.dispatch).not.toHaveBeenCalled();
+        yield* Deferred.succeed(finish, undefined);
+        const result = yield* Fiber.join(fiber);
+        const command = harness.dispatch.mock.calls[0]?.[0];
+        if (exitCode === 0) {
+          expect(command).toMatchObject({ continuation: { text: "Keep going." } });
+          expect(result.continuation.status).toBe("scheduled");
+        } else {
+          expect(command).toMatchObject({ type: "thread.metadata.update" });
+          expect(command).not.toHaveProperty("continuation");
+          expect(result.continuation.status).toBe("skipped");
+          expect(result.setupScript).toEqual({
+            status: "failed",
+            detail: "The blocking setup script exited with code 17.",
+          });
+        }
+      }),
+  );
+
+  it.effect.each(["attachment recheck", "bind"] as const)(
+    "stops async setup before removing the worktree after a failed %s",
+    (phase) =>
+      Effect.gen(function* () {
+        const steps: string[] = [];
+        const record = (step: string) =>
+          Effect.sync(() => {
+            steps.push(step);
+          });
+        const harness = makeHarness({
+          ...(phase === "bind" ? { dispatchFails: true } : { threadReadFailsAfterSetup: true }),
+          setupAsync: true,
+          setupStarted: record("started"),
+          cancelSetup: () => record("cancelled"),
+          git: { removeWorktree: () => record("removed") },
+        });
+        const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/async-rollback" }));
+        expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "operation_failed" });
+        expect(steps).toEqual(["started", "cancelled", "removed"]);
+      }),
+  );
+
+  it.effect("cancels blocking setup on interruption and rolls back before binding", () =>
+    Effect.gen(function* () {
+      const waiting = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        setupCompletion: Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never)),
+      });
+      const fiber = yield* runHandoff(harness, { branch: "feature/cancel-setup" }).pipe(
+        Effect.forkChild,
+      );
+      yield* Deferred.await(waiting);
+      yield* Fiber.interrupt(fiber);
+      expect(harness.cancelSetup).toHaveBeenCalledExactlyOnceWith(threadId);
+      expect(harness.removeWorktree).toHaveBeenCalledTimes(1);
+      expect(harness.dispatch).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.effect("cancels timed-out blocking setup and binds without the continuation", () =>
+    Effect.gen(function* () {
+      const waiting = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        setupCompletion: Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never)),
+      });
+      const fiber = yield* runHandoff(harness, {
+        branch: "feature/timeout-setup",
+        continuationPrompt: "Keep going.",
+      }).pipe(Effect.forkChild);
+      yield* Deferred.await(waiting);
+      yield* TestClock.adjust("10 minutes");
+      const result = yield* Fiber.join(fiber);
+      expect(harness.cancelSetup).toHaveBeenCalledExactlyOnceWith(threadId);
+      expect(result.setupScript).toMatchObject({
+        status: "failed",
+        detail: expect.stringContaining("timed out"),
+      });
+      expect(result.continuation.status).toBe("skipped");
+      expect(harness.dispatch.mock.calls[0]?.[0]).not.toHaveProperty("continuation");
+    }),
+  );
 
   it.effect("runs the setup script even when interrupted during the binding dispatch", () =>
     Effect.gen(function* () {

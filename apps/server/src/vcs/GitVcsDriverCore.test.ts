@@ -9391,6 +9391,64 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("refreshes a reused PR worktree with the fetched SHA despite another fetch", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-pr-remote-");
+        const path = yield* Path.Path;
+        const worktreePath = path.join(yield* makeTmpDir("git-pr-worktrees-"), "pr");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const base = yield* git(cwd, ["rev-parse", "HEAD"]);
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "origin", initialBranch]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "PR head"]);
+        const expected = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const prRef = "refs/pull/7/head";
+        yield* git(cwd, ["push", "origin", `HEAD:${prRef}`]);
+        yield* git(cwd, ["worktree", "add", "-b", "pr", worktreePath, base]);
+
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const competingFetch = git(worktreePath, [
+          "fetch",
+          "origin",
+          `refs/heads/${initialBranch}`,
+        ]).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, yield* GitVcsDriver.GitVcsDriver),
+          Effect.orDie,
+        );
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            const handle = yield* delegate.spawn(command);
+            if (
+              !ChildProcess.isStandardCommand(command) ||
+              !command.args.includes("fetch") ||
+              !command.args.some((arg) => arg === prRef || String(arg).startsWith(`${prRef}:`))
+            )
+              return handle;
+            return ChildProcessSpawner.makeHandle({
+              ...handle,
+              exitCode: handle.exitCode.pipe(Effect.tap(() => competingFetch)),
+            });
+          }),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        const target = yield* driver.fetchRefCommit({ cwd: worktreePath, ref: prRef });
+        assert.equal(yield* git(worktreePath, ["rev-parse", "FETCH_HEAD"]), base);
+        assert.equal(target.commitSha, expected);
+        assert.equal(yield* git(cwd, ["for-each-ref", "refs/hobotnica/fetch/"]), "");
+        const refreshed = yield* driver.refreshCheckedOutBranch({
+          cwd: worktreePath,
+          targetCommit: target.commitSha,
+          resetWhenHeadCommit: base,
+        });
+        assert.isTrue(refreshed.moved);
+        assert.equal(yield* git(worktreePath, ["rev-parse", "HEAD"]), expected);
+      }),
+    );
+
     it.effect("ensureRemote reuses an existing remote across ssh/https transport variants", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

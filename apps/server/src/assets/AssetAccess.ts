@@ -147,6 +147,8 @@ const AssetClaimsSchema = Schema.Union([
     kind: Schema.Literal("workspace-file-exact"),
     workspaceRoot: Schema.String,
     relativePath: Schema.String,
+    device: Schema.String,
+    inode: Schema.String,
     expiresAt: Schema.Number,
   }),
   Schema.Struct({
@@ -590,22 +592,42 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
           }),
       ),
     );
-    const imageDimensions = HEADER_IMAGE_EXTENSIONS.has(
+    const wantsDimensions = HEADER_IMAGE_EXTENSIONS.has(
       path.extname(resolved.relativePath).toLowerCase(),
-    )
-      ? yield* readImageDimensionsFromHeader(canonicalFile)
-      : null;
+    );
     if (!/\.html?$/i.test(resolved.relativePath)) {
+      const opened = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const file = yield* openMediaFile(canonicalFile).pipe(
+            Effect.mapError(
+              (cause) =>
+                new AssetWorkspaceAssetInspectionError({ resource: input.resource, cause }),
+            ),
+          );
+          if (file === null) {
+            return yield* new AssetWorkspaceAssetNotFoundError({ resource: input.resource });
+          }
+          return {
+            device: file.info.dev.toString(),
+            inode: file.info.ino.toString(),
+            dimensions: wantsDimensions
+              ? yield* readImageDimensionsFromOpenFile(canonicalFile, file)
+              : null,
+          };
+        }),
+      );
       return {
         claims: {
           version: 1 as const,
           kind: "workspace-file-exact" as const,
           workspaceRoot: canonicalWorkspaceRoot,
           relativePath: resolved.relativePath,
+          device: opened.device,
+          inode: opened.inode,
           expiresAt: input.expiresAt,
         },
         fileName: path.basename(resolved.relativePath),
-        imageDimensions,
+        imageDimensions: opened.dimensions,
         fileRevision: undefined,
       };
     }
@@ -620,7 +642,7 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
         expiresAt: input.expiresAt,
       },
       fileName: path.basename(resolved.relativePath),
-      imageDimensions,
+      imageDimensions: null,
       fileRevision: yield* revisions.revision({
         workspaceRoot: canonicalWorkspaceRoot,
         entryRelativePath: resolved.relativePath,
@@ -1135,10 +1157,17 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       workspaceRoot: claims.workspaceRoot,
       relativePath: claims.relativePath,
     });
-    // Checked again here: a link can be repointed after its URL was issued.
-    return exactWorkspaceFile && isWorkspacePreviewEntryPath(exactWorkspaceFile)
-      ? ({ kind: "file", path: exactWorkspaceFile } satisfies ResolvedAsset)
-      : null;
+    if (!exactWorkspaceFile || !isWorkspacePreviewEntryPath(exactWorkspaceFile)) return null;
+    const file = yield* openMediaFile(exactWorkspaceFile, claims).pipe(
+      Effect.tapError((cause) =>
+        Effect.logError("Failed to open canonical workspace file.", {
+          filePath: exactWorkspaceFile,
+          cause,
+        }),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+    return file ? ({ kind: "file", path: exactWorkspaceFile, file } satisfies ResolvedAsset) : null;
   }
   if (!isPreviewDependencyPath(decodedPath, path)) return null;
   const joinedRelativePath =

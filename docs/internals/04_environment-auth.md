@@ -25,7 +25,9 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
   2. **Browser session cookie** (`HttpOnly`, `SameSite=Strict`, port-scoped name, 30-day TTL):
      issued when the cockpit exchanges either a single-use 5-minute launch nonce (`#nonce=` printed
      by startup or `hobotnica open`) or the owner token via the auth endpoint. Launch nonces are
-     consumed atomically on first use and stripped from the URL fragment.
+     consumed atomically on first use and stripped from the URL fragment. Session hashes are
+     persisted atomically (`0600`) under `userdata/secrets/sessions.json` so server restarts preserve
+     active browser sessions without storing raw session tokens on disk.
 
 ## MCP clients (`/mcp`)
 

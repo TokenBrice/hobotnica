@@ -590,6 +590,50 @@ it.live("keeps a checkout that gained work while its folder's remove command wai
   ),
 );
 
+it.live("rolls back adopted worktrees and keeps branches made by the layout command", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, run, repository, worktreeCount } = yield* fixture;
+      const project = yield* repository("work/project");
+      const api = yield* repository("work/api");
+      yield* run(project, "branch", "feature");
+      const existing = yield* run(project, "rev-parse", "feature");
+      yield* fileSystem.writeFileString(
+        path.join(project, "t3.json"),
+        JSON.stringify({
+          worktreeLayout: {
+            create: [
+              'git -C "$HOBOTNICA_PROJECT_ROOT" worktree add -q "$HOBOTNICA_WORKTREE_PROJECT_PATH" "$HOBOTNICA_WORKTREE_BRANCH"',
+              'git -C "$HOBOTNICA_PROJECT_ROOT/../api" worktree add -q -b "$HOBOTNICA_WORKTREE_BRANCH" "$HOBOTNICA_WORKTREE_ROOT/api"',
+            ].join(" && "),
+            remove:
+              'git -C "$HOBOTNICA_PROJECT_ROOT/../api" worktree remove "$HOBOTNICA_WORKTREE_ROOT/api"',
+          },
+        }),
+      );
+      state.workspaceRoot = project;
+      state.trackedFolders = tracked(api);
+      yield* approveLayoutCommands;
+
+      const { taskFolder, branch, createdBranchIn } = yield* create("feature");
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const removal = yield* taskFolders.remove({
+        root: taskFolder.root,
+        force: true,
+        forget: true,
+        projectCommands: "permitted",
+        deleteBranch: branch,
+        deleteBranchIn: createdBranchIn,
+      });
+      assert.deepEqual(removal.kept, []);
+      assert.equal(yield* worktreeCount(project), 1);
+      assert.equal(yield* worktreeCount(api), 1);
+      assert.equal(yield* run(project, "rev-parse", branch), existing);
+      assert.include(yield* run(api, "branch", "--list", branch), branch);
+    }),
+  ),
+);
+
 it.live("leaves a project's layout commands out for a request that may not run them", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -683,6 +727,7 @@ it.live(
           'mkdir -p "$HOBOTNICA_WORKTREE_PROJECT_PATH" && git -C "$HOBOTNICA_PROJECT_ROOT/api" worktree add -q -b "$HOBOTNICA_WORKTREE_BRANCH" "$HOBOTNICA_WORKTREE_PROJECT_PATH/api" && exit 1',
         );
         assert.equal(yield* worktreeCount(api), 1);
+        yield* run(api, "branch", "-D", "feature");
 
         // A clone has no worktree registration to remove, and no thread branch to rename.
         const refused = yield* attempt(
@@ -972,7 +1017,13 @@ it.live("adds a repository to an existing task folder on the thread's branch", (
       // The thread's record can lag a rename of its branch; the checkouts say which one it is.
       state.thread = { worktreePath: root, branch: "name-before-the-rename" };
       // The link that stood for `tools` becomes a folder: the worktree, and links to the rest.
+      state.onBranchListing = fileSystem.readLink(path.join(root, "tools")).pipe(
+        Effect.orDie,
+        Effect.tap((target) => Effect.sync(() => assert.equal(target, path.join(shop, "tools")))),
+        Effect.asVoid,
+      );
       yield* taskFolders.addRepository({ threadId, repositoryPath: late });
+      delete state.onBranchListing;
       assert.isFalse(yield* isLink(path.join(root, "tools")));
       assert.equal(
         yield* fileSystem.readLink(path.join(root, "tools", "run.sh")),
@@ -1452,43 +1503,69 @@ it.live(
     ),
 );
 
-it.live.each([
-  { change: "its approval is withdrawn", detail: "nobody has approved as it is written now" },
-  {
-    change: "the thread that asked leaves Full access",
-    detail: "only have run from a thread in Full access",
-  },
-])("leaves a layout command unrun when $change while its branches are listed", ({ detail }) =>
+it.live("keeps an external branch created after a failing layout command starts", () =>
   withState((state) =>
     Effect.gen(function* () {
-      const { run, project, ran, writeLayout, createFor } = yield* layoutProject;
-      yield* writeLayout("create-1", "remove-1");
+      const { fileSystem, path, run, project, createFor } = yield* layoutProject;
+      yield* fileSystem.writeFileString(
+        path.join(project, "t3.json"),
+        JSON.stringify({ worktreeLayout: { create: "exit 1" } }),
+      );
       state.workspaceRoot = project;
       yield* approveLayoutCommands;
-      let asker: TaskFolders.ProjectCommands = "permitted";
-      const change = detail.includes("Full access")
-        ? Effect.sync(() => {
-            asker = "agent-below-full-access";
-          })
-        : revokeCreateCommand.pipe(Effect.orDie);
-      const writes = yield* Effect.context<Effect.Services<typeof revokeCreateCommand>>();
-      // The second listing is the one made when the command's turn has come.
-      let listings = 0;
-      state.onBranchListing = Effect.suspend(() =>
-        ++listings === 2 ? change.pipe(Effect.provide(writes)) : Effect.void,
+      const entered = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      state.onLayoutCommand = Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(proceed)),
       );
 
-      const refused = yield* createFor(
-        "one",
-        Effect.sync(() => asker),
-      ).pipe(Effect.flip);
+      const attempt = yield* createFor("feature").pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(entered);
+      yield* run(project, "branch", "feature");
+      const external = yield* run(project, "rev-parse", "feature");
+      yield* Deferred.succeed(proceed, undefined);
+      assert.include((yield* Fiber.join(attempt)).detail, "worktree layout command failed");
+      assert.equal(yield* run(project, "rev-parse", "feature"), external);
+    }),
+  ),
+);
 
-      assert.equal(listings, 2);
-      assert.include(refused.detail, detail);
-      assert.isFalse(yield* ran("create-1"));
-      // Nothing was laid out, so the project's teardown has nothing to undo.
-      assert.isFalse(yield* ran("remove-1"));
-      assert.equal(yield* run(project, "branch", "--list", "one"), "");
+it.live("deletes only branches still at their original commit when creation rolls back", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository, worktreeCount } = yield* fixture;
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      const initial = yield* run(api, "rev-parse", "HEAD");
+      yield* run(api, "commit", "--allow-empty", "-m", "External commit");
+      const moved = yield* run(api, "rev-parse", "HEAD");
+      yield* run(api, "reset", "--hard", initial);
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(api, web);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const plan = (yield* taskFolders.plan({ projectId }))!;
+
+      const result = yield* taskFolders
+        .create({
+          plan,
+          branch: "feature",
+          projectStart: { refName: "main", baseRefName: "main" },
+          startFromOrigin: false,
+          projectCommands: "permitted",
+          onRepository: ({ done, total }) =>
+            done === total
+              ? run(api, "update-ref", "refs/heads/feature", moved, initial).pipe(
+                  Effect.orDie,
+                  Effect.andThen(Effect.die("abort creation")),
+                )
+              : Effect.void,
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(result));
+      assert.equal(yield* run(api, "rev-parse", "feature"), moved);
+      assert.equal(yield* run(web, "branch", "--list", "feature"), "");
+      assert.equal(yield* worktreeCount(api), 1);
+      assert.equal(yield* worktreeCount(web), 1);
     }),
   ),
 );

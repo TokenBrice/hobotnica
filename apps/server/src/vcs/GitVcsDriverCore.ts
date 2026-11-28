@@ -7051,18 +7051,34 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     "GitVcsDriver.fetchRefCommit",
   )(function* (input) {
     const remoteName = yield* resolvePrimaryRemoteName(input.cwd);
-    // No refspec destination: the ref lands in FETCH_HEAD (per worktree) instead of a branch,
-    // which is the only way to read it while that branch is checked out somewhere.
-    yield* executeGit(
+    // Each fetch owns its destination. Another fetch in this checkout may overwrite FETCH_HEAD.
+    const fetchedRef = `refs/hobotnica/fetch/${yield* random.uuidV4()}`;
+    return yield* executeGit(
       "GitVcsDriver.fetchRefCommit",
       input.cwd,
-      ["fetch", "--quiet", "--no-tags", "--", remoteName, input.ref],
+      [
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--refmap=",
+        "--",
+        remoteName,
+        `${input.ref}:${fetchedRef}`,
+      ],
       {
         fallbackErrorDetail: "git fetch ref failed",
       },
+    ).pipe(
+      Effect.andThen(resolveCommit({ cwd: input.cwd, revision: fetchedRef })),
+      Effect.ensuring(
+        runGit("GitVcsDriver.fetchRefCommit.cleanup", input.cwd, [
+          "update-ref",
+          "-d",
+          fetchedRef,
+        ]).pipe(Effect.ignoreCause({ log: true })),
+      ),
     );
-
-    return yield* resolveCommit({ cwd: input.cwd, revision: "FETCH_HEAD" });
   });
 
   const refreshCheckedOutBranch: GitVcsDriver.GitVcsDriver["Service"]["refreshCheckedOutBranch"] =

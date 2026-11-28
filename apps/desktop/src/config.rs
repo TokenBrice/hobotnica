@@ -1,4 +1,5 @@
 use std::env;
+use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -180,7 +181,7 @@ pub enum WebviewHwAccel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopConfig {
     pub base_url: Url,
-    pub launch_url: Url,
+    pub initial_launch_url: Option<Url>,
     pub hobotnica_home: PathBuf,
     pub webview_data_dir: PathBuf,
     pub devtools_enabled: bool,
@@ -197,7 +198,6 @@ pub struct EnvSnapshot {
     pub hobotnica_host: Option<String>,
     pub hobotnica_port: Option<String>,
     pub hobotnica_node_bin: Option<String>,
-    pub hobotnica_bin: Option<String>,
     pub no_mint: Option<String>,
     pub devtools: Option<String>,
     pub allow_non_loopback: Option<String>,
@@ -214,7 +214,6 @@ impl EnvSnapshot {
             hobotnica_host: non_empty_env("HOBOTNICA_HOST"),
             hobotnica_port: non_empty_env("HOBOTNICA_PORT"),
             hobotnica_node_bin: non_empty_env("HOBOTNICA_NODE_BIN"),
-            hobotnica_bin: non_empty_env("HOBOTNICA_BIN"),
             no_mint: non_empty_env("HOBOTNICA_NO_MINT"),
             devtools: non_empty_env("HOBOTNICA_DESKTOP_DEVTOOLS"),
             allow_non_loopback: non_empty_env("HOBOTNICA_ALLOW_NON_LOOPBACK"),
@@ -385,63 +384,90 @@ pub fn resolve_base_url(env: &EnvSnapshot, allow_non_loopback: bool) -> Result<U
     Ok(parsed)
 }
 
-pub fn parse_minted_launch_url(output: &str, expected_port: Option<u16>) -> Option<Url> {
-    let last_line = output
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    let parsed = Url::parse(last_line).ok()?;
-    if parsed.scheme() != "http" {
+fn launch_nonce(url: &Url) -> Option<String> {
+    url.fragment()
+        .and_then(|fragment| {
+            url::form_urlencoded::parse(fragment.as_bytes()).find(|(key, _)| key == "nonce")
+        })
+        .map(|(_, value)| value.into_owned())
+        .filter(|nonce| !nonce.is_empty())
+}
+
+fn with_fresh_nonce(target: &Url, nonce: &str) -> Option<Url> {
+    if nonce.len() != 43
+        || !nonce
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         return None;
     }
-    if !is_loopback_host(&parsed) {
-        return None;
-    }
-    let port = parsed.port()?;
-    if let Some(required_port) = expected_port {
-        if port != required_port {
-            return None;
-        }
-    }
-    Some(parsed)
+    let mut launch = target.clone();
+    launch.set_fragment(Some(&format!("nonce={nonce}")));
+    Some(launch)
 }
 
 pub fn url_origin_root(url: &Url) -> Url {
-    let mut root = url.clone();
-    root.set_path("/");
-    root.set_query(None);
-    root.set_fragment(None);
-    root
+    Url::parse(&url.origin().ascii_serialization()).expect("configured HTTP(S) origin")
 }
 
-/// Allow same-origin Hobotnica navigation, Tauri's local fallback page, and internal `about:` frames.
+pub fn is_local_fallback(candidate: &Url) -> bool {
+    let is_custom_protocol =
+        candidate.scheme() == "tauri" && candidate.host_str() == Some("localhost");
+    #[cfg(target_os = "linux")]
+    let is_platform_protocol = false;
+    #[cfg(not(target_os = "linux"))]
+    let is_platform_protocol = matches!(candidate.scheme(), "http" | "https")
+        && candidate.host_str() == Some("tauri.localhost");
+    (is_custom_protocol || is_platform_protocol)
+        && candidate.port().is_none()
+        && candidate.username().is_empty()
+        && candidate.password().is_none()
+}
+
+pub fn needs_launch(current: Option<&Url>, manual: bool) -> bool {
+    current.is_none_or(|url| {
+        url.as_str() == "about:blank"
+            || (is_local_fallback(url)
+                && (manual
+                    || !url
+                        .query_pairs()
+                        .any(|(key, value)| key == "reason" && value == "crashed")))
+    })
+}
+
+/// Allow the configured server, Tauri's local fallback, and internal browser frames.
 pub fn is_same_app_origin(candidate: &Url, allowed_base: &Url, allow_non_loopback: bool) -> bool {
-    match candidate.scheme() {
-        "about" => {
-            return candidate.as_str() == "about:blank" || candidate.as_str() == "about:srcdoc"
+    let inner;
+    let candidate = if candidate.scheme() == "blob" {
+        let Ok(parsed) = Url::parse(candidate.path()) else {
+            return false;
+        };
+        if !matches!(parsed.scheme(), "http" | "https" | "tauri") {
+            return false;
         }
-        "blob" => {
-            return Url::parse(candidate.path())
-                .map(|inner| is_same_app_origin(&inner, allowed_base, allow_non_loopback))
-                .unwrap_or(false);
-        }
-        "tauri" => {}
-        "http" | "https" if candidate.host_str() == Some("tauri.localhost") => {}
-        "http" | "https" => {
-            return is_same_server_origin(candidate, allowed_base, allow_non_loopback)
-        }
-        _ => return false,
+        inner = parsed;
+        &inner
+    } else {
+        candidate
+    };
+
+    if is_local_fallback(candidate) {
+        return candidate
+            .query_pairs()
+            .filter(|(key, _)| key == "target")
+            .all(|(_, target)| {
+                Url::parse(&target)
+                    .is_ok_and(|url| is_same_server_origin(&url, allowed_base, allow_non_loopback))
+            });
     }
 
-    // The bundled fallback polls its target before navigating to it.
-    candidate
-        .query_pairs()
-        .find(|(key, _)| key == "target")
-        .is_none_or(|(_, target)| {
-            Url::parse(&target)
-                .is_ok_and(|url| is_same_server_origin(&url, allowed_base, allow_non_loopback))
-        })
+    match candidate.scheme() {
+        "about" => matches!(candidate.as_str(), "about:blank" | "about:srcdoc"),
+        "http" | "https" if candidate.host_str() != Some("tauri.localhost") => {
+            is_same_server_origin(candidate, allowed_base, allow_non_loopback)
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn is_same_server_origin(
@@ -456,7 +482,11 @@ pub(crate) fn is_same_server_origin(
         return false;
     }
     if is_loopback_host(allowed_base) {
-        return is_loopback_host(candidate);
+        return candidate.host() == allowed_base.host()
+            || matches!(
+                candidate.host_str(),
+                Some("127.0.0.1" | "localhost" | "[::1]")
+            );
     }
     allow_non_loopback && candidate.host() == allowed_base.host()
 }
@@ -480,28 +510,6 @@ pub fn is_server_reachable(base_url: &Url, timeout: Duration) -> bool {
     addrs
         .into_iter()
         .any(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
-}
-
-fn find_relative_server_bin() -> Option<PathBuf> {
-    let mut roots = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        for ancestor in exe.ancestors().skip(1).take(6) {
-            roots.push(ancestor.to_path_buf());
-        }
-    }
-    if let Ok(cwd) = env::current_dir() {
-        for ancestor in cwd.ancestors().take(4) {
-            roots.push(ancestor.to_path_buf());
-        }
-    }
-
-    for root in roots {
-        let candidate = root.join("apps/server/dist/bin.mjs");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 fn run_command_with_timeout(mut command: Command, timeout: Duration) -> Option<String> {
@@ -538,50 +546,96 @@ fn run_command_with_timeout(mut command: Command, timeout: Duration) -> Option<S
     }
 }
 
-fn mint_launch_url(
-    env: &EnvSnapshot,
-    hobotnica_home: &Path,
-    expected_port: Option<u16>,
-) -> Option<Url> {
-    if parse_bool_flag(env.no_mint.as_deref(), false) {
+fn mint_target_nonce(env: &EnvSnapshot, config: &DesktopConfig) -> Option<String> {
+    if !is_loopback_host(&config.base_url) {
+        return None;
+    }
+    let home = Path::new(env.home.as_deref()?);
+    let mut secret_path = config
+        .hobotnica_home
+        .join("userdata/secrets/owner-token.bin");
+    reject_stock_t3_path("owner token", &secret_path, home).ok()?;
+    let info = match std::fs::symlink_metadata(&secret_path) {
+        Ok(info) => info,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            secret_path = config.hobotnica_home.join("dev/secrets/owner-token.bin");
+            reject_stock_t3_path("owner token", &secret_path, home).ok()?;
+            std::fs::symlink_metadata(&secret_path).ok()?
+        }
+        Err(_) => return None,
+    };
+    if !info.is_file() {
         return None;
     }
 
-    let cli_bin = env
-        .hobotnica_bin
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-        .or_else(find_relative_server_bin);
-
-    let output = if let Some(bin_path) = cli_bin {
-        let node_bin = env.hobotnica_node_bin.as_deref().unwrap_or("node");
-        let mut cmd = Command::new(node_bin);
-        cmd.arg(bin_path)
-            .arg("open")
-            .arg("--print")
-            .arg("--base-dir")
-            .arg(hobotnica_home);
-        run_command_with_timeout(cmd, Duration::from_secs(3))
-    } else {
-        let mut cmd = Command::new("hobotnica");
-        cmd.arg("open")
-            .arg("--print")
-            .arg("--base-dir")
-            .arg(hobotnica_home);
-        run_command_with_timeout(cmd, Duration::from_secs(3))
-    }?;
-
-    parse_minted_launch_url(&output, expected_port)
+    let mut endpoint = url_origin_root(&config.base_url);
+    endpoint.set_path("/api/auth/launch-nonce");
+    // Node supplies platform open flags and TLS without adding a native dependency.
+    let mut cmd = Command::new(env.hobotnica_node_bin.as_deref().unwrap_or("node"));
+    cmd.args([
+        "-e",
+        r#"
+const endpoint = new URL(process.argv[1]);
+const transport = require(endpoint.protocol === 'https:' ? 'node:https' : 'node:http');
+const fs = require('node:fs');
+const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+const unix = process.platform !== 'win32';
+if (unix && !O_NOFOLLOW) process.exit(1);
+const fd = fs.openSync(process.argv[2], O_RDONLY | (unix ? O_NOFOLLOW | O_NONBLOCK : 0));
+const bytes = Buffer.alloc(32);
+try {
+  const info = fs.fstatSync(fd);
+  if (!info.isFile() || info.size !== bytes.length || info.nlink !== 1 ||
+      (unix && (info.mode & 0o777) !== 0o600) ||
+      fs.readSync(fd, bytes) !== bytes.length) throw new Error('Invalid owner token file');
+} finally {
+  fs.closeSync(fd);
+}
+transport.request(endpoint, {
+  method: 'POST',
+  agent: false,
+  headers: { Authorization: 'Bearer ' + bytes.toString('base64url') },
+  lookup(host, options, callback) {
+    require('node:dns').lookup(host, { all: true, family: options.family }, (error, addresses) => {
+      if (error) return callback(error);
+      const local = addresses.filter(({ address, family }) =>
+        family === 4 ? address.startsWith('127.') : address === '::1');
+      if (local.length === 0) return callback(new Error('No loopback address for launch target'));
+      if (options.all) return callback(null, local);
+      callback(null, local[0].address, local[0].family);
+    });
+  },
+}, (response) => {
+  if (response.statusCode !== 200) return response.destroy();
+  let body = '';
+  response.setEncoding('utf8');
+  response.on('data', (chunk) => {
+    body += chunk;
+    if (body.length > 4096) response.destroy();
+  });
+  response.on('end', () => {
+    const { nonce } = JSON.parse(body);
+    if (typeof nonce === 'string') process.stdout.write(nonce);
+  });
+}).end();
+"#,
+    ])
+    .arg(endpoint.as_str())
+    .arg(secret_path);
+    run_command_with_timeout(cmd, Duration::from_secs(3))
 }
 
 impl DesktopConfig {
-    pub fn from_env() -> Result<Self, String> {
-        let snapshot = EnvSnapshot::capture();
-        Self::from_snapshot(&snapshot, true)
+    pub fn mint_launch_url(&self, env: &EnvSnapshot) -> Url {
+        if parse_bool_flag(env.no_mint.as_deref(), false) {
+            return self.base_url.clone();
+        }
+        mint_target_nonce(env, self)
+            .and_then(|nonce| with_fresh_nonce(&self.base_url, &nonce))
+            .unwrap_or_else(|| self.base_url.clone())
     }
 
-    pub fn from_snapshot(env: &EnvSnapshot, attempt_mint: bool) -> Result<Self, String> {
+    pub fn from_snapshot(env: &EnvSnapshot) -> Result<Self, String> {
         let webview_hw_accel = match env.webview_hw_accel.as_deref() {
             None | Some("auto") => WebviewHwAccel::Auto,
             Some("on") => WebviewHwAccel::On,
@@ -612,24 +666,24 @@ impl DesktopConfig {
 
         let allow_non_loopback = parse_bool_flag(env.allow_non_loopback.as_deref(), false);
         let mut base_url = resolve_base_url(env, allow_non_loopback)?;
-        let mut launch_url = base_url.clone();
-
-        if attempt_mint && env.hobotnica_url.is_none() {
-            let expected_port = env
-                .hobotnica_port
-                .as_deref()
-                .and_then(|raw| raw.parse::<u16>().ok());
-            if let Some(minted) = mint_launch_url(env, &hobotnica_home, expected_port) {
-                base_url = url_origin_root(&minted);
-                launch_url = minted;
-            }
+        let nonce = launch_nonce(&base_url);
+        base_url.set_fragment(None);
+        let query: Vec<_> = base_url
+            .query_pairs()
+            .filter(|(key, _)| key != "nonce" && key != "token")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        base_url.set_query(None);
+        if !query.is_empty() {
+            base_url.query_pairs_mut().extend_pairs(query);
         }
+        let initial_launch_url = nonce.and_then(|nonce| with_fresh_nonce(&base_url, &nonce));
 
         let devtools_enabled = parse_bool_flag(env.devtools.as_deref(), cfg!(debug_assertions));
 
         Ok(Self {
             base_url,
-            launch_url,
+            initial_launch_url,
             hobotnica_home,
             webview_data_dir,
             devtools_enabled,
@@ -658,7 +712,8 @@ pub fn encode_uri_component(input: &str) -> String {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::symlink;
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     fn base_env(home: &Path) -> EnvSnapshot {
         EnvSnapshot {
@@ -669,7 +724,6 @@ mod tests {
             hobotnica_host: None,
             hobotnica_port: None,
             hobotnica_node_bin: None,
-            hobotnica_bin: None,
             no_mint: Some("1".to_string()),
             devtools: None,
             allow_non_loopback: None,
@@ -690,9 +744,9 @@ mod tests {
     #[test]
     fn resolves_default_loopback_config() {
         let home = temp_test_dir("defaults");
-        let cfg = DesktopConfig::from_snapshot(&base_env(&home), false).expect("valid config");
+        let cfg = DesktopConfig::from_snapshot(&base_env(&home)).expect("valid config");
         assert_eq!(cfg.base_url.as_str(), "http://127.0.0.1:3873/");
-        assert_eq!(cfg.launch_url.as_str(), "http://127.0.0.1:3873/");
+        assert!(cfg.initial_launch_url.is_none());
         assert_eq!(cfg.webview_hw_accel, WebviewHwAccel::Auto);
         assert_eq!(cfg.hobotnica_home, home.join(".local/share/hobotnica"));
         assert_eq!(
@@ -712,12 +766,12 @@ mod tests {
             ("never", WebviewHwAccel::Never),
         ] {
             env.webview_hw_accel = Some(raw.into());
-            let cfg = DesktopConfig::from_snapshot(&env, false).unwrap();
+            let cfg = DesktopConfig::from_snapshot(&env).unwrap();
             assert_eq!(cfg.webview_hw_accel, expected);
         }
         env.webview_hw_accel = Some("always".into());
         assert_eq!(
-            DesktopConfig::from_snapshot(&env, true).unwrap_err(),
+            DesktopConfig::from_snapshot(&env).unwrap_err(),
             "invalid HOBOTNICA_WEBKIT_HW_ACCEL=always (expected auto, on, or never)."
         );
         let _ = fs::remove_dir_all(&home);
@@ -832,21 +886,24 @@ mod tests {
 
         let mut direct = base_env(&home);
         direct.hobotnica_home = Some("~/.t3".to_string());
-        assert!(DesktopConfig::from_snapshot(&direct, false).is_err());
+        assert!(DesktopConfig::from_snapshot(&direct).is_err());
 
         let mut nested = base_env(&home);
         nested.hobotnica_home = Some("~/.t3/sub/dir".to_string());
-        assert!(DesktopConfig::from_snapshot(&nested, false).is_err());
+        assert!(DesktopConfig::from_snapshot(&nested).is_err());
 
         let mut webview_t3 = base_env(&home);
         webview_t3.webview_data_dir = Some("~/.t3/desktop-webview".to_string());
-        assert!(DesktopConfig::from_snapshot(&webview_t3, false).is_err());
+        assert!(DesktopConfig::from_snapshot(&webview_t3).is_err());
 
-        let link = home.join("sneaky-link");
-        symlink(&stock_t3, &link).expect("symlink to fake .t3");
-        let mut via_symlink = base_env(&home);
-        via_symlink.hobotnica_home = Some(link.join("child").to_string_lossy().into_owned());
-        assert!(DesktopConfig::from_snapshot(&via_symlink, false).is_err());
+        #[cfg(unix)]
+        {
+            let link = home.join("sneaky-link");
+            symlink(&stock_t3, &link).expect("symlink to fake .t3");
+            let mut via_symlink = base_env(&home);
+            via_symlink.hobotnica_home = Some(link.join("child").to_string_lossy().into_owned());
+            assert!(DesktopConfig::from_snapshot(&via_symlink).is_err());
+        }
 
         let _ = fs::remove_dir_all(&home);
     }
@@ -858,41 +915,136 @@ mod tests {
         let mut ipv6 = base_env(&home);
         ipv6.hobotnica_host = Some("::1".to_string());
         ipv6.hobotnica_port = Some("5833".to_string());
-        let cfg = DesktopConfig::from_snapshot(&ipv6, false).expect("valid ipv6");
+        let cfg = DesktopConfig::from_snapshot(&ipv6).expect("valid ipv6");
         assert_eq!(cfg.base_url.as_str(), "http://[::1]:5833/");
 
         let mut custom = base_env(&home);
-        custom.hobotnica_url = Some("http://localhost:5833/?foo=1#nonce=abc".to_string());
-        let cfg = DesktopConfig::from_snapshot(&custom, false).expect("valid custom url");
+        let nonce = "a".repeat(43);
+        custom.hobotnica_url = Some(format!(
+            "http://localhost:5833/?foo=1&nonce=stale&token=private#nonce={nonce}"
+        ));
+        let cfg = DesktopConfig::from_snapshot(&custom).expect("valid custom url");
+        assert_eq!(cfg.base_url.as_str(), "http://localhost:5833/?foo=1");
         assert_eq!(
-            cfg.launch_url.as_str(),
-            "http://localhost:5833/?foo=1#nonce=abc"
+            cfg.initial_launch_url.unwrap().as_str(),
+            format!("http://localhost:5833/?foo=1#nonce={nonce}")
         );
 
         let mut bad_port = base_env(&home);
         bad_port.hobotnica_port = Some("0".to_string());
-        assert!(DesktopConfig::from_snapshot(&bad_port, false).is_err());
+        assert!(DesktopConfig::from_snapshot(&bad_port).is_err());
 
         let mut non_loopback = base_env(&home);
         non_loopback.hobotnica_url = Some("https://example.com:443/".to_string());
-        assert!(DesktopConfig::from_snapshot(&non_loopback, false).is_err());
+        assert!(DesktopConfig::from_snapshot(&non_loopback).is_err());
 
         let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
-    fn validates_minted_launch_url_strictly() {
-        let minted = parse_minted_launch_url(
-            "some warning\nhttp://127.0.0.1:3873/#nonce=deadbeef\n",
-            None,
-        )
-        .expect("valid loopback nonce url");
-        assert_eq!(minted.as_str(), "http://127.0.0.1:3873/#nonce=deadbeef");
+    fn builds_launch_url_on_the_configured_https_target() {
+        let target = Url::parse("https://localhost:7443/thread/123?foo=1").unwrap();
+        let nonce = "a".repeat(43);
+        let url = with_fresh_nonce(&target, &nonce).unwrap();
+        assert_eq!(url.as_str(), format!("{target}#nonce={nonce}"));
+        assert_eq!(launch_nonce(&url).as_deref(), Some(nonce.as_str()));
+        assert!(with_fresh_nonce(&target, "nonce&extra=bad").is_none());
+        assert!(launch_nonce(&target).is_none());
+    }
 
-        assert!(parse_minted_launch_url("http://127.0.0.1:3873/#nonce=ok", Some(5833)).is_none());
-        assert!(parse_minted_launch_url("https://evil.example/#nonce=x", None).is_none());
-        assert!(parse_minted_launch_url("javascript:alert(1)", None).is_none());
-        assert!(parse_minted_launch_url("file:///etc/passwd", None).is_none());
+    #[cfg(unix)]
+    #[test]
+    fn non_loopback_http_and_https_never_run_the_local_token_reader() {
+        let home = temp_test_dir("remote-mint");
+        let mut env = base_env(&home);
+        env.no_mint = None;
+        env.allow_non_loopback = Some("1".into());
+        let reader = home.join("reader");
+        fs::write(&reader, "#!/bin/sh\ntouch \"$0.called\"\n").unwrap();
+        fs::set_permissions(&reader, fs::Permissions::from_mode(0o700)).unwrap();
+        env.hobotnica_node_bin = Some(reader.to_string_lossy().into_owned());
+        let nonce = "a".repeat(43);
+        for scheme in ["http", "https"] {
+            env.hobotnica_url = Some(format!(
+                "{scheme}://example.invalid/thread/123?nonce=stale&foo=1#nonce={nonce}"
+            ));
+            let cfg = DesktopConfig::from_snapshot(&env).unwrap();
+            let secrets = cfg.hobotnica_home.join("userdata/secrets");
+            fs::create_dir_all(&secrets).unwrap();
+            let token = secrets.join("owner-token.bin");
+            fs::write(&token, [0u8; 32]).unwrap();
+            fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+
+            assert_eq!(
+                cfg.mint_launch_url(&env).as_str(),
+                format!("{scheme}://example.invalid/thread/123?foo=1")
+            );
+            assert_eq!(
+                cfg.initial_launch_url.as_ref().and_then(launch_nonce),
+                Some(nonce.clone())
+            );
+            assert!(!home.join("reader.called").exists());
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reachable_loopback_falls_back_after_mint_failure_and_uses_dev_token_when_present() {
+        let home = temp_test_dir("loopback-mint");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut env = base_env(&home);
+        env.no_mint = None;
+        env.hobotnica_url = Some(format!(
+            "http://{}/thread/123?foo=1&token=stale#untrusted",
+            listener.local_addr().unwrap()
+        ));
+        let reader = home.join("reader");
+        env.hobotnica_node_bin = Some(reader.to_string_lossy().into_owned());
+        let cfg = DesktopConfig::from_snapshot(&env).unwrap();
+        assert!(is_server_reachable(
+            &cfg.base_url,
+            Duration::from_millis(300)
+        ));
+        assert_eq!(cfg.mint_launch_url(&env), cfg.base_url);
+
+        let secrets = cfg.hobotnica_home.join("dev/secrets");
+        fs::create_dir_all(&secrets).unwrap();
+        let token = secrets.join("owner-token.bin");
+        fs::write(&token, [0u8; 32]).unwrap();
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(cfg.mint_launch_url(&env), cfg.base_url);
+
+        let nonce = "a".repeat(43);
+        fs::write(&reader, format!("#!/bin/sh\ncase \"$4\" in */dev/secrets/owner-token.bin) printf %s {nonce};; *) exit 1;; esac\n")).unwrap();
+        fs::set_permissions(&reader, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            cfg.mint_launch_url(&env),
+            with_fresh_nonce(&cfg.base_url, &nonce).unwrap()
+        );
+
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn distinguishes_offline_auto_recovery_from_manual_crash_recovery() {
+        for (url, auto, manual) in [
+            (None, true, true),
+            (Some("about:blank"), true, true),
+            (Some("about:srcdoc"), false, false),
+            (Some("tauri://localhost/index.html"), true, true),
+            (
+                Some("tauri://localhost/index.html?reason=crashed"),
+                false,
+                true,
+            ),
+            (Some("tauri://other/index.html"), false, false),
+            (Some("https://localhost:7443/thread/123"), false, false),
+        ] {
+            let url = url.map(|value| Url::parse(value).unwrap());
+            assert_eq!(needs_launch(url.as_ref(), false), auto);
+            assert_eq!(needs_launch(url.as_ref(), true), manual);
+        }
     }
 
     #[test]
@@ -914,11 +1066,30 @@ mod tests {
             &allowed,
             false
         ));
-        assert!(is_same_app_origin(
-            &Url::parse("http://tauri.localhost/index.html").unwrap(),
-            &allowed,
-            false
-        ));
+        for url in [
+            "http://tauri.localhost/index.html",
+            "https://tauri.localhost/index.html",
+        ] {
+            assert_eq!(
+                is_same_app_origin(&Url::parse(url).unwrap(), &allowed, false),
+                cfg!(not(target_os = "linux"))
+            );
+        }
+        for url in [
+            "tauri://other/index.html",
+            "tauri://localhost:7443/index.html",
+            "tauri://user@localhost/index.html",
+            "blob:blob:http://127.0.0.1:3873/id",
+            "blob:about:blank",
+            "https://localhost:3873/",
+            "http://127.0.0.2:3873/",
+        ] {
+            assert!(!is_same_app_origin(
+                &Url::parse(url).unwrap(),
+                &allowed,
+                false
+            ));
+        }
         assert!(is_same_app_origin(
             &Url::parse("about:srcdoc").unwrap(),
             &allowed,
@@ -961,7 +1132,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_fallback_poll_targets_against_the_configured_server() {
+    fn validates_fallback_targets_against_the_configured_server() {
         let base = Url::parse("https://cockpit.example:7443/").unwrap();
         let mut fallback = Url::parse("tauri://localhost/index.html").unwrap();
         for (target, allowed) in [
