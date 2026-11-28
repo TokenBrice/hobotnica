@@ -3170,6 +3170,20 @@ export interface WireThreadUnpinCommand {
   readonly threadId: string;
 }
 
+export interface WireThreadPinReorderCommand {
+  readonly type: "thread.pin.reorder";
+  readonly commandId: string;
+  readonly threadId: string;
+  readonly orderKey: string;
+}
+
+export interface WireThreadActiveReorderCommand {
+  readonly type: "thread.active.reorder";
+  readonly commandId: string;
+  readonly threadId: string;
+  readonly orderKey: string;
+}
+
 export interface WireThreadSettleCommand {
   readonly type: "thread.settle";
   readonly commandId: string;
@@ -3326,7 +3340,7 @@ export interface WirePreparedRunRetryCommand {
   readonly runId: string;
 }
 
-/** Browser-callable command allowlist (exact 28 discriminants) for `orchestration.dispatchCommand`. */
+/** Browser-callable command allowlist (exact 30 discriminants) for `orchestration.dispatchCommand`. */
 export type WirePublicOrchestrationV2Command =
   | WireThreadCreateCommand
   | WirePublicMessageDispatchCommand
@@ -3336,6 +3350,8 @@ export type WirePublicOrchestrationV2Command =
   | WireThreadMetadataUpdateCommand
   | WireThreadPinCommand
   | WireThreadUnpinCommand
+  | WireThreadPinReorderCommand
+  | WireThreadActiveReorderCommand
   | WireThreadSettleCommand
   | WireThreadUnsettleCommand
   | WireThreadSnoozeCommand

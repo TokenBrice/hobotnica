@@ -3302,6 +3302,20 @@ const ThreadUnpinCommand = Schema.Struct({
   threadId: ThreadId,
 });
 
+const ThreadPinReorderCommand = Schema.Struct({
+  type: Schema.Literal("thread.pin.reorder"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  orderKey: TrimmedNonEmptyString,
+});
+
+const ThreadActiveReorderCommand = Schema.Struct({
+  type: Schema.Literal("thread.active.reorder"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  orderKey: TrimmedNonEmptyString,
+});
+
 const ThreadVisitCommand = Schema.Struct({
   type: Schema.Literal("thread.visit"),
   commandId: CommandId,
@@ -3528,6 +3542,8 @@ export const PublicOrchestrationV2Command = Schema.Union([
   ThreadMetadataUpdateCommand,
   ThreadPinCommand,
   ThreadUnpinCommand,
+  ThreadPinReorderCommand,
+  ThreadActiveReorderCommand,
   ThreadSettleCommand,
   ThreadUnsettleCommand,
   ThreadSnoozeCommand,
@@ -3612,18 +3628,8 @@ export const OrchestrationV2Command = Schema.Union([
     tag: ThreadTag,
     tagged: Schema.Boolean,
   }),
-  Schema.Struct({
-    type: Schema.Literal("thread.pin.reorder"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    orderKey: TrimmedNonEmptyString,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.active.reorder"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    orderKey: TrimmedNonEmptyString,
-  }),
+  ThreadPinReorderCommand,
+  ThreadActiveReorderCommand,
   ThreadVisitCommand,
   Schema.Struct({
     type: Schema.Literal("thread.mark-unread"),

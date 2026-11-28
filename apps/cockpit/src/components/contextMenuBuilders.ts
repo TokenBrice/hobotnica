@@ -2,6 +2,7 @@ import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts"
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { ContextMenuItem, ContextMenuPayload } from "../state/contextMenu.ts";
 import { isThreadSettled } from "../state/shellReducer.ts";
+import { topOfPinnedOrderKey } from "../state/threadOrder.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { SIDEBAR_OVERLAY_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
 import { getCodeBlockSourceText } from "./MarkdownContent.tsx";
@@ -250,12 +251,23 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
             kind: "action",
             id: "toggle-pin",
             label: isPinned ? "Unpin thread" : "Pin thread",
-            onSelect: () =>
-              dispatch(
-                isPinned
-                  ? { type: "thread.unpin", commandId: newClientId("cmd"), threadId: thread.id }
-                  : { type: "thread.pin", commandId: newClientId("cmd"), threadId: thread.id },
-              ),
+            onSelect: () => {
+              if (isPinned) {
+                dispatch({
+                  type: "thread.unpin",
+                  commandId: newClientId("cmd"),
+                  threadId: thread.id,
+                });
+                return;
+              }
+              const orderKey = topOfPinnedOrderKey(Object.values(state.shell.threadsById));
+              dispatch({
+                type: "thread.pin",
+                commandId: newClientId("cmd"),
+                threadId: thread.id,
+                ...(orderKey ? { orderKey } : {}),
+              });
+            },
           },
           {
             kind: "action",
@@ -485,6 +497,9 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
                 id: "pin",
                 label: isPinned ? "Unpin thread" : "Pin thread",
                 onSelect: () => {
+                  const orderKey = isPinned
+                    ? null
+                    : topOfPinnedOrderKey(Object.values(state.shell.threadsById));
                   void state
                     .dispatchCommand(
                       isPinned
@@ -497,6 +512,7 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
                             type: "thread.pin",
                             commandId: newClientId("cmd"),
                             threadId: thread.id,
+                            ...(orderKey ? { orderKey } : {}),
                           },
                     )
                     .catch(() => undefined);

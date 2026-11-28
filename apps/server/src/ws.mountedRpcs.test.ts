@@ -146,6 +146,7 @@ const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
   "run.interrupt",
   "runtime-request.respond",
   "subagent.stop",
+  "thread.active.reorder",
   "thread.auto-settle.set",
   "thread.create",
   "thread.delete",
@@ -154,6 +155,7 @@ const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
   "thread.metadata.update",
   "thread.model-selection.set",
   "thread.pin",
+  "thread.pin.reorder",
   "thread.runtime-mode.set",
   "thread.settle",
   "thread.snooze",
@@ -250,6 +252,26 @@ describe("mounted WS RPC surface", () => {
           commandId: "cmd-auto-settle-set",
           threadId: "thread-1",
           enabled: false,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decode({
+          type: "thread.pin.reorder",
+          commandId: "cmd-pin-reorder",
+          threadId: "thread-1",
+          orderKey: "m",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decode({
+          type: "thread.active.reorder",
+          commandId: "cmd-active-reorder",
+          threadId: "thread-1",
+          orderKey: "n",
         }),
       ),
     ).toBe(true);

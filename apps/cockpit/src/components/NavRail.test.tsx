@@ -193,7 +193,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders flat recency-sorted threads (Pinned -> divider -> Active) with zero empty project folders", () => {
+  it("renders flat statically ordered threads (Pinned -> divider -> Active) without jumping on updatedAt bumps", () => {
     const shell = {
       ...createInitialShellState(),
       synchronized: true,
@@ -208,20 +208,24 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           title: "Pinned Second",
           pinnedAt: T0,
           pinOrderKey: "b",
+          createdAt: T0,
           updatedAt: T3,
         }),
         "t-pin-1": makeThread("t-pin-1", "proj-alpha", {
           title: "Pinned First",
           pinnedAt: T0,
           pinOrderKey: "a",
+          createdAt: T0,
           updatedAt: T1,
         }),
         "t-act-old": makeThread("t-act-old", "proj-alpha", {
           title: "Older Active",
-          updatedAt: T1,
+          createdAt: T1,
+          updatedAt: "2026-11-28T01:00:00.000Z",
         }),
         "t-act-new": makeThread("t-act-new", "proj-beta", {
           title: "Newest Active",
+          createdAt: T3,
           updatedAt: T3,
         }),
       },
@@ -2127,5 +2131,205 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
     expect(selectThread).toHaveBeenCalledWith("t-fleet-2");
     expect(setCommandPaletteOpen).toHaveBeenCalledWith(false);
+  });
+
+  it("reorders active and pinned threads via mouse drag-and-drop without switching active thread, and supports Escape cancel", async () => {
+    const dispatched: Array<unknown> = [];
+    const dispatchCommand = vi.fn(async (command: unknown) => {
+      dispatched.push(command);
+      return { sequence: dispatched.length };
+    });
+    const selectThread = vi.fn();
+
+    const makePointerEvent = (
+      type: string,
+      init: {
+        readonly clientX: number;
+        readonly clientY: number;
+        readonly button?: number;
+        readonly pointerId?: number;
+      },
+    ): Event => {
+      if (typeof PointerEvent === "function") {
+        return new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          button: init.button ?? 0,
+          pointerId: init.pointerId ?? 1,
+          pointerType: "mouse",
+          clientX: init.clientX,
+          clientY: init.clientY,
+        });
+      }
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: init.button ?? 0,
+        clientX: init.clientX,
+        clientY: init.clientY,
+      });
+      Object.defineProperty(event, "pointerId", { value: init.pointerId ?? 1 });
+      Object.defineProperty(event, "pointerType", { value: "mouse" });
+      return event;
+    };
+
+    const mockCardRects = (section: "pinned" | "active", topStart: number) => {
+      const sectionEl = container.querySelector<HTMLElement>(`[data-thread-section="${section}"]`)!;
+      const cards = Array.from(sectionEl.querySelectorAll<HTMLElement>("[data-thread-card]"));
+      cards.forEach((card, index) => {
+        const top = topStart + index * 60;
+        vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
+          x: 0,
+          y: top,
+          top,
+          bottom: top + 60,
+          left: 0,
+          right: 240,
+          width: 240,
+          height: 60,
+          toJSON: () => ({}),
+        });
+      });
+      return cards;
+    };
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-1": makeProject("proj-1", "Hobotnica"),
+      },
+      threadsById: {
+        "t-pin-1": makeThread("t-pin-1", "proj-1", {
+          title: "Pinned 1",
+          pinnedAt: T0,
+          pinOrderKey: "hb",
+          createdAt: T0,
+        }),
+        "t-pin-2": makeThread("t-pin-2", "proj-1", {
+          title: "Pinned 2",
+          pinnedAt: T1,
+          pinOrderKey: "rb",
+          createdAt: T1,
+        }),
+        "t-act-1": makeThread("t-act-1", "proj-1", {
+          title: "Active 1",
+          activeOrderKey: "eb",
+          createdAt: T3,
+        }),
+        "t-act-2": makeThread("t-act-2", "proj-1", {
+          title: "Active 2",
+          activeOrderKey: "mb",
+          createdAt: T2,
+        }),
+        "t-act-3": makeThread("t-act-3", "proj-1", {
+          title: "Active 3",
+          activeOrderKey: "tb",
+          createdAt: T1,
+        }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "t-act-1",
+      dispatchCommand: dispatchCommand as never,
+      selectThread: selectThread as never,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    // 1. Drag Active 3 above Active 1.
+    const activeCards = mockCardRects("active", 200);
+    const act3Card = activeCards[2]!;
+    expect(act3Card.dataset.threadCard).toBe("t-act-3");
+
+    act(() => {
+      act3Card.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 350 }));
+      window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 210 }));
+    });
+
+    expect(act3Card.dataset.threadDragging).toBe("true");
+    expect(activeCards[0]?.dataset.threadDropIndicator).toBe("before");
+
+    await act(async () => {
+      window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 210 }));
+      // Synthetic trailing click right after drag release must be suppressed.
+      act3Card.querySelector("button")!.click();
+      await Promise.resolve();
+    });
+
+    expect(selectThread).not.toHaveBeenCalled();
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({
+      type: "thread.active.reorder",
+      threadId: "t-act-3",
+    });
+    const reorderKey = (dispatched[0] as { readonly orderKey: string }).orderKey;
+    expect(reorderKey < "eb").toBe(true);
+
+    // Optimistic reorder renders Active 3 first immediately, before the server stream echoes back.
+    const activeSection = container.querySelector<HTMLElement>('[data-thread-section="active"]')!;
+    expect(
+      Array.from(activeSection.querySelectorAll<HTMLElement>("[data-thread-card]")).map(
+        (el) => el.dataset.threadCard,
+      ),
+    ).toEqual(["t-act-3", "t-act-1", "t-act-2"]);
+
+    // 2. Drag Pinned 2 above Pinned 1.
+    dispatched.length = 0;
+    const pinnedCards = mockCardRects("pinned", 20);
+    const pin2Card = pinnedCards[1]!;
+    await act(async () => {
+      pin2Card.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 110 }));
+      window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 30 }));
+      window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 30 }));
+      await Promise.resolve();
+    });
+
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({
+      type: "thread.pin.reorder",
+      threadId: "t-pin-2",
+    });
+    expect((dispatched[0] as { readonly orderKey: string }).orderKey < "hb").toBe(true);
+
+    // 3. Pressing Escape mid-drag cancels without dispatching commands.
+    dispatched.length = 0;
+    const activeCardsAfter = mockCardRects("active", 200);
+    act(() => {
+      activeCardsAfter[2]!.dispatchEvent(
+        makePointerEvent("pointerdown", { clientX: 80, clientY: 350 }),
+      );
+      window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 210 }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 210 }));
+    });
+    expect(dispatched).toEqual([]);
+
+    // 4. Normal click (< 5px movement) selects the thread; row Pin button sends a top-of-pinned orderKey.
+    act(() => {
+      const btn = activeCardsAfter[1]!.querySelector<HTMLButtonElement>("button")!;
+      btn.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 270 }));
+      window.dispatchEvent(makePointerEvent("pointerup", { clientX: 81, clientY: 271 }));
+      btn.click();
+    });
+    expect(selectThread).toHaveBeenCalledWith("t-act-1");
+
+    const pinButton = activeCardsAfter[1]!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Pin thread"]',
+    )!;
+    act(() => {
+      pinButton.click();
+    });
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({
+      type: "thread.pin",
+      threadId: "t-act-1",
+    });
+    expect(typeof (dispatched[0] as { readonly orderKey?: string }).orderKey).toBe("string");
   });
 });

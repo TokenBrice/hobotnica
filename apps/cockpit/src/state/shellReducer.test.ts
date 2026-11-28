@@ -701,7 +701,7 @@ describe("shellReducer", () => {
     });
   });
 
-  it("selectFlatNavThreads sorts pinned/active/settled by recency, filters by project and query, and never double-counts paged settled threads", () => {
+  it("selectFlatNavThreads keeps pinned/active threads in static order, filters by project and query, and never double-counts paged settled threads", () => {
     const projA = makeProject("proj-a", "Alpha");
     const projB = makeProject("proj-b", "Beta");
 
@@ -716,21 +716,25 @@ describe("shellReducer", () => {
             title: "Pinned Second",
             pinnedAt: "2026-11-27T08:00:00.000Z",
             pinOrderKey: "b",
+            createdAt: "2026-11-27T07:00:00.000Z",
             updatedAt: "2026-11-27T11:00:00.000Z",
           }),
           makeThread("pin-1", "proj-b", {
             title: "Pinned First",
             pinnedAt: "2026-11-27T08:00:00.000Z",
             pinOrderKey: "a",
+            createdAt: "2026-11-27T06:00:00.000Z",
             updatedAt: "2026-11-27T09:00:00.000Z",
           }),
           makeThread("act-old", "proj-a", {
             title: "Older Active",
-            updatedAt: "2026-11-27T09:00:00.000Z",
+            createdAt: "2026-11-27T09:00:00.000Z",
+            updatedAt: "2026-11-27T14:00:00.000Z",
           }),
           makeThread("act-new", "proj-b", {
             title: "Newer Active Auth",
             branch: "feat/oauth",
+            createdAt: "2026-11-27T12:00:00.000Z",
             updatedAt: "2026-11-27T12:00:00.000Z",
           }),
           makeThread("delegated-child", "proj-a", {
@@ -781,10 +785,10 @@ describe("shellReducer", () => {
 
     const initialAll = selectFlatNavThreads(state);
     expect(initialAll.pinned.map((item) => item.thread.id)).toEqual(["pin-1", "pin-2"]);
-    // act-old has a child approval pending, so it is hoisted above newer routine active threads.
-    expect(initialAll.active.map((item) => item.thread.id)).toEqual(["act-old", "act-new"]);
-    expect(initialAll.active[0]?.childNeedsApproval).toBe(true);
-    expect(initialAll.active[0]?.pendingOperatorActionCount).toBe(1);
+    // Active threads stay in static creation order even when act-old has newer activity and a child approval pending.
+    expect(initialAll.active.map((item) => item.thread.id)).toEqual(["act-new", "act-old"]);
+    expect(initialAll.active[1]?.childNeedsApproval).toBe(true);
+    expect(initialAll.active[1]?.pendingOperatorActionCount).toBe(1);
     expect(initialAll.settled.map((item) => item.thread.id)).toEqual([
       "set-recent-b",
       "set-recent-a",
@@ -1502,5 +1506,87 @@ describe("shellReducer", () => {
     expect(
       selectChildPendingRuntimeRequestsForRoot(state, "root-trunc").map((item) => item.request.id),
     ).toEqual(["req-cmd-overflow-9"]);
+  });
+
+  it("orders active threads by activeOrderKey and unsettledAt/createdAt without jumping on updatedAt bumps", () => {
+    const proj = makeProject("proj-1", "Hobotnica");
+    let state = applyShellStreamItem(createInitialShellState(), {
+      kind: "snapshot",
+      snapshot: {
+        schemaVersion: 2,
+        snapshotSequence: 10,
+        projects: [proj],
+        threads: [
+          makeThread("t-keyed-second", "proj-1", {
+            activeOrderKey: "rb",
+            createdAt: "2026-11-27T04:00:00.000Z",
+            updatedAt: "2026-11-27T20:00:00.000Z",
+          }),
+          makeThread("t-keyed-first", "proj-1", {
+            activeOrderKey: "hb",
+            createdAt: "2026-11-27T01:00:00.000Z",
+            updatedAt: "2026-11-27T02:00:00.000Z",
+          }),
+          makeThread("t-unsettled", "proj-1", {
+            createdAt: "2026-11-26T01:00:00.000Z",
+            unsettledAt: "2026-11-27T15:00:00.000Z",
+            updatedAt: "2026-11-27T15:00:00.000Z",
+          }),
+          makeThread("t-new", "proj-1", {
+            createdAt: "2026-11-27T12:00:00.000Z",
+            updatedAt: "2026-11-27T12:00:00.000Z",
+          }),
+          makeThread("p-unkeyed", "proj-1", {
+            pinnedAt: "2026-11-27T10:00:00.000Z",
+            pinOrderKey: null,
+            updatedAt: "2026-11-27T23:00:00.000Z",
+          }),
+          makeThread("p-keyed", "proj-1", {
+            pinnedAt: "2026-11-27T09:00:00.000Z",
+            pinOrderKey: "m",
+            updatedAt: "2026-11-27T09:00:00.000Z",
+          }),
+        ],
+        archivedThreads: [],
+      },
+    });
+
+    expect(selectFlatNavThreads(state).active.map((item) => item.thread.id)).toEqual([
+      "t-unsettled",
+      "t-new",
+      "t-keyed-first",
+      "t-keyed-second",
+    ]);
+    expect(selectFlatNavThreads(state).pinned.map((item) => item.thread.id)).toEqual([
+      "p-keyed",
+      "p-unkeyed",
+    ]);
+
+    // A new turn bumping updatedAt on t-keyed-second must not move it.
+    state = applyShellStreamItem(state, {
+      kind: "thread.updated",
+      sequence: 11,
+      location: "active",
+      thread: {
+        ...state.threadsById["t-keyed-second"]!,
+        updatedAt: "2026-11-28T10:00:00.000Z",
+        status: "running",
+      },
+    });
+    expect(selectFlatNavThreads(state).active.map((item) => item.thread.id)).toEqual([
+      "t-unsettled",
+      "t-new",
+      "t-keyed-first",
+      "t-keyed-second",
+    ]);
+
+    // Optimistic orderKeyOverrides move threads immediately without mutating shell state.
+    expect(
+      selectFlatNavThreads(state, {
+        orderKeyOverrides: {
+          "t-keyed-second": { section: "active", orderKey: "db" },
+        },
+      }).active.map((item) => item.thread.id),
+    ).toEqual(["t-unsettled", "t-new", "t-keyed-second", "t-keyed-first"]);
   });
 });

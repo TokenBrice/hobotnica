@@ -38,6 +38,7 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
 
@@ -49,7 +50,11 @@ import {
   selectNextNeedsYouThreadId,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { isNativeEditableContextTarget, openContextMenu } from "../state/contextMenu.ts";
+import {
+  closeContextMenu,
+  isNativeEditableContextTarget,
+  openContextMenu,
+} from "../state/contextMenu.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import {
   CANONICAL_PROVIDER_LIST,
@@ -68,6 +73,14 @@ import {
   type FlatNavThreadSummary,
   type ThreadCardStatus,
 } from "../state/shellReducer.ts";
+import {
+  isNoOpVisibleReorder,
+  planThreadReorder,
+  topOfPinnedOrderKey,
+  type ReorderableThreadSection,
+  type ThreadDropPlacement,
+  type ThreadOrderKeyOverride,
+} from "../state/threadOrder.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
@@ -82,12 +95,75 @@ const MINUTE_TICK_MS = 60_000;
 const NAV_SEARCH_DEBOUNCE_MS = 180;
 const MIN_REMOTE_SEARCH_LENGTH = 2;
 const MAX_REMOTE_SEARCH_LENGTH = 200;
+const DRAG_ACTIVATION_DISTANCE_PX = 5;
+const DRAG_AUTOSCROLL_EDGE_PX = 36;
+const DRAG_AUTOSCROLL_MAX_PX = 10;
 const ACTIVE_TELEMETRY_PHASES = new Set([
   "starting",
   "thinking",
   "tool_running",
   "awaiting_approval",
 ]);
+
+interface ActiveThreadDragState {
+  readonly threadId: string;
+  readonly section: ReorderableThreadSection;
+  readonly targetId: string | null;
+  readonly placement: ThreadDropPlacement | null;
+}
+
+interface PendingThreadOrderOverride extends ThreadOrderKeyOverride {
+  readonly previousKey: string | null;
+  readonly settled: boolean;
+  readonly token: number;
+}
+
+function isNonDraggableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return (
+    target.closest("[data-thread-row-actions],[data-thread-delete-confirm],input,textarea,form") !==
+    null
+  );
+}
+
+function resolveSectionDropTarget(
+  sectionEl: HTMLElement | null,
+  clientY: number,
+  visibleIds: ReadonlyArray<string>,
+  draggedId: string,
+): { readonly targetId: string | null; readonly placement: ThreadDropPlacement | null } {
+  if (sectionEl === null || visibleIds.length < 2) {
+    return { targetId: null, placement: null };
+  }
+  const cardEls = Array.from(sectionEl.querySelectorAll<HTMLElement>("[data-thread-card]"));
+  if (cardEls.length < 2) {
+    return { targetId: null, placement: null };
+  }
+
+  let rawTargetId: string | null = null;
+  let rawPlacement: ThreadDropPlacement = "after";
+  for (const cardEl of cardEls) {
+    const threadId = cardEl.dataset.threadCard;
+    if (!threadId) continue;
+    const rect = cardEl.getBoundingClientRect();
+    const midY = rect.top + rect.height / 2;
+    if (clientY < midY) {
+      rawTargetId = threadId;
+      rawPlacement = "before";
+      break;
+    }
+    rawTargetId = threadId;
+    rawPlacement = "after";
+  }
+
+  if (
+    rawTargetId === null ||
+    isNoOpVisibleReorder(visibleIds, draggedId, rawTargetId, rawPlacement)
+  ) {
+    return { targetId: null, placement: null };
+  }
+  return { targetId: rawTargetId, placement: rawPlacement };
+}
 
 export interface NavRailProps {
   readonly searchInputRef: RefObject<HTMLInputElement | null>;
@@ -505,6 +581,10 @@ function ThreadCard({
   isSelected,
   isRenaming,
   confirmDelete,
+  isDragging,
+  isAnyDragging,
+  dropIndicator,
+  onDragPointerDown,
   onSelect,
   onTogglePin,
   onToggleSettle,
@@ -521,6 +601,10 @@ function ThreadCard({
   readonly isSelected: boolean;
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
+  readonly isDragging: boolean;
+  readonly isAnyDragging: boolean;
+  readonly dropIndicator: ThreadDropPlacement | null;
+  readonly onDragPointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
   readonly onSelect: (threadId: string) => void;
   readonly onTogglePin: (summary: FlatNavThreadSummary) => void;
   readonly onToggleSettle: (summary: FlatNavThreadSummary) => void;
@@ -599,13 +683,15 @@ function ThreadCard({
   const statusSlotVisibilityClass =
     confirmDelete || isRenaming
       ? "opacity-0"
-      : isCriticalStatus
-        ? actionsFocused
-          ? "mr-[68px]"
-          : "group-hover:mr-[68px]"
-        : actionsFocused
-          ? "opacity-0"
-          : "group-hover:opacity-0";
+      : isAnyDragging
+        ? ""
+        : isCriticalStatus
+          ? actionsFocused
+            ? "mr-[68px]"
+            : "group-hover:mr-[68px]"
+          : actionsFocused
+            ? "opacity-0"
+            : "group-hover:opacity-0";
 
   const cardLines = (
     <>
@@ -723,8 +809,24 @@ function ThreadCard({
   return (
     <div
       data-thread-card={thread.id}
-      className={`group relative rounded-[var(--radius-control)] transition-colors ${urgencyCardClass}`}
+      data-thread-dragging={isDragging ? "true" : undefined}
+      data-thread-drop-indicator={dropIndicator ?? undefined}
+      onPointerDown={onDragPointerDown}
+      className={`group relative rounded-[var(--radius-control)] transition-colors ${urgencyCardClass} ${
+        isDragging ? "opacity-45" : ""
+      }`}
     >
+      {dropIndicator !== null ? (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-1.5 z-20 h-0.5 rounded-full bg-[var(--accent-brand)] ${
+            dropIndicator === "before" ? "-top-px" : "-bottom-px"
+          }`}
+        >
+          <span className="absolute -top-[2px] -left-0.5 size-1.5 rounded-full bg-[var(--accent-brand)]" />
+        </div>
+      ) : null}
+
       {isRenaming ? (
         <div className="block w-full rounded-[var(--radius-control)] px-2.5 py-2 text-left">
           {cardInner}
@@ -735,7 +837,9 @@ function ThreadCard({
           data-focus-inset="true"
           onClick={() => onSelect(thread.id)}
           aria-current={isSelected ? "page" : undefined}
-          className="block w-full cursor-pointer rounded-[var(--radius-control)] px-2.5 py-2 text-left"
+          className={`block w-full rounded-[var(--radius-control)] px-2.5 py-2 text-left ${
+            isAnyDragging ? "cursor-grabbing" : "cursor-pointer"
+          }`}
         >
           {cardInner}
         </button>
@@ -755,7 +859,7 @@ function ThreadCard({
             onConfirmDeleteChange(false);
           }}
         />
-      ) : isRenaming ? null : (
+      ) : isRenaming || isAnyDragging ? null : (
         <div
           data-thread-row-actions="true"
           onFocus={() => setActionsFocused(true)}
@@ -1045,13 +1149,29 @@ export function NavRail({
   const [remoteSearch, setRemoteSearch] = useState<RemoteNavSearchState | null>(null);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [confirmDeleteThreadId, setConfirmDeleteThreadId] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<ActiveThreadDragState | null>(null);
+  const [pendingOrderOverrides, setPendingOrderOverrides] = useState<
+    Readonly<Record<string, PendingThreadOrderOverride>>
+  >({});
 
   const navRef = useRef<HTMLElement | null>(null);
   const overlayDialogRef = useRef<HTMLDivElement | null>(null);
   const searchSeqRef = useRef(0);
+  const orderBatchTokenRef = useRef(0);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const clickSuppressCleanupRef = useRef<(() => void) | null>(null);
   const nowMs = useNowMinute();
 
   useRestoreFocus(isOverlay, searchInputRef);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up window pointer drag listeners and body cursor state if NavRail unmounts mid-drag
+  useEffect(
+    () => () => {
+      dragCleanupRef.current?.();
+      clickSuppressCleanupRef.current?.();
+    },
+    [],
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes overlay navigation drawer on Escape in half-tile mode
   useEffect(() => {
@@ -1091,13 +1211,35 @@ export function NavRail({
   );
   const effectiveSelectedProjectId = scopedProject?.id ?? null;
 
+  const activeOrderKeyOverrides = useMemo<
+    Readonly<Record<string, ThreadOrderKeyOverride>> | undefined
+  >(() => {
+    const entries = Object.entries(pendingOrderOverrides);
+    if (entries.length === 0) return undefined;
+    const next: Record<string, ThreadOrderKeyOverride> = {};
+    let hasAny = false;
+    for (const [threadId, entry] of entries) {
+      const thread = shell.threadsById[threadId];
+      if (!thread) continue;
+      const currentKey =
+        (entry.section === "pinned" ? thread.pinOrderKey : thread.activeOrderKey) || null;
+      if (entry.settled && (currentKey === entry.orderKey || currentKey !== entry.previousKey)) {
+        continue;
+      }
+      next[threadId] = { section: entry.section, orderKey: entry.orderKey };
+      hasAny = true;
+    }
+    return hasAny ? next : undefined;
+  }, [pendingOrderOverrides, shell.threadsById]);
+
   const flatThreads = useMemo(
     () =>
       selectFlatNavThreads(shell, {
         projectFilterId: effectiveSelectedProjectId,
         query,
+        ...(activeOrderKeyOverrides ? { orderKeyOverrides: activeOrderKeyOverrides } : {}),
       }),
-    [effectiveSelectedProjectId, query, shell],
+    [activeOrderKeyOverrides, effectiveSelectedProjectId, query, shell],
   );
 
   const telemetryByRootThreadId = useMemo(() => {
@@ -1219,11 +1361,313 @@ export function NavRail({
 
   const handleTogglePin = (summary: FlatNavThreadSummary) => {
     const isPinned = summary.thread.pinnedAt != null;
-    void dispatchCommand(
-      isPinned
-        ? { type: "thread.unpin", commandId: newClientId("cmd"), threadId: summary.thread.id }
-        : { type: "thread.pin", commandId: newClientId("cmd"), threadId: summary.thread.id },
-    ).catch(() => undefined);
+    if (isPinned) {
+      void dispatchCommand({
+        type: "thread.unpin",
+        commandId: newClientId("cmd"),
+        threadId: summary.thread.id,
+      }).catch(() => undefined);
+      return;
+    }
+    const orderKey = topOfPinnedOrderKey(Object.values(shell.threadsById));
+    void dispatchCommand({
+      type: "thread.pin",
+      commandId: newClientId("cmd"),
+      threadId: summary.thread.id,
+      ...(orderKey ? { orderKey } : {}),
+    }).catch(() => undefined);
+  };
+
+  const commitSectionReorder = (
+    section: ReorderableThreadSection,
+    visibleOrderedIds: ReadonlyArray<string>,
+    draggedId: string,
+    targetId: string,
+    placement: ThreadDropPlacement,
+  ) => {
+    const currentShell = useCockpitStore.getState().shell;
+    const fullFlat = selectFlatNavThreads(
+      currentShell,
+      activeOrderKeyOverrides ? { orderKeyOverrides: activeOrderKeyOverrides } : undefined,
+    );
+    const fullOrderedThreads = (section === "pinned" ? fullFlat.pinned : fullFlat.active).map(
+      (entry) => entry.thread,
+    );
+    const updates = planThreadReorder({
+      section,
+      fullOrderedThreads,
+      visibleOrderedIds,
+      draggedId,
+      targetId,
+      placement,
+    });
+    if (updates.length === 0) return;
+
+    const batchToken = ++orderBatchTokenRef.current;
+    setPendingOrderOverrides((prev) => {
+      const next: Record<string, PendingThreadOrderOverride> = { ...prev };
+      for (const update of updates) {
+        const thread = currentShell.threadsById[update.threadId];
+        next[update.threadId] = {
+          section,
+          orderKey: update.orderKey,
+          previousKey:
+            (section === "pinned" ? thread?.pinOrderKey : thread?.activeOrderKey) || null,
+          settled: false,
+          token: batchToken,
+        };
+      }
+      return next;
+    });
+
+    const commandType = section === "pinned" ? "thread.pin.reorder" : "thread.active.reorder";
+    void Promise.allSettled(
+      updates.map((update) =>
+        dispatchCommand({
+          type: commandType,
+          commandId: newClientId("cmd"),
+          threadId: update.threadId,
+          orderKey: update.orderKey,
+        }),
+      ),
+    ).then((results) => {
+      const latestThreads = useCockpitStore.getState().shell.threadsById;
+      setPendingOrderOverrides((prev) => {
+        let changed = false;
+        const next: Record<string, PendingThreadOrderOverride> = { ...prev };
+        for (let idx = 0; idx < updates.length; idx += 1) {
+          const { threadId } = updates[idx]!;
+          const existing = next[threadId];
+          if (!existing || existing.token !== batchToken) continue;
+          changed = true;
+          const latestThread = latestThreads[threadId];
+          const latestKey =
+            (section === "pinned" ? latestThread?.pinOrderKey : latestThread?.activeOrderKey) ||
+            null;
+          if (results[idx]?.status === "rejected" || latestKey === existing.orderKey) {
+            delete next[threadId];
+          } else {
+            next[threadId] = { ...existing, settled: true };
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+  };
+
+  const handleCardDragPointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    threadId: string,
+    section: ReorderableThreadSection,
+  ) => {
+    if (event.button !== 0 || event.pointerType === "touch") return;
+    if (query.trim().length > 0) return;
+    if (renamingThreadId === threadId || confirmDeleteThreadId === threadId) return;
+    if (isNonDraggableTarget(event.target)) return;
+
+    const visibleIds = (section === "pinned" ? flatThreads.pinned : flatThreads.active).map(
+      (entry) => entry.thread.id,
+    );
+    if (visibleIds.length < 2) return;
+
+    const win = globalThis.window;
+    if (!win) return;
+
+    dragCleanupRef.current?.();
+    clickSuppressCleanupRef.current?.();
+
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pointerId = event.pointerId;
+    let activated = false;
+    let latestClientY = startY;
+    let latestTargetId: string | null = null;
+    let latestPlacement: ThreadDropPlacement | null = null;
+    let scrollRafId: number | null = null;
+    let prevUserSelect: string | null = null;
+    let prevCursor: string | null = null;
+
+    const updateDropTarget = (clientY: number) => {
+      const sectionEl =
+        navRef.current?.querySelector<HTMLElement>(`[data-thread-section="${section}"]`) ?? null;
+      const next = resolveSectionDropTarget(sectionEl, clientY, visibleIds, threadId);
+      if (next.targetId !== latestTargetId || next.placement !== latestPlacement) {
+        latestTargetId = next.targetId;
+        latestPlacement = next.placement;
+        setDragState({
+          threadId,
+          section,
+          targetId: next.targetId,
+          placement: next.placement,
+        });
+      }
+    };
+
+    const stopAutoScroll = () => {
+      if (scrollRafId !== null) {
+        win.cancelAnimationFrame(scrollRafId);
+        scrollRafId = null;
+      }
+    };
+
+    const stepAutoScroll = () => {
+      scrollRafId = null;
+      if (!activated) return;
+      const navEl = navRef.current;
+      if (!navEl || navEl.scrollHeight <= navEl.clientHeight) return;
+      const rect = navEl.getBoundingClientRect();
+      let delta = 0;
+      if (latestClientY < rect.top + DRAG_AUTOSCROLL_EDGE_PX) {
+        const ratio = Math.min(
+          1,
+          (rect.top + DRAG_AUTOSCROLL_EDGE_PX - latestClientY) / DRAG_AUTOSCROLL_EDGE_PX,
+        );
+        delta = -Math.ceil(ratio * DRAG_AUTOSCROLL_MAX_PX);
+      } else if (latestClientY > rect.bottom - DRAG_AUTOSCROLL_EDGE_PX) {
+        const ratio = Math.min(
+          1,
+          (latestClientY - (rect.bottom - DRAG_AUTOSCROLL_EDGE_PX)) / DRAG_AUTOSCROLL_EDGE_PX,
+        );
+        delta = Math.ceil(ratio * DRAG_AUTOSCROLL_MAX_PX);
+      }
+      if (delta === 0) return;
+      const before = navEl.scrollTop;
+      navEl.scrollTop = Math.max(
+        0,
+        Math.min(navEl.scrollHeight - navEl.clientHeight, before + delta),
+      );
+      if (navEl.scrollTop !== before) {
+        updateDropTarget(latestClientY);
+        scrollRafId = win.requestAnimationFrame(stepAutoScroll);
+      }
+    };
+
+    const maybeStartAutoScroll = () => {
+      const navEl = navRef.current;
+      if (!navEl || navEl.scrollHeight <= navEl.clientHeight) {
+        stopAutoScroll();
+        return;
+      }
+      const rect = navEl.getBoundingClientRect();
+      const nearEdge =
+        latestClientY < rect.top + DRAG_AUTOSCROLL_EDGE_PX ||
+        latestClientY > rect.bottom - DRAG_AUTOSCROLL_EDGE_PX;
+      if (!nearEdge) {
+        stopAutoScroll();
+        return;
+      }
+      if (scrollRafId === null) {
+        scrollRafId = win.requestAnimationFrame(stepAutoScroll);
+      }
+    };
+
+    const cleanup = () => {
+      stopAutoScroll();
+      win.removeEventListener("pointermove", onPointerMove);
+      win.removeEventListener("pointerup", onPointerUp);
+      win.removeEventListener("pointercancel", onCancel);
+      win.removeEventListener("keydown", onKeyDown, true);
+      win.removeEventListener("blur", onCancel);
+      if (prevUserSelect !== null) {
+        document.body.style.userSelect = prevUserSelect;
+        prevUserSelect = null;
+      }
+      if (prevCursor !== null) {
+        document.body.style.cursor = prevCursor;
+        prevCursor = null;
+      }
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+      if (activated) {
+        setDragState(null);
+      }
+    };
+
+    const installClickSuppression = (ignoreEvent?: Event) => {
+      const clearSuppression = (event?: Event) => {
+        if (ignoreEvent !== undefined && event === ignoreEvent) return;
+        win.removeEventListener("click", onClickCapture, true);
+        win.removeEventListener("pointerdown", clearSuppression, true);
+        win.removeEventListener("keydown", clearSuppression, true);
+        if (clickSuppressCleanupRef.current === clearSuppression) {
+          clickSuppressCleanupRef.current = null;
+        }
+      };
+      const onClickCapture = (clickEvent: MouseEvent) => {
+        clickEvent.preventDefault();
+        clickEvent.stopPropagation();
+        clearSuppression();
+      };
+      win.addEventListener("click", onClickCapture, true);
+      win.addEventListener("pointerdown", clearSuppression, true);
+      win.addEventListener("keydown", clearSuppression, true);
+      clickSuppressCleanupRef.current = clearSuppression;
+    };
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      latestClientY = moveEvent.clientY;
+      if (!activated) {
+        if (
+          Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) <
+          DRAG_ACTIVATION_DISTANCE_PX
+        ) {
+          return;
+        }
+        activated = true;
+        closeContextMenu();
+        win.getSelection()?.removeAllRanges();
+        prevUserSelect = document.body.style.userSelect;
+        prevCursor = document.body.style.cursor;
+        document.body.style.userSelect = "none";
+        document.body.style.cursor = "grabbing";
+        setDragState({
+          threadId,
+          section,
+          targetId: null,
+          placement: null,
+        });
+      }
+      updateDropTarget(moveEvent.clientY);
+      maybeStartAutoScroll();
+    };
+
+    const onPointerUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      const didDrag = activated;
+      const dropTargetId = latestTargetId;
+      const dropPlacement = latestPlacement;
+      cleanup();
+      if (!didDrag) return;
+      installClickSuppression();
+      if (dropTargetId !== null && dropPlacement !== null) {
+        commitSectionReorder(section, visibleIds, threadId, dropTargetId, dropPlacement);
+      }
+    };
+
+    const onCancel = () => {
+      const didDrag = activated;
+      cleanup();
+      if (didDrag) {
+        installClickSuppression();
+      }
+    };
+
+    const onKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== "Escape" || !activated) return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      cleanup();
+      installClickSuppression(keyEvent);
+    };
+
+    dragCleanupRef.current = cleanup;
+    win.addEventListener("pointermove", onPointerMove);
+    win.addEventListener("pointerup", onPointerUp);
+    win.addEventListener("pointercancel", onCancel);
+    win.addEventListener("keydown", onKeyDown, true);
+    win.addEventListener("blur", onCancel);
   };
 
   const handleToggleSettle = (summary: FlatNavThreadSummary) => {
@@ -1569,31 +2013,44 @@ export function NavRail({
     );
   };
 
-  const renderThreadCard = (summary: FlatNavThreadSummary) => (
-    <ThreadCard
-      key={summary.thread.id}
-      summary={summary}
-      telemetrySummary={telemetryByRootThreadId.get(summary.thread.id)}
-      lastVisitedAt={
-        lastVisitedAtByThreadId[summary.thread.id] ?? summary.thread.lastVisitedAt ?? null
-      }
-      nowMs={nowMs}
-      showPortrait={portraitsEnabledAndAvailable}
-      providerDriverByInstanceId={providerDriverByInstanceId}
-      isSelected={summary.thread.id === activeThreadId}
-      isRenaming={renamingThreadId === summary.thread.id}
-      confirmDelete={confirmDeleteThreadId === summary.thread.id}
-      onSelect={handleSelectThread}
-      onTogglePin={handleTogglePin}
-      onToggleSettle={handleToggleSettle}
-      onConfirmDeleteChange={(open) => {
-        if (open) setRenamingThreadId(null);
-        setConfirmDeleteThreadId(open ? summary.thread.id : null);
-      }}
-      onDelete={handleDeleteThread}
-      onRenameEnd={(nextTitle) => handleRenameEnd(summary.thread.id, nextTitle)}
-    />
-  );
+  const renderThreadCard = (summary: FlatNavThreadSummary, section: ReorderableThreadSection) => {
+    const isDragging = dragState?.threadId === summary.thread.id;
+    const dropIndicator =
+      dragState !== null &&
+      dragState.section === section &&
+      dragState.targetId === summary.thread.id
+        ? dragState.placement
+        : null;
+    return (
+      <ThreadCard
+        key={summary.thread.id}
+        summary={summary}
+        telemetrySummary={telemetryByRootThreadId.get(summary.thread.id)}
+        lastVisitedAt={
+          lastVisitedAtByThreadId[summary.thread.id] ?? summary.thread.lastVisitedAt ?? null
+        }
+        nowMs={nowMs}
+        showPortrait={portraitsEnabledAndAvailable}
+        providerDriverByInstanceId={providerDriverByInstanceId}
+        isSelected={summary.thread.id === activeThreadId}
+        isRenaming={renamingThreadId === summary.thread.id}
+        confirmDelete={confirmDeleteThreadId === summary.thread.id}
+        isDragging={isDragging}
+        isAnyDragging={dragState !== null}
+        dropIndicator={dropIndicator}
+        onDragPointerDown={(event) => handleCardDragPointerDown(event, summary.thread.id, section)}
+        onSelect={handleSelectThread}
+        onTogglePin={handleTogglePin}
+        onToggleSettle={handleToggleSettle}
+        onConfirmDeleteChange={(open) => {
+          if (open) setRenamingThreadId(null);
+          setConfirmDeleteThreadId(open ? summary.thread.id : null);
+        }}
+        onDelete={handleDeleteThread}
+        onRenameEnd={(nextTitle) => handleRenameEnd(summary.thread.id, nextTitle)}
+      />
+    );
+  };
 
   const railContent = (
     <aside
@@ -1835,7 +2292,7 @@ export function NavRail({
                 <div className="px-2 pt-0.5 pb-1 text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
                   Pinned
                 </div>
-                {flatThreads.pinned.map(renderThreadCard)}
+                {flatThreads.pinned.map((summary) => renderThreadCard(summary, "pinned"))}
               </div>
             ) : null}
 
@@ -1846,7 +2303,7 @@ export function NavRail({
 
             {flatThreads.active.length > 0 || remoteActiveSearchRows.length > 0 ? (
               <div className="space-y-0.5" data-thread-section="active">
-                {flatThreads.active.map(renderThreadCard)}
+                {flatThreads.active.map((summary) => renderThreadCard(summary, "active"))}
                 {remoteActiveSearchRows.map((row) => renderRemoteSearchRow(row, "active"))}
               </div>
             ) : null}

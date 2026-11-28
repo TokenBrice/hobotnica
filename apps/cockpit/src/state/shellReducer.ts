@@ -12,6 +12,8 @@ import type {
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { activeOrderTier, compareOrderKey, type ThreadOrderKeyOverride } from "./threadOrder.ts";
+
 export type NavTab = "active" | "settled";
 
 export interface ShellState {
@@ -947,6 +949,7 @@ export interface FlatNavThreadSummary extends NavThreadSummary {
 export interface SelectFlatNavThreadsOptions {
   readonly projectFilterId?: string | null;
   readonly query?: string;
+  readonly orderKeyOverrides?: Readonly<Record<string, ThreadOrderKeyOverride>>;
 }
 
 export interface FlatNavThreadsResult {
@@ -958,29 +961,45 @@ export interface FlatNavThreadsResult {
 }
 
 function comparePinnedFlatThreads(left: FlatNavThreadSummary, right: FlatNavThreadSummary): number {
-  if (left.thread.pinOrderKey && right.thread.pinOrderKey) {
-    const orderCmp = left.thread.pinOrderKey.localeCompare(right.thread.pinOrderKey);
+  const leftKey = left.thread.pinOrderKey || null;
+  const rightKey = right.thread.pinOrderKey || null;
+  if (leftKey !== null && rightKey !== null) {
+    const orderCmp = compareOrderKey(leftKey, rightKey);
     if (orderCmp !== 0) return orderCmp;
+  } else if (leftKey !== null || rightKey !== null) {
+    return leftKey !== null ? -1 : 1;
   }
-  const timeCmp = compareIsoDesc(left.thread.updatedAt, right.thread.updatedAt);
-  if (timeCmp !== 0) return timeCmp;
-  return left.thread.id.localeCompare(right.thread.id);
-}
 
-function flatThreadNeedsOperatorAttention(summary: FlatNavThreadSummary): boolean {
-  return (
-    summary.pendingOperatorActionCount > 0 || summary.childNeedsApproval || summary.childNeedsInput
-  );
+  const leftPinnedAt = left.thread.pinnedAt ?? left.thread.createdAt;
+  const rightPinnedAt = right.thread.pinnedAt ?? right.thread.createdAt;
+  const pinnedCmp = compareIsoDesc(leftPinnedAt, rightPinnedAt);
+  if (pinnedCmp !== 0) return pinnedCmp;
+
+  const createdCmp = compareIsoDesc(left.thread.createdAt, right.thread.createdAt);
+  if (createdCmp !== 0) return createdCmp;
+  return compareOrderKey(left.thread.id, right.thread.id);
 }
 
 function compareActiveFlatThreads(left: FlatNavThreadSummary, right: FlatNavThreadSummary): number {
-  const leftNeeds = flatThreadNeedsOperatorAttention(left) ? 1 : 0;
-  const rightNeeds = flatThreadNeedsOperatorAttention(right) ? 1 : 0;
-  if (leftNeeds !== rightNeeds) return rightNeeds - leftNeeds;
+  const leftKey = left.thread.activeOrderKey || null;
+  const rightKey = right.thread.activeOrderKey || null;
+  const leftTier = activeOrderTier(leftKey);
+  const rightTier = activeOrderTier(rightKey);
+  if (leftTier !== rightTier) return leftTier - rightTier;
 
-  const timeCmp = compareIsoDesc(left.thread.updatedAt, right.thread.updatedAt);
-  if (timeCmp !== 0) return timeCmp;
-  return left.thread.id.localeCompare(right.thread.id);
+  if (leftKey !== null && rightKey !== null) {
+    const orderCmp = compareOrderKey(leftKey, rightKey);
+    if (orderCmp !== 0) return orderCmp;
+  }
+
+  const leftAnchor = left.thread.unsettledAt ?? left.thread.createdAt;
+  const rightAnchor = right.thread.unsettledAt ?? right.thread.createdAt;
+  const anchorCmp = compareIsoDesc(leftAnchor, rightAnchor);
+  if (anchorCmp !== 0) return anchorCmp;
+
+  const createdCmp = compareIsoDesc(left.thread.createdAt, right.thread.createdAt);
+  if (createdCmp !== 0) return createdCmp;
+  return compareOrderKey(left.thread.id, right.thread.id);
 }
 
 function compareSettledFlatThreads(
@@ -1041,6 +1060,7 @@ export function selectFlatNavThreads(
 ): FlatNavThreadsResult {
   const projectFilterId = options.projectFilterId ?? null;
   const normalizedQuery = options.query?.trim().toLowerCase() ?? "";
+  const orderKeyOverrides = options.orderKeyOverrides;
   const allThreads = Object.values(state.threadsById);
 
   const childPendingByRootId = new Map<string, number>();
@@ -1084,14 +1104,23 @@ export function selectFlatNavThreads(
     if (project?.archivedAt != null) continue;
 
     const isSettled = isThreadSettled(thread);
-    const pr = resolvePrimaryPullRequest(thread);
+    const override = !isSettled ? orderKeyOverrides?.[thread.id] : undefined;
+    const effectiveThread =
+      override === undefined
+        ? thread
+        : override.section === "pinned" && thread.pinnedAt != null
+          ? { ...thread, pinOrderKey: override.orderKey }
+          : override.section === "active" && thread.pinnedAt == null
+            ? { ...thread, activeOrderKey: override.orderKey }
+            : thread;
+    const pr = resolvePrimaryPullRequest(effectiveThread);
     const summary: FlatNavThreadSummary = {
-      thread,
+      thread: effectiveThread,
       project,
       settled: isSettled,
-      activeSubagentCount: thread.activeSubagentCount ?? 0,
+      activeSubagentCount: effectiveThread.activeSubagentCount ?? 0,
       pendingOperatorActionCount:
-        ownPendingOperatorActionCount(thread) + (childPendingByRootId.get(thread.id) ?? 0),
+        ownPendingOperatorActionCount(effectiveThread) + (childPendingByRootId.get(thread.id) ?? 0),
       childNeedsApproval: childNeedsApprovalByRootId.has(thread.id),
       childNeedsInput: childNeedsInputByRootId.has(thread.id),
       primaryPullRequest: pr.primary,
