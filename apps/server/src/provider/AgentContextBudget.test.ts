@@ -125,8 +125,8 @@ it.effect("only request_secret and send_to_user ask Claude Code to load them up 
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 
-// CI rejects a PR that raises any value above main's agentContextBudget.json, so growth
-// needs the agent-context-increase label. Lower the values when the text shrinks.
+// Upper-bound ceiling against agentContextBudget.json so unexpected prompt/tool growth
+// fails the test while reductions stay green. Lower the JSON values when trimming text.
 it.effect("agent context stays within the committed budget", () =>
   Effect.gen(function* () {
     const mcp = yield* McpServer.McpServer;

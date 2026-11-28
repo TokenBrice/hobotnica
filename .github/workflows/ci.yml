@@ -25,7 +25,6 @@ jobs:
       test_packages: ${{ steps.detect.outputs.test_packages }}
       test_cockpit: ${{ steps.detect.outputs.test_cockpit }}
       test_server: ${{ steps.detect.outputs.test_server }}
-      test_server_browser: ${{ steps.detect.outputs.test_server_browser }}
       test_desktop: ${{ steps.detect.outputs.test_desktop }}
     steps:
       - name: Checkout
@@ -48,7 +47,7 @@ jobs:
   static:
     name: Static Checks
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.outputs.typecheck != 'false' || needs.changes.outputs.test_desktop != 'true') }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -71,6 +70,10 @@ jobs:
 
       - name: Check unused files & dependencies
         run: vp run knip:check:files
+
+      - name: Check generated GraphQL operations
+        if: needs.changes.outputs.typecheck != 'false'
+        run: vp run --filter ./packages/source-control-github generate --check
 
       - name: Typecheck
         if: needs.changes.outputs.typecheck != 'false'
@@ -110,7 +113,7 @@ jobs:
             filters=()
             for package in $TEST_PACKAGES; do filters+=(--filter "$package"); done
           fi
-          vp run --parallel --concurrency-limit 4 "${filters[@]}" test --maxWorkers=4
+          vp run --parallel --concurrency-limit 4 "${filters[@]}" test --maxWorkers=2
 
   build:
     name: Build & Smoke Artifact
@@ -164,12 +167,12 @@ jobs:
 
       - name: Test server
         working-directory: apps/server
-        run: vp test run --maxWorkers=4 --shard ${{ matrix.shard }}/${{ strategy.job-total }} --exclude 'src/preview/ServerBrowser*.test.ts'
+        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --exclude 'src/preview/ServerBrowser*.test.ts' --exclude 'src/htmlRender/HtmlRender.test.ts'
 
   test_server_browser:
     name: Test Server Browser
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.test_server_browser != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.test_server != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -201,17 +204,19 @@ jobs:
         if: steps.chromium_cache.outputs.cache-hit != 'true'
         run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
 
-      - name: Install missing Chromium system dependencies
+      - name: Configure Chromium for server browser tests
         run: |
           browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
           test -n "$browser"
           if ldd "$browser" | grep '=> not found'; then
             node apps/server/node_modules/playwright-core/cli.js install-deps chromium
           fi
+          echo "HOBOTNICA_TEST_HEADLESS_SHELL=$browser" >> "$GITHUB_ENV"
+          echo "HOBOTNICA_BROWSER_EXECUTABLE=$browser" >> "$GITHUB_ENV"
 
       - name: Test server browser
         working-directory: apps/server
-        run: vp test run --maxWorkers=4 src/preview/ServerBrowser*.test.ts
+        run: vp test run src/preview/ServerBrowser*.test.ts src/htmlRender/HtmlRender.test.ts
 
   test_desktop:
     name: Test Desktop
@@ -226,21 +231,29 @@ jobs:
           sparse-checkout: apps/desktop
 
       - name: Install desktop system dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+
+      - name: Resolve Rust toolchain version
+        id: rustc
+        run: echo "version=$(rustc -V | sha256sum | cut -d' ' -f1 | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
             apps/desktop/target
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.version }}-${{ hashFiles('apps/desktop/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.version }}-
 
       - name: Test desktop
-        run: cargo test --manifest-path apps/desktop/Cargo.toml
+        run: cargo test --locked --manifest-path apps/desktop/Cargo.toml
 
       - name: Clippy
-        run: cargo clippy --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
 
   check:
     name: Check
@@ -256,11 +269,11 @@ jobs:
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$RESULTS" | jq -e '.changes.outputs as $gates
             | {
-                static: ($gates.typecheck == "false" and $gates.test_desktop == "true"),
+                static: false,
                 test_fast: ($gates.test_cockpit == "false" and $gates.test == "false"),
                 build: ($gates.build == "false"),
                 test_server: ($gates.test_server == "false"),
-                test_server_browser: ($gates.test_server_browser == "false"),
+                test_server_browser: ($gates.test_server == "false"),
                 test_desktop: ($gates.test_desktop == "false")
               } as $can_skip
             | all(to_entries[];

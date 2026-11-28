@@ -405,6 +405,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }),
   ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })));
 
+  const graphql = ["packages/source-control-github"].filter((dir) =>
+    files.some((file) => file.startsWith(`${dir}/`)),
+  );
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
@@ -418,6 +421,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       ? [command("lint", ["lint", "--no-error-on-unmatched-pattern", ...code])]
       : []),
     ...(runKnip ? [command("knip", ["run", "knip:check:files"])] : []),
+    ...graphql.map((dir) =>
+      command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
+    ),
     ...(affected.length > 0
       ? [
           {
@@ -470,7 +476,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   }
   const ciOnly = Object.entries({
     "full test suites": outputs.test || outputs.test_cockpit || outputs.test_server,
-    "server browser tests": outputs.test_server_browser,
+    "server browser tests": outputs.test_server,
+    "desktop clippy": outputs.test_desktop,
     build: outputs.build,
   }).flatMap(([job, runs]) => (runs ? [job] : []));
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);

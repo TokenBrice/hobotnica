@@ -20,7 +20,6 @@ export function decide(
     test_packages: string;
     test_cockpit: boolean;
     test_server: boolean;
-    test_server_browser: boolean;
     test_desktop: boolean;
   };
 };

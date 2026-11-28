@@ -13,8 +13,6 @@ outputs:
     value: ${{ steps.detect.outputs.test_cockpit }}
   test_server:
     value: ${{ steps.detect.outputs.test_server }}
-  test_server_browser:
-    value: ${{ steps.detect.outputs.test_server_browser }}
   test_desktop:
     value: ${{ steps.detect.outputs.test_desktop }}
 runs:

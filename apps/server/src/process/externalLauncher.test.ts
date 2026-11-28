@@ -60,6 +60,7 @@ function makeMockDetachedHandle(input: MockSpawnResult & { readonly onUnref?: ()
 const layerTest = (input: {
   readonly platform: NodeJS.Platform;
   readonly env?: Record<string, string>;
+  readonly hostEnv?: Record<string, string>;
   readonly path?: Path.Path;
   readonly resolveExecutable?: (command: string) => string | undefined;
   readonly onSpawn?: (command: ChildProcess.StandardCommand) => void;
@@ -108,7 +109,7 @@ const layerTest = (input: {
       ),
     ),
     Layer.succeed(HostProcess.Platform, input.platform),
-    Layer.succeed(HostProcess.Environment, input.env ?? { DISPLAY: ":0" }),
+    Layer.succeed(HostProcess.Environment, input.hostEnv ?? input.env ?? { DISPLAY: ":0" }),
     Layer.succeed(
       SpawnExecutableResolution,
       (command) => input.resolveExecutable?.(command) ?? command,
@@ -219,14 +220,14 @@ it.effect.skipIf(windowsHost)(
           layerTest({
             platform: "linux",
             env: { PATH: binDir, DISPLAY: ":0" },
+            hostEnv: {
+              PATH: binDir,
+              DISPLAY: ":0",
+              ELECTRON_RUN_AS_NODE: "1",
+            },
             onSpawn: (command) => spawned.push(command),
           }),
         ),
-        Effect.provideService(HostProcess.Environment, {
-          PATH: binDir,
-          DISPLAY: ":0",
-          ELECTRON_RUN_AS_NODE: "1",
-        }),
       );
 
       assert.deepEqual(
@@ -303,7 +304,6 @@ it.effect.skipIf(windowsHost)(
             onSpawn: (command) => spawned.push(command),
           }),
         ),
-        Effect.provideService(HostProcess.Environment, { PATH: binDir, DISPLAY: ":0" }),
       );
 
       assert.deepEqual(
@@ -353,7 +353,6 @@ it.effect.skipIf(windowsHost)(
                   command.command === "busctl" ? sessionManager : undefined,
               }),
             ),
-            Effect.provideService(HostProcess.Environment, { PATH: binDir }),
           );
           // Only editors borrow the session display; a browser must not open on that screen.
           assert.deepEqual(spawned.find((command) => command.command === "xdg-open")?.options.env, {
@@ -436,7 +435,6 @@ it.effect.skipIf(windowsHost)(
                       : undefined,
               }),
             ),
-            Effect.provideService(HostProcess.Environment, { PATH: binDir }),
           );
           const open = spawned.find((command) => command.command === "xdg-open");
           return { ...result, open: open && { args: open.args, env: open.options.env } };

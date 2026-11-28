@@ -183,24 +183,9 @@ describe("check:changed", () => {
         test_packages: "",
         test_cockpit: false,
         test_server: false,
-        test_server_browser: false,
         test_desktop: true,
       },
     });
-  });
-
-  it.each([
-    ["apps/server/src/preview/PreviewBrowser.ts", true],
-    ["apps/server/src/htmlRender/HtmlRender.ts", true],
-    ["apps/server/package.json", true],
-    ["pnpm-lock.yaml", true],
-    ["apps/server/src/server.ts", false],
-    ["apps/cockpit/src/main.tsx", false],
-  ])("selects browser tests for %s only when needed", (file, expected) => {
-    assert.strictEqual(
-      decide([file], readWorkspace(), false).outputs.test_server_browser,
-      expected,
-    );
   });
 
   it("runs the lint plugin tests only as an affected package", () => {

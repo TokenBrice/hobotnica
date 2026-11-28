@@ -27,7 +27,7 @@ import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 
 const TEST_BROWSER_ENV = "HOBOTNICA_TEST_HEADLESS_SHELL";
 const testBrowserExecutable = HostProcess.Environment.pipe(
-  Effect.map((env) => env[TEST_BROWSER_ENV] || env.T3CODE_TEST_HEADLESS_SHELL),
+  Effect.map((env) => env[TEST_BROWSER_ENV]),
 );
 
 const layerHtmlRender = (
