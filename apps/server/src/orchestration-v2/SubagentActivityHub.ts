@@ -1,6 +1,8 @@
 import {
   isSubagentActivityPhaseActive,
   SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
+  SUBAGENT_FAILURE_CLASS_MAX_CHARS,
+  SUBAGENT_FAILURE_SUMMARY_MAX_CHARS,
   SUBAGENT_LATEST_SNIPPET_MAX_CHARS,
   SUBAGENT_WORKING_SET_MAX_ENTRIES,
   type OrchestrationV2ConversationMessage,
@@ -19,9 +21,7 @@ import {
   type SubagentActivityOrigin,
   type SubagentActivityPhase,
   type SubagentPendingAction,
-  type SubagentPlanProgress,
   type SubagentTelemetryEntry,
-  type SubagentTokenUsage,
   type SubagentWorkingSetEntry,
   type SubagentWorkingSetOp,
   type ThreadId,
@@ -41,6 +41,12 @@ import { withoutParentSpan } from "../serverActivation.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type { ProviderEventIngestInput } from "./ProviderEventIngestor.ts";
+import {
+  extractEffortFromModelSelection,
+  planProgressFromSteps,
+  tokenUsageFromProviderTurn,
+  truncateBoundedText,
+} from "./subagentDiagnostics.ts";
 
 export const SUBAGENT_HUB_MAX_ENTRIES = 256;
 export const SUBAGENT_HUB_COCKPIT_THROTTLE_MS = 250;
@@ -51,6 +57,7 @@ const MAX_SESSION_META = 1024;
 const MAX_REQUEST_SUMMARY_HINTS = 1024;
 const MAX_PROJECT_NAMES = 512;
 const MAX_VERSION_ENTRIES = 2048;
+const MAX_SEEN_TOOL_ITEMS_PER_ENTRY = 2048;
 const PROJECT_NAME_CACHE_TTL_MS = 60_000;
 
 export interface SubagentActivityHubOptions {
@@ -96,6 +103,7 @@ interface CachedThreadMetadata {
   readonly title: string;
   readonly providerInstanceId: string;
   readonly model: string;
+  readonly effort: string | null;
   readonly cwd: string | null;
   readonly projectName: string | null;
   readonly isSubagent: boolean;
@@ -179,13 +187,7 @@ function withoutSupersedes(entry: SubagentTelemetryEntry): SubagentTelemetryEntr
   return rest;
 }
 
-function truncateText(text: string | null | undefined, maxChars: number): string | null {
-  if (text == null) return null;
-  const normalized = text.replace(/\s+/gu, " ").trim();
-  if (normalized.length === 0) return null;
-  if (normalized.length <= maxChars) return normalized;
-  return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
-}
+const truncateText = truncateBoundedText;
 
 function extractSnippet(text: string | null | undefined): string | null {
   if (text == null) return null;
@@ -401,33 +403,6 @@ function extractPathsFromDynamicToolInput(
   return candidates;
 }
 
-function planProgressFromSteps(
-  steps: ReadonlyArray<{ readonly text: string; readonly status: string }>,
-): SubagentPlanProgress {
-  const completed = steps.filter((step) => step.status === "completed").length;
-  const active =
-    steps.find((step) => step.status === "running") ??
-    steps.find((step) => step.status === "pending");
-  return {
-    completed,
-    total: steps.length,
-    currentStep: truncateText(active?.text, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS),
-  };
-}
-
-function tokenUsageFromProviderTurn(turn: OrchestrationV2ProviderTurn): SubagentTokenUsage | null {
-  const usage = turn.tokenUsage;
-  if (usage === undefined) return null;
-  return {
-    ...(usage.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
-    ...(usage.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
-    ...(usage.cachedInputTokens === undefined
-      ? {}
-      : { cachedInputTokens: usage.cachedInputTokens }),
-    totalTokens: usage.usedTokens,
-  };
-}
-
 function pendingActionsSignature(actions: ReadonlyArray<SubagentPendingAction>): string {
   return actions
     .map(
@@ -469,7 +444,23 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   const subagentVersions = new Map<string, SubagentVersion>();
   const providerThreadVersions = new Map<string, ProviderThreadVersion>();
   const runVersions = new Map<string, RunVersion>();
+  const seenToolItemIdsByKey = new Map<string, Set<string>>();
   const subscribers = new Set<Subscriber>();
+
+  const recordToolInvocation = (entryKey: string, itemId: string, currentCount: number): number => {
+    let seen = seenToolItemIdsByKey.get(entryKey);
+    if (seen === undefined) {
+      seen = new Set<string>();
+      seenToolItemIdsByKey.set(entryKey, seen);
+    }
+    if (seen.has(itemId)) return currentCount;
+    if (seen.size >= MAX_SEEN_TOOL_ITEMS_PER_ENTRY) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    seen.add(itemId);
+    return currentCount + 1;
+  };
 
   const resolveProjectName = Effect.fnUntraced(function* (
     projectId: ProjectId,
@@ -548,6 +539,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     for (const [k, v] of byNode) if (v === key) byNode.delete(k);
     for (const [k, v] of byProviderThread) if (v === key) byProviderThread.delete(k);
     for (const [k, v] of byThreadId) if (v === key) byThreadId.delete(k);
+    seenToolItemIdsByKey.delete(key);
   };
 
   const notifySubscribers = (
@@ -633,6 +625,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     providerDriver: null,
     providerInstanceId: input.meta?.providerInstanceId ?? null,
     model: input.meta?.model ?? null,
+    effort: input.meta?.effort ?? null,
     nativeSessionId: null,
     cwd: input.meta?.cwd ?? null,
     projectName: input.meta?.projectName ?? null,
@@ -641,9 +634,12 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     currentActivityLabel: null,
     latestSnippet: null,
     workingSet: [],
+    toolCallCount: 0,
     planProgress: null,
     tokenUsage: null,
     pendingActions: [],
+    failureSummary: null,
+    failureClass: null,
     startedAtMs: input.nowMs,
     updatedAtMs: input.nowMs,
     completedAtMs: null,
@@ -778,10 +774,12 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     const priorKey = byOwnerAndSubagent.get(ownerKey);
     let migratedFrom: string | null = null;
     let priorEntry: SubagentTelemetryEntry | undefined;
+    let priorSeenToolIds: Set<string> | undefined;
     const removedKeys: Array<string> = [];
 
     if (priorKey !== undefined && priorKey !== targetKey) {
       priorEntry = entries.get(priorKey);
+      priorSeenToolIds = seenToolItemIdsByKey.get(priorKey);
       entries.delete(priorKey);
       purgeIndexesForKey(priorKey);
       migratedFrom = priorKey;
@@ -789,6 +787,18 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     }
 
     const existingAtTarget = entries.get(targetKey);
+    if (priorSeenToolIds !== undefined) {
+      const targetSeen = seenToolItemIdsByKey.get(targetKey);
+      if (targetSeen === undefined) {
+        seenToolItemIdsByKey.set(targetKey, priorSeenToolIds);
+      } else {
+        for (const id of priorSeenToolIds) {
+          if (targetSeen.size < MAX_SEEN_TOOL_ITEMS_PER_ENTRY) {
+            targetSeen.add(id);
+          }
+        }
+      }
+    }
     const childMeta =
       subagent.childThreadId !== null ? threadMeta.get(subagent.childThreadId) : undefined;
     const parentMeta = threadMeta.get(subagent.threadId);
@@ -827,6 +837,29 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     const updatedAtMs = Math.max(nowMs, eventUpdatedAtMs);
     const model =
       subagent.executedModel ?? subagent.model ?? subagent.modelSelection?.model ?? base.model;
+    const effort =
+      extractEffortFromModelSelection(subagent.modelSelection) ??
+      childMeta?.effort ??
+      base.effort ??
+      priorEntry?.effort ??
+      null;
+    const toolCallCount = Math.max(
+      existingAtTarget?.toolCallCount ?? 0,
+      priorEntry?.toolCallCount ?? 0,
+      seenToolItemIdsByKey.get(targetKey)?.size ?? 0,
+    );
+    const failureSummary =
+      subagent.status === "completed"
+        ? null
+        : subagent.status === "failed"
+          ? (base.failureSummary ??
+            priorEntry?.failureSummary ??
+            truncateText(subagent.result ?? subagent.progress, SUBAGENT_FAILURE_SUMMARY_MAX_CHARS))
+          : (base.failureSummary ?? priorEntry?.failureSummary ?? null);
+    const failureClass =
+      subagent.status === "completed"
+        ? null
+        : (base.failureClass ?? priorEntry?.failureClass ?? null);
     const label =
       truncateText(subagent.progress, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
       truncateText(subagent.title, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
@@ -860,13 +893,19 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       providerDriver: subagent.driver,
       providerInstanceId: subagent.providerInstanceId,
       model,
+      effort,
       cwd: base.cwd ?? childMeta?.cwd ?? parentEntry?.cwd ?? parentMeta?.cwd ?? null,
       projectName,
       phase,
       activeToolName: isTerminal ? null : base.activeToolName,
       currentActivityLabel: label,
       latestSnippet: snippet,
+      toolCallCount,
+      planProgress: base.planProgress ?? priorEntry?.planProgress ?? null,
+      tokenUsage: base.tokenUsage ?? priorEntry?.tokenUsage ?? null,
       pendingActions: mergedPendingActions,
+      failureSummary,
+      failureClass,
       startedAtMs,
       updatedAtMs,
       completedAtMs,
@@ -966,6 +1005,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       phase,
       activeToolName: isTerminal ? null : entry.activeToolName,
       tokenUsage: usage ?? entry.tokenUsage,
+      ...(providerTurn.status === "completed" ? { failureSummary: null, failureClass: null } : {}),
       updatedAtMs: nowMs,
       completedAtMs: isTerminal
         ? providerTurn.completedAt !== null
@@ -1102,8 +1142,11 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     let currentActivityLabel = entry.currentActivityLabel;
     let latestSnippet = entry.latestSnippet;
     let workingSet = entry.workingSet;
+    let toolCallCount = entry.toolCallCount ?? 0;
     let planProgress = entry.planProgress;
     let pendingActions = entry.pendingActions;
+    let failureSummary = entry.failureSummary ?? null;
+    let failureClass = entry.failureClass ?? null;
     const completedAtMs = entry.completedAtMs;
 
     switch (item.type) {
@@ -1130,6 +1173,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         break;
       }
       case "file_change": {
+        toolCallCount = recordToolInvocation(entry.key, item.id, toolCallCount);
         const paths: Array<{ readonly path: string; readonly op: SubagentWorkingSetOp }> = [];
         const primaryOp: SubagentWorkingSetOp = item.changes?.some((c) =>
           /create|add|write/i.test(c.operation),
@@ -1158,6 +1202,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         break;
       }
       case "command_execution": {
+        toolCallCount = recordToolInvocation(entry.key, item.id, toolCallCount);
         const firstLine = item.input.split(/\r?\n/u, 1)[0]?.trim() ?? "";
         if (firstLine.length > 0) {
           workingSet = addWorkingSetItems(workingSet, [{ path: firstLine, op: "exec" }], nowMs);
@@ -1176,6 +1221,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         break;
       }
       case "file_search": {
+        toolCallCount = recordToolInvocation(entry.key, item.id, toolCallCount);
         const additions: Array<{ readonly path: string; readonly op: SubagentWorkingSetOp }> = [];
         if (item.pattern) additions.push({ path: item.pattern, op: "search" });
         for (const result of (item.results ?? []).slice(0, 4)) {
@@ -1196,6 +1242,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         break;
       }
       case "web_search": {
+        toolCallCount = recordToolInvocation(entry.key, item.id, toolCallCount);
         const firstPattern = item.patterns?.[0];
         if (firstPattern) {
           workingSet = addWorkingSetItems(
@@ -1218,6 +1265,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         break;
       }
       case "dynamic_tool": {
+        toolCallCount = recordToolInvocation(entry.key, item.id, toolCallCount);
         const toolName = item.toolName ?? "tool";
         const additions = [
           ...extractPathsFromDynamicToolInput(toolName, item.input),
@@ -1272,6 +1320,10 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         currentActivityLabel =
           truncateText(item.failure.message, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
           currentActivityLabel;
+        failureSummary =
+          truncateText(item.failure.message, SUBAGENT_FAILURE_SUMMARY_MAX_CHARS) ?? failureSummary;
+        failureClass =
+          truncateText(item.failure.class, SUBAGENT_FAILURE_CLASS_MAX_CHARS) ?? failureClass;
         break;
       }
       default:
@@ -1285,8 +1337,11 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       currentActivityLabel,
       latestSnippet,
       workingSet,
+      toolCallCount,
       planProgress,
       pendingActions,
+      failureSummary,
+      failureClass,
       updatedAtMs: Math.max(nowMs, itemUpdatedAtMs),
       completedAtMs,
     };
@@ -1431,6 +1486,22 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
           ? (truncateText(event.failure.message, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
             entry.currentActivityLabel)
           : entry.currentActivityLabel,
+      failureSummary:
+        event.status === "failed"
+          ? (truncateText(event.failure.message, SUBAGENT_FAILURE_SUMMARY_MAX_CHARS) ??
+            entry.failureSummary ??
+            null)
+          : event.status === "completed"
+            ? null
+            : (entry.failureSummary ?? null),
+      failureClass:
+        event.status === "failed"
+          ? (truncateText(event.failure.class, SUBAGENT_FAILURE_CLASS_MAX_CHARS) ??
+            entry.failureClass ??
+            null)
+          : event.status === "completed"
+            ? null
+            : (entry.failureClass ?? null),
       updatedAtMs: nowMs,
       completedAtMs: nowMs,
     };
@@ -1452,12 +1523,14 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     const prevMeta = threadMeta.get(thread.id);
     const projectName =
       (yield* resolveProjectName(thread.projectId, nowMs)) ?? prevMeta?.projectName ?? null;
+    const effort = extractEffortFromModelSelection(thread.modelSelection);
     const cached: CachedThreadMetadata = {
       threadId: thread.id,
       projectId: thread.projectId,
       title: thread.title,
       providerInstanceId: thread.providerInstanceId,
       model: thread.modelSelection.model,
+      effort,
       cwd: thread.worktreePath ?? prevMeta?.cwd ?? null,
       projectName,
       isSubagent,
@@ -1485,6 +1558,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       title: thread.title,
       providerInstanceId: thread.providerInstanceId,
       model: thread.modelSelection.model,
+      effort,
       cwd: thread.worktreePath ?? existing.cwd,
       projectName: projectName ?? existing.projectName,
       updatedAtMs: Math.max(nowMs, updatedAtMs),
@@ -1599,12 +1673,18 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               entry.pendingActions.length > 0,
             );
             const isTerminal = !isSubagentActivityPhaseActive(phase);
+            const clearFailure =
+              run.status === "completed" ||
+              ((run.status === "preparing" || run.status === "starting") &&
+                entry.phase === "failed");
             const next: SubagentTelemetryEntry = {
               ...withoutSupersedes(entry),
               providerInstanceId: run.providerInstanceId,
               model: run.modelSelection.model,
+              effort: extractEffortFromModelSelection(run.modelSelection) ?? entry.effort ?? null,
               phase,
               activeToolName: isTerminal ? null : entry.activeToolName,
+              ...(clearFailure ? { failureSummary: null, failureClass: null } : {}),
               startedAtMs:
                 run.startedAt !== null ? DateTime.toEpochMillis(run.startedAt) : entry.startedAtMs,
               updatedAtMs: nowMs,
@@ -1650,7 +1730,8 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         case "turn-item.updated":
           return event.payload.type === "secret_request" ||
             event.payload.type === "approval_request" ||
-            event.payload.type === "user_input_request"
+            event.payload.type === "user_input_request" ||
+            event.payload.type === "error"
             ? handleTurnItemUpdated(event.payload, nowMs, "sink")
             : Effect.void;
         default:

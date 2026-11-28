@@ -455,6 +455,9 @@ describe("AcpRuntimeModel", () => {
         entries: [
           { content: " Inspect state ", priority: "high", status: "completed" },
           { content: "", priority: "medium", status: "in_progress" },
+          { content: "Skip optional check", priority: "low", status: "skipped" },
+          { content: "Cancel redundant task", priority: "low", status: "cancelled" },
+          { content: "Run broken migration", priority: "high", status: "failed" },
         ],
       },
     } satisfies EffectAcpSchema.SessionNotification);
@@ -468,6 +471,9 @@ describe("AcpRuntimeModel", () => {
           plan: [
             { step: "Inspect state", status: "completed" },
             { step: "Step 2", status: "inProgress" },
+            { step: "Skip optional check", status: "skipped" },
+            { step: "Cancel redundant task", status: "skipped" },
+            { step: "Run broken migration", status: "failed" },
           ],
         },
         rawPayload: {
@@ -477,6 +483,9 @@ describe("AcpRuntimeModel", () => {
             entries: [
               { content: " Inspect state ", priority: "high", status: "completed" },
               { content: "", priority: "medium", status: "in_progress" },
+              { content: "Skip optional check", priority: "low", status: "skipped" },
+              { content: "Cancel redundant task", priority: "low", status: "cancelled" },
+              { content: "Run broken migration", priority: "high", status: "failed" },
             ],
           },
         },
@@ -1200,6 +1209,9 @@ describe("AcpRuntimeModel", () => {
           entries: [
             { content: " Inspect schema ", priority: "high", status: "completed" },
             { content: "Ship integration", priority: "high", status: "in_progress" },
+            { content: "Drop obsolete step", priority: "low", status: "cancelled" },
+            { content: "Skip flaky step", priority: "low", status: "skipped" },
+            { content: "Broken check", priority: "high", status: "failed" },
           ],
         },
       },
@@ -1217,6 +1229,9 @@ describe("AcpRuntimeModel", () => {
         plan: [
           { step: "Inspect schema", status: "completed" },
           { step: "Ship integration", status: "inProgress" },
+          { step: "Drop obsolete step", status: "skipped" },
+          { step: "Skip flaky step", status: "skipped" },
+          { step: "Broken check", status: "failed" },
         ],
       },
     });

@@ -4,6 +4,7 @@ import type {
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2SubagentTurnItem,
   WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
@@ -11,17 +12,26 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildCouncilCompareDigest,
   buildDelegationWaveLookups,
+  deriveWaveDisplayLabel,
   extractDelegatedTaskIds,
   extractMarkdownHeadings,
   findMatchingHeadingKey,
   groupFleetAgentsByWave,
   isCapabilitiesLookupToolItem,
+  isDelegationFollowupToolItem,
   isDelegationLaunchToolItem,
   matchDelegationToolToWave,
   parseCouncilVerdict,
   selectActiveChildProviderColors,
   selectFleetAgentsForThread,
 } from "./fleetReducer.ts";
+import {
+  describeAgentStatus,
+  detectWorkingSetCollisions,
+  formatCompactModelEffort,
+  resolveFirstOperatorPendingRequestId,
+  summarizeFleet,
+} from "./subagentFormat.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T0_MS = Date.parse(T0);
@@ -829,16 +839,64 @@ describe("fleetReducer", () => {
     });
     expect(matchDelegationToolToWave(truncatedLaunch, lookups)?.waveId).toBe("run-10:wave-1");
 
-    // Failed, running, and pending delegate_task rows NEVER fold.
-    for (const status of ["failed", "running", "pending", "interrupted", "waiting"] as const) {
-      const nonCompleted = makeDynamicTool({
+    // Running and pending delegate_task rows fold once their wave exists, while failed/interrupted/waiting NEVER fold.
+    for (const status of ["running", "pending"] as const) {
+      const inFlight = makeDynamicTool({
+        id: `tool-del-${status}`,
+        toolName: "hobotnica-direct.delegate_task",
+        status,
+        output: undefined,
+      });
+      expect(matchDelegationToolToWave(inFlight, lookups)?.waveId).toBe("run-10:wave-1");
+    }
+    for (const status of ["failed", "interrupted", "waiting"] as const) {
+      const nonFoldable = makeDynamicTool({
         id: `tool-del-${status}`,
         toolName: "hobotnica-direct.delegate_task",
         status,
         output: { taskId: "sub-claude-1" },
       });
-      expect(matchDelegationToolToWave(nonCompleted, lookups)).toBeNull();
+      expect(matchDelegationToolToWave(nonFoldable, lookups)).toBeNull();
     }
+
+    // Completed task_status / task_cancel / hobotnica_thread_wait calls fold when their target ID matches a wave agent.
+    const statusFollowup = makeDynamicTool({
+      id: "tool-status-1",
+      toolName: "mcp_hobotnica_task_status",
+      status: "completed",
+      input: { taskId: "sub-claude-1" },
+    });
+    const cancelFollowup = makeDynamicTool({
+      id: "tool-cancel-1",
+      toolName: "hobotnica-direct.task_cancel",
+      status: "completed",
+      input: { taskId: "sub-claude-2" },
+    });
+    const waitFollowup = makeDynamicTool({
+      id: "tool-wait-1",
+      toolName: "mcp__hobotnica__hobotnica_thread_wait",
+      status: "completed",
+      input: { threadId: "child-claude-3" },
+    });
+    const runningStatusFollowup = makeDynamicTool({
+      id: "tool-status-running",
+      toolName: "task_status",
+      status: "running",
+      input: { taskId: "sub-claude-1" },
+    });
+    const unmatchedWait = makeDynamicTool({
+      id: "tool-wait-other",
+      toolName: "hobotnica_thread_wait",
+      status: "completed",
+      input: { threadId: "unrelated-thread" },
+    });
+    expect(isDelegationFollowupToolItem(statusFollowup)).toBe(true);
+    expect(isDelegationFollowupToolItem(unrelatedTool)).toBe(false);
+    expect(matchDelegationToolToWave(statusFollowup, lookups)?.waveId).toBe("run-10:wave-1");
+    expect(matchDelegationToolToWave(cancelFollowup, lookups)?.waveId).toBe("run-10:wave-1");
+    expect(matchDelegationToolToWave(waitFollowup, lookups)?.waveId).toBe("run-10:wave-1");
+    expect(matchDelegationToolToWave(runningStatusFollowup, lookups)).toBeNull();
+    expect(matchDelegationToolToWave(unmatchedWait, lookups)).toBeNull();
 
     // html_render and send_to_user payloads NEVER fold even if taskId matches.
     const withHtmlRender = makeDynamicTool({
@@ -976,5 +1034,396 @@ describe("fleetReducer", () => {
       outputOmitted: true,
     };
     expect(matchDelegationToolToWave(omittedOutputSameRun, lookups)?.waveId).toBe("run-1:wave-1");
+  });
+
+  it("enforces S1/S2/S3 status semantics, W2/W4 field propagation, collision detection, wave label derivation, and non-review compare digest", () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      // S1: parent-audience pending action must NOT count as needsYou.
+      "child-parent-q": makeTelemetry({
+        key: "child-parent-q",
+        subagentId: "sub-parent-q",
+        owningThreadId: "t-wave2a",
+        childThreadId: "child-parent-q",
+        waveId: "run-1:wave-1",
+        title: "Worker Asking Parent",
+        phase: "awaiting_approval",
+        effort: "xhigh",
+        toolCallCount: 27,
+        planProgress: {
+          completed: 2,
+          total: 4,
+          currentStep: "Run checks",
+          steps: [
+            { text: "Read code", status: "completed" },
+            { text: "Skip legacy", status: "skipped" },
+            { text: "Run checks", status: "running" },
+            { text: "Summarize", status: "pending" },
+          ],
+        },
+        workingSet: [
+          { path: "./src/state/store.ts", op: "edit", at: T0_MS + 1_000, source: "push" },
+          { path: "src/readme.md", op: "read", at: T0_MS + 1_100, source: "push" },
+        ],
+        pendingActions: [
+          {
+            kind: "question",
+            targetThreadId: "child-parent-q",
+            requestId: "req-parent-only",
+            audience: "parent",
+            summary: "Should we rename the branch?",
+            awaitingSinceMs: T0_MS + 2_000,
+          },
+        ],
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 2_000,
+      }),
+      // Active tool runner colliding on src/state/store.ts.
+      "child-tool": makeTelemetry({
+        key: "child-tool",
+        subagentId: "sub-tool",
+        owningThreadId: "t-wave2a",
+        childThreadId: "child-tool",
+        waveId: "run-1:wave-1",
+        title: "Peer Editor",
+        phase: "tool_running",
+        activeToolName: "command_execution",
+        currentActivityLabel: "pnpm test",
+        latestSnippet: "Should not show while tool running",
+        workingSet: [
+          { path: "src\\state\\store.ts", op: "write", at: T0_MS + 1_500, source: "push" },
+        ],
+        startedAtMs: T0_MS + 100,
+        updatedAtMs: T0_MS + 2_500,
+      }),
+      // Active tool runner without currentActivityLabel -> humanizes raw enum activeToolName.
+      "child-raw-tool": makeTelemetry({
+        key: "child-raw-tool",
+        subagentId: "sub-raw-tool",
+        owningThreadId: "t-wave2a",
+        childThreadId: "child-raw-tool",
+        waveId: "run-1:wave-1",
+        title: "File Editor",
+        phase: "tool_running",
+        activeToolName: "file_change",
+        currentActivityLabel: null,
+        latestSnippet: "Hidden in tool state",
+        startedAtMs: T0_MS + 150,
+        updatedAtMs: T0_MS + 2_600,
+      }),
+      // Operator question -> tone "input", needsOperatorAttention true.
+      "child-op-q": makeTelemetry({
+        key: "child-op-q",
+        subagentId: "sub-op-q",
+        owningThreadId: "t-wave2a",
+        childThreadId: "child-op-q",
+        waveId: "run-1:wave-1",
+        title: "Needs Operator Input",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "question",
+            targetThreadId: "child-op-q",
+            requestId: "req-op-q",
+            audience: "operator",
+            summary: "Pick deployment target",
+            awaitingSinceMs: T0_MS + 2_700,
+          },
+        ],
+        startedAtMs: T0_MS + 200,
+        updatedAtMs: T0_MS + 2_700,
+      }),
+    };
+
+    const summaries: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [
+      // S2: cancelled -> isStopped: true, isFailed: false.
+      makeSummary({
+        key: "child-cancelled",
+        subagentId: "sub-cancelled",
+        threadId: "t-wave2a",
+        childThreadId: "child-cancelled",
+        waveId: "run-1:wave-1",
+        title: "Cancelled Agent",
+        status: "cancelled",
+        phase: "interrupted",
+        startedAtMs: T0_MS + 300,
+        updatedAtMs: T0_MS + 3_000,
+        completedAtMs: T0_MS + 3_000,
+      }),
+      // S2: interrupted -> isStopped: true, isFailed: false.
+      makeSummary({
+        key: "child-interrupted",
+        subagentId: "sub-interrupted",
+        threadId: "t-wave2a",
+        childThreadId: "child-interrupted",
+        waveId: "run-1:wave-1",
+        title: "Interrupted Agent",
+        status: "interrupted",
+        phase: "interrupted",
+        startedAtMs: T0_MS + 400,
+        updatedAtMs: T0_MS + 3_100,
+        completedAtMs: T0_MS + 3_100,
+      }),
+      // S2 + W2: genuine failure with failureSummary + failureClass + summary planProgress/tokenUsage/toolCallCount.
+      makeSummary({
+        key: "child-failed",
+        subagentId: "sub-failed",
+        threadId: "t-wave2a",
+        childThreadId: "child-failed",
+        waveId: "run-1:wave-1",
+        title: "Failed Agent",
+        status: "failed",
+        phase: "failed",
+        effort: "high",
+        toolCallCount: 19,
+        failureSummary: "Rate limit exceeded",
+        failureClass: "usage_limit",
+        planProgress: {
+          completed: 1,
+          total: 2,
+          currentStep: null,
+          steps: [
+            { text: "Step A", status: "completed" },
+            { text: "Step B", status: "failed" },
+          ],
+        },
+        tokenUsage: { totalTokens: 8_500 },
+        startedAtMs: T0_MS + 500,
+        updatedAtMs: T0_MS + 3_200,
+        completedAtMs: T0_MS + 3_200,
+      }),
+      // S3: terminal done with stale activeToolName/currentActivityLabel must only surface resultPreview.
+      makeSummary({
+        key: "child-done",
+        subagentId: "sub-done",
+        threadId: "t-wave2a",
+        childThreadId: "child-done",
+        waveId: "run-1:wave-1",
+        title: "Completed Agent",
+        status: "completed",
+        phase: "completed",
+        activeToolName: "command_execution",
+        currentActivityLabel: "Bash · pnpm test",
+        resultPreview: "Implemented all selectors cleanly.",
+        startedAtMs: T0_MS + 600,
+        updatedAtMs: T0_MS + 10_600,
+        completedAtMs: T0_MS + 10_600,
+      }),
+    ];
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "t-wave2a",
+      telemetryByKey,
+      summaries,
+      projection: null,
+    });
+
+    const parentQ = agents.find((a) => a.key === "child-parent-q")!;
+    expect(parentQ.operatorPendingActionCount).toBe(0);
+    expect(parentQ.operatorPendingActions).toEqual([]);
+    expect(parentQ.effort).toBe("xhigh");
+    expect(parentQ.toolCount).toBe(27);
+    expect(parentQ.planProgress?.steps).toHaveLength(4);
+    expect(describeAgentStatus(parentQ)).toMatchObject({
+      kind: "asked_parent",
+      tone: "working",
+      needsOperatorAttention: false,
+      detail: "Should we rename the branch?",
+    });
+    expect(resolveFirstOperatorPendingRequestId(parentQ)).toBeNull();
+
+    const opQ = agents.find((a) => a.key === "child-op-q")!;
+    expect(opQ.operatorPendingActionCount).toBe(1);
+    expect(describeAgentStatus(opQ)).toMatchObject({
+      kind: "needs_you",
+      tone: "input",
+      label: "Needs input",
+      needsOperatorAttention: true,
+    });
+    expect(resolveFirstOperatorPendingRequestId(opQ)).toBe("req-op-q");
+
+    const toolRunner = agents.find((a) => a.key === "child-tool")!;
+    const toolDesc = describeAgentStatus(toolRunner);
+    expect(toolDesc.kind).toBe("tool");
+    expect(toolDesc.detail).toBe("pnpm test");
+    expect(toolDesc.detail).not.toContain("command_execution");
+
+    const rawToolRunner = agents.find((a) => a.key === "child-raw-tool")!;
+    const rawToolDesc = describeAgentStatus(rawToolRunner);
+    expect(rawToolDesc.kind).toBe("tool");
+    expect(rawToolDesc.detail).toBe("Editing file");
+
+    const cancelled = agents.find((a) => a.key === "child-cancelled")!;
+    expect(cancelled.isStopped).toBe(true);
+    expect(cancelled.isFailed).toBe(false);
+    expect(describeAgentStatus(cancelled)).toMatchObject({
+      kind: "stopped",
+      tone: "muted",
+      label: "Stopped",
+      isTerminal: true,
+      isActive: false,
+    });
+
+    const interrupted = agents.find((a) => a.key === "child-interrupted")!;
+    expect(interrupted.isStopped).toBe(true);
+    expect(interrupted.isFailed).toBe(false);
+    expect(describeAgentStatus(interrupted)).toMatchObject({
+      kind: "interrupted",
+      tone: "muted",
+      label: "Interrupted",
+      isTerminal: true,
+    });
+
+    const failed = agents.find((a) => a.key === "child-failed")!;
+    expect(failed.isFailed).toBe(true);
+    expect(failed.isStopped).toBe(false);
+    expect(failed.toolCount).toBe(19);
+    expect(failed.effort).toBe("high");
+    expect(failed.tokenUsage?.totalTokens).toBe(8_500);
+    expect(failed.planProgress?.steps?.[1]?.status).toBe("failed");
+    const failedShell = {
+      usageLimitResetAt: "2026-11-27T14:30:00.000Z",
+    } as unknown as WireOrchestrationV2ThreadShell;
+    expect(describeAgentStatus(failed, failedShell)).toMatchObject({
+      kind: "failed",
+      tone: "failed",
+      label: "Failed",
+      detail: "Rate limit exceeded · resets 14:30 UTC",
+    });
+
+    const done = agents.find((a) => a.key === "child-done")!;
+    expect(describeAgentStatus(done)).toMatchObject({
+      kind: "done",
+      tone: "success",
+      label: "Done",
+      detail: "Implemented all selectors cleanly.",
+    });
+
+    // Waiting on child agents via childShell.
+    const waitingShell = {
+      blockedOnThreadWait: true,
+      activeSubagentCount: 3,
+      pendingRuntimeRequest: null,
+    } as unknown as WireOrchestrationV2ThreadShell;
+    expect(describeAgentStatus(toolRunner, waitingShell)).toMatchObject({
+      kind: "waiting_children",
+      label: "Waiting on 3 agents",
+      tone: "working",
+    });
+
+    // Wave grouping: needsYouCount excludes parent-only, stoppedCount separates cancelled/interrupted from failedCount.
+    const allWaves = groupFleetAgentsByWave(agents, "all");
+    expect(allWaves[0]).toMatchObject({
+      totalCount: 8,
+      activeCount: 4,
+      completedCount: 1,
+      failedCount: 1,
+      stoppedCount: 2,
+      needsYouCount: 1,
+    });
+    expect(groupFleetAgentsByWave(agents, "failed")[0]?.agents.map((a) => a.key)).toEqual([
+      "child-failed",
+    ]);
+    expect(groupFleetAgentsByWave(agents, "attention")[0]?.agents.map((a) => a.key)).toEqual([
+      "child-op-q",
+      "child-failed",
+    ]);
+
+    // Fleet summary counts.
+    expect(summarizeFleet(agents)).toEqual({
+      total: 8,
+      running: 3,
+      needsYou: 1,
+      failed: 1,
+      stopped: 2,
+      done: 1,
+      worstTone: "needs_you",
+    });
+
+    // Compact model/effort formatting.
+    expect(formatCompactModelEffort("claude-opus-5-5-20250929", "xhigh", true)).toBe(
+      "opus-5.5 · xhigh",
+    );
+    expect(formatCompactModelEffort("claude-opus-5-5-20250929", "xhigh", false)).toBe(
+      "claude-opus-5-5-20250929 · xhigh",
+    );
+
+    // Working-set edit/write collision detection across active agents.
+    const collisions = detectWorkingSetCollisions(agents);
+    expect(collisions.get("child-parent-q")).toEqual([
+      { path: "src/state/store.ts", peerTitles: ["Peer Editor"] },
+    ]);
+    expect(collisions.get("child-tool")).toEqual([
+      { path: "src/state/store.ts", peerTitles: ["Worker Asking Parent"] },
+    ]);
+    expect(collisions.has("child-done")).toBe(false);
+
+    // Descriptive wave display label derivation from folded delegate_task inputs.
+    const foldedLaunchTools: ReadonlyArray<WireOrchestrationV2DynamicToolTurnItem> = [
+      {
+        type: "dynamic_tool",
+        id: "dt-1",
+        threadId: "t-wave2a",
+        runId: "run-1",
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: "delegate_task",
+        toolName: "delegate_task",
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+        input: { title: "Security Audit — Auth", role: "review" },
+        output: undefined,
+      },
+      {
+        type: "dynamic_tool",
+        id: "dt-2",
+        threadId: "t-wave2a",
+        runId: "run-1",
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: "delegate_task",
+        toolName: "delegate_task",
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+        input: { title: "Security Audit — Billing", role: "review" },
+        output: undefined,
+      },
+    ];
+    expect(deriveWaveDisplayLabel(allWaves[0]!, foldedLaunchTools)).toBe("Security Audit");
+
+    // Non-review compare digest omits Blockers | Majors | Minors and emits concise excerpts (<= 400 chars).
+    const longBody = "Summary paragraph explaining the migration plan. ".repeat(15);
+    const nonReviewDigest = buildCouncilCompareDigest([
+      {
+        entry: done,
+        verdict: parseCouncilVerdict(longBody),
+        markdown: longBody,
+      },
+      {
+        entry: failed,
+        verdict: parseCouncilVerdict("Timed out while running tests."),
+        markdown: "Timed out while running tests.",
+      },
+    ]);
+    expect(nonReviewDigest).toContain("| Seat | Provider / Model | Status | Duration |");
+    expect(nonReviewDigest).not.toContain("| Blockers |");
+    expect(nonReviewDigest).toContain("| Completed Agent | Codex · gpt-6.1-sol | Done | 10s |");
+    expect(nonReviewDigest).toContain(
+      "| Failed Agent | Codex · gpt-6.1-sol · (high) | Failed | 2s |",
+    );
+    expect(nonReviewDigest).toContain("### Completed Agent\n");
+    const completedExcerpt = nonReviewDigest.split("### Completed Agent\n")[1]!.split("\n\n")[0]!;
+    expect(completedExcerpt.length).toBeLessThanOrEqual(400);
   });
 });

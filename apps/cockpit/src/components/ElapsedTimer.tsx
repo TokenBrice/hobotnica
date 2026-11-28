@@ -6,10 +6,12 @@ import {
   type ElapsedTimerFormat,
 } from "../state/elapsedTimer.ts";
 
+export type { ElapsedTimerFormat };
+
 export interface ElapsedTimerProps {
   readonly startedAtMs: number;
   readonly completedAtMs: number | null;
-  readonly format?: ElapsedTimerFormat | undefined;
+  readonly format?: "compact" | "detailed" | "quiet" | undefined;
   readonly className?: string | undefined;
 }
 
@@ -28,7 +30,8 @@ export const ElapsedTimer = memo(function ElapsedTimer({
     return registerElapsedElement(element, startedAtMs, completedAtMs, format);
   }, [completedAtMs, format, startedAtMs]);
 
-  const combinedClassName = className ? `tabular-nums ${className}` : "tabular-nums font-mono";
+  const baseClassName = className ? `tabular-nums ${className}` : "tabular-nums font-mono";
+  const combinedClassName = format === "quiet" ? `${baseClassName} empty:hidden` : baseClassName;
 
   return (
     <span ref={spanRef} className={combinedClassName}>

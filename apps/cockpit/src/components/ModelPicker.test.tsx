@@ -529,7 +529,7 @@ describe("ModelPicker", () => {
     act(() => {
       codexTab.click();
     });
-    expect(optionsHeader()).toBe("GPT-5.4");
+    expect(optionsHeader()).toBe("Configuring: GPT-5.4");
     expect(container.textContent).toContain("Service Tier");
     expect(container.textContent).not.toContain("Fast Mode");
 
@@ -553,7 +553,7 @@ describe("ModelPicker", () => {
         new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
       );
     });
-    expect(optionsHeader()).toBe("5.4 Mini");
+    expect(optionsHeader()).toBe("Configuring: 5.4 Mini");
     expect(container.textContent).not.toContain("Service Tier");
 
     // Clicking an option on a previewed (not-yet-selected) model selects THAT model with the chosen option!
@@ -1088,5 +1088,77 @@ describe("ModelPicker", () => {
       vi.doUnmock("./ModelPickerPopover.tsx");
       vi.resetModules();
     }
+  });
+
+  it("does not hijack Pane 3 options on diagonal mouse hover across Pane 2 rows, keeps shortcut legend visible with runtimeMode, honors compact trigger width, and keeps Favorite stars visible", async () => {
+    const providers = [makeCodexProvider(), makeClaudeProvider()];
+    const onChangeModelSelection = vi.fn();
+    useCockpitStore.setState({
+      settings: makeMinimalSettings([
+        { provider: "claudeAgent", model: "claude-opus-4-6" },
+        { provider: "codex", model: "gpt-5.4-mini" },
+      ]),
+    });
+
+    act(() => {
+      root.render(
+        <ModelPicker
+          providers={providers}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          runtimeMode="auto"
+          interactionMode="default"
+          compact={true}
+          onChangeModelSelection={onChangeModelSelection}
+          onChangeRuntimeMode={vi.fn()}
+          onChangeInteractionMode={vi.fn()}
+        />,
+      );
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']")!;
+    expect(trigger.querySelector(".max-w-\\[128px\\]")).not.toBeNull();
+    // Subtle ChevronDown accompanies the ProviderIcon in the trigger.
+    expect(trigger.querySelectorAll("svg").length).toBeGreaterThanOrEqual(2);
+
+    await openPopoverAndFlush(trigger);
+
+    const optionsHeader = () =>
+      container.querySelector('[data-options-header="true"]')?.textContent;
+    expect(optionsHeader()).toBe("Opus 4.6");
+
+    // Hovering over GPT-5.4 Mini row MUST NOT hijack Pane 3 previewRow away from Opus 4.6!
+    const miniRow = Array.from(container.querySelectorAll<HTMLDivElement>('[role="option"]')).find(
+      (el) => el.textContent?.includes("GPT-5.4 Mini"),
+    )!;
+    expect(miniRow).toBeDefined();
+    act(() => {
+      miniRow.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      miniRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(optionsHeader()).toBe("Opus 4.6");
+    expect(container.textContent).toContain("Fast Mode");
+
+    // Keyboard ArrowDown DOES move previewRow and prefixes "Configuring: ".
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search models"]',
+    )!;
+    act(() => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(optionsHeader()).toBe("Configuring: 5.4 Mini");
+
+    // Keyboard shortcut legend renders visibly in footer even when runtimeMode selector is present.
+    const legend = container.querySelector('[data-shortcut-legend="true"]');
+    expect(legend).not.toBeNull();
+    expect(legend?.textContent).toContain("Ctrl+1–9");
+    expect(legend?.querySelectorAll("kbd.cockpit-kbd").length).toBe(3);
+
+    // Favorites view keeps Star visible at opacity-65 for touch discoverability.
+    const starBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Unstar Claude Opus 4.6"]',
+    )!;
+    expect(starBtn.className).toContain("opacity-65");
   });
 });

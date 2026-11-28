@@ -448,11 +448,20 @@ describe("threadSync", () => {
     const todo = selectStickyTodoPlan(projection);
     expect(todo).toMatchObject({
       planId: "plan-todo-1",
+      runId: "run-1",
       completed: 1,
+      running: 1,
+      failed: 0,
+      skipped: 0,
       total: 3,
       currentStep: "Write unit tests",
+      overallState: "running",
+      isFromActiveRun: true,
+      isFromEarlierTurn: false,
       summaryLabel: "1 / 3 · Write unit tests",
     });
+    expect(todo?.activeSteps.map((s) => s.id)).toEqual(["s2"]);
+    expect(todo?.nextPendingStep?.id).toBe("s3");
 
     const pendingActions = selectPendingOperatorActions(projection);
     expect(pendingActions.map((action) => action.kind)).toEqual(["approval", "question", "secret"]);
@@ -563,5 +572,161 @@ describe("threadSync", () => {
           .item as WireOrchestrationV2CommandExecutionTurnItem
       ).output,
     ).toBe("final-live-output");
+  });
+
+  it("handles W1 skipped/failed plan steps, parallel activeSteps, stale completed plan suppression, and incomplete earlier-turn plans", () => {
+    const makeRun = (
+      id: string,
+      ordinal: number,
+      status: WireOrchestrationV2ThreadProjection["runs"][number]["status"],
+    ): WireOrchestrationV2ThreadProjection["runs"][number] => ({
+      id,
+      threadId: "thread-1",
+      ordinal,
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+      providerThreadId: "p-thread-1",
+      userMessageId: `msg-${ordinal}`,
+      rootNodeId: null,
+      activeAttemptId: null,
+      status,
+      requestedAt: T0,
+      startedAt: T0,
+      completedAt: status === "running" ? null : T1,
+      contextHandoffId: null,
+    });
+
+    // 1. Parallel running steps + skipped + failed counts.
+    const parallelProj = makeBaseProjection({
+      runs: [makeRun("run-1", 1, "running")],
+      plans: [
+        {
+          id: "plan-parallel",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-1",
+          status: "active",
+          kind: "todo_list",
+          steps: [
+            { id: "s1", text: "Completed step", status: "completed" },
+            { id: "s2", text: "Skipped step", status: "skipped" },
+            { id: "s3", text: "Parallel A", status: "running" },
+            { id: "s4", text: "Parallel B", status: "running" },
+            { id: "s5", text: "Failed step", status: "failed" },
+            { id: "s6", text: "Queued step", status: "pending" },
+          ],
+        },
+      ],
+    });
+
+    const parallelPlan = selectStickyTodoPlan(parallelProj);
+    expect(parallelPlan).toMatchObject({
+      planId: "plan-parallel",
+      runId: "run-1",
+      completed: 1,
+      running: 2,
+      failed: 1,
+      skipped: 1,
+      total: 6,
+      currentStep: "Parallel A",
+      overallState: "failed",
+      isFromActiveRun: true,
+      isFromEarlierTurn: false,
+    });
+    expect(parallelPlan?.activeSteps.map((s) => s.id)).toEqual(["s3", "s4"]);
+    expect(parallelPlan?.nextPendingStep?.id).toBe("s6");
+
+    // 2. Idle plan with only pending steps exposes nextPendingStep separately and keeps currentStep === null.
+    const idlePendingProj = makeBaseProjection({
+      runs: [makeRun("run-1", 1, "running")],
+      plans: [
+        {
+          id: "plan-idle",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-1",
+          status: "active",
+          kind: "todo_list",
+          steps: [
+            { id: "p1", text: "Step 1", status: "pending" },
+            { id: "p2", text: "Step 2", status: "pending" },
+          ],
+        },
+      ],
+    });
+    const idlePending = selectStickyTodoPlan(idlePendingProj);
+    expect(idlePending?.currentStep).toBeNull();
+    expect(idlePending?.nextPendingStep?.text).toBe("Step 1");
+    expect(idlePending?.overallState).toBe("pending");
+    expect(idlePending?.summaryLabel).toBe("0 / 2");
+
+    // 3. Stale 100%-finished plan (completed + skipped === total, failed === 0) from an older run is suppressed once a newer run exists.
+    const staleCompletedProj = makeBaseProjection({
+      runs: [makeRun("run-1", 1, "completed"), makeRun("run-2", 2, "completed")],
+      plans: [
+        {
+          id: "plan-old-done",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-1",
+          status: "completed",
+          kind: "todo_list",
+          steps: [
+            { id: "d1", text: "Done 1", status: "completed" },
+            { id: "d2", text: "Skipped 2", status: "skipped" },
+          ],
+        },
+      ],
+    });
+    expect(selectStickyTodoPlan(staleCompletedProj)).toBeNull();
+
+    // Same completed plan on the latest run (no newer run) remains visible as completed.
+    const latestCompletedProj = makeBaseProjection({
+      runs: [makeRun("run-1", 1, "completed")],
+      plans: staleCompletedProj.plans,
+    });
+    expect(selectStickyTodoPlan(latestCompletedProj)).toMatchObject({
+      planId: "plan-old-done",
+      completed: 1,
+      skipped: 1,
+      total: 2,
+      overallState: "completed",
+      isFromActiveRun: false,
+      isFromEarlierTurn: false,
+      summaryLabel: "1 / 2 (1 skipped)",
+    });
+
+    // 4. Incomplete plan from an older run stays visible with isFromEarlierTurn: true and overallState: "paused".
+    const incompleteOlderProj = makeBaseProjection({
+      runs: [makeRun("run-1", 1, "interrupted"), makeRun("run-2", 2, "running")],
+      plans: [
+        {
+          id: "plan-old-partial",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-1",
+          status: "active",
+          kind: "todo_list",
+          steps: [
+            { id: "i1", text: "Done 1", status: "completed" },
+            { id: "i2", text: "Unfinished 2", status: "pending" },
+          ],
+        },
+      ],
+    });
+    expect(selectStickyTodoPlan(incompleteOlderProj)).toMatchObject({
+      planId: "plan-old-partial",
+      runId: "run-1",
+      completed: 1,
+      running: 0,
+      failed: 0,
+      skipped: 0,
+      total: 2,
+      currentStep: null,
+      overallState: "paused",
+      isFromActiveRun: false,
+      isFromEarlierTurn: true,
+    });
+    expect(selectStickyTodoPlan(incompleteOlderProj)?.nextPendingStep?.id).toBe("i2");
   });
 });

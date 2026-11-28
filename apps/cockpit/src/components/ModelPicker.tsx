@@ -4,6 +4,7 @@ import type {
   WireProviderStatus,
   WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { ChevronDown } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
@@ -61,7 +62,7 @@ export function ModelPicker({
   cwd,
   disabled = false,
   align = "left",
-  compact: _compact = false,
+  compact = false,
   placement = "bottom",
   openTriggerNonce,
   ultrathinkEnabled,
@@ -208,7 +209,7 @@ export function ModelPicker({
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         aria-label="Select provider, model, and runtime mode"
-        className={`inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-transparent px-2 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+        className={`inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-ui font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
           isOpen
             ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
             : "text-[var(--ink-primary)]/90 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -220,10 +221,13 @@ export function ModelPicker({
           size={15}
           colored
         />
-        <span className="max-w-[160px] truncate">{triggerLabel}</span>
+        <span className={`${compact ? "max-w-[128px]" : "max-w-[160px]"} truncate`}>
+          {triggerLabel}
+        </span>
         {effortLabel ? (
           <span className="shrink-0 font-normal text-[var(--ink-muted)]">{effortLabel}</span>
         ) : null}
+        <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
       </button>
 
       {isOpen ? (

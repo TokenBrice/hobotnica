@@ -307,6 +307,9 @@ const decodeTelemetryFrame = Schema.decodeSync(
 const decodeThreadSubagentsResult = Schema.decodeSync(
   Schema.toCodecJson(OrchestrationV2GetThreadSubagentsResult),
 );
+const decodeCommandOutputFrame = Schema.decodeSync(
+  Schema.toCodecJson(OrchestrationV2CommandOutputFrame),
+);
 const decodeCockpitUiCommand = Schema.decodeSync(Schema.toCodecJson(CockpitUiCommand));
 const decodeClaudeVilleFocusResult = Schema.decodeSync(Schema.toCodecJson(ClaudeVilleFocusResult));
 const decodeSecretRequestAnswerInput = Schema.decodeSync(
@@ -1249,6 +1252,7 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
           providerDriver: "claudeAgent",
           providerInstanceId: "claudeAgent",
           model: "claude-opus-5-5",
+          effort: "high",
           nativeSessionId: null,
           cwd: "/workspace/hobotnica",
           projectName: "hobotnica",
@@ -1264,7 +1268,18 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
               source: "push",
             },
           ],
-          planProgress: { completed: 1, total: 4, currentStep: "Write tests" },
+          toolCallCount: 24,
+          planProgress: {
+            completed: 1,
+            total: 4,
+            currentStep: "Write tests",
+            steps: [
+              { text: "Read contracts", status: "completed" },
+              { text: "Write tests", status: "running" },
+              { text: "Skip legacy check", status: "skipped" },
+              { text: "Old lint gate", status: "failed" },
+            ],
+          },
           tokenUsage: { inputTokens: 1000, outputTokens: 250, totalTokens: 1250 },
           pendingActions: [
             {
@@ -1276,6 +1291,8 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
               awaitingSinceMs: 1_780_000_000_000,
             },
           ],
+          failureSummary: null,
+          failureClass: null,
           startedAtMs: 1_780_000_000_000,
           updatedAtMs: 1_780_000_000_000,
           completedAtMs: null,
@@ -1299,6 +1316,7 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
           role: "auditor",
           title: "Verify wire types",
           model: "claude-opus-5-5",
+          effort: "high",
           status: "running",
           phase: "tool_running",
           promptPreview: "Verify every wire type",
@@ -1306,6 +1324,16 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
           activeToolName: "file_change",
           currentActivityLabel: "Editing cockpitWireTypes.ts",
           latestSnippet: "Synced 35 WS RPCs",
+          toolCallCount: 24,
+          failureSummary: null,
+          failureClass: null,
+          planProgress: {
+            completed: 1,
+            total: 4,
+            currentStep: "Write tests",
+            steps: [{ text: "Write tests", status: "running" }],
+          },
+          tokenUsage: { inputTokens: 1000, outputTokens: 250, totalTokens: 1250 },
           pendingActionCount: 1,
           startedAtMs: 1_780_000_000_000,
           updatedAtMs: 1_780_000_000_000,
@@ -1315,6 +1343,15 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
       nextCursor: null,
     } satisfies WireOrchestrationV2GetThreadSubagentsResult;
     expect(decodeThreadSubagentsResult(subagentsPage)).toEqual(subagentsPage);
+
+    const truncatedFrame = {
+      kind: "replace",
+      text: "tail output\n",
+      truncated: true,
+      droppedLines: 42,
+      running: true,
+    } satisfies WireCommandOutputFrame;
+    expect(decodeCommandOutputFrame(truncatedFrame)).toEqual(truncatedFrame);
 
     const uiCommand = {
       type: "focus",

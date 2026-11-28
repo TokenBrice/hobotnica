@@ -1,12 +1,14 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- uses lstatSync/openSync(O_NOFOLLOW)/fstatSync to validate private 0600 token files without following symlinks.
 import * as NodeFS from "node:fs";
 
-import type {
-  ClaudeVilleFocusInput,
-  ClaudeVilleFocusResult,
-  OrchestrationV2SubagentTelemetryFrame,
-  SubagentPendingAction,
-  SubagentTelemetryEntry,
+import {
+  SUBAGENT_PLAN_STEPS_MAX_ENTRIES,
+  SUBAGENT_PLAN_STEP_TEXT_MAX_CHARS,
+  type ClaudeVilleFocusInput,
+  type ClaudeVilleFocusResult,
+  type OrchestrationV2SubagentTelemetryFrame,
+  type SubagentPendingAction,
+  type SubagentTelemetryEntry,
 } from "@hobotnica/contracts";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -281,6 +283,16 @@ export function toClaudeVilleAgentPayload(
             entry.planProgress.currentStep,
             CLAUDEVILLE_BRIDGE_ACTIVITY_LABEL_MAX_CHARS,
           ),
+          ...(entry.planProgress.steps === undefined
+            ? {}
+            : {
+                steps: entry.planProgress.steps
+                  .slice(0, SUBAGENT_PLAN_STEPS_MAX_ENTRIES)
+                  .map((step) => ({
+                    text: boundString(step.text, SUBAGENT_PLAN_STEP_TEXT_MAX_CHARS),
+                    status: step.status,
+                  })),
+              }),
         };
   return {
     key: boundString(entry.key, CLAUDEVILLE_BRIDGE_ID_MAX_CHARS),

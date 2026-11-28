@@ -533,6 +533,27 @@ export function normalizeAntigravitySessionUpdate(
   };
 }
 
+function normalizeAntigravityStepStatus(raw: unknown): string {
+  if (typeof raw !== "string") return "pending";
+  switch (raw.trim().toLowerCase()) {
+    case "done":
+    case "completed":
+      return "completed";
+    case "in_progress":
+    case "inprogress":
+      return "in_progress";
+    case "skipped":
+    case "cancelled":
+    case "canceled":
+      return "skipped";
+    case "failed":
+    case "error":
+      return "failed";
+    default:
+      return "pending";
+  }
+}
+
 function antigravityUpdateSteps(
   rawInput: unknown,
 ):
@@ -546,12 +567,7 @@ function antigravityUpdateSteps(
           {
             content: step.title,
             priority: "medium",
-            status:
-              step.status === "done"
-                ? "completed"
-                : typeof step.status === "string"
-                  ? step.status
-                  : "pending",
+            status: normalizeAntigravityStepStatus(step.status),
           },
         ]
       : [],

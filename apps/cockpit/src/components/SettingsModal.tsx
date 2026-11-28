@@ -41,11 +41,13 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type SettingsModalTab } from "../state/cockpitStore.ts";
 import type { CockpitStreamWidth } from "../state/localPersistence.ts";
+import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import {
   CANONICAL_PROVIDER_META,
   RUNTIME_MODE_OPTIONS,
   type CanonicalProviderKey,
 } from "../state/providerOptions.ts";
+import { readViewportWidth } from "../state/workspaceLayout.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
@@ -116,6 +118,7 @@ interface KeybindingReferenceRow {
 const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = [
   { shortcut: "Ctrl+K", codeHint: "KeyK", description: "Open Command Palette" },
   { shortcut: "Ctrl+,", codeHint: "Comma", description: "Open Settings" },
+  { shortcut: "Ctrl+B", codeHint: "KeyB", description: "Toggle sidebar" },
   { shortcut: "Alt+M", codeHint: "KeyM", description: "Open Model Picker" },
   {
     shortcut: "Ctrl+1..9",
@@ -126,6 +129,7 @@ const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = [
   { shortcut: "Alt+2", codeHint: "Digit2", description: "Focus Composer" },
   { shortcut: "Alt+3", codeHint: "Digit3", description: "Toggle Fleet Rail" },
   { shortcut: "Alt+4", codeHint: "Digit4", description: "Focus or toggle Live Child Inspector" },
+  { shortcut: "Alt+T", codeHint: "KeyT", description: "Toggle task list / run bar" },
   { shortcut: "Alt+]", codeHint: "BracketRight", description: "Toggle Half-tile Split" },
   { shortcut: "Alt+C", codeHint: "KeyC", description: "Toggle Council Compare" },
   { shortcut: "Alt+P", codeHint: "KeyP", description: "Pin active subagent to Compare" },
@@ -160,7 +164,7 @@ function statusColorFor(provider: WireProviderStatus | null): string {
   if (provider === null || !provider.enabled || provider.status === "disabled") {
     return "var(--ink-muted)";
   }
-  if (provider.status === "ready") return "var(--provider-codex)";
+  if (provider.status === "ready") return "var(--status-success)";
   if (provider.status === "warning") return "var(--status-needs-you)";
   if (provider.status === "error") return "var(--status-failed)";
   return "var(--ink-muted)";
@@ -174,47 +178,66 @@ function statusLabelFor(provider: WireProviderStatus | null): string {
   return "Error";
 }
 
-const FOCUSABLE_SELECTOR = [
-  'a[href]:not([tabindex="-1"])',
-  'button:not([disabled]):not([tabindex="-1"])',
-  'input:not([disabled]):not([type="hidden"]):not([tabindex="-1"])',
-  'select:not([disabled]):not([tabindex="-1"])',
-  'textarea:not([disabled]):not([tabindex="-1"])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(", ");
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
-    if (el.hasAttribute("disabled") || el.getAttribute("aria-hidden") === "true") return false;
-    if (el.closest("[hidden], [inert]")) return false;
-    return true;
-  });
+interface SettingsSwitchRowProps {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly checked: boolean;
+  readonly disabled?: boolean;
+  readonly onToggle: (nextChecked: boolean) => void;
 }
 
-function handleModalFocusTrap(container: HTMLElement | null, event: KeyboardEvent): void {
-  if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey || !container) {
-    return;
-  }
-  const focusables = getFocusableElements(container);
-  if (focusables.length === 0) {
-    event.preventDefault();
-    container.focus();
-    return;
-  }
-  const first = focusables[0]!;
-  const last = focusables[focusables.length - 1]!;
-  const active = globalThis.document?.activeElement;
-  const activeInside = active instanceof HTMLElement && container.contains(active);
-
-  if (event.shiftKey) {
-    if (!activeInside || active === first || active === container) {
-      event.preventDefault();
-      last.focus();
-    }
-  } else if (!activeInside || active === last || active === container) {
-    event.preventDefault();
-    first.focus();
-  }
+function SettingsSwitchRow({
+  id,
+  title,
+  description,
+  checked,
+  disabled,
+  onToggle,
+}: SettingsSwitchRowProps) {
+  const labelId = `${id}-label`;
+  const descId = `${id}-desc`;
+  return (
+    <div className="flex items-center justify-between gap-3 border-t border-[var(--hairline-subtle)] pt-3">
+      <div
+        className={disabled ? "opacity-60" : "cursor-pointer"}
+        onClick={() => {
+          if (!disabled) onToggle(!checked);
+        }}
+      >
+        <div id={labelId} className="font-medium text-[var(--ink-primary)]">
+          {title}
+        </div>
+        <div id={descId} className="text-2xs text-[var(--ink-muted)]">
+          {description}
+        </div>
+      </div>
+      <button
+        id={id}
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-labelledby={labelId}
+        aria-describedby={descId}
+        disabled={disabled}
+        onClick={() => onToggle(!checked)}
+        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+          checked
+            ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]"
+            : "border-[var(--hairline-strong)] bg-[var(--surface-elevated)]"
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none block h-3.5 w-3.5 rounded-full transition-transform ${
+            checked
+              ? "translate-x-[18px] bg-[var(--accent-primary-foreground)]"
+              : "translate-x-0.5 bg-[var(--ink-secondary)]"
+          }`}
+        />
+      </button>
+    </div>
+  );
 }
 
 function isSafeHttpsAuthUrl(raw: string): boolean {
@@ -386,15 +409,11 @@ function errorMessageOf(error: unknown): string {
 interface ProviderThreePartStatusProps {
   readonly provider: WireProviderStatus | null;
   readonly configuredCommandPath?: string | null;
-  readonly refreshing: boolean;
-  readonly onRefresh: () => void;
 }
 
 function ProviderThreePartStatus({
   provider,
   configuredCommandPath,
-  refreshing,
-  onRefresh,
 }: ProviderThreePartStatusProps) {
   const isDisabled = provider !== null && !provider.enabled;
   const binaryText =
@@ -409,7 +428,7 @@ function ProviderThreePartStatus({
     provider === null || isDisabled
       ? "var(--ink-muted)"
       : provider.installed
-        ? "var(--provider-codex)"
+        ? "var(--status-success)"
         : "var(--status-failed)";
   const binaryDetail =
     (provider?.installedVersion ?? provider?.version)
@@ -427,7 +446,7 @@ function ProviderThreePartStatus({
           : "Unknown";
   const accountColor =
     accountStatus === "authenticated"
-      ? "var(--provider-codex)"
+      ? "var(--status-success)"
       : accountStatus === "unauthenticated"
         ? "var(--status-needs-you)"
         : "var(--ink-secondary)";
@@ -441,9 +460,9 @@ function ProviderThreePartStatus({
     modelCount === 0;
 
   return (
-    <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] p-2.5 text-[11px] max-sm:grid-cols-1">
+    <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] p-2.5 text-2xs max-sm:grid-cols-1">
       <div className="min-w-0">
-        <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+        <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
           Binary
         </div>
         <div className="mt-0.5 flex items-center gap-1.5">
@@ -451,7 +470,7 @@ function ProviderThreePartStatus({
             {binaryText}
           </span>
           {binaryDetail ? (
-            <span className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
+            <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
               {binaryDetail}
             </span>
           ) : null}
@@ -459,7 +478,7 @@ function ProviderThreePartStatus({
       </div>
 
       <div className="min-w-0">
-        <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+        <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
           Account
         </div>
         <div className="mt-0.5 flex min-w-0 flex-col">
@@ -467,41 +486,25 @@ function ProviderThreePartStatus({
             {accountLabel}
           </span>
           {accountDetail ? (
-            <span className="truncate text-[10px] text-[var(--ink-secondary)]">
-              {accountDetail}
-            </span>
+            <span className="truncate text-2xs text-[var(--ink-secondary)]">{accountDetail}</span>
           ) : null}
         </div>
       </div>
 
-      <div className="flex min-w-0 items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-            Models
-          </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-            <span className="tabular-nums font-mono font-medium text-[var(--ink-primary)]">
-              {modelCount} {modelCount === 1 ? "model" : "models"}
-            </span>
-            {zeroModelsWarning ? (
-              <span className="rounded-full bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 text-[10px] text-[var(--status-needs-you)]">
-                Catalog empty
-              </span>
-            ) : null}
-          </div>
+      <div className="min-w-0">
+        <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+          Models
         </div>
-        {provider !== null ? (
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={onRefresh}
-            aria-label={`Refresh ${provider.displayName || provider.instanceId}`}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-[10px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <RefreshCw className="h-2.5 w-2.5" />
-            {refreshing ? "..." : "Refresh"}
-          </button>
-        ) : null}
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+          <span className="tabular-nums font-mono font-medium text-[var(--ink-primary)]">
+            {modelCount} {modelCount === 1 ? "model" : "models"}
+          </span>
+          {zeroModelsWarning ? (
+            <span className="rounded-full bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 text-2xs text-[var(--status-needs-you)]">
+              Catalog empty
+            </span>
+          ) : null}
+        </div>
       </div>
     </div>
   );
@@ -659,7 +662,7 @@ function AntigravityAuthControls({
   return (
     <div className="mt-2.5 space-y-2 border-t border-[var(--hairline-subtle)] pt-2.5">
       {phase === "starting" || phase === "verifying" ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2 text-[11px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-2xs">
           <div className="min-w-0 space-y-0.5">
             <div className="font-medium text-[var(--ink-primary)]">
               {phase === "starting"
@@ -667,7 +670,7 @@ function AntigravityAuthControls({
                 : "Verifying sign-in & loading models..."}
             </div>
             {authState?.message ? (
-              <div className="text-[10px] text-[var(--ink-secondary)]">{authState.message}</div>
+              <div className="text-2xs text-[var(--ink-secondary)]">{authState.message}</div>
             ) : null}
           </div>
           {authState?.flowId ? (
@@ -675,7 +678,7 @@ function AntigravityAuthControls({
               type="button"
               disabled={busyAction !== null}
               onClick={() => void handleCancel()}
-              className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
+              className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
             >
               Cancel
             </button>
@@ -684,7 +687,7 @@ function AntigravityAuthControls({
       ) : null}
 
       {phase === "waiting" ? (
-        <div className="space-y-2 rounded-lg border border-[var(--provider-gemini)]/40 bg-[var(--surface-canvas)] p-3 text-[11px]">
+        <div className="space-y-2 rounded-[var(--radius-control)] border border-[var(--provider-gemini)]/40 bg-[var(--surface-subtle)] p-3 text-2xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[var(--ink-secondary)]">
               {authState?.message ??
@@ -695,7 +698,7 @@ function AntigravityAuthControls({
                 <button
                   type="button"
                   onClick={() => void handleOpenGoogleSignIn()}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--provider-gemini)]/55 bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[var(--provider-gemini)]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--provider-gemini)]/55 bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] hover:border-[var(--provider-gemini)]"
                 >
                   <ExternalLink className="h-3 w-3" />
                   Open Google sign-in
@@ -706,7 +709,7 @@ function AntigravityAuthControls({
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void handleCancel()}
-                  className="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                  className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                 >
                   Cancel
                 </button>
@@ -726,12 +729,12 @@ function AntigravityAuthControls({
               onChange={(event) => setCodeInput(event.target.value)}
               placeholder={credentialField?.label ?? "Paste authorization code or redirect URL"}
               aria-label="Antigravity authorization code"
-              className="min-w-0 flex-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+              className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
             />
             <button
               type="submit"
               disabled={busyAction !== null || codeInput.trim().length === 0 || !authState?.flowId}
-              className="shrink-0 cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-[11px] font-medium text-[var(--accent-primary-foreground)] hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1.5 text-2xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {busyAction === "submit-code" ? "Submitting..." : "Submit code"}
             </button>
@@ -746,12 +749,12 @@ function AntigravityAuthControls({
               type="button"
               disabled={busyAction !== null || !provider.enabled}
               onClick={() => void handleStartAuth(AGY_CLI_IMPORT_METHOD_ID)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--provider-gemini)]/50 bg-[var(--provider-gemini)]/10 px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--provider-gemini)] hover:bg-[var(--provider-gemini)]/18 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--provider-gemini)]/50 bg-[var(--provider-gemini)]/10 px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--provider-gemini)] hover:bg-[var(--provider-gemini)]/18 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <KeyRound className="h-3 w-3 text-[var(--provider-gemini)]" />
               <span>{isAuthenticated ? "Switch to agy CLI sign-in" : "Use agy CLI sign-in"}</span>
               {agyCliImportMethod.accountEmail ? (
-                <span className="font-mono text-[10px] font-normal text-[var(--ink-secondary)]">
+                <span className="font-mono text-2xs font-normal text-[var(--ink-secondary)]">
                   ({agyCliImportMethod.accountEmail})
                 </span>
               ) : null}
@@ -762,7 +765,7 @@ function AntigravityAuthControls({
             type="button"
             disabled={busyAction !== null || !provider.enabled}
             onClick={() => void handleStartAuth(ANTIGRAVITY_GOOGLE_METHOD_ID)}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <ExternalLink className="h-3 w-3 text-[var(--ink-secondary)]" />
             Sign in with Google
@@ -773,7 +776,7 @@ function AntigravityAuthControls({
               type="button"
               disabled={busyAction !== null}
               onClick={() => void handleSignOut()}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <LogOut className="h-3 w-3" />
               {busyAction === "logout" ? "Signing out..." : "Sign out"}
@@ -783,7 +786,7 @@ function AntigravityAuthControls({
       ) : null}
 
       {phase === "succeeded" && authState?.message && !localError ? (
-        <p className="flex items-center gap-1.5 rounded-lg border border-[var(--status-success)]/35 bg-[var(--status-success-surface)] px-2.5 py-1.5 text-[11px] text-[var(--status-success)]">
+        <p className="flex items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--status-success)]/35 bg-[var(--status-success-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-success)]">
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
           <span>{authState.message}</span>
         </p>
@@ -792,7 +795,7 @@ function AntigravityAuthControls({
       {errorBannerText ? (
         <p
           role="alert"
-          className="rounded-lg border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-2.5 py-1.5 text-[11px] text-[var(--status-failed)]"
+          className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
         >
           {errorBannerText}
         </p>
@@ -886,21 +889,25 @@ function GlmConfigControls({ glmId, provider, existingInstance }: GlmConfigContr
         className="grid grid-cols-[minmax(0,1fr)_minmax(0,180px)_auto] items-end gap-2 max-sm:grid-cols-1"
       >
         <label className="flex min-w-0 flex-col gap-1">
-          <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+          <span className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
             Executable path
           </span>
           <input
             type="text"
             value={commandPathValue}
-            onChange={(event) => setPathDraft(event.target.value)}
+            onChange={(event) => {
+              setPathDraft(event.target.value);
+              if (feedback?.kind === "error") setFeedback(null);
+            }}
             placeholder={DEFAULT_GLM_COMMAND_PATH}
             aria-label="GLM executable path"
-            className="min-w-0 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+            aria-invalid={feedback?.kind === "error" || undefined}
+            className="min-w-0 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
           />
         </label>
 
         <label className="flex min-w-0 flex-col gap-1">
-          <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+          <span className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
             Extra args (optional)
           </span>
           <input
@@ -909,21 +916,21 @@ function GlmConfigControls({ glmId, provider, existingInstance }: GlmConfigContr
             onChange={(event) => setArgsDraft(event.target.value)}
             placeholder="--stdio"
             aria-label="GLM extra args"
-            className="min-w-0 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+            className="min-w-0 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
           />
         </label>
 
         <button
           type="submit"
           disabled={saving}
-          className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
+          className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
         >
           {saving ? "Testing..." : "Save & Test"}
         </button>
       </form>
 
       {shouldShowGlmApiKeyHint(provider) ? (
-        <p className="rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
+        <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs text-[var(--ink-secondary)]">
           {GLM_API_KEY_HINT}
         </p>
       ) : null}
@@ -931,9 +938,9 @@ function GlmConfigControls({ glmId, provider, existingInstance }: GlmConfigContr
       {feedback ? (
         <p
           role={feedback.kind === "error" ? "alert" : "status"}
-          className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${
+          className={`rounded-[var(--radius-control)] border px-2.5 py-1.5 text-2xs ${
             feedback.kind === "error"
-              ? "border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] text-[var(--status-failed)]"
+              ? "border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] text-[var(--status-failed)]"
               : "border-[var(--status-success)]/35 bg-[var(--status-success-surface)] text-[var(--status-success)]"
           }`}
         >
@@ -1152,7 +1159,7 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
       <li
         key={cardKey}
         data-provider-card={cardKey}
-        className="rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 text-xs"
+        className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 text-xs shadow-[var(--edge-light)]"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -1164,7 +1171,7 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
             />
             <span className="truncate font-semibold text-[var(--ink-primary)]">{displayName}</span>
             {provider?.version ? (
-              <span className="tabular-nums rounded-full bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+              <span className="tabular-nums rounded-full bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-muted)]">
                 v{provider.version}
               </span>
             ) : null}
@@ -1172,16 +1179,27 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
 
           <div className="flex shrink-0 items-center gap-1.5">
             <span
-              className="rounded-full bg-white/[0.05] px-2 py-0.5 text-[10px] font-medium"
+              className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-2xs font-medium"
               style={{ color: statusColorFor(provider) }}
             >
               {statusLabelFor(provider)}
             </span>
+            {provider !== null ? (
+              <button
+                type="button"
+                disabled={isRefreshing}
+                onClick={() => void handleRefreshOne(provider.instanceId)}
+                aria-label={`Refresh ${provider.displayName || provider.instanceId}`}
+                className="inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={isBusy}
               onClick={() => void handleToggleProvider(cardKey, provider, canonicalKey)}
-              className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isBusy
                 ? "..."
@@ -1197,20 +1215,16 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
         <ProviderThreePartStatus
           provider={provider}
           configuredCommandPath={configuredCommandPath}
-          refreshing={isRefreshing}
-          onRefresh={() => {
-            if (provider !== null) void handleRefreshOne(provider.instanceId);
-          }}
         />
 
         {showCliLoginChip ? (
-          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-2 text-[11px] text-[var(--ink-secondary)]">
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-2 text-2xs text-[var(--ink-secondary)]">
             <span>Sign in via terminal CLI:</span>
             <button
               type="button"
               onClick={() => handleCopyLogin(cardKey, loginCommand)}
               aria-label={`Copy ${displayName} login command`}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink-primary)] transition-colors hover:border-[var(--hairline-strong)] hover:bg-[var(--surface-hover)]"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1 font-mono text-2xs text-[var(--ink-primary)] transition-colors hover:border-[var(--hairline-strong)] hover:bg-[var(--surface-hover)]"
             >
               <span>{loginCommand}</span>
               {copiedKey === cardKey ? (
@@ -1240,7 +1254,7 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
 
         {diagnosticText && provider?.status !== "ready" ? (
           <p
-            className={`mt-2 break-words rounded-lg bg-[var(--surface-canvas)] px-2.5 py-1.5 text-[11px] ${
+            className={`mt-2 break-words rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs ${
               provider?.status === "error"
                 ? "text-[var(--status-failed)]"
                 : "text-[var(--ink-secondary)]"
@@ -1306,6 +1320,29 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
   const [baseDirDraft, setBaseDirDraft] = useState<string | null>(null);
   const [autoSettleDaysDraft, setAutoSettleDaysDraft] = useState<string | null>(null);
   const [savingField, setSavingField] = useState<string | null>(null);
+  const [savedField, setSavedField] = useState<string | null>(null);
+  const [baseDirError, setBaseDirError] = useState<string | null>(null);
+  const [autoSettleError, setAutoSettleError] = useState<string | null>(null);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears inline Saved feedback timer on unmount
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) {
+        clearTimeout(savedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const markFieldSaved = (fieldKey: string) => {
+    setSavedField(fieldKey);
+    if (savedTimerRef.current !== null) {
+      clearTimeout(savedTimerRef.current);
+    }
+    savedTimerRef.current = setTimeout(() => {
+      setSavedField((current) => (current === fieldKey ? null : current));
+    }, 2000);
+  };
 
   const registeredProjects = useMemo(
     () =>
@@ -1343,20 +1380,30 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
 
   const baseDirValue = baseDirDraft ?? savedBaseDir;
   const autoSettleDaysValue = autoSettleDaysDraft ?? savedAutoSettleDays;
+  const baseDirDirty = baseDirValue.trim() !== savedBaseDir.trim();
+  const autoSettleDirty = autoSettleDaysValue.trim() !== savedAutoSettleDays.trim();
   const settingsPath = deriveSettingsPath(serverConfig?.keybindingsConfigPath);
 
   const runSettingsPatch = async (
     fieldKey: string,
     patch: Parameters<typeof updateSettings>[0]["patch"],
-    onSuccess?: () => void,
+    options?: {
+      readonly onSuccess?: () => void;
+      readonly onError?: (message: string) => void;
+    },
   ) => {
     setSavingField(fieldKey);
     onActionError(null);
     try {
       await updateSettings({ patch });
-      onSuccess?.();
+      options?.onSuccess?.();
     } catch (error) {
-      onActionError(errorMessageOf(error));
+      const message = errorMessageOf(error);
+      if (options?.onError) {
+        options.onError(message);
+      } else {
+        onActionError(message);
+      }
     } finally {
       setSavingField(null);
     }
@@ -1364,35 +1411,58 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
 
   const handleSaveBaseDir = (event: FormEvent) => {
     event.preventDefault();
+    if (!baseDirDirty) return;
+    setBaseDirError(null);
     void runSettingsPatch(
       "addProjectBaseDirectory",
       {
         addProjectBaseDirectory: baseDirValue.trim(),
       },
-      () => setBaseDirDraft(null),
+      {
+        onSuccess: () => {
+          setBaseDirDraft(null);
+          markFieldSaved("addProjectBaseDirectory");
+        },
+        onError: (message) => setBaseDirError(message),
+      },
     );
   };
 
   const handleSaveAutoSettleDays = (event: FormEvent) => {
     event.preventDefault();
+    if (!autoSettleDirty) return;
     const trimmed = autoSettleDaysValue.trim();
     if (trimmed.length === 0) {
+      setAutoSettleError(null);
       void runSettingsPatch(
         "sidebarAutoSettleAfterDays",
         { sidebarAutoSettleAfterDays: null },
-        () => setAutoSettleDaysDraft(null),
+        {
+          onSuccess: () => {
+            setAutoSettleDaysDraft(null);
+            markFieldSaved("sidebarAutoSettleAfterDays");
+          },
+          onError: (message) => setAutoSettleError(message),
+        },
       );
       return;
     }
     const parsed = Number.parseInt(trimmed, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      onActionError("Auto-settle days must be a positive whole number or blank to disable.");
+    if (!/^\d+$/u.test(trimmed) || !Number.isFinite(parsed) || parsed <= 0) {
+      setAutoSettleError("Auto-settle days must be a positive whole number or blank to disable.");
       return;
     }
+    setAutoSettleError(null);
     void runSettingsPatch(
       "sidebarAutoSettleAfterDays",
       { sidebarAutoSettleAfterDays: parsed },
-      () => setAutoSettleDaysDraft(null),
+      {
+        onSuccess: () => {
+          setAutoSettleDaysDraft(null);
+          markFieldSaved("sidebarAutoSettleAfterDays");
+        },
+        onError: (message) => setAutoSettleError(message),
+      },
     );
   };
 
@@ -1408,11 +1478,11 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
   return (
     <div className="space-y-5 text-xs">
       <section className="space-y-2.5">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+        <h3 className="text-2xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
           Defaults
         </h3>
 
-        <div className="space-y-3 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
+        <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="settings-default-model"
@@ -1431,7 +1501,7 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
                   defaultModelSelection: selection,
                 });
               }}
-              className="w-64 max-w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none disabled:opacity-50"
+              className="w-64 max-w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none disabled:opacity-50"
             >
               <option value="">Automatic (first ready provider)</option>
               {!hasCurrentModelOption && settings?.defaultModelSelection ? (
@@ -1478,7 +1548,7 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
                   const nextMode = event.target.value as WireRuntimeMode;
                   void runSettingsPatch("defaultRuntimeMode", { defaultRuntimeMode: nextMode });
                 }}
-                className="w-64 max-w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none disabled:opacity-50"
+                className="w-64 max-w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none disabled:opacity-50"
               >
                 {GENERAL_RUNTIME_MODES.map((modeId) => {
                   const meta = RUNTIME_MODE_OPTIONS.find((item) => item.id === modeId);
@@ -1491,7 +1561,7 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
               </select>
             </div>
             {currentRuntimeMeta ? (
-              <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+              <p className="mt-1 text-2xs text-[var(--ink-muted)]">
                 {currentRuntimeMeta.description}
               </p>
             ) : null}
@@ -1500,11 +1570,11 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3">
             <div>
               <div className="font-medium text-[var(--ink-primary)]">Default workspace mode</div>
-              <div className="text-[11px] text-[var(--ink-muted)]">
+              <div className="text-2xs text-[var(--ink-muted)]">
                 Start new threads in the repository root or an isolated git worktree.
               </div>
             </div>
-            <div className="inline-flex rounded-lg bg-white/[0.05] p-0.5">
+            <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5">
               {(
                 [
                   { id: "local", label: "Local root" },
@@ -1525,7 +1595,7 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
                         });
                       }
                     }}
-                    className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    className={`cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-2xs font-medium transition-colors ${
                       selected
                         ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
                         : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -1538,36 +1608,27 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
             </div>
           </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--hairline-subtle)] pt-3">
-            <div>
-              <div className="font-medium text-[var(--ink-primary)]">
-                New worktrees fetch latest remote ref
-              </div>
-              <div className="text-[11px] text-[var(--ink-muted)]">
-                Fetch and branch from origin when creating isolated worktrees.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={newWorktreesStartFromOrigin}
-              disabled={savingField === "newWorktreesStartFromOrigin"}
-              onChange={(event) => {
-                void runSettingsPatch("newWorktreesStartFromOrigin", {
-                  newWorktreesStartFromOrigin: event.target.checked,
-                });
-              }}
-              className="h-4 w-4 shrink-0 accent-[var(--accent-primary)]"
-            />
-          </label>
+          <SettingsSwitchRow
+            id="settings-worktrees-origin"
+            title="New worktrees fetch latest remote ref"
+            description="Fetch and branch from origin when creating isolated worktrees."
+            checked={newWorktreesStartFromOrigin}
+            disabled={savingField === "newWorktreesStartFromOrigin"}
+            onToggle={(nextChecked) => {
+              void runSettingsPatch("newWorktreesStartFromOrigin", {
+                newWorktreesStartFromOrigin: nextChecked,
+              });
+            }}
+          />
         </div>
       </section>
 
       <section className="space-y-2.5">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+        <h3 className="text-2xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
           Projects & Storage
         </h3>
 
-        <div className="space-y-3 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
+        <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
           <form onSubmit={handleSaveBaseDir} className="space-y-1.5">
             <label
               htmlFor="settings-project-base-dir"
@@ -1580,21 +1641,40 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
                 id="settings-project-base-dir"
                 type="text"
                 value={baseDirValue}
-                onChange={(event) => setBaseDirDraft(event.target.value)}
+                aria-invalid={baseDirError !== null || undefined}
+                onChange={(event) => {
+                  setBaseDirDraft(event.target.value);
+                  setBaseDirError(null);
+                  if (savedField === "addProjectBaseDirectory") setSavedField(null);
+                }}
                 placeholder="~/Documents/git"
-                className="min-w-0 flex-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
               />
+              {savedField === "addProjectBaseDirectory" && !baseDirDirty ? (
+                <span
+                  role="status"
+                  className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-[var(--status-success)]"
+                >
+                  <Check className="h-3 w-3" />
+                  Saved
+                </span>
+              ) : null}
               <button
                 type="submit"
-                disabled={savingField === "addProjectBaseDirectory"}
-                className="shrink-0 cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-50"
+                disabled={!baseDirDirty || savingField === "addProjectBaseDirectory"}
+                className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {savingField === "addProjectBaseDirectory" ? "Saving..." : "Save"}
               </button>
             </div>
+            {baseDirError ? (
+              <p role="alert" className="text-2xs text-[var(--status-failed)]">
+                {baseDirError}
+              </p>
+            ) : null}
           </form>
 
-          <dl className="grid grid-cols-1 gap-2 border-t border-[var(--hairline-subtle)] pt-3 text-[11px]">
+          <dl className="grid grid-cols-1 gap-2 border-t border-[var(--hairline-subtle)] pt-3 text-2xs">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <dt className="text-[var(--ink-secondary)]">New projects root</dt>
               <dd className="break-all font-mono text-[var(--ink-muted)]">
@@ -1611,14 +1691,14 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
 
           {registeredProjects.length > 0 ? (
             <div className="space-y-1.5 border-t border-[var(--hairline-subtle)] pt-3">
-              <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+              <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
                 Projects ({registeredProjects.length})
               </div>
               <ul className="max-h-36 space-y-1 overflow-y-auto">
                 {registeredProjects.map((project) => (
                   <li
                     key={project.id}
-                    className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-canvas)] px-2.5 py-1.5"
+                    className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-2.5 py-1.5"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       <ProjectFavicon project={project} size="sm" />
@@ -1626,7 +1706,7 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
                         {project.title}
                       </span>
                     </span>
-                    <span className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
+                    <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
                       {shortenHomePath(project.workspaceRoot)}
                     </span>
                   </li>
@@ -1638,22 +1718,22 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
       </section>
 
       <section className="space-y-2.5">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+        <h3 className="text-2xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
           Timeline & Cockpit
         </h3>
 
-        <div className="space-y-3 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
+        <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="font-medium text-[var(--ink-primary)]">Stream width</div>
-              <div className="text-[11px] text-[var(--ink-muted)]">
+              <div className="text-2xs text-[var(--ink-muted)]">
                 Maximum reading measure for the thread stream and composer.
               </div>
             </div>
             <div
               role="group"
               aria-label="Stream width"
-              className="inline-flex rounded-lg bg-white/[0.05] p-0.5"
+              className="inline-flex rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5"
             >
               {STREAM_WIDTH_OPTIONS.map((option) => {
                 const selected = currentStreamWidth === option.id;
@@ -1663,14 +1743,14 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
                     type="button"
                     aria-pressed={selected}
                     onClick={() => setStreamWidth(option.id)}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2.5 py-1 text-2xs font-medium transition-colors ${
                       selected
                         ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
                         : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                     }`}
                   >
                     <span>{option.label}</span>
-                    <span className="font-mono text-[10px] font-normal text-[var(--ink-muted)]">
+                    <span className="font-mono text-2xs font-normal text-[var(--ink-muted)]">
                       {option.hint}
                     </span>
                   </button>
@@ -1681,78 +1761,81 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
 
           <form
             onSubmit={handleSaveAutoSettleDays}
-            className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3"
+            className="space-y-1.5 border-t border-[var(--hairline-subtle)] pt-3"
           >
-            <div>
-              <label
-                htmlFor="settings-auto-settle-days"
-                className="font-medium text-[var(--ink-primary)]"
-              >
-                Auto-settle inactive threads after (days)
-              </label>
-              <div className="text-[11px] text-[var(--ink-muted)]">
-                Leave blank to keep threads active until settled manually.
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <label
+                  htmlFor="settings-auto-settle-days"
+                  className="font-medium text-[var(--ink-primary)]"
+                >
+                  Auto-settle inactive threads after (days)
+                </label>
+                <div className="text-2xs text-[var(--ink-muted)]">
+                  Leave blank to keep threads active until settled manually.
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {savedField === "sidebarAutoSettleAfterDays" && !autoSettleDirty ? (
+                  <span
+                    role="status"
+                    className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-[var(--status-success)]"
+                  >
+                    <Check className="h-3 w-3" />
+                    Saved
+                  </span>
+                ) : null}
+                <input
+                  id="settings-auto-settle-days"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={autoSettleDaysValue}
+                  aria-invalid={autoSettleError !== null || undefined}
+                  onChange={(event) => {
+                    setAutoSettleDaysDraft(event.target.value);
+                    setAutoSettleError(null);
+                    if (savedField === "sidebarAutoSettleAfterDays") setSavedField(null);
+                  }}
+                  placeholder="Off"
+                  className="tabular-nums w-20 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!autoSettleDirty || savingField === "sidebarAutoSettleAfterDays"}
+                  className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {savingField === "sidebarAutoSettleAfterDays" ? "Saving..." : "Save"}
+                </button>
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <input
-                id="settings-auto-settle-days"
-                type="number"
-                min={1}
-                step={1}
-                value={autoSettleDaysValue}
-                onChange={(event) => setAutoSettleDaysDraft(event.target.value)}
-                placeholder="Off"
-                className="tabular-nums w-20 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={savingField === "sidebarAutoSettleAfterDays"}
-                className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-50"
-              >
-                Save
-              </button>
-            </div>
+            {autoSettleError ? (
+              <p role="alert" className="text-2xs text-[var(--status-failed)]">
+                {autoSettleError}
+              </p>
+            ) : null}
           </form>
 
-          <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--hairline-subtle)] pt-3">
-            <div>
-              <div className="font-medium text-[var(--ink-primary)]">
-                Auto-settle thread on PR merge
-              </div>
-              <div className="text-[11px] text-[var(--ink-muted)]">
-                Move threads to Settled automatically once their linked PR merges.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={sidebarAutoSettleOnMerge}
-              disabled={savingField === "sidebarAutoSettleOnMerge"}
-              onChange={(event) => {
-                void runSettingsPatch("sidebarAutoSettleOnMerge", {
-                  sidebarAutoSettleOnMerge: event.target.checked,
-                });
-              }}
-              className="h-4 w-4 shrink-0 accent-[var(--accent-primary)]"
-            />
-          </label>
+          <SettingsSwitchRow
+            id="settings-auto-settle-merge"
+            title="Auto-settle thread on PR merge"
+            description="Move threads to Settled automatically once their linked PR merges."
+            checked={sidebarAutoSettleOnMerge}
+            disabled={savingField === "sidebarAutoSettleOnMerge"}
+            onToggle={(nextChecked) => {
+              void runSettingsPatch("sidebarAutoSettleOnMerge", {
+                sidebarAutoSettleOnMerge: nextChecked,
+              });
+            }}
+          />
 
-          <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--hairline-subtle)] pt-3">
-            <div>
-              <div className="font-medium text-[var(--ink-primary)]">
-                Show raw delegation tool calls in timeline
-              </div>
-              <div className="text-[11px] text-[var(--ink-muted)]">
-                Display low-level subagent dispatch and status tool rows alongside wave cards.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={uiPrefs.showRawDelegationTools}
-              onChange={(event) => setShowRawDelegationTools(event.target.checked)}
-              className="h-4 w-4 shrink-0 accent-[var(--accent-primary)]"
-            />
-          </label>
+          <SettingsSwitchRow
+            id="settings-raw-delegation-tools"
+            title="Show raw delegation tool calls in timeline"
+            description="Display low-level subagent dispatch and status tool rows alongside wave cards."
+            checked={uiPrefs.showRawDelegationTools}
+            onToggle={(nextChecked) => setShowRawDelegationTools(nextChecked)}
+          />
         </div>
       </section>
 
@@ -1761,13 +1844,13 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
           type="button"
           disabled={settingsPath === null}
           onClick={handleOpenSettingsJson}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40"
         >
           <FileCode2 className="h-3.5 w-3.5" />
           Open settings.json in editor
         </button>
         {settingsPath ? (
-          <span className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
+          <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
             {settingsPath}
           </span>
         ) : null}
@@ -1799,16 +1882,17 @@ function KeybindingsTab({ onActionError }: KeybindingsTabProps) {
 
   return (
     <div className="space-y-4 text-xs">
-      <p className="text-[11px] text-[var(--ink-secondary)]">
-        Cockpit shortcuts bind to physical key positions (
-        <code className="font-mono">event.code</code>
-        ), keeping digit and symbol chords consistent on AZERTY and QWERTY keyboards.
+      <p className="text-2xs text-[var(--ink-secondary)]">
+        Letter and punctuation shortcuts match logical keys (
+        <code className="font-mono">event.key</code>, AZERTY-safe), while digit chords match
+        physical key positions (<code className="font-mono">event.code</code>) so number shortcuts
+        stay consistent across keyboard layouts.
       </p>
 
-      <div className="overflow-hidden rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]">
+      <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] shadow-[var(--edge-light)]">
         <table className="w-full border-collapse text-left">
           <thead>
-            <tr className="border-b border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] text-[10px] uppercase tracking-wide text-[var(--ink-muted)]">
+            <tr className="border-b border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] text-2xs uppercase tracking-wide text-[var(--ink-muted)]">
               <th className="px-3 py-2 font-semibold">Shortcut</th>
               <th className="px-3 py-2 font-semibold">Action</th>
             </tr>
@@ -1816,12 +1900,10 @@ function KeybindingsTab({ onActionError }: KeybindingsTabProps) {
           <tbody className="divide-y divide-[var(--hairline-subtle)]">
             {KEYBINDING_REFERENCE_ROWS.map((row) => (
               <tr key={`${row.shortcut}:${row.description}`}>
-                <td className="w-[180px] px-3 py-2 align-middle">
+                <td className="w-[188px] px-3 py-2 align-middle">
                   <div className="flex items-center gap-2">
-                    <kbd className="rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-primary)]">
-                      {row.shortcut}
-                    </kbd>
-                    <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                    <kbd className="cockpit-kbd">{row.shortcut}</kbd>
+                    <span className="font-mono text-2xs text-[var(--ink-muted)]">
                       {row.codeHint}
                     </span>
                   </div>
@@ -1834,16 +1916,16 @@ function KeybindingsTab({ onActionError }: KeybindingsTabProps) {
       </div>
 
       {issues.length > 0 ? (
-        <section className="space-y-1.5 rounded-xl border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] p-3.5">
+        <section className="space-y-1.5 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] p-3.5">
           <div className="flex items-center gap-1.5 font-medium text-[var(--status-needs-you)]">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             <span>Keybindings configuration issues ({issues.length})</span>
           </div>
-          <ul className="space-y-1 text-[11px] text-[var(--ink-secondary)]">
+          <ul className="space-y-1 text-2xs text-[var(--ink-secondary)]">
             {issues.map((issue) => (
               <li
                 key={`${issue.kind}:${issue.kind === "keybindings.invalid-entry" ? issue.index : "root"}:${issue.message}`}
-                className="font-mono text-[10px]"
+                className="font-mono text-2xs"
               >
                 [{issue.kind}
                 {issue.kind === "keybindings.invalid-entry" ? ` #${issue.index}` : ""}]{" "}
@@ -1859,13 +1941,13 @@ function KeybindingsTab({ onActionError }: KeybindingsTabProps) {
           type="button"
           disabled={keybindingsPath === null}
           onClick={handleOpenKeybindings}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40"
         >
           <FileCode2 className="h-3.5 w-3.5" />
           Open keybindings.json
         </button>
         {keybindingsPath ? (
-          <span className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
+          <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
             {keybindingsPath}
           </span>
         ) : null}
@@ -1906,37 +1988,37 @@ function BridgeTab() {
 
   return (
     <div className="space-y-4 text-xs">
-      <p className="text-[11px] text-[var(--ink-secondary)]">
+      <p className="text-2xs text-[var(--ink-secondary)]">
         Hobotnica bridges live app-owned subagent telemetry to ClaudeVille over loopback only.
       </p>
 
       <div className="grid grid-cols-2 gap-2.5 max-sm:grid-cols-1">
-        <div className="rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
-          <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+        <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
+          <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
             Target Loopback URL
           </div>
           <div className="mt-1 font-mono text-xs text-[var(--ink-primary)]">
             {CLAUDEVILLE_LOOPBACK_URL}
           </div>
-          <div className="mt-1 text-[10px] text-[var(--ink-muted)]">
+          <div className="mt-1 text-2xs text-[var(--ink-muted)]">
             Loopback-only invariant (127.0.0.1)
           </div>
         </div>
 
-        <div className="rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
-          <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+        <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
+          <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
             Telemetry Protocol
           </div>
           <div className="mt-1 font-mono text-xs text-[var(--ink-primary)]">
             {CLAUDEVILLE_PROTOCOL}
           </div>
-          <div className="mt-1 text-[10px] text-[var(--ink-muted)]">
+          <div className="mt-1 text-2xs text-[var(--ink-muted)]">
             App-owned orchestration stream
           </div>
         </div>
 
-        <div className="rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
-          <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+        <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
+          <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
             Expected Hyprland WMClass
           </div>
           <div className="mt-1 break-all font-mono text-xs text-[var(--ink-primary)]">
@@ -1944,33 +2026,33 @@ function BridgeTab() {
           </div>
         </div>
 
-        <div className="rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
-          <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+        <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
+          <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
             Live Eligible Subagents
           </div>
           <div className="tabular-nums mt-1 font-mono text-sm font-semibold text-[var(--ink-primary)]">
             {telemetryCounts.eligible}
           </div>
-          <div className="mt-0.5 text-[10px] text-[var(--ink-muted)]">
+          <div className="mt-0.5 text-2xs text-[var(--ink-muted)]">
             Excludes provider-native children ({telemetryCounts.total} total tracked)
           </div>
         </div>
       </div>
 
-      <div className="rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
-        <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+      <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
+        <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
           Bridge Token Path
         </div>
-        <div className="mt-1 break-all font-mono text-[11px] text-[var(--ink-primary)]">
+        <div className="mt-1 break-all font-mono text-2xs text-[var(--ink-primary)]">
           {CLAUDEVILLE_TOKEN_PATH_HINT}
         </div>
       </div>
 
-      <div className="space-y-2.5 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
+      <div className="space-y-2.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="font-medium text-[var(--ink-primary)]">Bridge Connection Test</div>
-            <div className="text-[11px] text-[var(--ink-muted)]">
+            <div className="text-2xs text-[var(--ink-muted)]">
               Ping ClaudeVille on loopback and raise its window if running.
             </div>
           </div>
@@ -1978,7 +2060,7 @@ function BridgeTab() {
             type="button"
             disabled={testing}
             onClick={() => void handleTestConnection()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Radio className="h-3.5 w-3.5" />
             {testing ? "Testing..." : "Test Connection / Focus ClaudeVille"}
@@ -1989,13 +2071,13 @@ function BridgeTab() {
           probeState.result.ok && probeState.result.status === "focused" ? (
             <div
               role="status"
-              className="flex items-start gap-2 rounded-lg border border-[var(--status-success)]/35 bg-[var(--status-success-surface)] px-3 py-2 text-[11px] text-[var(--status-success)]"
+              className="flex items-start gap-2 rounded-[var(--radius-control)] border border-[var(--status-success)]/35 bg-[var(--status-success-surface)] px-3 py-2 text-2xs text-[var(--status-success)]"
             >
               <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <div>
                 <div className="font-medium">Connected / Focused</div>
                 {probeState.result.detail ? (
-                  <div className="text-[10px] text-[var(--ink-secondary)]">
+                  <div className="text-2xs text-[var(--ink-secondary)]">
                     {probeState.result.detail}
                   </div>
                 ) : null}
@@ -2004,7 +2086,7 @@ function BridgeTab() {
           ) : probeState.result.status === "unreachable" ? (
             <div
               role="status"
-              className="flex items-start gap-2 rounded-lg border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] px-3 py-2 text-[11px] text-[var(--status-needs-you)]"
+              className="flex items-start gap-2 rounded-[var(--radius-control)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] px-3 py-2 text-2xs text-[var(--status-needs-you)]"
             >
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <div>
@@ -2012,7 +2094,7 @@ function BridgeTab() {
                   Offline / Unreachable: start ClaudeVille on 127.0.0.1:4000
                 </div>
                 {probeState.result.detail ? (
-                  <div className="text-[10px] text-[var(--ink-secondary)]">
+                  <div className="text-2xs text-[var(--ink-secondary)]">
                     {probeState.result.detail}
                   </div>
                 ) : null}
@@ -2021,7 +2103,7 @@ function BridgeTab() {
           ) : (
             <div
               role="alert"
-              className="rounded-lg border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-3 py-2 text-[11px] text-[var(--status-failed)]"
+              className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-2xs text-[var(--status-failed)]"
             >
               Bridge rejected request
               {probeState.result.detail ? `: ${probeState.result.detail}` : "."}
@@ -2032,7 +2114,7 @@ function BridgeTab() {
         {probeState.kind === "error" ? (
           <div
             role="alert"
-            className="rounded-lg border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-3 py-2 text-[11px] text-[var(--status-failed)]"
+            className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-2xs text-[var(--status-failed)]"
           >
             {probeState.message}
           </div>
@@ -2042,46 +2124,33 @@ function BridgeTab() {
   );
 }
 
+const NARROW_SETTINGS_BREAKPOINT_PX = 640;
+
 export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModalProps) {
   const providers = useCockpitStore((state) => state.providers);
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
 
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [isNarrow, setIsNarrow] = useState(
+    () => readViewportWidth() < NARROW_SETTINGS_BREAKPOINT_PX,
+  );
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const tabButtonRefs = useRef<Partial<Record<SettingsModalTab, HTMLButtonElement | null>>>({});
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-  const wasOpenRef = useRef(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves active element on open and restores focus on close or unmount
+  useRestoreFocus(open, dialogRef);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs tablist aria-orientation with responsive horizontal/vertical layout on viewport resize
   useEffect(() => {
-    if (!open) {
-      if (wasOpenRef.current) {
-        wasOpenRef.current = false;
-        const restoreTarget = previousFocusRef.current;
-        previousFocusRef.current = null;
-        if (restoreTarget && restoreTarget.isConnected) {
-          restoreTarget.focus();
-        }
-      }
-      return;
-    }
-
-    wasOpenRef.current = true;
-    const active = globalThis.document?.activeElement;
-    previousFocusRef.current = active instanceof HTMLElement ? active : null;
-    dialogRef.current?.focus();
-
+    if (!open) return;
+    const handleResize = () => {
+      setIsNarrow(readViewportWidth() < NARROW_SETTINGS_BREAKPOINT_PX);
+    };
+    handleResize();
+    globalThis.window?.addEventListener("resize", handleResize);
     return () => {
-      if (wasOpenRef.current) {
-        wasOpenRef.current = false;
-        const restoreTarget = previousFocusRef.current;
-        previousFocusRef.current = null;
-        if (restoreTarget && restoreTarget.isConnected) {
-          restoreTarget.focus();
-        }
-      }
+      globalThis.window?.removeEventListener("resize", handleResize);
     };
   }, [open]);
 
@@ -2101,7 +2170,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
         onClose();
         return;
       }
-      handleModalFocusTrap(dialogRef.current, event);
+      handleModalFocusTrap(event, dialogRef.current);
     };
     globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
@@ -2164,8 +2233,8 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4"
-      onClick={(event) => {
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--surface-scrim)] p-4"
+      onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
@@ -2175,19 +2244,19 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
         aria-modal="true"
         aria-label="Settings"
         tabIndex={-1}
-        className="flex h-[560px] max-h-[calc(100vh-48px)] w-[780px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)] focus:outline-none max-sm:flex-col"
+        className="flex h-[min(640px,calc(100vh-48px))] w-[780px] max-w-[calc(100vw-32px)] overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)] focus:outline-none max-sm:flex-col"
       >
         <nav
           aria-label="Settings sections"
-          className="flex w-[188px] shrink-0 flex-col gap-1 border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)] p-2.5 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:border-r-0 max-sm:border-b"
+          className="flex w-[188px] shrink-0 flex-col gap-1 border-r border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-2.5 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:border-r-0 max-sm:border-b"
         >
-          <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)] max-sm:hidden">
+          <div className="px-2.5 py-1.5 text-2xs font-semibold uppercase tracking-wide text-[var(--ink-muted)] max-sm:hidden">
             Settings
           </div>
           <div
             role="tablist"
             aria-label="Settings tabs"
-            aria-orientation="vertical"
+            aria-orientation={isNarrow ? "horizontal" : "vertical"}
             className="flex flex-col gap-0.5 max-sm:flex-row"
           >
             {NAV_TABS.map((item, index) => {
@@ -2209,7 +2278,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                     setActionError(null);
                     onTabChange(item.id);
                   }}
-                  className={`flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium whitespace-nowrap transition-colors ${
+                  className={`flex cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-xs font-medium whitespace-nowrap transition-colors ${
                     selected
                       ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                       : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -2243,7 +2312,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                   type="button"
                   disabled={refreshingAll}
                   onClick={() => void handleRefreshAll()}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2.5 py-1 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <RefreshCw className="h-3 w-3" />
                   {refreshingAll ? "Refreshing..." : "Refresh All"}
@@ -2254,7 +2323,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                 type="button"
                 onClick={onClose}
                 aria-label="Close settings"
-                className="cursor-pointer rounded-lg border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2264,7 +2333,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
           {actionError ? (
             <div
               role="alert"
-              className="mx-4 mt-3 rounded-lg border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-3 py-1.5 text-[11px] text-[var(--status-failed)]"
+              className="mx-4 mt-3 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-2xs text-[var(--status-failed)]"
             >
               {actionError}
             </div>

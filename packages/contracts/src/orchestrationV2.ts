@@ -1561,7 +1561,7 @@ export type OrchestrationV2ConversationMessage = typeof OrchestrationV2Conversat
 export const OrchestrationV2PlanStep = Schema.Struct({
   id: TrimmedNonEmptyString,
   text: TrimmedNonEmptyString,
-  status: Schema.Literals(["pending", "running", "completed"]),
+  status: Schema.Literals(["pending", "running", "completed", "skipped", "failed"]),
   durationAnchorAt: Schema.optional(IsoDateTime),
   durationMs: Schema.optional(NonNegativeInt),
 });
@@ -2293,6 +2293,17 @@ export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
 export type OrchestrationV2PendingRuntimeRequestSummary =
   typeof OrchestrationV2PendingRuntimeRequestSummary.Type;
 
+export const SHELL_PENDING_OPERATOR_ACTIONS_MAX_ITEMS = 8;
+export const SHELL_PENDING_OPERATOR_ACTION_SUMMARY_MAX_CHARS = 160;
+
+export const OrchestrationV2PendingOperatorAction = Schema.Struct({
+  kind: Schema.Literals(["approval", "question", "secret"]),
+  id: TrimmedNonEmptyString,
+  summary: Schema.String.check(Schema.isMaxLength(SHELL_PENDING_OPERATOR_ACTION_SUMMARY_MAX_CHARS)),
+  createdAt: IsoDateTime,
+});
+export type OrchestrationV2PendingOperatorAction = typeof OrchestrationV2PendingOperatorAction.Type;
+
 export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
   id: MessageId,
   role: OrchestrationV2ConversationMessage.fields.role,
@@ -2349,6 +2360,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   ),
   pendingOperatorActionCount: Schema.optional(NonNegativeInt).pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  pendingOperatorActions: Schema.optional(
+    Schema.Array(OrchestrationV2PendingOperatorAction).check(
+      Schema.isMaxLength(SHELL_PENDING_OPERATOR_ACTIONS_MAX_ITEMS),
+    ),
   ),
   /** Guest messages waiting for the owner to send or dismiss. Absent from older servers. */
   pendingGuestMessageCount: Schema.optional(NonNegativeInt),
@@ -4087,6 +4103,8 @@ export const OrchestrationV2CommandOutputFrame = Schema.Struct({
   text: Schema.String,
   /** Earlier output was dropped to keep the tail bounded. */
   truncated: Schema.Boolean,
+  /** Number of lines omitted ahead of the retained tail when truncated. */
+  droppedLines: Schema.optional(NonNegativeInt),
   running: Schema.Boolean,
 });
 export type OrchestrationV2CommandOutputFrame = typeof OrchestrationV2CommandOutputFrame.Type;

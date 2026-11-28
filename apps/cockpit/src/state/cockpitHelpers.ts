@@ -482,8 +482,15 @@ function isSafeExternalHttpUrl(raw: string): boolean {
 }
 
 function isSafeLightboxImageUrl(raw: string): boolean {
-  if (raw.startsWith("/api/assets/")) return true;
-  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(raw)) return true;
+  const normalized = raw.trim();
+  if (
+    /^\/api\/assets\/[^\s<>"]+$/i.test(normalized) &&
+    !normalized.includes("..") &&
+    !/%2e/i.test(normalized)
+  ) {
+    return true;
+  }
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(normalized)) return true;
   return false;
 }
 
@@ -512,6 +519,7 @@ export function isForwardedCockpitShortcut(ev: ForwardedShortcutEvent): boolean 
       matchesLetterShortcut(ev, "c", "KeyC") ||
       matchesLetterShortcut(ev, "m", "KeyM") ||
       matchesLetterShortcut(ev, "p", "KeyP") ||
+      matchesLetterShortcut(ev, "t", "KeyT") ||
       matchesLetterShortcut(ev, "u", "KeyU")
     );
   }
@@ -665,50 +673,50 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
 export const COCKPIT_HTML_RENDER_THEME = {
   appearance: "dark" as const,
   variables: {
-    "--background": "#0F131A",
-    "--foreground": "#EDF1F7",
-    "--muted": "#141923",
-    "--muted-foreground": "#B8C2D1",
-    "--card": "#141923",
-    "--card-foreground": "#EDF1F7",
-    "--popover": "#161C28",
-    "--popover-foreground": "#EDF1F7",
-    "--secondary": "#1C2332",
-    "--secondary-foreground": "#EDF1F7",
-    "--border": "#1D2432",
-    "--input": "#2B3548",
-    "--ring": "#EDF1F7",
-    "--primary": "#EDF1F7",
-    "--primary-foreground": "#0B0E13",
-    "--accent": "#34D399",
-    "--accent-foreground": "#0B0E13",
-    "--accent-surface": "#15221E",
-    "--accent-surface-foreground": "#34D399",
-    "--destructive": "#F87171",
-    "--destructive-foreground": "#0B0E13",
-    "--destructive-surface": "#26161B",
-    "--destructive-surface-foreground": "#F87171",
-    "--warning": "#F59E0B",
-    "--warning-foreground": "#0B0E13",
-    "--warning-surface": "#261F13",
-    "--warning-surface-foreground": "#F59E0B",
-    "--success": "#34D399",
-    "--success-foreground": "#34D399",
-    "--info": "#38BDF8",
-    "--info-foreground": "#38BDF8",
-    "--code-background": "#0B0E13",
-    "--code-foreground": "#EDF1F7",
-    "--chart-1": "#34D399",
-    "--chart-2": "#E0835A",
-    "--chart-3": "#A78BFA",
-    "--chart-4": "#38BDF8",
-    "--chart-5": "#F59E0B",
-    "--chart-6": "#F87171",
-    "--radius": "0.375rem",
+    "--background": "#0a0b0c",
+    "--foreground": "#eaebed",
+    "--muted": "#111214",
+    "--muted-foreground": "#a8a9ac",
+    "--card": "#111214",
+    "--card-foreground": "#eaebed",
+    "--popover": "#18191b",
+    "--popover-foreground": "#eaebed",
+    "--secondary": "#1f2022",
+    "--secondary-foreground": "#eaebed",
+    "--border": "#252629",
+    "--input": "#2c2d31",
+    "--ring": "#a28ee8",
+    "--primary": "#eaebed",
+    "--primary-foreground": "#0a0b0c",
+    "--accent": "#a28ee8",
+    "--accent-foreground": "#0a0b0c",
+    "--accent-surface": "#1d192b",
+    "--accent-surface-foreground": "#a28ee8",
+    "--destructive": "#ed7473",
+    "--destructive-foreground": "#ffffff",
+    "--destructive-surface": "#291819",
+    "--destructive-surface-foreground": "#ed7473",
+    "--warning": "#ebb353",
+    "--warning-foreground": "#1a1100",
+    "--warning-surface": "#292114",
+    "--warning-surface-foreground": "#ebb353",
+    "--success": "#4cc98f",
+    "--success-foreground": "#04140e",
+    "--info": "#6db0f4",
+    "--info-foreground": "#6db0f4",
+    "--code-background": "#111214",
+    "--code-foreground": "#eaebed",
+    "--chart-1": "#a28ee8",
+    "--chart-2": "#4cc98f",
+    "--chart-3": "#6db0f4",
+    "--chart-4": "#ebb353",
+    "--chart-5": "#e0835a",
+    "--chart-6": "#ed7473",
+    "--radius": "0.5rem",
     "--font-sans":
-      '"Inter", "IBM Plex Sans", "Noto Sans", system-ui, -apple-system, "Segoe UI", sans-serif',
+      '"Hobotnica Sans", "Inter Variable", "Inter", "Adwaita Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
     "--font-mono":
-      '"JetBrains Mono", "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+      '"Hobotnica Mono", "JetBrains Mono", "SF Mono", "SFMono-Regular", Menlo, Consolas, ui-monospace, monospace',
   },
 } as const;
 
@@ -730,6 +738,7 @@ export function buildCockpitHtmlRenderShortcutsMessage() {
         { key: "c", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "m", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "p", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
+        { key: "t", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "u", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "b", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false },
         { key: "b", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },

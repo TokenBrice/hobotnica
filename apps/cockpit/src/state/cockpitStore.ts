@@ -150,6 +150,7 @@ export interface CommandOutputTail {
   readonly threadId: string;
   readonly text: string;
   readonly truncated: boolean;
+  readonly droppedLines?: number;
   readonly running: boolean;
 }
 
@@ -242,7 +243,11 @@ export interface CockpitStoreState {
   readonly fleetOpenByThreadId: Readonly<Record<string, boolean>>;
   readonly highlightedWaveId: string | null;
   readonly pinnedCompareKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly compareSeatKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly compareOpen: boolean;
+  readonly runControlBarExpandedByThreadId: Readonly<Record<string, boolean>>;
+  readonly dismissedCompletedPlanKeyByThreadId: Readonly<Record<string, string>>;
+  readonly waveExpandedOverrideByKey: Readonly<Record<string, boolean>>;
   readonly halfTileMode: HalfTileMode;
   readonly navOverlayOpen: boolean;
   readonly commandPaletteOpen: boolean;
@@ -295,6 +300,10 @@ export interface CockpitStoreState {
   readonly setPinnedCompareKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
   readonly setCompareOpen: (open: boolean) => void;
   readonly openCompareWithKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
+  readonly toggleRunControlBar: (threadId: string) => void;
+  readonly setRunControlBarExpanded: (threadId: string, expanded: boolean) => void;
+  readonly dismissCompletedPlan: (threadId: string, planId: string) => void;
+  readonly setWaveExpandedOverride: (key: string, expanded: boolean) => void;
   readonly setHalfTileMode: (mode: HalfTileMode) => void;
   readonly toggleHalfTileMode: () => void;
   readonly setNavOverlayOpen: (open: boolean) => void;
@@ -533,6 +542,7 @@ function errorMessageOf(error: unknown): string {
 
 const TERMINAL_OUTPUT_TAIL_CHARS = 64 * 1024;
 const DRAFT_PERSIST_DEBOUNCE_MS = 250;
+const HIGHLIGHT_WAVE_AUTO_CLEAR_MS = 2_200;
 const CORE_STREAM_INITIAL_RETRY_MS = 500;
 const CORE_STREAM_MAX_RETRY_MS = 5_000;
 const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
@@ -689,6 +699,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   const threadSubagentsRequestGen = new Map<string, number>();
   let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
   let draftPersistDirty = false;
+  let highlightWaveTimer: ReturnType<typeof setTimeout> | null = null;
   const commandOutputSubs = new Map<string, RpcSubscriptionHandle>();
   const commandOutputTrailingCr = new Map<string, boolean>();
   const desiredCommandOutputs = new Map<
@@ -842,6 +853,13 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     unsubscribeAllProviderAuths(clearDesired);
   }
 
+  function clearHighlightWaveTimer() {
+    if (highlightWaveTimer !== null) {
+      clearTimeout(highlightWaveTimer);
+      highlightWaveTimer = null;
+    }
+  }
+
   function applyCommandOutputFrame(
     existing: CommandOutputTail | undefined,
     threadId: string,
@@ -855,11 +873,24 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       frame.kind === "replace" ? frame.truncated : (existing?.truncated ?? false);
     const folded = foldCommandOutputChunk(baseText, baseTrailingCr, frame.text);
     commandOutputTrailingCr.set(itemId, folded.trailingCr);
+    const frameDroppedLines =
+      typeof frame.droppedLines === "number" &&
+      Number.isFinite(frame.droppedLines) &&
+      frame.droppedLines > 0
+        ? Math.floor(frame.droppedLines)
+        : undefined;
+    const droppedLines =
+      frame.kind === "replace"
+        ? frameDroppedLines
+        : frameDroppedLines !== undefined
+          ? Math.max(existing?.droppedLines ?? 0, frameDroppedLines)
+          : existing?.droppedLines;
     return {
       itemId,
       threadId,
       text: folded.text,
       truncated: baseTruncated || frame.truncated || folded.truncated,
+      ...(droppedLines === undefined ? {} : { droppedLines }),
       running: frame.running,
     };
   }
@@ -1753,6 +1784,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (clearPending) {
         pendingFocus = null;
       }
+      clearHighlightWaveTimer();
       clearInspectedChildRetryTimer();
       inspectedChildSub?.unsubscribe();
       inspectedChildSub = null;
@@ -1761,6 +1793,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (target === null) {
         set((state) => ({
           inspectedChild: createClearedInspectedChildState(),
+          highlightedWaveId: null,
           ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
         }));
         return;
@@ -1789,6 +1822,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           nativeError: null,
           nativeRefreshedAtMs: null,
         },
+        highlightedWaveId: null,
         ...(clearPending && getViewportWidth() <= HALF_TILE_BREAKPOINT_PX
           ? { halfTileMode: "inspect" as const }
           : {}),
@@ -1946,6 +1980,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         }
         set((state) => ({
           compareOpen: false,
+          compareSeatKeysByThreadId: {},
           navOverlayOpen: false,
           ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
         }));
@@ -1957,6 +1992,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           [command.threadId]: true,
         },
         compareOpen: false,
+        compareSeatKeysByThreadId: {},
         navOverlayOpen: false,
       }));
       const { target, resolved } = resolveFocusTarget(
@@ -2106,7 +2142,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       fleetOpenByThreadId: {},
       highlightedWaveId: null,
       pinnedCompareKeysByThreadId: {},
+      compareSeatKeysByThreadId: {},
       compareOpen: false,
+      runControlBarExpandedByThreadId: {},
+      dismissedCompletedPlanKeyByThreadId: {},
+      waveExpandedOverrideByKey: {},
       halfTileMode: "orchestrate",
       navOverlayOpen: false,
       commandPaletteOpen: false,
@@ -2170,6 +2210,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         storeEpoch += 1;
         nativeWorkRequestId += 1;
         pendingFocus = null;
+        clearHighlightWaveTimer();
         threadSubagentsRequestGen.clear();
         providerAuthWriteSeq.clear();
         pendingFavoritesByKey.clear();
@@ -2199,7 +2240,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             fleetOpenByThreadId: {},
             highlightedWaveId: null,
             pinnedCompareKeysByThreadId: {},
+            compareSeatKeysByThreadId: {},
             compareOpen: false,
+            runControlBarExpandedByThreadId: {},
+            dismissedCompletedPlanKeyByThreadId: {},
+            waveExpandedOverrideByKey: {},
             halfTileMode: "orchestrate",
             navOverlayOpen: false,
             commandPaletteOpen: false,
@@ -2244,6 +2289,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         unsubscribeAllCommandOutputs(true);
         if (switchingRootThread) {
           pendingFocus = null;
+          clearHighlightWaveTimer();
           clearInspectedChildRetryTimer();
           inspectedChildSub?.unsubscribe();
           inspectedChildSub = null;
@@ -2271,6 +2317,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               ? {
                   inspectedChild: createClearedInspectedChildState(),
                   compareOpen: false,
+                  compareSeatKeysByThreadId: {},
                   highlightedWaveId: null,
                   consumedFocusNeedsYouNonce: Math.max(
                     state.consumedFocusNeedsYouNonce,
@@ -2850,7 +2897,16 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       highlightWave: (waveId) => {
+        clearHighlightWaveTimer();
         set({ highlightedWaveId: waveId });
+        if (waveId !== null) {
+          highlightWaveTimer = setTimeout(() => {
+            highlightWaveTimer = null;
+            set((state) =>
+              state.highlightedWaveId === waveId ? { highlightedWaveId: null } : state,
+            );
+          }, HIGHLIGHT_WAVE_AUTO_CLEAR_MS);
+        }
       },
 
       togglePinForCompare: (threadId, key) => {
@@ -2878,16 +2934,55 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       setCompareOpen: (open) => {
-        set({ compareOpen: open });
+        set({
+          compareOpen: open,
+          compareSeatKeysByThreadId: {},
+        });
       },
 
       openCompareWithKeys: (threadId, keys) => {
         set((state) => ({
-          pinnedCompareKeysByThreadId: {
-            ...state.pinnedCompareKeysByThreadId,
+          compareSeatKeysByThreadId: {
+            ...state.compareSeatKeysByThreadId,
             [threadId]: Array.from(new Set(keys)),
           },
           compareOpen: true,
+        }));
+      },
+
+      toggleRunControlBar: (threadId) => {
+        set((state) => ({
+          runControlBarExpandedByThreadId: {
+            ...state.runControlBarExpandedByThreadId,
+            [threadId]: !(state.runControlBarExpandedByThreadId[threadId] ?? false),
+          },
+        }));
+      },
+
+      setRunControlBarExpanded: (threadId, expanded) => {
+        set((state) => ({
+          runControlBarExpandedByThreadId: {
+            ...state.runControlBarExpandedByThreadId,
+            [threadId]: expanded,
+          },
+        }));
+      },
+
+      dismissCompletedPlan: (threadId, planId) => {
+        set((state) => ({
+          dismissedCompletedPlanKeyByThreadId: {
+            ...state.dismissedCompletedPlanKeyByThreadId,
+            [threadId]: planId,
+          },
+        }));
+      },
+
+      setWaveExpandedOverride: (key, expanded) => {
+        set((state) => ({
+          waveExpandedOverrideByKey: {
+            ...state.waveExpandedOverrideByKey,
+            [key]: expanded,
+          },
         }));
       },
 
@@ -2960,7 +3055,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           sidebarCollapsed,
         };
         writeCockpitUiPrefs(next, storage);
-        set({ uiPrefs: next });
+        set({ uiPrefs: next, navOverlayOpen: false });
       },
 
       toggleSidebarCollapsed: () => {
@@ -2970,7 +3065,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           sidebarCollapsed: !current.sidebarCollapsed,
         };
         writeCockpitUiPrefs(next, storage);
-        set({ uiPrefs: next });
+        set({ uiPrefs: next, navOverlayOpen: false });
       },
 
       setSettledShelfExpanded: (settledShelfExpanded) => {
@@ -3023,6 +3118,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               requestId,
             },
             compareOpen: false,
+            compareSeatKeysByThreadId: {},
             navOverlayOpen: false,
             ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
             ...(dismissRightOverlay && state.activeThreadId !== null
@@ -3828,6 +3924,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         storeEpoch += 1;
         nativeWorkRequestId += 1;
         pendingFocus = null;
+        clearHighlightWaveTimer();
         threadSubagentsRequestGen.clear();
         providerAuthWriteSeq.clear();
         pendingFavoritesByKey.clear();
@@ -3863,7 +3960,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           fleetOpenByThreadId: {},
           highlightedWaveId: null,
           pinnedCompareKeysByThreadId: {},
+          compareSeatKeysByThreadId: {},
           compareOpen: false,
+          runControlBarExpandedByThreadId: {},
+          dismissedCompletedPlanKeyByThreadId: {},
+          waveExpandedOverrideByKey: {},
           halfTileMode: "orchestrate",
           navOverlayOpen: false,
           commandPaletteOpen: false,

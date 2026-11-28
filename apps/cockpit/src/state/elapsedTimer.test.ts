@@ -6,6 +6,7 @@ import { ElapsedTimer } from "../components/ElapsedTimer.tsx";
 import {
   formatCompactDuration,
   formatElapsedDuration,
+  formatQuietDuration,
   getActiveElapsedTimerCount,
   registerElapsedElement,
 } from "./elapsedTimer.ts";
@@ -37,7 +38,42 @@ describe("elapsedTimer", () => {
     expect(formatElapsedDuration(start, start + 65_000)).toBe("1m 05s");
     expect(formatElapsedDuration(start, start + 750_000)).toBe("12m 30s");
     expect(formatElapsedDuration(start, start + 3_840_000)).toBe("1h 04m");
-    expect(formatElapsedDuration(Number.NaN, null, start)).toBe("0s");
+    expect(formatElapsedDuration(Number.NaN, null, start)).toBe("—");
+    expect(formatElapsedDuration(0, null, start)).toBe("—");
+    expect(formatElapsedDuration(-1_000, null, start)).toBe("—");
+    expect(formatElapsedDuration(0, start, start)).toBe("—");
+  });
+
+  it("guards non-positive startedAtMs without registering an active interval and formats quiet durations across the 90s threshold", () => {
+    const elInvalid = makeConnectedSpan();
+    const cleanupInvalid = registerElapsedElement(elInvalid, 0, null);
+    expect(elInvalid.textContent).toBe("—");
+    expect(getActiveElapsedTimerCount()).toBe(0);
+    cleanupInvalid();
+
+    expect(formatQuietDuration(0, FIXED_NOW_MS)).toBe("");
+    expect(formatQuietDuration(Number.NaN, FIXED_NOW_MS)).toBe("");
+    expect(formatQuietDuration(FIXED_NOW_MS - 89_999, FIXED_NOW_MS)).toBe("");
+    expect(formatQuietDuration(FIXED_NOW_MS - 90_000, FIXED_NOW_MS)).toBe("quiet 1m");
+    expect(formatQuietDuration(FIXED_NOW_MS - 180_000, FIXED_NOW_MS)).toBe("quiet 3m");
+    expect(formatQuietDuration(FIXED_NOW_MS - 3_900_000, FIXED_NOW_MS)).toBe("quiet 1h 5m");
+    expect(formatElapsedDuration(FIXED_NOW_MS - 180_000, FIXED_NOW_MS, FIXED_NOW_MS, "quiet")).toBe(
+      "",
+    );
+
+    const elQuiet = makeConnectedSpan();
+    const cleanupQuiet = registerElapsedElement(elQuiet, FIXED_NOW_MS - 88_000, null, "quiet");
+    expect(elQuiet.textContent).toBe("");
+    expect(getActiveElapsedTimerCount()).toBe(1);
+
+    vi.advanceTimersByTime(2_000);
+    expect(elQuiet.textContent).toBe("quiet 1m");
+
+    vi.advanceTimersByTime(60_000);
+    expect(elQuiet.textContent).toBe("quiet 2m");
+
+    cleanupQuiet();
+    expect(getActiveElapsedTimerCount()).toBe(0);
   });
 
   it("writes terminal duration immediately without starting any interval", () => {

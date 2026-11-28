@@ -3872,6 +3872,7 @@ describe("AcpAdapterV2", () => {
         planC.steps.map((step) => ({ id: step.id, text: step.text, status: step.status })),
         [
           { id: "acp-step-1", text: "Write the fix", status: "completed" },
+          { id: "acp-step-2", text: "Try another approach", status: "skipped" },
           { id: "acp-step-3", text: "Add a test", status: "completed" },
         ],
       );

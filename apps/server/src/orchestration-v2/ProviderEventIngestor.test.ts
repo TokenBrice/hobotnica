@@ -13,6 +13,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
+  PlanId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
@@ -34,6 +35,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
 import { toolOutputImages } from "@hobotnica/shared/toolOutput";
@@ -2159,6 +2161,119 @@ layer("ProviderEventIngestorV2", (it) => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "preserves skipped and failed plan step statuses and computes or clears step durations cleanly",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-11-28T00:00:00.000Z"));
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadEvent = yield* threadCreatedEvent(now);
+        const threadId = threadEvent.threadId;
+        yield* eventSink.write({ events: [threadEvent] });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const planId = PlanId.make(`${threadId}:plan-1`);
+        const nodeId = NodeId.make(`${threadId}:plan-node`);
+
+        const ingestPlan = (
+          steps: ReadonlyArray<{
+            readonly id: string;
+            readonly text: string;
+            readonly status: "pending" | "running" | "completed" | "skipped" | "failed";
+          }>,
+        ) =>
+          ingestor.ingestNormalized({
+            providerSessionId,
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+            event: {
+              type: "plan.updated",
+              driver: CODEX_DRIVER,
+              plan: {
+                id: planId,
+                threadId,
+                runId: null,
+                nodeId,
+                status: "active",
+                kind: "todo_list",
+                steps,
+              },
+            },
+          });
+
+        yield* ingestPlan([
+          { id: "s1", text: "Run migration", status: "running" },
+          { id: "s2", text: "Optional seed", status: "running" },
+          { id: "s3", text: "Skip cleanup", status: "pending" },
+          { id: "s4", text: "Verify output", status: "pending" },
+        ]);
+
+        yield* TestClock.adjust("2 seconds");
+        yield* ingestPlan([
+          { id: "s1", text: "Run migration", status: "failed" },
+          { id: "s2", text: "Optional seed", status: "skipped" },
+          { id: "s3", text: "Skip cleanup", status: "skipped" },
+          { id: "s4", text: "Verify output", status: "pending" },
+        ]);
+
+        const afterTransition = yield* projectionStore.getPlan(threadId, planId);
+        assert.ok(afterTransition?.kind === "todo_list");
+        assert.deepEqual(afterTransition.steps, [
+          {
+            id: "s1",
+            text: "Run migration",
+            status: "failed",
+            durationAnchorAt: "2026-11-28T00:00:00.000Z",
+            durationMs: 2_000,
+          },
+          { id: "s2", text: "Optional seed", status: "skipped" },
+          { id: "s3", text: "Skip cleanup", status: "skipped" },
+          {
+            id: "s4",
+            text: "Verify output",
+            status: "pending",
+            durationAnchorAt: "2026-11-28T00:00:02.000Z",
+          },
+        ]);
+
+        // Subsequent updates preserve failed durationMs and durationAnchorAt and keep skipped steps free of timing fields.
+        yield* TestClock.adjust("3 seconds");
+        yield* ingestPlan([
+          { id: "s1", text: "Run migration", status: "failed" },
+          { id: "s2", text: "Optional seed", status: "skipped" },
+          { id: "s3", text: "Skip cleanup", status: "skipped" },
+          { id: "s4", text: "Verify output", status: "completed" },
+        ]);
+
+        const afterFollowUp = yield* projectionStore.getPlan(threadId, planId);
+        assert.ok(afterFollowUp?.kind === "todo_list");
+        assert.deepEqual(afterFollowUp.steps, [
+          {
+            id: "s1",
+            text: "Run migration",
+            status: "failed",
+            durationAnchorAt: "2026-11-28T00:00:00.000Z",
+            durationMs: 2_000,
+          },
+          { id: "s2", text: "Optional seed", status: "skipped" },
+          { id: "s3", text: "Skip cleanup", status: "skipped" },
+          {
+            id: "s4",
+            text: "Verify output",
+            status: "completed",
+            durationAnchorAt: "2026-11-28T00:00:02.000Z",
+            durationMs: 3_000,
+          },
+        ]);
+      }),
   );
 });
 

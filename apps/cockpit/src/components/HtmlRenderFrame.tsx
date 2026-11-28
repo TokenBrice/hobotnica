@@ -1,4 +1,4 @@
-import { ExternalLink, RefreshCw, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Code2, ExternalLink, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -16,6 +16,7 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 const MAX_ASSET_FILE_NAME_LENGTH = 255;
 const HTML_EXTENSION = ".html";
 const IFRAME_SHORTCUT_THROTTLE_MS = 150;
+const TALL_RENDER_THRESHOLD_PX = 320;
 
 function buildSafeHtmlFileName(title: string): string {
   const sanitized =
@@ -32,9 +33,17 @@ export interface HtmlRenderFrameProps {
   readonly meta: HtmlRenderMetadata;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
+  readonly onInspectToolCall?: (() => void) | undefined;
+  readonly inspectToolCallOpen?: boolean | undefined;
 }
 
-export function HtmlRenderFrame({ meta, onOpenImage, onForwardedShortcut }: HtmlRenderFrameProps) {
+export function HtmlRenderFrame({
+  meta,
+  onOpenImage,
+  onForwardedShortcut,
+  onInspectToolCall,
+  inspectToolCallOpen,
+}: HtmlRenderFrameProps) {
   const mintAssetUrl = useCockpitStore((state) => state.mintAssetUrl);
   const openExternal = useCockpitStore((state) => state.openExternal);
 
@@ -46,6 +55,7 @@ export function HtmlRenderFrame({ meta, onOpenImage, onForwardedShortcut }: Html
   const [iframeSrc, setIframeSrc] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [frameHeight, setFrameHeight] = useState(() => clampHtmlFrameHeight(meta.height));
+  const [collapsed, setCollapsed] = useState(false);
   const [pendingExternalLink, setPendingExternalLink] = useState<{
     readonly attachmentId: string;
     readonly url: string;
@@ -53,6 +63,7 @@ export function HtmlRenderFrame({ meta, onOpenImage, onForwardedShortcut }: Html
 
   const pendingExternalUrl =
     pendingExternalLink?.attachmentId === meta.attachmentId ? pendingExternalLink.url : null;
+  const showCollapseToggle = frameHeight > TALL_RENDER_THRESHOLD_PX || collapsed;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mount lifetime so manual reload promises ignore updates after unmount
   useEffect(() => {
@@ -166,25 +177,62 @@ export function HtmlRenderFrame({ meta, onOpenImage, onForwardedShortcut }: Html
     frameWindow.postMessage(buildCockpitHtmlRenderShortcutsMessage(), "*");
   };
 
+  const handleReload = () => {
+    setLoadError(null);
+    setPendingExternalLink(null);
+    mintFrameUrl(meta.attachmentId, meta.title);
+  };
+
   return (
-    <div className="my-2 overflow-hidden rounded-md border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]">
-      <div className="flex items-center justify-between border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1.5 text-[11px] text-[var(--ink-secondary)]">
-        <span className="truncate font-medium text-[var(--ink-primary)]">{meta.title}</span>
-        <button
-          type="button"
-          onClick={() => {
-            setPendingExternalLink(null);
-            mintFrameUrl(meta.attachmentId, meta.title);
-          }}
-          aria-label="Reload rendered HTML"
-          className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]"
-        >
-          <RefreshCw className="h-3 w-3" />
-          Reload
-        </button>
+    <div className="my-2 overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] shadow-[var(--edge-light)]">
+      <div
+        className={`flex items-center justify-between gap-2 bg-[var(--surface-panel)] px-3 py-1.5 text-[11px] text-[var(--ink-secondary)] ${
+          collapsed ? "" : "border-b border-[var(--hairline-subtle)]"
+        }`}
+      >
+        <span className="min-w-0 truncate font-medium text-[var(--ink-primary)]">{meta.title}</span>
+        <div className="flex shrink-0 items-center gap-1">
+          {showCollapseToggle ? (
+            <button
+              type="button"
+              onClick={() => setCollapsed((prev) => !prev)}
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? "Expand rendered HTML" : "Collapse rendered HTML"}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]"
+            >
+              {collapsed ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
+              {collapsed ? "Expand" : "Collapse"}
+            </button>
+          ) : null}
+          {onInspectToolCall ? (
+            <button
+              type="button"
+              onClick={onInspectToolCall}
+              aria-pressed={Boolean(inspectToolCallOpen)}
+              aria-label="Inspect tool call"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] ${
+                inspectToolCallOpen
+                  ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                  : "text-[var(--ink-muted)]"
+              }`}
+            >
+              <Code2 className="h-3 w-3" />
+              Inspect
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={handleReload}
+            aria-label="Reload rendered HTML"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Reload
+          </button>
+        </div>
       </div>
 
-      {pendingExternalUrl !== null ? (
+      {!collapsed && pendingExternalUrl !== null ? (
         <div className="flex items-center justify-between gap-2 border-b border-[var(--status-needs-you)]/40 bg-[var(--surface-panel)] px-3 py-1.5 text-[11px]">
           <span className="min-w-0 truncate text-[var(--ink-secondary)]">
             Render wants to open{" "}
@@ -198,7 +246,7 @@ export function HtmlRenderFrame({ meta, onOpenImage, onForwardedShortcut }: Html
                 setPendingExternalLink(null);
                 void openExternal(url).catch(() => undefined);
               }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-xs border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
             >
               <ExternalLink className="h-3 w-3" />
               Open link
@@ -207,7 +255,7 @@ export function HtmlRenderFrame({ meta, onOpenImage, onForwardedShortcut }: Html
               type="button"
               onClick={() => setPendingExternalLink(null)}
               aria-label="Dismiss link request"
-              className="cursor-pointer p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              className="cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3 w-3" />
             </button>
@@ -215,15 +263,30 @@ export function HtmlRenderFrame({ meta, onOpenImage, onForwardedShortcut }: Html
         </div>
       ) : null}
 
-      {loadError !== null ? (
-        <div className="px-3 py-3 text-xs text-[var(--status-failed)]">{loadError}</div>
-      ) : iframeSrc === null ? (
+      {!collapsed && loadError !== null ? (
         <div
-          className="flex items-center justify-center text-xs text-[var(--ink-muted)]"
-          style={{ height: Math.min(frameHeight, 160) }}
+          role="alert"
+          className="flex items-center justify-between gap-2 px-3 py-3 text-xs text-[var(--status-failed)]"
         >
-          Preparing sandboxed render...
+          <span className="min-w-0 break-words">{loadError}</span>
+          <button
+            type="button"
+            onClick={handleReload}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Retry
+          </button>
         </div>
+      ) : iframeSrc === null ? (
+        collapsed ? null : (
+          <div
+            className="flex items-center justify-center text-xs text-[var(--ink-muted)]"
+            style={{ height: Math.min(frameHeight, 160) }}
+          >
+            Preparing sandboxed render...
+          </div>
+        )
       ) : (
         <iframe
           ref={iframeRef}
@@ -231,7 +294,7 @@ export function HtmlRenderFrame({ meta, onOpenImage, onForwardedShortcut }: Html
           sandbox="allow-scripts allow-forms"
           onLoad={handleIframeLoad}
           aria-label={meta.title}
-          className="block w-full border-0 bg-[var(--surface-canvas)]"
+          className={collapsed ? "hidden" : "block w-full border-0 bg-[var(--surface-canvas)]"}
           style={{ height: frameHeight }}
         />
       )}

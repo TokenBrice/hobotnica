@@ -7,16 +7,19 @@ import type {
   WireOrchestrationV2TurnItem,
   WireOrchestrationV2UserInputRequestTurnItem,
   WireProviderApprovalDecision,
+  WireProviderApprovalOption,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
-  Bot,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
+  Lock,
   RefreshCw,
   ShieldAlert,
 } from "lucide-react";
@@ -30,15 +33,17 @@ import {
   validateQuestionDrafts,
   type QuestionDraftAnswer,
 } from "../state/cockpitHelpers.ts";
-import { useCockpitStore } from "../state/cockpitStore.ts";
+import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
 import {
-  selectChildPendingRuntimeRequestsForRoot,
-  type ChildPendingRuntimeRequest,
+  selectChildPendingOperatorActionsForRoot,
+  type ChildPendingOperatorAction,
 } from "../state/shellReducer.ts";
+import { formatCompactModelEffort } from "../state/subagentFormat.ts";
 import {
   selectPendingOperatorActions,
   type ThreadPendingOperatorAction,
 } from "../state/threadSync.ts";
+import { ProviderIcon } from "./ProviderIcons.tsx";
 
 export interface NeedsYouTrayProps {
   readonly threadId: string;
@@ -51,24 +56,50 @@ interface ItemFetchRecord {
   readonly error?: string;
 }
 
-interface CardTargetDescriptor {
+interface ChildSubagentProvenance {
+  readonly childThreadId: string;
+  readonly title: string;
+  readonly provider: string | null;
+  readonly modelLabel: string | null;
+  readonly inspectTarget: InspectedChildTarget;
+}
+
+interface TrayCardDescriptor {
   readonly cardId: string;
+  readonly renderKey: string;
+  readonly kind: "approval" | "question" | "secret";
   readonly requestId: string;
+  readonly sourceLabel: string;
+  readonly chipLabel: string;
+  readonly childThreadId: string | null;
   readonly childKeys: ReadonlySet<string>;
+  readonly ownAction: ThreadPendingOperatorAction | null;
+  readonly childAction: ChildPendingOperatorAction | null;
+  readonly provenance: ChildSubagentProvenance | null;
 }
 
 const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
+
+const CARD_SHELL_NEEDS_YOU =
+  "overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-strong)] border-l-2 border-l-[var(--status-needs-you)] bg-[var(--surface-panel)] px-3.5 py-3 shadow-[var(--edge-light)]";
+
+const CARD_SHELL_INPUT =
+  "overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-strong)] border-l-2 border-l-[var(--status-input)] bg-[var(--surface-panel)] px-3.5 py-3 shadow-[var(--edge-light)]";
+
+const CARD_FOCUS_RING_CLASS =
+  "rounded-[var(--radius-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface-canvas)]";
 
 function deriveRuntimeRequestTurnItemId(requestId: string): string {
   return `turn-item:runtime-request:${encodeURIComponent(requestId)}`;
 }
 
-function resolveChildRequestItemId(child: ChildPendingRuntimeRequest): string {
+function resolveChildActionItemId(child: ChildPendingOperatorAction): string {
+  if (child.kind === "secret") return child.id;
   const fromChild = (child as { readonly itemId?: string | null }).itemId;
   if (typeof fromChild === "string" && fromChild.length > 0) return fromChild;
-  const fromRequest = (child.request as { readonly itemId?: string | null }).itemId;
+  const fromRequest = (child.request as { readonly itemId?: string | null } | null)?.itemId;
   if (typeof fromRequest === "string" && fromRequest.length > 0) return fromRequest;
-  return deriveRuntimeRequestTurnItemId(child.request.id);
+  return deriveRuntimeRequestTurnItemId(child.id);
 }
 
 function toCardRuntimeRequest(
@@ -95,31 +126,113 @@ function toCardRuntimeRequest(
   };
 }
 
-function focusCardPrimaryControl(cardElement: HTMLElement): boolean {
-  const primary = cardElement.querySelector<HTMLElement>(
-    '[data-primary-control="true"]:not([disabled])',
-  );
-  if (primary) {
-    primary.focus();
-    return true;
+function toChildCardRuntimeRequest(
+  child: ChildPendingOperatorAction,
+  fetchedItem: WireOrchestrationV2TurnItem | null,
+): WireOrchestrationV2RuntimeRequest {
+  if (child.request !== null) {
+    return toCardRuntimeRequest(child.request, fetchedItem);
   }
-  const fallback = cardElement.querySelector<HTMLElement>(
-    'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]):not([data-tray-collapse="true"])',
-  );
-  if (fallback) {
-    fallback.focus();
-    return true;
-  }
-  cardElement.focus();
-  return false;
+  const kind: WireOrchestrationV2RuntimeRequest["kind"] =
+    child.kind === "question"
+      ? "user_input"
+      : fetchedItem?.type === "approval_request"
+        ? fetchedItem.requestKind
+        : "permission";
+  const responseCapability: WireOrchestrationV2RuntimeRequest["responseCapability"] =
+    fetchedItem?.type === "user_input_request" && fetchedItem.responseMode === "message"
+      ? { type: "message" }
+      : { type: "live", providerSessionId: "" };
+  return {
+    id: child.id,
+    nodeId: fetchedItem?.nodeId ?? "",
+    providerTurnId: fetchedItem?.providerTurnId ?? null,
+    nativeRequestRef: fetchedItem?.nativeItemRef ?? null,
+    kind,
+    status: "pending",
+    responseCapability,
+    createdAt: child.createdAt,
+    resolvedAt: null,
+  };
 }
 
-function SubagentBadge({ title }: { readonly title: string }) {
+function formatKindLabel(kind: "approval" | "question" | "secret"): string {
+  switch (kind) {
+    case "approval":
+      return "Approval";
+    case "question":
+      return "Question";
+    case "secret":
+      return "Secret";
+  }
+}
+
+function formatCollapsedSummary(cards: ReadonlyArray<TrayCardDescriptor>): string {
+  let approvals = 0;
+  let questions = 0;
+  let secrets = 0;
+  const childNames: string[] = [];
+  const seenChildNames = new Set<string>();
+
+  for (const card of cards) {
+    if (card.kind === "approval") approvals += 1;
+    else if (card.kind === "question") questions += 1;
+    else secrets += 1;
+
+    if (card.childThreadId !== null && !seenChildNames.has(card.sourceLabel)) {
+      seenChildNames.add(card.sourceLabel);
+      childNames.push(card.sourceLabel);
+    }
+  }
+
+  const parts: string[] = [];
+  if (approvals > 0) parts.push(`${approvals} ${approvals === 1 ? "approval" : "approvals"}`);
+  if (questions > 0) parts.push(`${questions} ${questions === 1 ? "question" : "questions"}`);
+  if (secrets > 0) parts.push(`${secrets} ${secrets === 1 ? "secret" : "secrets"}`);
+
+  const countsText = parts.join(", ");
+  if (childNames.length === 0) return countsText;
+
+  const visibleNames = childNames.slice(0, 3);
+  const overflow = childNames.length - visibleNames.length;
+  const namesSuffix =
+    overflow > 0 ? `${visibleNames.join(", ")}, +${overflow}` : visibleNames.join(", ");
+  return `${countsText} (${namesSuffix})`;
+}
+
+function isQuestionAnswered(draft: QuestionDraftAnswer | undefined): boolean {
+  return (draft?.selected.length ?? 0) > 0 || (draft?.customText.trim().length ?? 0) > 0;
+}
+
+function SubagentProvenanceHeader({
+  provenance,
+}: {
+  readonly provenance: ChildSubagentProvenance;
+}) {
+  const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
+
   return (
-    <span className="inline-flex max-w-[200px] items-center gap-1 rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
-      <Bot className="h-2.5 w-2.5 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
-      <span className="truncate">Subagent · {title}</span>
-    </span>
+    <div className="-mx-3.5 -mt-3 mb-2.5 flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-3.5 py-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 text-xs">
+        <ProviderIcon provider={provenance.provider} size={13} colored />
+        <span className="truncate">
+          <span className="text-2xs text-[var(--ink-muted)]">Subagent · </span>
+          <span className="font-medium text-[var(--ink-primary)]">{provenance.title}</span>
+        </span>
+        {provenance.modelLabel ? (
+          <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
+            {provenance.modelLabel}
+          </span>
+        ) : null}
+      </div>
+      <button
+        type="button"
+        onClick={() => inspectSubagent(provenance.inspectTarget)}
+        className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+      >
+        Inspect ↗
+      </button>
+    </div>
   );
 }
 
@@ -127,7 +240,8 @@ function ApprovalCard({
   threadId,
   request,
   item,
-  subagentTitle,
+  provenance,
+  fallbackSummary,
   itemLoadState = "ready",
   itemLoadError,
   onRetryLoad,
@@ -135,7 +249,8 @@ function ApprovalCard({
   readonly threadId: string;
   readonly request: WireOrchestrationV2RuntimeRequest;
   readonly item: WireOrchestrationV2ApprovalRequestTurnItem | null;
-  readonly subagentTitle?: string | null | undefined;
+  readonly provenance?: ChildSubagentProvenance | null | undefined;
+  readonly fallbackSummary?: string | null | undefined;
   readonly itemLoadState?: ItemLoadState;
   readonly itemLoadError?: string | null | undefined;
   readonly onRetryLoad?: (() => void) | undefined;
@@ -168,31 +283,62 @@ function ApprovalCard({
     }
   };
 
-  const options = item?.options ?? [
-    { decision: "accept" as const, label: "Approve" },
-    { decision: "acceptForSession" as const, label: "Approve Session" },
-    { decision: "decline" as const, label: "Deny" },
-  ];
-  const hasAcceptOption = options.some((option) => option.decision === "accept");
+  const options: ReadonlyArray<WireProviderApprovalOption> =
+    item === null
+      ? [{ decision: "decline", label: "Deny" }]
+      : (item.options ?? [
+          { decision: "accept", label: "Approve" },
+          { decision: "acceptForSession", label: "Approve Session" },
+          { decision: "decline", label: "Deny" },
+        ]);
+  const warnedOptions = options.filter(
+    (option) => typeof option.warning === "string" && option.warning.trim().length > 0,
+  );
+  const fullAccessBadgeLabel =
+    item?.fullAccessOverride === "ask_rule"
+      ? "Ask rule triggered"
+      : item?.fullAccessOverride === "provider_check"
+        ? "Safety check required"
+        : null;
 
   return (
-    <div className="space-y-2.5 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
+    <div className={`space-y-2.5 ${CARD_SHELL_NEEDS_YOU}`}>
+      {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
+
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
           <ShieldAlert
             className="h-3.5 w-3.5 shrink-0 text-[var(--status-needs-you)]"
             aria-hidden="true"
           />
-          <span className="truncate">{item?.title || `Approval required (${request.kind})`}</span>
-          {subagentTitle ? <SubagentBadge title={subagentTitle} /> : null}
+          <span className="truncate">
+            {item?.title || fallbackSummary || `Approval required (${request.kind})`}
+          </span>
+          {fullAccessBadgeLabel ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] border border-[var(--status-needs-you)]/45 bg-[var(--status-needs-you-surface)] px-2 py-0.5 text-2xs font-medium text-[var(--status-needs-you)]">
+              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+              {fullAccessBadgeLabel}
+            </span>
+          ) : null}
+          {item?.appName ? (
+            <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)]">
+              {item.appName}
+            </span>
+          ) : null}
         </div>
-        <span className="shrink-0 rounded-full bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+        <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-muted)]">
           {item?.requestKind ?? request.kind}
         </span>
       </div>
 
+      {item === null && itemLoadState === "loading" ? (
+        <p className="border-t border-[var(--hairline-subtle)] pt-2 font-mono text-2xs text-[var(--ink-muted)]">
+          Loading approval details...
+        </p>
+      ) : null}
+
       {item === null && itemLoadState === "unavailable" ? (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2 text-[11px] text-[var(--ink-secondary)]">
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-2 text-2xs text-[var(--ink-secondary)]">
           <span className="min-w-0 break-words">
             Request details unavailable{itemLoadError ? `: ${itemLoadError}` : "."}
           </span>
@@ -200,9 +346,9 @@ function ApprovalCard({
             <button
               type="button"
               onClick={onRetryLoad}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[10px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
             >
-              <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
               Retry
             </button>
           ) : null}
@@ -210,12 +356,59 @@ function ApprovalCard({
       ) : null}
 
       {item?.prompt ? (
-        <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-[11px] text-[var(--ink-primary)]">
+        <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-[var(--radius-control)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)]">
           {item.prompt}
         </pre>
       ) : null}
 
       {item?.reason ? <p className="text-xs text-[var(--ink-secondary)]">{item.reason}</p> : null}
+
+      {item?.pushHooks ? (
+        <div className="space-y-1.5 border-t border-[var(--hairline-subtle)] pt-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-2xs text-[var(--ink-secondary)]">
+            <span className="font-medium text-[var(--ink-primary)]">Push hooks</span>
+            <span className="rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-primary)]">
+              {item.pushHooks.branch}
+            </span>
+            {item.pushHooks.files.length > 0 ? (
+              <span className="text-[var(--ink-muted)]">
+                {item.pushHooks.files.length} {item.pushHooks.files.length === 1 ? "file" : "files"}
+              </span>
+            ) : null}
+          </div>
+          {item.pushHooks.commands.length > 0 ? (
+            <ul className="space-y-1">
+              {item.pushHooks.commands.map((hook) => (
+                <li
+                  key={`${hook.name}\0${hook.command}`}
+                  className="flex flex-wrap items-baseline gap-1.5 rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-2.5 py-1"
+                >
+                  {hook.name ? (
+                    <span className="text-2xs font-medium text-[var(--ink-secondary)]">
+                      {hook.name}
+                    </span>
+                  ) : null}
+                  <code className="min-w-0 break-all font-mono text-xs text-[var(--ink-primary)]">
+                    {hook.command}
+                  </code>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {item.pushHooks.files.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {item.pushHooks.files.map((filePath) => (
+                <span
+                  key={filePath}
+                  className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]"
+                >
+                  {filePath}
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {request.responseCapability.type === "live" && request.responseCapability.supportsFeedback ? (
         <input
@@ -224,40 +417,68 @@ function ApprovalCard({
           onChange={(event) => setFeedback(event.target.value)}
           placeholder="Optional decline reason..."
           aria-label="Approval feedback"
-          className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+          className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
         />
       ) : null}
 
       {errorText ? (
-        <p role="alert" className="text-[11px] text-[var(--status-failed)]">
+        <p role="alert" className="text-2xs text-[var(--status-failed)]">
           {errorText}
         </p>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {options.map((option, index) => {
-          const isDecline = option.decision === "decline" || option.decision === "cancel";
-          const isPrimary = option.decision === "accept";
-          const isPrimaryControl = isPrimary || (!hasAcceptOption && index === 0);
-          return (
-            <button
-              key={option.decision}
-              type="button"
-              disabled={busy}
-              data-primary-control={isPrimaryControl ? "true" : undefined}
-              onClick={() => void respond(option.decision)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
-                isPrimary
-                  ? "bg-[var(--status-success)] text-[#04140e] shadow-[var(--shadow-cta)] hover:opacity-90"
-                  : isDecline
-                    ? "border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20"
-                    : "border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
-              }`}
-            >
-              {option.label}
-            </button>
-          );
-        })}
+      <div className="space-y-1.5 border-t border-[var(--hairline-subtle)] pt-2">
+        {warnedOptions.length > 0 ? (
+          <div className="space-y-1">
+            {warnedOptions.map((option) => (
+              <p
+                key={option.decision}
+                id={`approval-warning-${request.id}-${option.decision}`}
+                className="flex items-start gap-1.5 text-2xs text-[var(--status-needs-you)]"
+              >
+                <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="font-medium">{option.label}:</span> {option.warning}
+                </span>
+              </p>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {options.map((option) => {
+            const isDecline = option.decision === "decline" || option.decision === "cancel";
+            const isPrimary = option.decision === "accept";
+            const isEscalating =
+              option.decision === "acceptForSession" || option.decision === "acceptAlways";
+            const hasWarning =
+              typeof option.warning === "string" && option.warning.trim().length > 0;
+            const warningId = hasWarning
+              ? `approval-warning-${request.id}-${option.decision}`
+              : undefined;
+
+            const buttonClass = isPrimary
+              ? "bg-[var(--status-success)] text-[var(--status-success-foreground)] shadow-[var(--shadow-cta)] hover:opacity-90"
+              : isDecline
+                ? "border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20"
+                : isEscalating && hasWarning
+                  ? "border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)]/60 text-[var(--ink-primary)] hover:border-[var(--status-needs-you)]/70"
+                  : "border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]";
+
+            return (
+              <button
+                key={option.decision}
+                type="button"
+                disabled={busy}
+                aria-describedby={warningId}
+                onClick={() => void respond(option.decision)}
+                className={`cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${buttonClass}`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -267,7 +488,8 @@ function QuestionCard({
   threadId,
   request,
   item,
-  subagentTitle,
+  provenance,
+  fallbackSummary,
   itemLoadState = "ready",
   itemLoadError,
   onRetryLoad,
@@ -275,7 +497,8 @@ function QuestionCard({
   readonly threadId: string;
   readonly request: WireOrchestrationV2RuntimeRequest;
   readonly item: WireOrchestrationV2UserInputRequestTurnItem | null;
-  readonly subagentTitle?: string | null | undefined;
+  readonly provenance?: ChildSubagentProvenance | null | undefined;
+  readonly fallbackSummary?: string | null | undefined;
   readonly itemLoadState?: ItemLoadState;
   readonly itemLoadError?: string | null | undefined;
   readonly onRetryLoad?: (() => void) | undefined;
@@ -384,28 +607,25 @@ function QuestionCard({
   if (currentQuestion === null) {
     const isUnavailable = itemLoadState === "unavailable";
     return (
-      <div className="space-y-2.5 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[var(--ink-secondary)]">
-            {isUnavailable
-              ? `Request details unavailable${itemLoadError ? `: ${itemLoadError}` : "."}`
-              : "Loading question details..."}
-          </p>
-          {subagentTitle ? <SubagentBadge title={subagentTitle} /> : null}
-        </div>
+      <div className={`space-y-2.5 text-xs ${CARD_SHELL_INPUT}`}>
+        {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
+        <p className="text-[var(--ink-secondary)]">
+          {isUnavailable
+            ? `Request details unavailable${itemLoadError ? `: ${itemLoadError}` : "."}`
+            : fallbackSummary || "Loading question details..."}
+        </p>
         {validationError ? (
-          <p role="alert" className="text-[11px] text-[var(--status-failed)]">
+          <p role="alert" className="text-2xs text-[var(--status-failed)]">
             {validationError}
           </p>
         ) : null}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 border-t border-[var(--hairline-subtle)] pt-2">
           {isUnavailable && onRetryLoad ? (
             <button
               type="button"
               disabled={busy}
-              data-primary-control="true"
               onClick={onRetryLoad}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
             >
               <RefreshCw className="h-3 w-3" aria-hidden="true" />
               Retry
@@ -414,9 +634,8 @@ function QuestionCard({
           <button
             type="button"
             disabled={busy}
-            data-primary-control={!isUnavailable || !onRetryLoad ? "true" : undefined}
             onClick={() => void handleDismiss()}
-            className="cursor-pointer rounded-lg px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+            className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
           >
             Dismiss
           </button>
@@ -428,51 +647,80 @@ function QuestionCard({
   const currentDraft = drafts[currentQuestion.id] ?? { selected: [], customText: "" };
   const allowCustom =
     currentQuestion.allowCustomAnswer !== false || currentQuestion.options.length === 0;
+  const hasRemainingUnansweredRequired = questions.some(
+    (question, idx) =>
+      idx > safeIndex && (question.required ?? true) && !isQuestionAnswered(drafts[question.id]),
+  );
+  const promoteNext = safeIndex < questions.length - 1 && hasRemainingUnansweredRequired;
 
   return (
     <form
       onSubmit={(event) => void handleSubmit(event)}
-      className={`space-y-2.5 rounded-xl border bg-[var(--surface-panel)] p-3.5 ${
-        isMessageMode ? "border-[var(--hairline-subtle)]" : "border-[var(--status-needs-you)]/35"
-      }`}
+      className={`space-y-2.5 ${CARD_SHELL_INPUT}`}
     >
+      {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
+
       <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
             {currentQuestion.header || "Question"}
           </span>
-          {subagentTitle ? <SubagentBadge title={subagentTitle} /> : null}
           {currentQuestion.required === false ? (
-            <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-[var(--ink-muted)]">
+            <span className="rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-2 py-0.5 text-2xs text-[var(--ink-muted)]">
               optional
             </span>
           ) : null}
           {isMessageMode ? (
-            <span className="rounded-full bg-[var(--status-input-surface)] px-2 py-0.5 text-[10px] text-[var(--status-input)]">
+            <span className="rounded-[var(--radius-chip)] bg-[var(--status-input-surface)] px-2 py-0.5 text-2xs text-[var(--status-input)]">
               non-blocking
             </span>
           ) : null}
         </div>
         {questions.length > 1 ? (
-          <div className="flex shrink-0 items-center gap-1">
+          <div
+            className="flex shrink-0 items-center gap-1"
+            role="group"
+            aria-label="Question steps"
+          >
             <button
               type="button"
               disabled={safeIndex === 0}
               onClick={() => setQuestionIndex((prev) => Math.max(0, prev - 1))}
               aria-label="Previous question"
-              className="cursor-pointer rounded-md p-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-30"
+              className="cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-30"
             >
               <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
-            <span className="tabular-nums font-mono text-[11px] text-[var(--ink-secondary)]">
-              {safeIndex + 1} / {questions.length}
-            </span>
+            {questions.map((question, idx) => {
+              const answered = isQuestionAnswered(drafts[question.id]);
+              const isCurrent = idx === safeIndex;
+              return (
+                <button
+                  key={question.id}
+                  type="button"
+                  onClick={() => setQuestionIndex(idx)}
+                  aria-label={`Question ${idx + 1}${answered ? " (answered)" : ""}`}
+                  aria-current={isCurrent ? "step" : undefined}
+                  className={`tabular-nums min-w-[22px] cursor-pointer rounded-[var(--radius-chip)] border px-1.5 py-0.5 font-mono text-2xs font-medium transition-colors ${
+                    isCurrent
+                      ? answered
+                        ? "border-[var(--status-success)] bg-[var(--status-success-surface)] text-[var(--status-success)]"
+                        : "border-[var(--accent-brand)] bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                      : answered
+                        ? "border-[var(--status-success)]/40 bg-[var(--status-success-surface)] text-[var(--status-success)] hover:border-[var(--status-success)]"
+                        : "border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:border-[var(--hairline-strong)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {idx + 1}
+                </button>
+              );
+            })}
             <button
               type="button"
               disabled={safeIndex >= questions.length - 1}
               onClick={() => setQuestionIndex((prev) => Math.min(questions.length - 1, prev + 1))}
               aria-label="Next question"
-              className="cursor-pointer rounded-md p-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-30"
+              className="cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-30"
             >
               <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -485,17 +733,15 @@ function QuestionCard({
       </p>
 
       {currentQuestion.options.length > 0 ? (
-        <div className="space-y-1.5">
-          {currentQuestion.options.map((option, optIndex) => {
+        <div className="divide-y divide-[var(--hairline-subtle)] overflow-hidden rounded-[var(--radius-control)] bg-[var(--surface-subtle)]">
+          {currentQuestion.options.map((option) => {
             const optValue = option.value ?? option.label;
             const checked = currentDraft.selected.includes(optValue);
             return (
               <label
                 key={optValue}
-                className={`block cursor-pointer rounded-lg border px-3 py-2 text-xs transition-colors ${
-                  checked
-                    ? "border-[var(--accent-primary)]/60 bg-[var(--surface-elevated)]"
-                    : "border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] hover:border-[var(--hairline-strong)]"
+                className={`block cursor-pointer px-3 py-2 text-xs transition-colors ${
+                  checked ? "bg-[var(--surface-elevated)]" : "hover:bg-[var(--surface-hover)]"
                 }`}
               >
                 <div className="flex items-start gap-2">
@@ -503,7 +749,6 @@ function QuestionCard({
                     type={currentQuestion.multiSelect ? "checkbox" : "radio"}
                     name={`question-${currentQuestion.id}`}
                     checked={checked}
-                    data-primary-control={optIndex === 0 ? "true" : undefined}
                     onChange={() =>
                       toggleOption(
                         currentQuestion.id,
@@ -516,12 +761,12 @@ function QuestionCard({
                   <div className="min-w-0 flex-1">
                     <div className="font-medium text-[var(--ink-primary)]">{option.label}</div>
                     {option.description ? (
-                      <div className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                      <div className="mt-0.5 text-2xs text-[var(--ink-secondary)]">
                         {option.description}
                       </div>
                     ) : null}
                     {option.preview ? (
-                      <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap rounded-md border border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-2.5 py-1.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
+                      <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap rounded-[var(--radius-chip)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-secondary)]">
                         {option.preview}
                       </pre>
                     ) : null}
@@ -537,7 +782,6 @@ function QuestionCard({
         <input
           type="text"
           value={currentDraft.customText}
-          data-primary-control={currentQuestion.options.length === 0 ? "true" : undefined}
           onChange={(event) =>
             setCustomText(
               currentQuestion.id,
@@ -545,28 +789,41 @@ function QuestionCard({
               Boolean(currentQuestion.multiSelect),
             )
           }
+          onKeyDown={(event) => {
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              safeIndex < questions.length - 1
+            ) {
+              event.preventDefault();
+              setQuestionIndex((prev) => Math.min(questions.length - 1, prev + 1));
+            }
+          }}
           placeholder={
             currentQuestion.options.length > 0
               ? "Or enter a custom answer..."
               : "Type your answer..."
           }
           aria-label={`Custom answer for ${currentQuestion.header || currentQuestion.id}`}
-          className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+          className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
         />
       ) : null}
 
       {validationError ? (
-        <p role="alert" className="text-[11px] text-[var(--status-failed)]">
+        <p role="alert" className="text-2xs text-[var(--status-failed)]">
           {validationError}
         </p>
       ) : null}
 
-      <div className="flex items-center justify-between gap-2 pt-1">
+      <div className="flex items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-2">
         <button
           type="button"
           disabled={busy}
           onClick={() => void handleDismiss()}
-          className="cursor-pointer rounded-lg px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+          className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
         >
           Dismiss
         </button>
@@ -576,7 +833,11 @@ function QuestionCard({
             <button
               type="button"
               onClick={() => setQuestionIndex((prev) => Math.min(questions.length - 1, prev + 1))}
-              className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+              className={`cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors ${
+                promoteNext
+                  ? "bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] hover:bg-[var(--accent-primary-hover)]"
+                  : "border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+              }`}
             >
               Next
             </button>
@@ -584,7 +845,11 @@ function QuestionCard({
           <button
             type="submit"
             disabled={busy}
-            className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-50"
+            className={`cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+              promoteNext
+                ? "border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+                : "bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] hover:bg-[var(--accent-primary-hover)]"
+            }`}
           >
             {busy ? "Sending..." : isMessageMode ? "Send Answer" : "Submit"}
           </button>
@@ -596,10 +861,22 @@ function QuestionCard({
 
 function SecretRequestCard({
   threadId,
+  turnItemId,
   item,
+  provenance,
+  fallbackSummary,
+  itemLoadState = "ready",
+  itemLoadError,
+  onRetryLoad,
 }: {
   readonly threadId: string;
-  readonly item: WireOrchestrationV2SecretRequestTurnItem;
+  readonly turnItemId: string;
+  readonly item: WireOrchestrationV2SecretRequestTurnItem | null;
+  readonly provenance?: ChildSubagentProvenance | null | undefined;
+  readonly fallbackSummary?: string | null | undefined;
+  readonly itemLoadState?: ItemLoadState;
+  readonly itemLoadError?: string | null | undefined;
+  readonly onRetryLoad?: (() => void) | undefined;
 }) {
   const answerSecretRequest = useCockpitStore((state) => state.answerSecretRequest);
   const openExternal = useCockpitStore((state) => state.openExternal);
@@ -607,12 +884,14 @@ function SecretRequestCard({
   // Kept strictly in ephemeral React state; never written to localStorage or logged.
   const [singleValue, setSingleValue] = useState("");
   const [fieldValues, setFieldValues] = useState<Readonly<Record<string, string>>>({});
+  const [showSingle, setShowSingle] = useState(false);
+  const [revealedFields, setRevealedFields] = useState<Readonly<Record<string, boolean>>>({});
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || item === null) return;
     const answer = buildSecretRequestAnswerPayload(item, singleValue, fieldValues);
     if (answer === null) {
       setErrorText("Please complete all required fields.");
@@ -628,6 +907,8 @@ function SecretRequestCard({
       });
       setSingleValue("");
       setFieldValues({});
+      setShowSingle(false);
+      setRevealedFields({});
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : String(error));
     } finally {
@@ -642,11 +923,13 @@ function SecretRequestCard({
     try {
       await answerSecretRequest({
         threadId,
-        turnItemId: item.id,
+        turnItemId: item?.id ?? turnItemId,
         answer: { type: "decline" },
       });
       setSingleValue("");
       setFieldValues({});
+      setShowSingle(false);
+      setRevealedFields({});
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : String(error));
     } finally {
@@ -654,11 +937,60 @@ function SecretRequestCard({
     }
   };
 
+  if (item === null) {
+    const isUnavailable = itemLoadState === "unavailable";
+    return (
+      <div className={`space-y-2.5 text-xs ${CARD_SHELL_NEEDS_YOU}`}>
+        {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
+        <div className="flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
+          <KeyRound
+            className="h-3.5 w-3.5 shrink-0 text-[var(--status-needs-you)]"
+            aria-hidden="true"
+          />
+          <span className="truncate">{fallbackSummary || "Secret required"}</span>
+        </div>
+        <p className="text-[var(--ink-secondary)]">
+          {isUnavailable
+            ? `Request details unavailable${itemLoadError ? `: ${itemLoadError}` : "."}`
+            : "Loading secret request details..."}
+        </p>
+        {errorText ? (
+          <p role="alert" className="text-2xs text-[var(--status-failed)]">
+            {errorText}
+          </p>
+        ) : null}
+        <div className="flex items-center gap-1.5 border-t border-[var(--hairline-subtle)] pt-2">
+          {isUnavailable && onRetryLoad ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onRetryLoad}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
+            >
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+              Retry
+            </button>
+          ) : null}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleDecline()}
+            className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-50"
+          >
+            Decline
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <form
       onSubmit={(event) => void handleSave(event)}
-      className="space-y-2.5 rounded-xl border border-[var(--status-needs-you)]/35 bg-[var(--surface-panel)] p-3.5"
+      className={`space-y-2.5 ${CARD_SHELL_NEEDS_YOU}`}
     >
+      {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
+
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
           <KeyRound
@@ -671,7 +1003,7 @@ function SecretRequestCard({
           <button
             type="button"
             onClick={() => void openExternal(item.url!).catch(() => undefined)}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
             Open setup
             <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -683,67 +1015,107 @@ function SecretRequestCard({
 
       {item.fields && item.fields.length > 0 ? (
         <div className="space-y-2">
-          {item.fields.map((field, fieldIndex) => {
+          {item.fields.map((field) => {
             const isMasked = field.secret !== false;
+            const revealed = revealedFields[field.name] === true;
             return (
               <div key={field.name} className="space-y-1">
                 <label
                   htmlFor={`secret-${item.id}-${field.name}`}
-                  className="block text-[11px] font-medium text-[var(--ink-secondary)]"
+                  className="block text-2xs font-medium text-[var(--ink-secondary)]"
                 >
                   {field.label}
                 </label>
-                <input
-                  id={`secret-${item.id}-${field.name}`}
-                  type={isMasked ? "password" : "text"}
-                  autoComplete={isMasked ? "new-password" : "off"}
-                  spellCheck={false}
-                  data-primary-control={fieldIndex === 0 ? "true" : undefined}
-                  value={fieldValues[field.name] ?? ""}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setFieldValues((prev) => ({ ...prev, [field.name]: value }));
-                  }}
-                  placeholder={field.placeholder ?? ""}
-                  className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                />
+                <div className="relative flex items-center">
+                  <input
+                    id={`secret-${item.id}-${field.name}`}
+                    type={isMasked && !revealed ? "password" : "text"}
+                    autoComplete={isMasked ? "new-password" : "off"}
+                    spellCheck={false}
+                    value={fieldValues[field.name] ?? ""}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setFieldValues((prev) => ({ ...prev, [field.name]: value }));
+                    }}
+                    placeholder={field.placeholder ?? ""}
+                    className={`w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] py-1.5 pl-3 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none ${
+                      isMasked ? "pr-9" : "pr-3"
+                    }`}
+                  />
+                  {isMasked ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRevealedFields((prev) => ({ ...prev, [field.name]: !revealed }))
+                      }
+                      aria-pressed={revealed}
+                      aria-label="Show secret"
+                      className="absolute right-1.5 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      {revealed ? (
+                        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  ) : null}
+                </div>
               </div>
             );
           })}
         </div>
       ) : (
-        <input
-          type="password"
-          autoComplete="new-password"
-          spellCheck={false}
-          data-primary-control="true"
-          value={singleValue}
-          onChange={(event) => setSingleValue(event.target.value)}
-          placeholder={item.placeholder ?? "Enter secret value"}
-          aria-label={item.label}
-          className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-        />
+        <div className="relative flex items-center">
+          <input
+            type={showSingle ? "text" : "password"}
+            autoComplete="new-password"
+            spellCheck={false}
+            value={singleValue}
+            onChange={(event) => setSingleValue(event.target.value)}
+            placeholder={item.placeholder ?? "Enter secret value"}
+            aria-label={item.label}
+            className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] py-1.5 pl-3 pr-9 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => setShowSingle((prev) => !prev)}
+            aria-pressed={showSingle}
+            aria-label="Show secret"
+            className="absolute right-1.5 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            {showSingle ? (
+              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
       )}
 
+      <p className="flex items-center gap-1.5 text-2xs text-[var(--ink-muted)]">
+        <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>Kept in memory only · never saved to browser storage</span>
+      </p>
+
       {errorText ? (
-        <p role="alert" className="text-[11px] text-[var(--status-failed)]">
+        <p role="alert" className="text-2xs text-[var(--status-failed)]">
           {errorText}
         </p>
       ) : null}
 
-      <div className="flex items-center justify-between gap-2 pt-0.5">
+      <div className="flex items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-2">
         <button
           type="button"
           disabled={busy}
           onClick={() => void handleDecline()}
-          className="cursor-pointer rounded-lg px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-50"
+          className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-50"
         >
           Decline
         </button>
         <button
           type="submit"
           disabled={busy}
-          className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-50"
+          className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-50"
         >
           {busy ? "Saving..." : "Submit"}
         </button>
@@ -762,6 +1134,7 @@ interface MissingItemTarget {
 export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
   const projection = useCockpitStore((state) => state.activeThread.projection);
   const shell = useCockpitStore((state) => state.shell);
+  const providers = useCockpitStore((state) => state.providers);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const subagentSummaries = useCockpitStore(
     (state) => state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES,
@@ -776,6 +1149,11 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     readonly collapsed: boolean;
     readonly atFocusNonce: number;
   }>({ collapsed: false, atFocusNonce: 0 });
+  const [stepperState, setStepperState] = useState<{
+    readonly cardId: string | null;
+    readonly atFocusNonce: number;
+    readonly showAll: boolean;
+  }>({ cardId: null, atFocusNonce: 0, showAll: false });
   const [childItemsByKey, setChildItemsByKey] = useState<
     Readonly<Record<string, WireOrchestrationV2TurnItem | null>>
   >({});
@@ -791,18 +1169,37 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     [projection],
   );
 
-  const ownRequestIds = useMemo(
+  const ownActionIds = useMemo(
     () =>
-      new Set(actions.flatMap((action) => (action.kind === "secret" ? [] : [action.requestId]))),
+      new Set(
+        actions.map((action) => (action.kind === "secret" ? action.turnItemId : action.requestId)),
+      ),
     [actions],
   );
 
-  const childPendingRequests = useMemo(() => {
-    const raw = selectChildPendingRuntimeRequestsForRoot(shell, threadId);
-    return raw.filter(
-      (child) => child.threadId !== threadId && !ownRequestIds.has(child.request.id),
-    );
-  }, [ownRequestIds, shell, threadId]);
+  const childPendingActions = useMemo(() => {
+    const parentAudienceIdsByThread = new Map<string, Set<string>>();
+    for (const entry of Object.values(subagentTelemetryByKey)) {
+      if (!entry.childThreadId) continue;
+      for (const pending of entry.pendingActions) {
+        if (pending.audience !== "parent") continue;
+        let set = parentAudienceIdsByThread.get(entry.childThreadId);
+        if (!set) {
+          set = new Set<string>();
+          parentAudienceIdsByThread.set(entry.childThreadId, set);
+        }
+        if (pending.requestId) set.add(pending.requestId);
+        if (pending.turnItemId) set.add(pending.turnItemId);
+      }
+    }
+
+    const raw = selectChildPendingOperatorActionsForRoot(shell, threadId);
+    return raw.filter((child) => {
+      if (child.threadId === threadId || ownActionIds.has(child.id)) return false;
+      const parentOnlyIds = parentAudienceIdsByThread.get(child.threadId);
+      return parentOnlyIds === undefined || !parentOnlyIds.has(child.id);
+    });
+  }, [ownActionIds, shell, subagentTelemetryByKey, threadId]);
 
   const childAliasesByThreadId = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -816,7 +1213,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
       set.add(alias);
     };
 
-    for (const child of childPendingRequests) {
+    for (const child of childPendingActions) {
       addAlias(child.threadId, child.threadId);
     }
     for (const sub of projection?.subagents ?? []) {
@@ -836,26 +1233,148 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
       }
     }
     return map;
-  }, [childPendingRequests, projection?.subagents, subagentSummaries, subagentTelemetryByKey]);
+  }, [childPendingActions, projection?.subagents, subagentSummaries, subagentTelemetryByKey]);
 
-  const orderedCardTargets: ReadonlyArray<CardTargetDescriptor> = useMemo(() => {
-    const cards: CardTargetDescriptor[] = [];
-    for (const action of actions) {
-      cards.push({
-        cardId: action.id,
-        requestId: action.kind === "secret" ? action.turnItemId : action.requestId,
-        childKeys: new Set<string>(),
+  const childProvenanceByThreadId = useMemo(() => {
+    const providerDriverByInstanceId = new Map<string, string>();
+    for (const provider of providers) {
+      providerDriverByInstanceId.set(provider.instanceId, provider.driver);
+    }
+
+    const telemetryByChildThreadId = new Map<string, (typeof subagentTelemetryByKey)[string]>();
+    for (const entry of Object.values(subagentTelemetryByKey)) {
+      if (entry.childThreadId) {
+        telemetryByChildThreadId.set(entry.childThreadId, entry);
+      }
+    }
+
+    const subagentByChildThreadId = new Map<
+      string,
+      NonNullable<typeof projection>["subagents"][number]
+    >();
+    for (const sub of projection?.subagents ?? []) {
+      if (sub.childThreadId) {
+        subagentByChildThreadId.set(sub.childThreadId, sub);
+      }
+    }
+
+    const summaryByChildThreadId = new Map<string, WireOrchestrationV2SubagentSummary>();
+    for (const summary of subagentSummaries) {
+      if (summary.childThreadId) {
+        summaryByChildThreadId.set(summary.childThreadId, summary);
+      }
+    }
+
+    const map = new Map<string, ChildSubagentProvenance>();
+    for (const child of childPendingActions) {
+      if (map.has(child.threadId)) continue;
+      const childShell = shell.threadsById[child.threadId];
+      const telemetry = telemetryByChildThreadId.get(child.threadId);
+      const subagentRecord = subagentByChildThreadId.get(child.threadId);
+      const summary = summaryByChildThreadId.get(child.threadId);
+
+      const providerInstanceId =
+        telemetry?.providerInstanceId ??
+        subagentRecord?.providerInstanceId ??
+        summary?.providerInstanceId ??
+        childShell?.providerInstanceId ??
+        null;
+      const driver =
+        telemetry?.providerDriver ??
+        subagentRecord?.driver ??
+        summary?.driver ??
+        (providerInstanceId
+          ? (providerDriverByInstanceId.get(providerInstanceId) ?? null)
+          : null) ??
+        providerInstanceId;
+
+      const rawModel =
+        telemetry?.model ??
+        subagentRecord?.model ??
+        summary?.model ??
+        childShell?.modelSelection?.model ??
+        null;
+
+      const rawOrigin = telemetry?.origin ?? summary?.origin ?? subagentRecord?.origin;
+      const origin: InspectedChildTarget["origin"] =
+        rawOrigin === "provider_native" ? "provider_native" : "app_owned";
+
+      map.set(child.threadId, {
+        childThreadId: child.threadId,
+        title: child.title,
+        provider: driver,
+        modelLabel: formatCompactModelEffort(rawModel, null, true),
+        inspectTarget: {
+          key: telemetry?.key ?? summary?.key ?? child.threadId,
+          owningThreadId: telemetry?.owningThreadId ?? threadId,
+          subagentId:
+            telemetry?.subagentId ?? summary?.subagentId ?? subagentRecord?.id ?? child.threadId,
+          childThreadId: child.threadId,
+          origin,
+        },
       });
     }
-    for (const child of childPendingRequests) {
+    return map;
+  }, [
+    childPendingActions,
+    projection?.subagents,
+    providers,
+    shell,
+    subagentSummaries,
+    subagentTelemetryByKey,
+    threadId,
+  ]);
+
+  const trayCards: ReadonlyArray<TrayCardDescriptor> = useMemo(() => {
+    const cards: TrayCardDescriptor[] = [];
+    for (const action of actions) {
+      const requestId = action.kind === "secret" ? action.turnItemId : action.requestId;
+      const renderKey =
+        action.kind === "question" ? `${action.id}:${action.item?.id ?? "pending"}` : action.id;
       cards.push({
-        cardId: `child:${child.threadId}:${child.request.id}`,
-        requestId: child.request.id,
+        cardId: action.id,
+        renderKey,
+        kind: action.kind,
+        requestId,
+        sourceLabel: "Root",
+        chipLabel: `${formatKindLabel(action.kind)} · Root`,
+        childThreadId: null,
+        childKeys: new Set<string>(),
+        ownAction: action,
+        childAction: null,
+        provenance: null,
+      });
+    }
+    for (const child of childPendingActions) {
+      const cardId = `child:${child.threadId}:${child.kind}:${child.id}`;
+      const itemId = resolveChildActionItemId(child);
+      const fetchedItem = childItemsByKey[`${child.threadId}:${itemId}`] ?? null;
+      const renderKey =
+        child.kind === "question"
+          ? `${cardId}:${fetchedItem?.type === "user_input_request" ? fetchedItem.id : "pending"}`
+          : cardId;
+      cards.push({
+        cardId,
+        renderKey,
+        kind: child.kind,
+        requestId: child.id,
+        sourceLabel: child.title,
+        chipLabel: `${formatKindLabel(child.kind)} · ${child.title}`,
+        childThreadId: child.threadId,
         childKeys: childAliasesByThreadId.get(child.threadId) ?? new Set<string>([child.threadId]),
+        ownAction: null,
+        childAction: child,
+        provenance: childProvenanceByThreadId.get(child.threadId) ?? null,
       });
     }
     return cards;
-  }, [actions, childAliasesByThreadId, childPendingRequests]);
+  }, [
+    actions,
+    childAliasesByThreadId,
+    childItemsByKey,
+    childPendingActions,
+    childProvenanceByThreadId,
+  ]);
 
   const ownMissingTargets: ReadonlyArray<MissingItemTarget> = useMemo(
     () =>
@@ -882,8 +1401,8 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
 
   const childMissingTargets: ReadonlyArray<MissingItemTarget> = useMemo(
     () =>
-      childPendingRequests.flatMap((child) => {
-        const itemId = resolveChildRequestItemId(child);
+      childPendingActions.flatMap((child) => {
+        const itemId = resolveChildActionItemId(child);
         const key = `${child.threadId}:${itemId}`;
         if (childItemsByKey[key] !== undefined && childItemsByKey[key] !== null) return [];
         return [
@@ -895,7 +1414,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
           },
         ];
       }),
-    [childItemsByKey, childPendingRequests],
+    [childItemsByKey, childPendingActions],
   );
 
   const missingTargets = useMemo(
@@ -983,66 +1502,92 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     return { state: "loading", error: null };
   };
 
-  const totalActions = actions.length + childPendingRequests.length;
+  const totalActions = trayCards.length;
   const effectiveFocusNonce = Math.max(focusNeedsYouTarget.nonce, focusNeedsYouNonce);
   const collapsed = collapsedState.collapsed && collapsedState.atFocusNonce === effectiveFocusNonce;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consumes store focusNeedsYou nonce once, focusing matched card control or neutral tray container when explicit target cleared
+  const activeFocusTarget =
+    focusNeedsYouTarget.nonce === effectiveFocusNonce
+      ? focusNeedsYouTarget
+      : { nonce: effectiveFocusNonce, childKey: null, requestId: null };
+  const hasExplicitFocusTarget = Boolean(activeFocusTarget.requestId || activeFocusTarget.childKey);
+
+  const focusMatchedCard = useMemo(() => {
+    if (effectiveFocusNonce <= 0) return null;
+    if (activeFocusTarget.requestId !== null) {
+      return (
+        trayCards.find(
+          (card) =>
+            card.requestId === activeFocusTarget.requestId &&
+            (activeFocusTarget.childKey === null || card.childKeys.has(activeFocusTarget.childKey)),
+        ) ?? null
+      );
+    }
+    if (activeFocusTarget.childKey !== null) {
+      return trayCards.find((card) => card.childKeys.has(activeFocusTarget.childKey!)) ?? null;
+    }
+    return trayCards[0] ?? null;
+  }, [activeFocusTarget.childKey, activeFocusTarget.requestId, effectiveFocusNonce, trayCards]);
+
+  // Jump the stepper synchronously in render when a new focus target arrives so the card is visible before focus runs.
+  const preferredCardId =
+    stepperState.atFocusNonce === effectiveFocusNonce
+      ? stepperState.cardId
+      : (focusMatchedCard?.cardId ?? stepperState.cardId);
+
+  const resolvedIndex = preferredCardId
+    ? trayCards.findIndex((card) => card.cardId === preferredCardId)
+    : -1;
+  const activeIndex = resolvedIndex >= 0 ? resolvedIndex : 0;
+  const activeCardId = trayCards[activeIndex]?.cardId ?? null;
+  const showAll = stepperState.showAll;
+
+  // Pin the displayed cardId immediately during render so newly prepended root requests never swap Approve under the pointer.
+  if (
+    activeCardId !== null &&
+    (stepperState.cardId !== activeCardId || stepperState.atFocusNonce !== effectiveFocusNonce)
+  ) {
+    setStepperState({
+      ...stepperState,
+      cardId: activeCardId,
+      atFocusNonce: effectiveFocusNonce,
+    });
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consumes store focusNeedsYou nonce once, focusing matched card container safely without auto-focusing Approve
   useEffect(() => {
     if (effectiveFocusNonce <= 0 || effectiveFocusNonce <= consumedFocusNeedsYouNonce) return;
     if (totalActions === 0) return;
 
     consumeFocusNeedsYou(effectiveFocusNonce);
 
-    const activeTarget =
-      focusNeedsYouTarget.nonce === effectiveFocusNonce
-        ? focusNeedsYouTarget
-        : { nonce: effectiveFocusNonce, childKey: null, requestId: null };
-
-    const hasExplicitTarget = Boolean(activeTarget.requestId || activeTarget.childKey);
-
-    const matchedDescriptor =
-      activeTarget.requestId !== null
-        ? (orderedCardTargets.find(
-            (card) =>
-              card.requestId === activeTarget.requestId &&
-              (activeTarget.childKey === null || card.childKeys.has(activeTarget.childKey)),
-          ) ?? null)
-        : activeTarget.childKey !== null
-          ? (orderedCardTargets.find((card) => card.childKeys.has(activeTarget.childKey!)) ?? null)
-          : (orderedCardTargets[0] ?? null);
-
     const section = trayRef.current;
     if (section && typeof section.scrollIntoView === "function") {
       section.scrollIntoView({ block: "nearest" });
     }
 
-    const cardElement = matchedDescriptor
-      ? (cardElementsRef.current.get(matchedDescriptor.cardId) ?? null)
-      : null;
+    const targetCardId = hasExplicitFocusTarget
+      ? (focusMatchedCard?.cardId ?? null)
+      : (activeCardId ?? focusMatchedCard?.cardId ?? null);
+
+    const cardElement = targetCardId ? (cardElementsRef.current.get(targetCardId) ?? null) : null;
 
     if (cardElement) {
       if (typeof cardElement.scrollIntoView === "function") {
         cardElement.scrollIntoView({ block: "nearest" });
       }
-      focusCardPrimaryControl(cardElement);
+      cardElement.focus();
       return;
     }
 
-    if (hasExplicitTarget) {
-      section?.focus();
-      return;
-    }
-
-    if (section) {
-      focusCardPrimaryControl(section);
-    }
+    section?.focus();
   }, [
+    activeCardId,
     consumeFocusNeedsYou,
     consumedFocusNeedsYouNonce,
     effectiveFocusNonce,
-    focusNeedsYouTarget,
-    orderedCardTargets,
+    focusMatchedCard,
+    hasExplicitFocusTarget,
     totalActions,
   ]);
 
@@ -1056,6 +1601,123 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
 
   if (totalActions === 0) return null;
 
+  const collapsedSummary = formatCollapsedSummary(trayCards);
+
+  const selectCardAt = (nextIndex: number) => {
+    const clamped = Math.max(0, Math.min(trayCards.length - 1, nextIndex));
+    const nextCard = trayCards[clamped];
+    if (!nextCard) return;
+    setStepperState((prev) => ({
+      ...prev,
+      cardId: nextCard.cardId,
+      atFocusNonce: effectiveFocusNonce,
+    }));
+  };
+
+  const renderCardContent = (card: TrayCardDescriptor) => {
+    if (card.ownAction !== null) {
+      const action = card.ownAction;
+      if (action.kind === "approval") {
+        const matchingRow = projection?.visibleTurnItems.find(
+          (row) => row.item.type === "approval_request" && row.item.requestId === action.requestId,
+        );
+        const itemId =
+          matchingRow?.sourceItemId ?? deriveRuntimeRequestTurnItemId(action.requestId);
+        const key = `${threadId}:${itemId}`;
+        const loadInfo = resolveLoadInfo(key, action.item !== null);
+        return (
+          <ApprovalCard
+            threadId={threadId}
+            request={action.runtimeRequest}
+            item={action.item}
+            itemLoadState={loadInfo.state}
+            itemLoadError={loadInfo.error}
+            onRetryLoad={() => handleRetryLoad(threadId, itemId, false)}
+          />
+        );
+      }
+      if (action.kind === "question") {
+        const matchingRow = projection?.visibleTurnItems.find(
+          (row) =>
+            row.item.type === "user_input_request" && row.item.requestId === action.requestId,
+        );
+        const itemId =
+          matchingRow?.sourceItemId ?? deriveRuntimeRequestTurnItemId(action.requestId);
+        const key = `${threadId}:${itemId}`;
+        const loadInfo = resolveLoadInfo(key, action.item !== null);
+        return (
+          <QuestionCard
+            threadId={threadId}
+            request={action.runtimeRequest}
+            item={action.item}
+            itemLoadState={loadInfo.state}
+            itemLoadError={loadInfo.error}
+            onRetryLoad={() => handleRetryLoad(threadId, itemId, false)}
+          />
+        );
+      }
+      return (
+        <SecretRequestCard threadId={threadId} turnItemId={action.turnItemId} item={action.item} />
+      );
+    }
+
+    const child = card.childAction!;
+    const itemId = resolveChildActionItemId(child);
+    const key = `${child.threadId}:${itemId}`;
+    const fetchedItem = childItemsByKey[key] ?? null;
+
+    if (child.kind === "secret") {
+      const secretItem = fetchedItem?.type === "secret_request" ? fetchedItem : null;
+      const loadInfo = resolveLoadInfo(key, secretItem !== null);
+      return (
+        <SecretRequestCard
+          threadId={child.threadId}
+          turnItemId={itemId}
+          item={secretItem}
+          provenance={card.provenance}
+          fallbackSummary={child.summary}
+          itemLoadState={loadInfo.state}
+          itemLoadError={loadInfo.error}
+          onRetryLoad={() => handleRetryLoad(child.threadId, itemId, true)}
+        />
+      );
+    }
+
+    const cardRequest = toChildCardRuntimeRequest(child, fetchedItem);
+
+    if (child.kind === "question") {
+      const questionItem = fetchedItem?.type === "user_input_request" ? fetchedItem : null;
+      const loadInfo = resolveLoadInfo(key, questionItem !== null);
+      return (
+        <QuestionCard
+          threadId={child.threadId}
+          request={cardRequest}
+          item={questionItem}
+          provenance={card.provenance}
+          fallbackSummary={child.summary}
+          itemLoadState={loadInfo.state}
+          itemLoadError={loadInfo.error}
+          onRetryLoad={() => handleRetryLoad(child.threadId, itemId, true)}
+        />
+      );
+    }
+
+    const approvalItem = fetchedItem?.type === "approval_request" ? fetchedItem : null;
+    const loadInfo = resolveLoadInfo(key, approvalItem !== null);
+    return (
+      <ApprovalCard
+        threadId={child.threadId}
+        request={cardRequest}
+        item={approvalItem}
+        provenance={card.provenance}
+        fallbackSummary={child.summary}
+        itemLoadState={loadInfo.state}
+        itemLoadError={loadInfo.error}
+        onRetryLoad={() => handleRetryLoad(child.threadId, itemId, true)}
+      />
+    );
+  };
+
   return (
     <section
       ref={trayRef}
@@ -1063,172 +1725,161 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
       aria-label="Needs You action tray"
       className="shrink-0 bg-[var(--surface-canvas)] px-4 pb-2 focus:outline-none"
     >
-      <div className="mx-auto w-full max-w-[var(--stream-measure)] space-y-2.5 rounded-2xl border border-[var(--status-needs-you)]/30 bg-[var(--surface-panel)]/70 p-3">
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--status-needs-you)]">
-            <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Needs You</span>
-            <span className="tabular-nums rounded-full bg-[var(--status-needs-you-surface)] px-2 py-0.5 font-mono text-[10px]">
+      <div className="mx-auto w-full max-w-[var(--stream-measure)] space-y-2">
+        <div
+          className={
+            collapsed
+              ? "flex items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--hairline-strong)] border-l-2 border-l-[var(--status-needs-you)] bg-[var(--surface-panel)] px-3 py-2 shadow-[var(--edge-light)]"
+              : "flex flex-wrap items-center justify-between gap-2 px-0.5"
+          }
+        >
+          <div className="flex min-w-0 items-center gap-1.5 text-xs">
+            <AlertTriangle
+              className="h-3.5 w-3.5 shrink-0 text-[var(--status-needs-you)]"
+              aria-hidden="true"
+            />
+            <span className="shrink-0 font-semibold text-[var(--status-needs-you)]">Needs You</span>
+            <span className="tabular-nums shrink-0 rounded-full bg-[var(--status-needs-you-surface)] px-2 py-0.5 font-mono text-2xs font-medium text-[var(--status-needs-you)]">
               {totalActions}
             </span>
-          </div>
-          <button
-            type="button"
-            data-tray-collapse="true"
-            onClick={() =>
-              setCollapsedState({
-                collapsed: !collapsed,
-                atFocusNonce: effectiveFocusNonce,
-              })
-            }
-            aria-expanded={!collapsed}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          >
             {collapsed ? (
+              <span className="min-w-0 truncate text-xs text-[var(--ink-secondary)]">
+                · {collapsedSummary}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!collapsed && totalActions > 1 ? (
               <>
-                Expand
-                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                {!showAll ? (
+                  <div
+                    className="flex items-center gap-0.5"
+                    role="group"
+                    aria-label="Pending action stepper"
+                  >
+                    <button
+                      type="button"
+                      disabled={activeIndex === 0}
+                      onClick={() => selectCardAt(activeIndex - 1)}
+                      aria-label="Previous pending action"
+                      className="cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <span className="tabular-nums px-1 font-mono text-2xs text-[var(--ink-secondary)]">
+                      {activeIndex + 1} of {totalActions}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={activeIndex >= totalActions - 1}
+                      onClick={() => selectCardAt(activeIndex + 1)}
+                      aria-label="Next pending action"
+                      className="cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  aria-pressed={showAll}
+                  onClick={() =>
+                    setStepperState((prev) => ({
+                      ...prev,
+                      showAll: !prev.showAll,
+                      atFocusNonce: effectiveFocusNonce,
+                    }))
+                  }
+                  className="cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  {showAll ? "Single" : "Show all"}
+                </button>
               </>
-            ) : (
-              <>
-                Collapse
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              </>
-            )}
-          </button>
+            ) : null}
+
+            <button
+              type="button"
+              data-tray-collapse="true"
+              onClick={() =>
+                setCollapsedState({
+                  collapsed: !collapsed,
+                  atFocusNonce: effectiveFocusNonce,
+                })
+              }
+              aria-expanded={!collapsed}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 py-0.5 text-2xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              {collapsed ? (
+                <>
+                  Expand
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                </>
+              ) : (
+                <>
+                  Collapse
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        {!collapsed ? (
-          <div className="max-h-[340px] space-y-2 overflow-y-auto pr-0.5">
-            {actions.map((action) => {
-              if (action.kind === "approval") {
-                const matchingRow = projection?.visibleTurnItems.find(
-                  (row) =>
-                    row.item.type === "approval_request" && row.item.requestId === action.requestId,
-                );
-                const itemId =
-                  matchingRow?.sourceItemId ?? deriveRuntimeRequestTurnItemId(action.requestId);
-                const key = `${threadId}:${itemId}`;
-                const loadInfo = resolveLoadInfo(key, action.item !== null);
-                return (
-                  <div
-                    key={action.id}
-                    ref={registerCardRef(action.id)}
-                    tabIndex={-1}
-                    data-needs-you-card="true"
-                    data-request-id={action.requestId}
-                    className="focus:outline-none"
-                  >
-                    <ApprovalCard
-                      threadId={threadId}
-                      request={action.runtimeRequest}
-                      item={action.item}
-                      itemLoadState={loadInfo.state}
-                      itemLoadError={loadInfo.error}
-                      onRetryLoad={() => handleRetryLoad(threadId, itemId, false)}
-                    />
-                  </div>
-                );
-              }
-              if (action.kind === "question") {
-                const matchingRow = projection?.visibleTurnItems.find(
-                  (row) =>
-                    row.item.type === "user_input_request" &&
-                    row.item.requestId === action.requestId,
-                );
-                const itemId =
-                  matchingRow?.sourceItemId ?? deriveRuntimeRequestTurnItemId(action.requestId);
-                const key = `${threadId}:${itemId}`;
-                const loadInfo = resolveLoadInfo(key, action.item !== null);
-                return (
-                  <div
-                    key={`${action.id}:${action.item?.id ?? "pending"}`}
-                    ref={registerCardRef(action.id)}
-                    tabIndex={-1}
-                    data-needs-you-card="true"
-                    data-request-id={action.requestId}
-                    className="focus:outline-none"
-                  >
-                    <QuestionCard
-                      threadId={threadId}
-                      request={action.runtimeRequest}
-                      item={action.item}
-                      itemLoadState={loadInfo.state}
-                      itemLoadError={loadInfo.error}
-                      onRetryLoad={() => handleRetryLoad(threadId, itemId, false)}
-                    />
-                  </div>
-                );
-              }
+        {!collapsed && totalActions > 1 && !showAll ? (
+          <div
+            className="flex items-center gap-1 overflow-x-auto pb-0.5"
+            role="tablist"
+            aria-label="Pending actions"
+          >
+            {trayCards.map((card, index) => {
+              const isSelected = card.cardId === activeCardId;
+              const activeChipTone =
+                card.kind === "question"
+                  ? "border-[var(--status-input)]/60 bg-[var(--status-input-surface)] text-[var(--ink-primary)]"
+                  : "border-[var(--status-needs-you)]/60 bg-[var(--status-needs-you-surface)] text-[var(--ink-primary)]";
               return (
-                <div
-                  key={action.id}
-                  ref={registerCardRef(action.id)}
-                  tabIndex={-1}
-                  data-needs-you-card="true"
-                  data-request-id={action.turnItemId}
-                  className="focus:outline-none"
+                <button
+                  key={card.cardId}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => selectCardAt(index)}
+                  className={`max-w-[180px] shrink-0 cursor-pointer truncate rounded-[var(--radius-chip)] border px-2 py-0.5 text-2xs transition-colors ${
+                    isSelected
+                      ? `${activeChipTone} font-medium`
+                      : "border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:border-[var(--hairline-strong)] hover:text-[var(--ink-primary)]"
+                  }`}
                 >
-                  <SecretRequestCard threadId={threadId} item={action.item} />
-                </div>
+                  {card.chipLabel}
+                </button>
               );
             })}
+          </div>
+        ) : null}
 
-            {childPendingRequests.map((child) => {
-              const cardId = `child:${child.threadId}:${child.request.id}`;
-              const itemId = resolveChildRequestItemId(child);
-              const key = `${child.threadId}:${itemId}`;
-              const fetchedItem = childItemsByKey[key] ?? null;
-              const cardRequest = toCardRuntimeRequest(child.request, fetchedItem);
-
-              if (child.request.kind === "user_input") {
-                const questionItem =
-                  fetchedItem?.type === "user_input_request" ? fetchedItem : null;
-                const loadInfo = resolveLoadInfo(key, questionItem !== null);
-                return (
-                  <div
-                    key={`${cardId}:${questionItem?.id ?? "pending"}`}
-                    ref={registerCardRef(cardId)}
-                    tabIndex={-1}
-                    data-needs-you-card="true"
-                    data-request-id={child.request.id}
-                    data-child-thread-id={child.threadId}
-                    className="focus:outline-none"
-                  >
-                    <QuestionCard
-                      threadId={child.threadId}
-                      request={cardRequest}
-                      item={questionItem}
-                      subagentTitle={child.title}
-                      itemLoadState={loadInfo.state}
-                      itemLoadError={loadInfo.error}
-                      onRetryLoad={() => handleRetryLoad(child.threadId, itemId, true)}
-                    />
-                  </div>
-                );
-              }
-
-              const approvalItem = fetchedItem?.type === "approval_request" ? fetchedItem : null;
-              const loadInfo = resolveLoadInfo(key, approvalItem !== null);
+        {!collapsed ? (
+          <div
+            className={
+              showAll
+                ? "max-h-[244px] space-y-2 overflow-y-auto pr-0.5"
+                : "max-h-[224px] overflow-y-auto pr-0.5"
+            }
+          >
+            {trayCards.map((card) => {
+              const isHidden = !showAll && totalActions > 1 && card.cardId !== activeCardId;
               return (
                 <div
-                  key={cardId}
-                  ref={registerCardRef(cardId)}
+                  key={card.renderKey}
+                  ref={registerCardRef(card.cardId)}
                   tabIndex={-1}
+                  hidden={isHidden}
                   data-needs-you-card="true"
-                  data-request-id={child.request.id}
-                  data-child-thread-id={child.threadId}
-                  className="focus:outline-none"
+                  data-action-kind={card.kind}
+                  data-request-id={card.requestId}
+                  data-child-thread-id={card.childThreadId ?? undefined}
+                  className={isHidden ? "hidden" : CARD_FOCUS_RING_CLASS}
                 >
-                  <ApprovalCard
-                    threadId={child.threadId}
-                    request={cardRequest}
-                    item={approvalItem}
-                    subagentTitle={child.title}
-                    itemLoadState={loadInfo.state}
-                    itemLoadError={loadInfo.error}
-                    onRetryLoad={() => handleRetryLoad(child.threadId, itemId, true)}
-                  />
+                  {renderCardContent(card)}
                 </div>
               );
             })}

@@ -117,6 +117,7 @@ export function ProjectMonogram({
 }: ProjectMonogramProps) {
   const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
   const sizeClass = size === "md" ? "h-5 w-5" : "h-4 w-4";
+  const radiusClass = size === "md" ? "rounded-[5px]" : "rounded-[4px]";
   const wrapperClass = className
     ? `inline-flex ${sizeClass} shrink-0 items-center justify-center ${className}`
     : `inline-flex ${sizeClass} shrink-0 items-center justify-center`;
@@ -127,8 +128,8 @@ export function ProjectMonogram({
         aria-hidden="true"
         data-slot="project-monogram"
         data-variant="emoji"
-        className={`${wrapperClass} rounded-[5px] bg-[var(--surface-elevated)] leading-none select-none ${
-          size === "md" ? "text-[13px]" : "text-[11px]"
+        className={`${wrapperClass} ${radiusClass} bg-[var(--surface-elevated)] leading-none select-none ${
+          size === "md" ? "text-ui" : "text-2xs"
         }`}
       >
         {projectIcon.emoji.trim()}
@@ -153,7 +154,7 @@ export function ProjectMonogram({
         <img
           src={safeFaviconUrl}
           alt=""
-          className="h-full w-full rounded-[5px] object-contain"
+          className={`h-full w-full ${radiusClass} object-contain`}
           onError={() => setFailedFaviconUrl(safeFaviconUrl)}
         />
       </span>
@@ -181,7 +182,7 @@ export function ProjectMonogram({
     >
       <svg
         viewBox="0 0 16 16"
-        className="h-full w-full overflow-hidden rounded-[5px] font-mono select-none"
+        className={`h-full w-full overflow-hidden ${radiusClass} font-mono select-none`}
         style={{
           backgroundColor: "color-mix(in srgb, currentColor 16%, transparent)",
         }}

@@ -2,7 +2,9 @@ import type {
   WireChatAttachment,
   WireModelSelection,
   WireOrchestrationV2Run,
+  WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2ThreadShell,
   WireProviderInteractionMode,
   WireProviderStatus,
   WireRuntimeMode,
@@ -27,6 +29,7 @@ import {
   useState,
   type ClipboardEvent,
   type CSSProperties,
+  type DragEvent,
   type KeyboardEvent,
   type RefObject,
 } from "react";
@@ -37,6 +40,7 @@ import {
   type ComposerSendIntent,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type PendingDraftUpload } from "../state/cockpitStore.ts";
+import { selectFleetAgentsForThread } from "../state/fleetReducer.ts";
 import type { ComposerDraft } from "../state/localPersistence.ts";
 import {
   applyUltrathinkOption,
@@ -52,6 +56,7 @@ import {
   setOptionValue,
   type CockpitSlashCommandDefinition,
 } from "../state/providerOptions.ts";
+import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
@@ -88,14 +93,70 @@ export interface ComposerProps {
   readonly onSettleThread?: (() => void) | undefined;
 }
 
-export interface PermissionsPillProps {
+interface PermissionsPillProps {
   readonly runtimeMode: WireRuntimeMode;
   readonly align?: "left" | "right" | undefined;
+  readonly compact?: boolean | undefined;
   readonly onChangeRuntimeMode?: ((mode: WireRuntimeMode) => void) | undefined;
 }
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [] };
 const EMPTY_PENDING_UPLOADS: ReadonlyArray<PendingDraftUpload> = [];
+const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
+const MAX_LOCAL_PREVIEW_CACHE = 64;
+
+const IS_MAC =
+  typeof globalThis.navigator !== "undefined" &&
+  /mac|iphone|ipad|ipod/i.test(
+    (globalThis.navigator as { readonly userAgentData?: { readonly platform?: string } })
+      .userAgentData?.platform ??
+      globalThis.navigator.platform ??
+      globalThis.navigator.userAgent ??
+      "",
+  );
+
+const localAttachmentPreviewUrls = new Map<string, string>();
+
+function filePreviewKey(name: string, sizeBytes: number, mimeType: string): string {
+  return `${name}\u0000${sizeBytes}\u0000${mimeType}`;
+}
+
+function cacheLocalFilePreview(file: File): void {
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
+  if (!file.type.startsWith("image/")) return;
+  const key = filePreviewKey(file.name, file.size, file.type);
+  if (localAttachmentPreviewUrls.has(key)) return;
+  if (localAttachmentPreviewUrls.size >= MAX_LOCAL_PREVIEW_CACHE) {
+    const oldest = localAttachmentPreviewUrls.entries().next().value;
+    if (oldest) {
+      localAttachmentPreviewUrls.delete(oldest[0]);
+      if (typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(oldest[1]);
+      }
+    }
+  }
+  try {
+    localAttachmentPreviewUrls.set(key, URL.createObjectURL(file));
+  } catch {
+    // Ignore object URL failures in constrained runtimes.
+  }
+}
+
+function getLocalAttachmentPreviewUrl(attachment: WireChatAttachment): string | null {
+  if (attachment.type !== "image") return null;
+  return (
+    localAttachmentPreviewUrls.get(
+      filePreviewKey(attachment.name, attachment.sizeBytes, attachment.mimeType),
+    ) ?? null
+  );
+}
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function hasStoreBlockingAttachments(draftKey: string): boolean {
   return (
@@ -110,9 +171,24 @@ function hasStoreBlockingAttachments(draftKey: string): boolean {
 function resolveActiveRunActivity(
   projection: WireOrchestrationV2ThreadProjection | null,
   activeRun: WireOrchestrationV2Run | null,
+  fleetSummary: FleetSummaryCounts,
+  shellThread: WireOrchestrationV2ThreadShell | null,
 ): string {
   if (activeRun?.status === "preparing") return "Preparing workspace...";
-  if (activeRun?.status === "waiting") return "Waiting for input...";
+  if (activeRun?.status === "waiting") {
+    const activeAgents = fleetSummary.running + fleetSummary.needsYou;
+    if (activeAgents > 0 || shellThread?.blockedOnThreadWait === true) {
+      const waitingCount = Math.max(activeAgents, shellThread?.activeSubagentCount ?? 0);
+      if (waitingCount > 0) {
+        const agentWord = waitingCount === 1 ? "agent" : "agents";
+        return `Waiting on ${waitingCount} ${agentWord} · ${fleetSummary.done} done`;
+      }
+      return fleetSummary.done > 0
+        ? `Waiting on agents · ${fleetSummary.done} done`
+        : "Waiting on agents...";
+    }
+    return "Waiting for input...";
+  }
   if (projection !== null) {
     const rows = projection.visibleTurnItems;
     for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -145,9 +221,10 @@ function resolveActiveRunActivity(
   return "Working...";
 }
 
-export function PermissionsPill({
+function PermissionsPill({
   runtimeMode,
   align = "left",
+  compact = false,
   onChangeRuntimeMode,
 }: PermissionsPillProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -156,6 +233,7 @@ export function PermissionsPill({
 
   const activeOption = RUNTIME_MODE_OPTIONS.find((option) => option.id === runtimeMode) ?? null;
   const label = activeOption?.label ?? runtimeMode;
+  const isElevated = runtimeMode === "full-access";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes permissions popover on outside click or Escape
   useEffect(() => {
@@ -185,10 +263,19 @@ export function PermissionsPill({
     return (
       <span
         data-runtime-mode={runtimeMode}
-        className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-[var(--ink-muted)]"
+        data-permissions-compact={compact ? "true" : undefined}
+        // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces active permission mode on compact shield indicator
+        title={compact ? `Permissions: ${label}` : undefined}
+        className={`inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] text-xs ${
+          compact ? "size-7" : "h-7 px-2"
+        } ${
+          isElevated
+            ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]"
+            : "text-[var(--ink-muted)]"
+        }`}
       >
-        <Shield className="h-3 w-3 shrink-0" aria-hidden="true" />
-        <span>{label}</span>
+        <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        {compact ? null : <span>{label}</span>}
       </span>
     );
   }
@@ -199,25 +286,35 @@ export function PermissionsPill({
         ref={triggerRef}
         type="button"
         data-runtime-mode={runtimeMode}
+        data-permissions-compact={compact ? "true" : undefined}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-label={`Permissions: ${label}`}
+        // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title exposes current permission posture on hover
+        title={`Permissions: ${label}`}
         onClick={() => setMenuOpen((prev) => !prev)}
-        className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 text-xs font-medium transition-colors ${
+        className={`inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] border border-transparent text-xs font-medium transition-colors ${
+          compact ? "size-7" : "h-7 px-2"
+        } ${
           menuOpen
             ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-            : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            : isElevated
+              ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
+              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         }`}
       >
-        <Shield className="h-3 w-3 shrink-0" aria-hidden="true" />
-        <span>{label}</span>
+        <Shield
+          className={compact ? "h-3.5 w-3.5 shrink-0" : "h-3 w-3 shrink-0"}
+          aria-hidden="true"
+        />
+        {compact ? null : <span>{label}</span>}
       </button>
 
       {menuOpen ? (
         <div
           role="menu"
           aria-label="Permissions mode"
-          className={`absolute bottom-full z-40 mb-1.5 w-[264px] max-w-[calc(100vw-32px)] rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)] ${
+          className={`absolute bottom-full z-[var(--z-popover)] mb-1.5 w-[264px] max-w-[calc(100vw-32px)] rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)] ${
             align === "right" ? "right-0" : "left-0"
           }`}
         >
@@ -234,7 +331,7 @@ export function PermissionsPill({
                   setMenuOpen(false);
                   triggerRef.current?.focus();
                 }}
-                className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left transition-colors ${
                   selected
                     ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
                     : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -244,7 +341,7 @@ export function PermissionsPill({
                   <span className="block text-xs font-medium text-[var(--ink-primary)]">
                     {option.label}
                   </span>
-                  <span className="block text-[11px] leading-snug text-[var(--ink-muted)]">
+                  <span className="block text-2xs leading-snug text-[var(--ink-muted)]">
                     {option.description}
                   </span>
                 </span>
@@ -288,11 +385,18 @@ export function Composer({
 }: ComposerProps) {
   const storeProviders = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
+  const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const activeThreadProjection = useCockpitStore((state) =>
     threadId !== null ? state.activeThread.projection : null,
   );
   const shellThread = useCockpitStore((state) =>
     threadId !== null ? (state.shell.threadsById[threadId] ?? null) : null,
+  );
+  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const threadSubagentsEntries = useCockpitStore((state) =>
+    threadId !== null
+      ? (state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES)
+      : EMPTY_SUBAGENT_SUMMARIES,
   );
   const storedDraft = useCockpitStore((state) => state.draftsByThreadId[draftKey] ?? EMPTY_DRAFT);
   const pendingUploads = useCockpitStore(
@@ -301,6 +405,8 @@ export function Composer({
   const startDraftImageUploads = useCockpitStore((state) => state.startDraftImageUploads);
   const retryDraftImageUpload = useCockpitStore((state) => state.retryDraftImageUpload);
   const removeDraftImageUpload = useCockpitStore((state) => state.removeDraftImageUpload);
+  const setFleetRailOpen = useCockpitStore((state) => state.setFleetRailOpen);
+  const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
 
   const providers = providersProp ?? storeProviders;
   const hasDockedModelPicker = Boolean(
@@ -312,7 +418,10 @@ export function Composer({
   const [composerError, setComposerError] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [dismissedSlash, setDismissedSlash] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const slashMenuRef = useRef<HTMLDivElement | null>(null);
+  const dragDepthRef = useRef(0);
 
   const uploadingItems = useMemo(
     () => pendingUploads.filter((entry) => entry.status === "uploading"),
@@ -346,10 +455,28 @@ export function Composer({
     threadId !== null && activeThreadProjection?.thread.id === threadId
       ? activeThreadProjection
       : null;
+  const fleetAgents = useMemo(() => {
+    if (threadId === null) return [];
+    return selectFleetAgentsForThread({
+      threadId,
+      telemetryByKey: subagentTelemetryByKey,
+      summaries: threadSubagentsEntries,
+      projection: threadProjection,
+    });
+  }, [subagentTelemetryByKey, threadId, threadProjection, threadSubagentsEntries]);
+  const fleetSummary = useMemo(
+    () => summarizeFleet(fleetAgents, threadsById),
+    [fleetAgents, threadsById],
+  );
+  const liveSubagentCount = fleetSummary.running + fleetSummary.needsYou;
+
   const activeRun = useMemo(() => selectActiveRun(threadProjection), [threadProjection]);
   const activeActivityLabel = useMemo(
-    () => (hasActiveRun ? resolveActiveRunActivity(threadProjection, activeRun) : ""),
-    [activeRun, hasActiveRun, threadProjection],
+    () =>
+      hasActiveRun
+        ? resolveActiveRunActivity(threadProjection, activeRun, fleetSummary, shellThread)
+        : "",
+    [activeRun, fleetSummary, hasActiveRun, shellThread, threadProjection],
   );
   const activeRunStartedAtMs = useMemo(() => {
     const raw = activeRun?.startedAt ?? activeRun?.requestedAt ?? null;
@@ -382,15 +509,33 @@ export function Composer({
 
   const slashMatch = /^\/([^\s]*)$/u.exec(storedDraft.text);
   const slashQuery = slashMatch ? (slashMatch[1] ?? "") : null;
-  const slashCommands = useMemo(
-    () =>
-      slashQuery !== null && !dismissedSlash
-        ? filterSlashCommands(slashQuery, providerSlashCommands)
-        : [],
-    [dismissedSlash, providerSlashCommands, slashQuery],
-  );
+  const slashCommands = useMemo(() => {
+    if (slashQuery === null || dismissedSlash) return [];
+    return filterSlashCommands(slashQuery, providerSlashCommands).filter((cmd) => {
+      if (cmd.source !== "builtin") return true;
+      if (cmd.name === "stop") return onStopActiveRun !== undefined;
+      if (cmd.name === "fork") return onForkThread !== undefined;
+      if (cmd.name === "settle") return onSettleThread !== undefined;
+      return true;
+    });
+  }, [
+    dismissedSlash,
+    onForkThread,
+    onSettleThread,
+    onStopActiveRun,
+    providerSlashCommands,
+    slashQuery,
+  ]);
   const showSlashMenu = slashQuery !== null && !dismissedSlash && slashCommands.length > 0;
   const clampedSlashIndex = Math.min(slashIndex, Math.max(0, slashCommands.length - 1));
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls keyboard-selected slash command option into view inside the bounded menu
+  useEffect(() => {
+    if (!showSlashMenu) return;
+    slashMenuRef.current
+      ?.querySelector<HTMLElement>(`[data-slash-index="${clampedSlashIndex}"]`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [clampedSlashIndex, showSlashMenu]);
 
   const ultrathinkEnabled =
     Boolean(storedDraft.ultrathink) ||
@@ -486,6 +631,9 @@ export function Composer({
 
   const uploadFiles = (files: ReadonlyArray<File>) => {
     if (files.length === 0) return;
+    for (const file of files) {
+      cacheLocalFilePreview(file);
+    }
     setComposerError(null);
     startDraftImageUploads(draftKey, threadId ?? draftKey, files);
   };
@@ -497,6 +645,52 @@ export function Composer({
 
   const handleRemovePendingUpload = (uploadId: string) => {
     removeDraftImageUpload(draftKey, uploadId);
+  };
+
+  const handleOpenFleet = () => {
+    if (threadId === null) return;
+    inspectSubagent(null);
+    setFleetRailOpen(threadId, true);
+  };
+
+  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    const hasFiles = Array.from(event.dataTransfer?.types ?? []).includes("Files");
+    if (!hasFiles) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    const hasFiles = Array.from(event.dataTransfer?.types ?? []).includes("Files");
+    if (!hasFiles) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    if (!isDragOver) setIsDragOver(true);
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!isDragOver && dragDepthRef.current === 0) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    const allFiles = Array.from(event.dataTransfer?.files ?? []);
+    if (allFiles.length === 0) return;
+    event.preventDefault();
+    const imageFiles = allFiles.filter((file) => file.type.startsWith("image/"));
+    if (imageFiles.length === 0) {
+      setComposerError("Only image files can be attached.");
+      return;
+    }
+    setComposerError(null);
+    uploadFiles(imageFiles);
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -624,13 +818,21 @@ export function Composer({
   const showAttachmentStrip =
     freshContext || storedDraft.attachments.length > 0 || pendingUploads.length > 0;
 
-  const shouldRenderPermissionsPill =
+  const shouldRenderFullPermissionsPill =
     runtimeMode !== undefined &&
     (showPermissionsPill === true ||
-      (showPermissionsPill === undefined && runtimeMode !== defaultRuntimeMode));
+      (showPermissionsPill === undefined &&
+        (runtimeMode === "full-access" || runtimeMode !== defaultRuntimeMode)));
+  const shouldRenderCompactPermissionsIcon =
+    runtimeMode !== undefined &&
+    showPermissionsPill === undefined &&
+    !shouldRenderFullPermissionsPill;
 
   const showCircularStopCta =
     hasActiveRun && !hasContent && !hasBlockingAttachments && onStopActiveRun !== undefined;
+
+  const steerShortcutHint = IS_MAC ? "⌘↵" : "Ctrl+↵";
+  const steerShortcutAria = IS_MAC ? "⌘↵" : "Ctrl+Enter";
 
   return (
     <div
@@ -641,13 +843,15 @@ export function Composer({
       <div className="relative mx-auto w-full max-w-[var(--stream-measure)]">
         {showSlashMenu ? (
           <div
+            ref={slashMenuRef}
             role="listbox"
             aria-label="Slash commands"
-            className="absolute right-0 bottom-full left-0 z-30 mb-2 max-h-56 overflow-y-auto rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
+            className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
           >
             {slashCommands.map((cmd, idx) => (
               <button
                 key={`${cmd.source}:${cmd.name}`}
+                data-slash-index={idx}
                 type="button"
                 role="option"
                 aria-selected={idx === clampedSlashIndex}
@@ -655,21 +859,26 @@ export function Composer({
                   event.preventDefault();
                   applySlashCommandSelection(cmd);
                 }}
-                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-xs transition-colors ${
                   idx === clampedSlashIndex
                     ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
                     : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  <span className="font-mono font-semibold text-[var(--ink-primary)]">
+                  <span className="shrink-0 font-mono font-semibold text-[var(--ink-primary)]">
                     /{cmd.name}
                   </span>
-                  <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                  {cmd.inputHint ? (
+                    <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
+                      {cmd.inputHint}
+                    </span>
+                  ) : null}
+                  <span className="truncate text-2xs text-[var(--ink-muted)]">
                     {cmd.description}
                   </span>
                 </span>
-                <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-muted)] uppercase">
+                <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-muted)] uppercase">
                   {cmd.source}
                 </span>
               </button>
@@ -690,8 +899,18 @@ export function Composer({
                   startedAtMs={activeRunStartedAtMs}
                   completedAtMs={null}
                   format="compact"
-                  className="shrink-0 font-mono text-[11px] text-[var(--ink-muted)]"
+                  className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
                 />
+              ) : null}
+              {liveSubagentCount > 0 ? (
+                <button
+                  type="button"
+                  data-composer-fleet-chip="true"
+                  onClick={handleOpenFleet}
+                  className="shrink-0 cursor-pointer rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  · {liveSubagentCount} {liveSubagentCount === 1 ? "subagent" : "subagents"}
+                </button>
               ) : null}
             </div>
             {onStopActiveRun && !showCircularStopCta ? (
@@ -699,7 +918,7 @@ export function Composer({
                 type="button"
                 onClick={onStopActiveRun}
                 aria-label="Stop active run"
-                className="shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--status-failed)]"
+                className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--status-failed)]"
               >
                 Stop
               </button>
@@ -710,14 +929,14 @@ export function Composer({
         {composerError ? (
           <div
             role="alert"
-            className="mx-5 flex items-center justify-between gap-2 rounded-t-xl border border-b-0 border-[var(--status-failed)]/35 bg-[var(--surface-panel)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
+            className="mx-5 flex items-center justify-between gap-2 rounded-t-[var(--radius-shell)] border border-b-0 border-[var(--status-failed)]/35 bg-[var(--surface-panel)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
           >
             <span className="min-w-0 truncate">{composerError}</span>
             <button
               type="button"
               onClick={() => setComposerError(null)}
               aria-label="Dismiss error"
-              className="shrink-0 cursor-pointer rounded-md p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3 w-3" />
             </button>
@@ -725,16 +944,34 @@ export function Composer({
         ) : null}
 
         <div
-          className={`rounded-2xl border bg-[var(--surface-panel)] shadow-[var(--shadow-composer)] transition-colors ${
-            ultrathinkEnabled
-              ? "border-[var(--provider-claude)]/40 focus-within:border-[var(--provider-claude)]/65"
-              : "border-[var(--hairline-composer)] focus-within:border-[var(--hairline-focus)]"
+          data-composer-card="true"
+          data-drag-over={isDragOver ? "true" : undefined}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className={`@container/composer rounded-[var(--radius-shell)] border shadow-[var(--shadow-composer)] transition-colors ${
+            isDragOver
+              ? "border-[var(--accent-brand)] bg-[var(--status-working-surface)]/25"
+              : ultrathinkEnabled
+                ? "border-[var(--provider-claude)]/40 bg-[var(--surface-panel)] focus-within:border-[var(--provider-claude)]/65"
+                : "border-[var(--hairline-composer)] bg-[var(--surface-panel)] focus-within:border-[var(--hairline-focus)]"
           }`}
         >
+          {isDragOver ? (
+            <div className="flex items-center gap-1.5 border-b border-[var(--accent-brand)]/30 px-3.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]">
+              <ImagePlus
+                className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]"
+                aria-hidden="true"
+              />
+              <span>Drop images to attach</span>
+            </div>
+          ) : null}
+
           {showAttachmentStrip ? (
             <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 pb-0.5">
               {freshContext ? (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-primary)]">
+                <span className="inline-flex items-center gap-1 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-primary)]">
                   <span>/clear · fresh context</span>
                   <button
                     type="button"
@@ -747,41 +984,66 @@ export function Composer({
                 </span>
               ) : null}
 
-              {storedDraft.attachments.map((attachment) => (
-                <span
-                  key={attachment.id}
-                  data-attachment-status="ready"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
-                >
-                  <span className="max-w-[160px] truncate font-mono">{attachment.name}</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      useCockpitStore.getState().updateThreadDraft(draftKey, (current) => ({
-                        ...current,
-                        attachments: current.attachments.filter(
-                          (entry) => entry.id !== attachment.id,
-                        ),
-                        updatedAtMs: Date.now(),
-                      }))
-                    }
-                    aria-label={`Remove attachment ${attachment.name}`}
-                    className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
+              {storedDraft.attachments.map((attachment) => {
+                const previewUrl = getLocalAttachmentPreviewUrl(attachment);
+                const sizeLabel = formatFileSize(attachment.sizeBytes);
+                return (
+                  <span
+                    key={attachment.id}
+                    data-attachment-status="ready"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] py-0.5 pr-2 pl-1 text-2xs text-[var(--ink-secondary)]"
                   >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              ))}
+                    {previewUrl ? (
+                      <img
+                        src={previewUrl}
+                        alt=""
+                        data-attachment-thumb="image"
+                        className="h-6 w-6 shrink-0 rounded-[var(--radius-chip)] object-cover"
+                      />
+                    ) : (
+                      <span
+                        data-attachment-thumb="fallback"
+                        aria-hidden="true"
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-chip)] bg-[var(--surface-chip)] text-[var(--ink-muted)]"
+                      >
+                        <ImagePlus className="h-3.5 w-3.5" />
+                      </span>
+                    )}
+                    <span className="max-w-[140px] truncate font-mono">{attachment.name}</span>
+                    {sizeLabel ? (
+                      <span className="tabular-nums shrink-0 font-mono text-[var(--ink-muted)]">
+                        {sizeLabel}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        useCockpitStore.getState().updateThreadDraft(draftKey, (current) => ({
+                          ...current,
+                          attachments: current.attachments.filter(
+                            (entry) => entry.id !== attachment.id,
+                          ),
+                          updatedAtMs: Date.now(),
+                        }))
+                      }
+                      aria-label={`Remove attachment ${attachment.name}`}
+                      className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                );
+              })}
 
               {pendingUploads.map((entry) =>
                 entry.status === "uploading" ? (
                   <span
                     key={entry.id}
                     data-attachment-status="uploading"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)]"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2 py-1 text-2xs text-[var(--ink-muted)]"
                   >
                     <span className="max-w-[140px] truncate font-mono">{entry.name}</span>
-                    <span className="text-[10px]">Uploading...</span>
+                    <span>Uploading...</span>
                     <button
                       type="button"
                       onClick={() => handleRemovePendingUpload(entry.id)}
@@ -798,15 +1060,15 @@ export function Composer({
                     aria-label={
                       entry.error ? `${entry.name}: ${entry.error}` : `${entry.name}: Upload failed`
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-2 py-0.5 text-[11px] text-[var(--status-failed)]"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-2 py-1 text-2xs text-[var(--status-failed)]"
                   >
                     <span className="max-w-[140px] truncate font-mono">{entry.name}</span>
-                    <span className="text-[10px]">Failed</span>
+                    <span>Failed</span>
                     <button
                       type="button"
                       onClick={() => handleRetryUpload(entry.id)}
                       aria-label={`Retry upload ${entry.name}`}
-                      className="inline-flex cursor-pointer items-center gap-0.5 rounded-md bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-primary)] hover:bg-white/[0.14]"
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded-[var(--radius-control)] bg-[var(--surface-active)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-elevated)]"
                     >
                       <RotateCw className="h-2.5 w-2.5" aria-hidden="true" />
                       Retry
@@ -815,7 +1077,7 @@ export function Composer({
                       type="button"
                       onClick={() => handleRemovePendingUpload(entry.id)}
                       aria-label={`Remove failed upload ${entry.name}`}
-                      className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1 py-0.5 text-[10px] text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded-[var(--radius-control)] px-1 py-0.5 text-2xs text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
                     >
                       Remove
                     </button>
@@ -839,14 +1101,14 @@ export function Composer({
             placeholder={
               placeholder ??
               (hasActiveRun
-                ? "Queue follow-up (Enter) · Steer (Ctrl+Enter)"
-                : "Ask anything · / commands · paste image")
+                ? `Queue follow-up (↵) · Steer (${steerShortcutHint})`
+                : "Ask anything · / commands · paste or drop image")
             }
             aria-label="Prompt composer"
             className="block max-h-[220px] min-h-[48px] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
 
-          <div className="flex flex-nowrap items-center justify-between gap-2 px-2.5 pt-0.5 pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 pt-0.5 pb-2">
             <div className="flex min-w-0 items-center gap-1">
               <input
                 ref={fileInputRef}
@@ -864,7 +1126,7 @@ export function Composer({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="Attach image"
-                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-card)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <ImagePlus className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -877,7 +1139,7 @@ export function Composer({
                       onChangeInteractionMode?.(interactionMode === "plan" ? "default" : "plan")
                     }
                     aria-pressed={interactionMode === "plan"}
-                    className={`h-7 cursor-pointer rounded-lg px-2 text-xs font-medium transition-colors ${
+                    className={`h-7 cursor-pointer rounded-[var(--radius-control)] px-2 text-xs font-medium transition-colors ${
                       interactionMode === "plan"
                         ? "bg-[var(--status-working-surface)] text-[var(--status-working)]"
                         : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -907,7 +1169,7 @@ export function Composer({
                               ),
                             })
                           }
-                          className={`h-7 cursor-pointer rounded-lg px-2 text-xs transition-colors ${
+                          className={`h-7 cursor-pointer rounded-[var(--radius-control)] px-2 text-xs transition-colors ${
                             active
                               ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
                               : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -943,7 +1205,7 @@ export function Composer({
                             ),
                           })
                         }
-                        className="h-7 cursor-pointer rounded-lg border border-transparent bg-transparent px-1.5 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus:outline-none"
+                        className="h-7 cursor-pointer rounded-[var(--radius-control)] border border-transparent bg-transparent px-1.5 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus:outline-none"
                       >
                         {visibleChoices.map((choice) => (
                           <option key={choice.id} value={choice.id}>
@@ -959,7 +1221,7 @@ export function Composer({
                       type="button"
                       aria-pressed={ultrathinkEnabled}
                       onClick={handleToggleUltrathink}
-                      className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${
+                      className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-xs font-medium transition-colors ${
                         ultrathinkEnabled
                           ? "bg-[var(--provider-claude)]/15 text-[var(--provider-claude)]"
                           : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -973,12 +1235,12 @@ export function Composer({
               ) : null}
             </div>
 
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
               {hasUploadingAttachments ? (
                 <span
                   role="status"
                   aria-live="polite"
-                  className="shrink-0 text-[11px] text-[var(--ink-muted)]"
+                  className="shrink-0 text-2xs text-[var(--ink-muted)]"
                 >
                   {uploadingItems.length === 1
                     ? "Uploading image..."
@@ -989,7 +1251,7 @@ export function Composer({
               {warningQuotaWindow !== null ? (
                 <span
                   aria-label={`${warningQuotaWindow.label}: ${Math.round(warningQuotaWindow.remainingPercent)}% remaining`}
-                  className="tabular-nums shrink-0 font-mono text-[11px] text-[var(--status-needs-you)]/85"
+                  className="tabular-nums shrink-0 font-mono text-2xs text-[var(--status-needs-you)]/85"
                 >
                   {warningQuotaWindow.shortLabel} {Math.round(warningQuotaWindow.remainingPercent)}%
                 </span>
@@ -1004,7 +1266,7 @@ export function Composer({
                       onClick={() => onChangeInteractionMode?.("default")}
                       aria-pressed={true}
                       aria-label="Plan mode active, click to switch to Default"
-                      className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
+                      className="h-7 shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
                     >
                       Plan
                     </button>
@@ -1015,17 +1277,18 @@ export function Composer({
                       type="button"
                       aria-pressed={true}
                       onClick={handleToggleUltrathink}
-                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[var(--provider-claude)]/15 px-2 text-xs font-medium text-[var(--provider-claude)] transition-colors hover:bg-[var(--provider-claude)]/25"
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--provider-claude)]/15 px-2 text-xs font-medium text-[var(--provider-claude)] transition-colors hover:bg-[var(--provider-claude)]/25"
                     >
                       <Sparkles className="h-3 w-3" aria-hidden="true" />
                       Ultrathink
                     </button>
                   ) : null}
 
-                  {shouldRenderPermissionsPill ? (
+                  {shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon ? (
                     <PermissionsPill
                       runtimeMode={runtimeMode}
                       align="right"
+                      compact={shouldRenderCompactPermissionsIcon}
                       onChangeRuntimeMode={onChangeRuntimeMode}
                     />
                   ) : null}
@@ -1065,8 +1328,8 @@ export function Composer({
                       type="button"
                       disabled={submitDisabled}
                       onClick={() => void triggerSubmit("steer")}
-                      aria-label="Steer active run (Ctrl+Enter)"
-                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                      aria-label={`Steer active run (${steerShortcutAria})`}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Steer</span>
@@ -1076,9 +1339,10 @@ export function Composer({
                       disabled={submitDisabled}
                       onClick={() => void triggerSubmit("queue")}
                       aria-label="Queue message (Enter)"
-                      className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-[var(--ink-muted)] disabled:shadow-none"
+                      className="inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full bg-[var(--accent-primary)] px-3 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-active)] disabled:text-[var(--ink-muted)] disabled:shadow-none"
                     >
-                      <ListPlus className="h-4 w-4" aria-hidden="true" />
+                      <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Queue</span>
                     </button>
                   </div>
                 )
@@ -1088,7 +1352,7 @@ export function Composer({
                   disabled={submitDisabled}
                   onClick={() => void triggerSubmit("send")}
                   aria-label="Send message (Enter)"
-                  className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-[var(--ink-muted)] disabled:shadow-none"
+                  className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-active)] disabled:text-[var(--ink-muted)] disabled:shadow-none"
                 >
                   <ArrowUp className="h-4 w-4" aria-hidden="true" />
                 </button>

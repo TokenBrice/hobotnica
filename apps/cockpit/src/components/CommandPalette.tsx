@@ -11,6 +11,7 @@ import {
   FolderPlus,
   Keyboard,
   LayoutPanelLeft,
+  ListTodo,
   PanelRight,
   Plus,
   Radio,
@@ -25,9 +26,11 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { selectNextNeedsYouThreadId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { resolveCompareCandidateKeys, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
+import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { isListedOrchestratorThread, isThreadSettled } from "../state/shellReducer.ts";
 import {
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
+  SIDEBAR_OVERLAY_BREAKPOINT_PX,
   readViewportWidth,
   resolveEffectiveFleetOpen,
 } from "../state/workspaceLayout.ts";
@@ -36,11 +39,18 @@ import { ProjectFavicon } from "./ProjectFavicon.tsx";
 const SEARCH_DEBOUNCE_MS = 150;
 const MIN_REMOTE_SEARCH_LENGTH = 2;
 const MAX_REMOTE_SEARCH_LENGTH = 200;
+const EMPTY_QUERY_PRIMARY_ACTION_COUNT = 6;
 const EMPTY_SUBAGENTS: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
+const EMPTY_PINNED_KEYS: ReadonlyArray<string> = [];
 
 interface ScopedRemoteSearchResult {
   readonly query: string;
   readonly data: WireOrchestrationV2SearchThreadsResult;
+}
+
+interface ScopedRemoteSearchError {
+  readonly query: string;
+  readonly message: string;
 }
 
 export interface CommandPaletteProps {
@@ -53,6 +63,8 @@ interface QuickActionEntry {
   readonly label: string;
   readonly keywords: string;
   readonly shortcut?: string;
+  readonly disabled?: boolean;
+  readonly disabledReason?: string;
   readonly icon: ReactNode;
   readonly run: () => void;
 }
@@ -71,15 +83,25 @@ interface ThreadResultEntry {
 
 type PaletteEntry = QuickActionEntry | ThreadResultEntry;
 
+function isEntryDisabled(entry: PaletteEntry): boolean {
+  return entry.kind === "action" && entry.disabled === true;
+}
+
 export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
   const shell = useCockpitStore((state) => state.shell);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const activeProjection = useCockpitStore((state) => state.activeThread.projection);
+  const compareOpen = useCockpitStore((state) => state.compareOpen);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagents = useCockpitStore((state) =>
     state.activeThreadId
       ? (state.threadSubagentsByThreadId[state.activeThreadId]?.entries ?? EMPTY_SUBAGENTS)
       : EMPTY_SUBAGENTS,
+  );
+  const pinnedCompareKeys = useCockpitStore((state) =>
+    state.activeThreadId
+      ? (state.pinnedCompareKeysByThreadId[state.activeThreadId] ?? EMPTY_PINNED_KEYS)
+      : EMPTY_PINNED_KEYS,
   );
   const selectThread = useCockpitStore((state) => state.selectThread);
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
@@ -97,32 +119,34 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [remoteResult, setRemoteResult] = useState<ScopedRemoteSearchResult | null>(null);
+  const [remoteError, setRemoteError] = useState<ScopedRemoteSearchError | null>(null);
   const [searching, setSearching] = useState(false);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const searchRequestIdRef = useRef(0);
   const olderSettledBefore = shell.olderSettled?.before;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- captures active element on mount, focuses palette search input, and restores focus on close
-  useEffect(() => {
-    const active = globalThis.document?.activeElement;
-    previousFocusRef.current = active instanceof HTMLElement ? active : null;
-    inputRef.current?.focus();
-    return () => {
-      const toRestore = previousFocusRef.current;
-      previousFocusRef.current = null;
-      const currentActive = globalThis.document?.activeElement;
-      const focusLostOrInside =
-        currentActive === null ||
-        currentActive === globalThis.document?.body ||
-        (dialogRef.current?.contains(currentActive) ?? false);
-      if (focusLostOrInside && toRestore && toRestore.isConnected) {
-        toRestore.focus();
-      }
-    };
-  }, []);
+  useRestoreFocus(true, inputRef);
+
+  const hasActiveThread = activeThreadId !== null;
+  const compareCandidateCount = useMemo(() => {
+    if (!activeThreadId) return 0;
+    const agents = selectFleetAgentsForThread({
+      threadId: activeThreadId,
+      telemetryByKey: subagentTelemetryByKey,
+      summaries: threadSubagents,
+      projection: activeProjection,
+    });
+    return resolveCompareCandidateKeys(agents, pinnedCompareKeys).length;
+  }, [
+    activeProjection,
+    activeThreadId,
+    pinnedCompareKeys,
+    subagentTelemetryByKey,
+    threadSubagents,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- debounces server-side thread & message search across settled threads
   useEffect(() => {
@@ -136,6 +160,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     const requestId = ++searchRequestIdRef.current;
     const timer = setTimeout(() => {
       setSearching(true);
+      setRemoteError(null);
       void searchThreads({
         query: cappedQuery,
         limit: 25,
@@ -144,10 +169,15 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         .then((result) => {
           if (searchRequestIdRef.current !== requestId) return;
           setRemoteResult({ query: trimmed, data: result });
+          setRemoteError(null);
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (searchRequestIdRef.current !== requestId) return;
           setRemoteResult(null);
+          setRemoteError({
+            query: trimmed,
+            message: error instanceof Error ? error.message : String(error),
+          });
         })
         .finally(() => {
           if (searchRequestIdRef.current === requestId) {
@@ -161,6 +191,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
 
   const quickActions = useMemo<ReadonlyArray<QuickActionEntry>>(() => {
     const close = () => setCommandPaletteOpen(false);
+    const canCompare = compareOpen || (hasActiveThread && compareCandidateCount >= 2);
     return [
       {
         kind: "action",
@@ -199,35 +230,22 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
       },
       {
         kind: "action",
-        id: "action:configure-providers",
-        label: "Configure Providers",
-        keywords: "providers auth codex claude antigravity gemini glm login models",
-        icon: <Server className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        id: "action:toggle-nav",
+        label: "Toggle Navigation Rail",
+        keywords: "sidebar drawer threads projects zone 1 collapse",
+        shortcut: "Ctrl+B",
+        icon: <LayoutPanelLeft className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
         run: () => {
+          const state = useCockpitStore.getState();
+          if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
+            if (state.uiPrefs.sidebarCollapsed && state.navOverlayOpen) {
+              state.setNavOverlayOpen(false);
+            }
+            state.toggleSidebarCollapsed();
+          } else {
+            state.setNavOverlayOpen(!state.navOverlayOpen);
+          }
           close();
-          openSettingsModal("providers");
-        },
-      },
-      {
-        kind: "action",
-        id: "action:keyboard-shortcuts",
-        label: "Keyboard Shortcuts",
-        keywords: "keybindings hotkeys shortcuts azerty keys",
-        icon: <Keyboard className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
-        run: () => {
-          close();
-          openSettingsModal("keybindings");
-        },
-      },
-      {
-        kind: "action",
-        id: "action:claudeville-bridge",
-        label: "ClaudeVille Bridge",
-        keywords: "claudeville hyprland bridge telemetry focus",
-        icon: <Radio className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
-        run: () => {
-          close();
-          openSettingsModal("bridge");
         },
       },
       {
@@ -236,6 +254,8 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         label: "Toggle Fleet Rail",
         keywords: "subagents workers zone 3",
         shortcut: "Alt+3",
+        disabled: !hasActiveThread,
+        disabledReason: "No active thread",
         icon: <PanelRight className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
         run: () => {
           const state = useCockpitStore.getState();
@@ -252,34 +272,6 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
               state.fleetOpenByThreadId[state.activeThreadId],
             );
             setFleetRailOpen(state.activeThreadId, !visible);
-          }
-          close();
-        },
-      },
-      {
-        kind: "action",
-        id: "action:toggle-compare",
-        label: "Toggle Council Compare",
-        keywords: "compare synthesis subagents diff",
-        shortcut: "Alt+C",
-        icon: <Columns2 className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
-        run: () => {
-          const state = useCockpitStore.getState();
-          if (state.activeThreadId) {
-            if (state.compareOpen) {
-              setCompareOpen(false);
-            } else {
-              const agents = selectFleetAgentsForThread({
-                threadId: state.activeThreadId,
-                telemetryByKey: subagentTelemetryByKey,
-                summaries: threadSubagents,
-                projection: activeProjection,
-              });
-              const pinnedKeys = state.pinnedCompareKeysByThreadId[state.activeThreadId] ?? [];
-              if (resolveCompareCandidateKeys(agents, pinnedKeys).length >= 2) {
-                setCompareOpen(true);
-              }
-            }
           }
           close();
         },
@@ -324,10 +316,64 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
       },
       {
         kind: "action",
+        id: "action:toggle-tasklist",
+        label: "Toggle Run Control Bar / Tasklist",
+        keywords: "tasklist task list run bar plan checklist steps",
+        shortcut: "Alt+T",
+        disabled: !hasActiveThread,
+        disabledReason: "No active thread",
+        icon: <ListTodo className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        run: () => {
+          close();
+          globalThis.window?.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "t",
+              code: "KeyT",
+              altKey: true,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        },
+      },
+      {
+        kind: "action",
+        id: "action:toggle-compare",
+        label: "Toggle Council Compare",
+        keywords: "compare synthesis subagents diff",
+        shortcut: "Alt+C",
+        disabled: !canCompare,
+        disabledReason: hasActiveThread ? "Needs 2+ agents" : "No active thread",
+        icon: <Columns2 className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        run: () => {
+          const state = useCockpitStore.getState();
+          if (state.activeThreadId) {
+            if (state.compareOpen) {
+              setCompareOpen(false);
+            } else {
+              const agents = selectFleetAgentsForThread({
+                threadId: state.activeThreadId,
+                telemetryByKey: subagentTelemetryByKey,
+                summaries: threadSubagents,
+                projection: activeProjection,
+              });
+              const pinnedKeys = state.pinnedCompareKeysByThreadId[state.activeThreadId] ?? [];
+              if (resolveCompareCandidateKeys(agents, pinnedKeys).length >= 2) {
+                setCompareOpen(true);
+              }
+            }
+          }
+          close();
+        },
+      },
+      {
+        kind: "action",
         id: "action:toggle-half-tile",
         label: "Toggle Half-Tile Split",
         keywords: "split orchestrate inspect hyprland layout",
         shortcut: "Alt+]",
+        disabled: !hasActiveThread,
+        disabledReason: "No active thread",
         icon: <SplitSquareHorizontal className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
         run: () => {
           const state = useCockpitStore.getState();
@@ -360,15 +406,35 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
       },
       {
         kind: "action",
-        id: "action:toggle-nav",
-        label: "Toggle Navigation Rail",
-        keywords: "sidebar drawer threads projects zone 1",
-        shortcut: "Alt+1",
-        icon: <LayoutPanelLeft className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        id: "action:configure-providers",
+        label: "Configure Providers",
+        keywords: "providers auth codex claude antigravity gemini glm login models",
+        icon: <Server className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
         run: () => {
-          const state = useCockpitStore.getState();
-          setNavOverlayOpen(!state.navOverlayOpen);
           close();
+          openSettingsModal("providers");
+        },
+      },
+      {
+        kind: "action",
+        id: "action:keyboard-shortcuts",
+        label: "Keyboard Shortcuts",
+        keywords: "keybindings hotkeys shortcuts azerty keys",
+        icon: <Keyboard className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        run: () => {
+          close();
+          openSettingsModal("keybindings");
+        },
+      },
+      {
+        kind: "action",
+        id: "action:claudeville-bridge",
+        label: "ClaudeVille Bridge",
+        keywords: "claudeville hyprland bridge telemetry focus",
+        icon: <Radio className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        run: () => {
+          close();
+          openSettingsModal("bridge");
         },
       },
       {
@@ -385,6 +451,9 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     ];
   }, [
     activeProjection,
+    compareCandidateCount,
+    compareOpen,
+    hasActiveThread,
     inspectSubagent,
     onStartDraft,
     openAddProjectModal,
@@ -401,19 +470,30 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     threadSubagents,
   ]);
 
+  const trimmedQuery = query.trim();
+  const isEmptyQuery = trimmedQuery.length === 0;
+
   const filteredActions = useMemo(() => {
-    const trimmed = query.trim().toLowerCase();
-    if (trimmed.length === 0) return quickActions;
+    const lower = trimmedQuery.toLowerCase();
+    if (lower.length === 0) return quickActions;
     return quickActions.filter(
       (action) =>
-        action.label.toLowerCase().includes(trimmed) ||
-        action.keywords.toLowerCase().includes(trimmed) ||
-        (action.shortcut?.toLowerCase().includes(trimmed) ?? false),
+        action.label.toLowerCase().includes(lower) ||
+        action.keywords.toLowerCase().includes(lower) ||
+        (action.shortcut?.toLowerCase().includes(lower) ?? false),
     );
-  }, [query, quickActions]);
+  }, [quickActions, trimmedQuery]);
+
+  const primaryEmptyActions = useMemo(
+    () => (isEmptyQuery ? filteredActions.slice(0, EMPTY_QUERY_PRIMARY_ACTION_COUNT) : []),
+    [filteredActions, isEmptyQuery],
+  );
+  const secondaryEmptyActions = useMemo(
+    () => (isEmptyQuery ? filteredActions.slice(EMPTY_QUERY_PRIMARY_ACTION_COUNT) : []),
+    [filteredActions, isEmptyQuery],
+  );
 
   const threadResults = useMemo<ReadonlyArray<ThreadResultEntry>>(() => {
-    const trimmedQuery = query.trim();
     const trimmed = trimmedQuery.toLowerCase();
     const byThreadId = new Map<string, ThreadResultEntry>();
 
@@ -490,17 +570,33 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     }
 
     return [...byThreadId.values()];
-  }, [query, remoteResult, shell.projectsById, shell.threadsById]);
+  }, [remoteResult, shell.projectsById, shell.threadsById, trimmedQuery]);
+
+  const activeRemoteError =
+    trimmedQuery.length >= MIN_REMOTE_SEARCH_LENGTH &&
+    remoteError !== null &&
+    remoteError.query === trimmedQuery
+      ? remoteError.message
+      : null;
 
   const allEntries = useMemo<ReadonlyArray<PaletteEntry>>(
-    () => [...filteredActions, ...threadResults],
-    [filteredActions, threadResults],
+    () =>
+      isEmptyQuery
+        ? [...primaryEmptyActions, ...threadResults, ...secondaryEmptyActions]
+        : [...filteredActions, ...threadResults],
+    [filteredActions, isEmptyQuery, primaryEmptyActions, secondaryEmptyActions, threadResults],
   );
 
   const clampedIndex = allEntries.length === 0 ? 0 : Math.min(selectedIndex, allEntries.length - 1);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps keyboard-highlighted palette option scrolled into view inside overflow listbox
+  useEffect(() => {
+    const activeEl = optionRefs.current[clampedIndex];
+    activeEl?.scrollIntoView?.({ block: "nearest" });
+  }, [clampedIndex]);
+
   const executeEntry = (entry: PaletteEntry | undefined) => {
-    if (!entry) return;
+    if (!entry || isEntryDisabled(entry)) return;
     if (entry.kind === "action") {
       entry.run();
       return;
@@ -509,7 +605,25 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     setCommandPaletteOpen(false);
   };
 
+  const moveSelection = (delta: 1 | -1) => {
+    if (allEntries.length === 0) return;
+    setSelectedIndex((prev) => {
+      const start = Math.min(prev, allEntries.length - 1);
+      for (let step = 1; step <= allEntries.length; step += 1) {
+        const candidate = (start + delta * step + allEntries.length) % allEntries.length;
+        if (!isEntryDisabled(allEntries[candidate]!)) {
+          return candidate;
+        }
+      }
+      return (start + delta + allEntries.length) % allEntries.length;
+    });
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Tab") {
+      handleModalFocusTrap(event, dialogRef.current);
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -518,16 +632,12 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     }
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      if (allEntries.length > 0) {
-        setSelectedIndex((prev) => (prev + 1) % allEntries.length);
-      }
+      moveSelection(1);
       return;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      if (allEntries.length > 0) {
-        setSelectedIndex((prev) => (prev - 1 + allEntries.length) % allEntries.length);
-      }
+      moveSelection(-1);
       return;
     }
     if (event.key === "Enter") {
@@ -536,9 +646,113 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     }
   };
 
+  const renderActionRow = (action: QuickActionEntry, flatIndex: number) => {
+    const isActive = flatIndex === clampedIndex && !action.disabled;
+    return (
+      <button
+        key={action.id}
+        ref={(el) => {
+          optionRefs.current[flatIndex] = el;
+        }}
+        type="button"
+        role="option"
+        aria-selected={isActive}
+        aria-disabled={action.disabled || undefined}
+        disabled={action.disabled}
+        onMouseEnter={() => {
+          if (!action.disabled) setSelectedIndex(flatIndex);
+        }}
+        onClick={() => executeEntry(action)}
+        className={`flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-xs transition-colors ${
+          action.disabled
+            ? "cursor-not-allowed text-[var(--ink-muted)] opacity-55"
+            : isActive
+              ? "cursor-pointer bg-[var(--surface-active)] text-[var(--ink-primary)]"
+              : "cursor-pointer text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        }`}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {action.icon}
+          <span className="truncate font-medium">{action.label}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {action.disabled && action.disabledReason ? (
+            <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)]">
+              {action.disabledReason}
+            </span>
+          ) : null}
+          {action.shortcut ? <kbd className="cockpit-kbd shrink-0">{action.shortcut}</kbd> : null}
+        </span>
+      </button>
+    );
+  };
+
+  const renderThreadRow = (entry: ThreadResultEntry, flatIndex: number) => {
+    const isActive = flatIndex === clampedIndex;
+    const isCurrent = entry.threadId === activeThreadId;
+    const badgeClass = isActive
+      ? "bg-[var(--surface-kbd)] text-[var(--ink-secondary)]"
+      : "bg-[var(--surface-chip)] text-[var(--ink-secondary)]";
+    return (
+      <button
+        key={entry.id}
+        ref={(el) => {
+          optionRefs.current[flatIndex] = el;
+        }}
+        type="button"
+        role="option"
+        aria-selected={isActive}
+        onMouseEnter={() => setSelectedIndex(flatIndex)}
+        onClick={() => executeEntry(entry)}
+        className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left transition-colors ${
+          isActive
+            ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+            : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="flex min-w-0 items-center gap-2">
+            <ProjectFavicon
+              project={entry.project}
+              title={entry.projectTitle ?? "Scratch"}
+              size="xs"
+            />
+            <span className="truncate font-medium text-[var(--ink-primary)]">{entry.title}</span>
+            {isCurrent ? (
+              <span
+                className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 text-2xs font-medium ${badgeClass}`}
+              >
+                current
+              </span>
+            ) : null}
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5 text-2xs">
+            {entry.projectTitle ? (
+              <span
+                className={`max-w-[120px] truncate rounded-[var(--radius-chip)] px-1.5 py-0.5 ${badgeClass}`}
+              >
+                {entry.projectTitle}
+              </span>
+            ) : null}
+            <span className={`rounded-[var(--radius-chip)] px-1.5 py-0.5 ${badgeClass}`}>
+              {entry.settled ? "settled" : "active"}
+            </span>
+          </span>
+        </div>
+        {entry.snippet ? (
+          <p className="truncate pl-5.5 text-2xs text-[var(--ink-muted)]">{entry.snippet}</p>
+        ) : entry.branch ? (
+          <p className="truncate pl-5.5 font-mono text-2xs text-[var(--ink-muted)]">
+            {entry.branch}
+          </p>
+        ) : null}
+      </button>
+    );
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/72 px-4 pt-[12vh]"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center bg-[var(--surface-scrim)] px-4 pt-[12vh]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           setCommandPaletteOpen(false);
@@ -551,9 +765,9 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)]"
+        className="w-full max-w-xl overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)]"
       >
-        <div className="flex items-center gap-2 border-b border-[var(--hairline-subtle)] px-3.5 py-2.5">
+        <div className="flex items-center gap-2 border-b border-[var(--hairline-subtle)] px-3.5 py-2.5 transition-colors focus-within:border-[var(--ring-focus)]">
           <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
           <input
             ref={inputRef}
@@ -563,6 +777,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
               const nextValue = event.target.value;
               setQuery(nextValue);
               setSelectedIndex(0);
+              setRemoteError(null);
               if (nextValue.trim().length < MIN_REMOTE_SEARCH_LENGTH) {
                 setRemoteResult(null);
                 setSearching(false);
@@ -572,15 +787,25 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
             aria-label="Search commands and threads"
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
-          {searching && query.trim().length >= MIN_REMOTE_SEARCH_LENGTH ? (
-            <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)]">
+          {searching && trimmedQuery.length >= MIN_REMOTE_SEARCH_LENGTH ? (
+            <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
               searching...
             </span>
           ) : null}
-          <kbd className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
-            Esc
-          </kbd>
+          <kbd className="cockpit-kbd shrink-0">Esc</kbd>
         </div>
+
+        {activeRemoteError ? (
+          <div
+            role="alert"
+            className="flex items-center gap-2 border-b border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3.5 py-1.5 text-2xs text-[var(--status-failed)]"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 truncate">
+              Remote thread search failed: {activeRemoteError}
+            </span>
+          </div>
+        ) : null}
 
         <div
           role="listbox"
@@ -591,109 +816,70 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
             <div className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">
               No matching commands or threads.
             </div>
-          ) : (
-            <div className="space-y-2">
-              {filteredActions.length > 0 ? (
+          ) : isEmptyQuery ? (
+            <div className="space-y-2.5">
+              {primaryEmptyActions.length > 0 ? (
                 <div>
-                  <div className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
-                    Actions
+                  <div className="px-2 py-1 text-2xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+                    Quick Actions
                   </div>
                   <div className="space-y-0.5">
-                    {filteredActions.map((action, index) => {
-                      const isActive = index === clampedIndex;
-                      return (
-                        <button
-                          key={action.id}
-                          type="button"
-                          role="option"
-                          aria-selected={isActive}
-                          onMouseEnter={() => setSelectedIndex(index)}
-                          onClick={() => executeEntry(action)}
-                          className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
-                            isActive
-                              ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                              : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            {action.icon}
-                            <span className="truncate font-medium">{action.label}</span>
-                          </span>
-                          {action.shortcut ? (
-                            <kbd className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
-                              {action.shortcut}
-                            </kbd>
-                          ) : null}
-                        </button>
-                      );
-                    })}
+                    {primaryEmptyActions.map((action, index) => renderActionRow(action, index))}
                   </div>
                 </div>
               ) : null}
 
               {threadResults.length > 0 ? (
                 <div>
-                  <div className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+                  <div className="px-2 py-1 text-2xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+                    Recent Threads
+                  </div>
+                  <div className="space-y-0.5">
+                    {threadResults.map((entry, localIndex) =>
+                      renderThreadRow(entry, primaryEmptyActions.length + localIndex),
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
+              {secondaryEmptyActions.length > 0 ? (
+                <div>
+                  <div className="px-2 py-1 text-2xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+                    More Actions
+                  </div>
+                  <div className="space-y-0.5">
+                    {secondaryEmptyActions.map((action, localIndex) =>
+                      renderActionRow(
+                        action,
+                        primaryEmptyActions.length + threadResults.length + localIndex,
+                      ),
+                    )}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredActions.length > 0 ? (
+                <div>
+                  <div className="px-2 py-1 text-2xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+                    Actions
+                  </div>
+                  <div className="space-y-0.5">
+                    {filteredActions.map((action, index) => renderActionRow(action, index))}
+                  </div>
+                </div>
+              ) : null}
+
+              {threadResults.length > 0 ? (
+                <div>
+                  <div className="px-2 py-1 text-2xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
                     Threads
                   </div>
                   <div className="space-y-0.5">
-                    {threadResults.map((entry, localIndex) => {
-                      const flatIndex = filteredActions.length + localIndex;
-                      const isActive = flatIndex === clampedIndex;
-                      const isCurrent = entry.threadId === activeThreadId;
-                      return (
-                        <button
-                          key={entry.id}
-                          type="button"
-                          role="option"
-                          aria-selected={isActive}
-                          onMouseEnter={() => setSelectedIndex(flatIndex)}
-                          onClick={() => executeEntry(entry)}
-                          className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-2.5 py-1.5 text-left transition-colors ${
-                            isActive
-                              ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                              : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="flex min-w-0 items-center gap-2">
-                              <ProjectFavicon
-                                project={entry.project}
-                                title={entry.projectTitle ?? "Scratch"}
-                                size="xs"
-                              />
-                              <span className="truncate font-medium text-[var(--ink-primary)]">
-                                {entry.title}
-                              </span>
-                              {isCurrent ? (
-                                <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
-                                  current
-                                </span>
-                              ) : null}
-                            </span>
-                            <span className="flex shrink-0 items-center gap-1.5 text-[10px]">
-                              {entry.projectTitle ? (
-                                <span className="max-w-[120px] truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[var(--ink-secondary)]">
-                                  {entry.projectTitle}
-                                </span>
-                              ) : null}
-                              <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[var(--ink-muted)]">
-                                {entry.settled ? "settled" : "active"}
-                              </span>
-                            </span>
-                          </div>
-                          {entry.snippet ? (
-                            <p className="truncate pl-5.5 text-[11px] text-[var(--ink-muted)]">
-                              {entry.snippet}
-                            </p>
-                          ) : entry.branch ? (
-                            <p className="truncate pl-5.5 font-mono text-[10px] text-[var(--ink-muted)]">
-                              {entry.branch}
-                            </p>
-                          ) : null}
-                        </button>
-                      );
-                    })}
+                    {threadResults.map((entry, localIndex) =>
+                      renderThreadRow(entry, filteredActions.length + localIndex),
+                    )}
                   </div>
                 </div>
               ) : null}
@@ -701,10 +887,21 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-[var(--hairline-subtle)] px-3.5 py-2 text-[10px] text-[var(--ink-muted)]">
-          <span className="inline-flex items-center gap-1">
-            <Command className="h-3 w-3" />
-            <span>Up/Down to navigate · Enter to run</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3.5 py-2 text-2xs text-[var(--ink-muted)]">
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <Command className="h-3 w-3 shrink-0" />
+            <span className="inline-flex items-center gap-1">
+              <kbd className="cockpit-kbd">↑↓</kbd>
+              <span>Navigate</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="cockpit-kbd">Enter</kbd>
+              <span>Run</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="cockpit-kbd">Esc</kbd>
+              <span>Close</span>
+            </span>
           </span>
           <span className="tabular-nums font-mono">{allEntries.length} items</span>
         </div>

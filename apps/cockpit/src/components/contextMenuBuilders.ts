@@ -4,6 +4,7 @@ import type { ContextMenuItem, ContextMenuPayload } from "../state/contextMenu.t
 import { isThreadSettled } from "../state/shellReducer.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { SIDEBAR_OVERLAY_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
+import { getCodeBlockSourceText } from "./MarkdownContent.tsx";
 
 export interface SnoozePreset {
   readonly id: string;
@@ -581,7 +582,11 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
           (matchedItem.type === "user_message" || matchedItem.type === "assistant_message")
             ? matchedItem.text
             : "";
-        const codeBlockText = payload.target?.closest("pre")?.textContent?.trim() ?? "";
+        const codeBlockEl = payload.target?.closest("[data-code-block]") ?? null;
+        const codeBlockText =
+          getCodeBlockSourceText(codeBlockEl)?.trim() ||
+          payload.target?.closest("pre")?.textContent?.trim() ||
+          "";
         const linkHref = payload.target?.closest("a[href]")?.getAttribute("href") ?? "";
         const copyLabel = messageRole === "user" ? "Copy message" : "Copy response";
 

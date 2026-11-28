@@ -1,4 +1,4 @@
-import { Check, Copy, KeyRound, RefreshCw, Terminal } from "lucide-react";
+import { Check, Copy, Eye, EyeOff, KeyRound, RefreshCw, Terminal } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -9,6 +9,7 @@ export function AuthTokenForm() {
   const signInWithToken = useCockpitStore((state) => state.signInWithToken);
 
   const [tokenInput, setTokenInput] = useState("");
+  const [showToken, setShowToken] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -51,12 +52,12 @@ export function AuthTokenForm() {
   };
 
   return (
-    <div className="flex h-full w-full items-center justify-center bg-[var(--surface-rail)] px-6 text-[var(--ink-primary)]">
-      <div className="w-full max-w-md rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-panel)] p-6">
+    <div className="flex h-full w-full items-center justify-center bg-[var(--surface-canvas)] px-6 text-[var(--ink-primary)]">
+      <div className="w-full max-w-md rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] p-6 shadow-[var(--shadow-dialog)]">
         <div className="flex items-center gap-3 border-b border-[var(--hairline-subtle)] pb-4">
           <img src="/favicon.svg" alt="" className="h-8 w-8 shrink-0" />
           <div>
-            <h1 className="text-base font-semibold tracking-tight text-[var(--ink-primary)]">
+            <h1 className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
               Хоботница
             </h1>
             <p className="text-xs text-[var(--ink-secondary)]">
@@ -74,22 +75,34 @@ export function AuthTokenForm() {
               <KeyRound className="h-3.5 w-3.5" />
               Local owner token
             </label>
-            <input
-              id="cockpit-owner-token"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              value={tokenInput}
-              onChange={(event) => setTokenInput(event.target.value)}
-              placeholder="Paste token from server startup output"
-              className="w-full rounded-sm border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-            />
+            <div className="flex items-center rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] transition-colors focus-within:border-[var(--ring-focus)]">
+              <input
+                id="cockpit-owner-token"
+                type={showToken ? "text" : "password"}
+                autoFocus
+                autoComplete="off"
+                spellCheck={false}
+                value={tokenInput}
+                onChange={(event) => setTokenInput(event.target.value)}
+                placeholder="Paste token from server startup output"
+                className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowToken((prev) => !prev)}
+                aria-label={showToken ? "Hide token" : "Show token"}
+                aria-pressed={showToken}
+                className="mr-1.5 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
           </div>
 
           {submitError || lastError ? (
             <div
               role="alert"
-              className="flex items-center justify-between gap-2 rounded-sm border border-[var(--status-failed)]/40 bg-[var(--surface-canvas)] px-3 py-2 text-xs text-[var(--status-failed)]"
+              className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
             >
               <span className="min-w-0 break-words">{submitError ?? lastError}</span>
               {lastError ? (
@@ -97,7 +110,7 @@ export function AuthTokenForm() {
                   type="button"
                   disabled={retrying}
                   onClick={() => void handleRetryConnection()}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-xs border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-50"
                 >
                   <RefreshCw className="h-3 w-3" />
                   {retrying ? "Retrying..." : "Retry connection"}
@@ -109,24 +122,24 @@ export function AuthTokenForm() {
           <button
             type="submit"
             disabled={submitting || tokenInput.trim().length === 0}
-            className="w-full cursor-pointer rounded-sm border border-[var(--ink-primary)] bg-[var(--ink-primary)] px-3 py-2 text-xs font-semibold text-[var(--surface-rail)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            className="w-full cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-2 text-xs font-semibold text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             {submitting ? "Signing in..." : "Sign in"}
           </button>
         </form>
 
-        <div className="mt-5 rounded-sm border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] p-3">
+        <div className="mt-5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] p-3">
           <p className="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
             <Terminal className="h-3.5 w-3.5" />
             Or open a fresh one-time launch URL from your terminal:
           </p>
-          <div className="mt-2 flex items-center justify-between gap-2 rounded-sm border border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-2.5 py-1.5">
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5">
             <code className="font-mono text-xs text-[var(--ink-primary)]">hobotnica open</code>
             <button
               type="button"
               onClick={handleCopyCommand}
               aria-label="Copy hobotnica open command"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-xs border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-2xs text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
             >
               {copiedCmd ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
               {copiedCmd ? "Copied" : "Copy"}

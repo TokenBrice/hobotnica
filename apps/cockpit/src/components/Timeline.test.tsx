@@ -229,6 +229,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
   });
 
   it("routes inherited command output and dynamic tool hydration to sourceThreadId in forked threads", async () => {
+    await import("./CommandRowExpanded.tsx");
     const subscribeCommandOutput = vi.fn();
     const unsubscribeCommandOutput = vi.fn();
     const getTurnItem = vi.fn().mockResolvedValue({ item: null });
@@ -323,6 +324,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     await act(async () => {
       cmdToggle!.click();
       toolToggle!.click();
+      await Promise.resolve();
       await Promise.resolve();
     });
 
@@ -916,7 +918,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(container.textContent).not.toContain("Tool details (4)");
   });
 
-  it("renders editorial chat rhythm without YOU or ASSISTANT headers, uses Generating indicator on streaming replies, and renders ProviderIcon SVG in CommandRow", () => {
+  it("renders editorial chat rhythm without YOU or ASSISTANT headers, uses streaming caret on streaming replies, and renders ProviderIcon SVG in CommandRow", () => {
     const threadId = "thread-editorial";
     const userRow = makeUserRow(threadId, "user-1", 0, "Audit the header layout.");
     const assistantItem: WireOrchestrationV2AssistantMessageTurnItem = {
@@ -960,11 +962,12 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
     });
 
-    // Zero YOU / ASSISTANT role headers in rendered text.
+    // Zero YOU / ASSISTANT role headers and no old Generating pill; streaming caret is active via data-streaming="true".
     const text = container.textContent ?? "";
     expect(text).toContain("Audit the header layout.");
     expect(text).toContain("Reviewing single-row layout constraints now.");
-    expect(text).toContain("Generating");
+    expect(text).not.toContain("Generating");
+    expect(container.querySelector('[data-streaming="true"]')).not.toBeNull();
     expect(text).not.toMatch(/\bYOU\b/);
     expect(text).not.toMatch(/\bASSISTANT\b/);
     expect(text).not.toMatch(/\bYou\b/);
@@ -975,8 +978,9 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(track).not.toBeNull();
     expect(container.querySelector(".max-w-\\[920px\\]")).toBeNull();
     expect(container.innerHTML).not.toContain("max-w-[74ch]");
-    const timelineItems = container.querySelectorAll(".timeline-item");
-    expect(timelineItems[1]?.className).toContain("mt-4");
+    const messageItems = container.querySelectorAll(".timeline-item-message");
+    expect(messageItems).toHaveLength(2);
+    expect(messageItems[1]?.className).toContain("mt-4");
 
     // Standalone subagent CommandRow uses SVG ProviderIcon instead of raw geometric unicode glyphs.
     const standaloneSubagent: WireOrchestrationV2SubagentTurnItem = {
@@ -1014,7 +1018,8 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(container.textContent).not.toMatch(/[◆▲●■]/u);
   });
 
-  it("aligns Timeline and sticky todo to --stream-measure with zero 74ch caps, right-aligned borderless user bubbles, and long-prompt auto-fold", () => {
+  it("aligns Timeline and RunControlBar to --stream-measure with left-aligned terminal › prompt blocks and long-prompt auto-fold", async () => {
+    await import("./RunControlBar.tsx");
     const threadId = "thread-stream-align";
     const shortUser = makeUserRow(threadId, "u-short", 0, "Keep the stream aligned.");
     const longPromptText = Array.from({ length: 12 }, (_, idx) => `Line ${idx + 1} of prompt`).join(
@@ -1105,32 +1110,44 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       },
     });
 
-    act(() => {
+    await act(async () => {
       root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
-    // Both sticky todo and timeline stream lock onto var(--stream-measure) with zero 920px or 74ch caps.
+    // Both RunControlBar and timeline stream lock onto var(--stream-measure) with zero 920px or 74ch caps.
     const measureContainers = container.querySelectorAll(".max-w-\\[var\\(--stream-measure\\)\\]");
     expect(measureContainers.length).toBeGreaterThanOrEqual(2);
     expect(container.innerHTML).not.toContain("max-w-[920px]");
     expect(container.innerHTML).not.toContain("max-w-[74ch]");
-    expect(container.innerHTML).toContain("text-[var(--status-success)]");
+    expect(container.querySelector('section[aria-label="Task list"]')).not.toBeNull();
+    expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(
+      "1",
+    );
+    expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuemax")).toBe(
+      "2",
+    );
     expect(container.innerHTML).not.toContain("text-[var(--provider-codex)]");
 
-    // User messages render right-aligned in borderless rounded-2xl bubbles.
+    // User messages render as left-aligned full-measure terminal › prompt blocks with preserved data-message-item-id.
     const userRows = container.querySelectorAll<HTMLDivElement>('[data-message-role="user"]');
     expect(userRows).toHaveLength(2);
-    expect(userRows[0]?.className).toContain("items-end");
-    const bubble = userRows[0]?.firstElementChild as HTMLElement | null;
-    expect(bubble?.className).toContain("rounded-2xl");
-    expect(bubble?.className).toContain("bg-[var(--surface-message)]");
-    expect(bubble?.className).not.toMatch(/\bborder(?:-[^\s]+)?\b/);
+    expect(userRows[0]?.getAttribute("data-message-item-id")).toBe("u-short");
+    expect(userRows[0]?.className).not.toContain("items-end");
+    const promptBox = userRows[0]?.firstElementChild as HTMLElement | null;
+    expect(promptBox?.className).toContain("rounded-[var(--radius-card)]");
+    expect(promptBox?.className).toContain("bg-[var(--surface-panel)]");
+    expect(promptBox?.className).toContain("border-[var(--hairline-subtle)]");
+    expect(promptBox?.className).not.toContain("rounded-2xl");
+    expect(promptBox?.textContent).toContain("›");
 
-    // Long user prompt folds by default with a borderless Show full message / Show less toggle.
+    // Long user prompt folds by default with Show full message (+N lines) / Show less toggle.
     const expandBtn = Array.from(userRows[1]!.querySelectorAll("button")).find((btn) =>
       btn.textContent?.includes("Show full message"),
     );
     expect(expandBtn).toBeDefined();
+    expect(expandBtn?.textContent).toContain("+4 lines");
     expect(userRows[1]!.innerHTML).toContain("max-h-44");
     act(() => {
       expandBtn!.click();
@@ -1231,7 +1248,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     const groups = container.querySelectorAll('[data-work-log-group="true"]');
     expect(groups).toHaveLength(2);
     expect(groups[0]?.textContent).toContain("Ran 3 commands");
-    expect(groups[1]?.textContent).toContain("Searched 2 files");
+    expect(groups[1]?.textContent).toContain("Ran 2 file searches");
 
     // Collapsed commands are hidden until expanded, while failed, running, and standalone tools stay visible.
     expect(container.textContent).not.toContain("vp fmt");
@@ -1324,5 +1341,654 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       expect(container.textContent).not.toContain("hobotnica.hobotnica_");
       expect(container.textContent).not.toContain("hobotnica.orchestrator_");
     }
+  });
+
+  it("renders RunControlBar priority narratives, non-reflow overlay drawer with Escape focus restore, and completed plan dismiss", async () => {
+    await import("./RunControlBar.tsx");
+    const threadId = "thread-run-control";
+    const requestFocusNeedsYou = vi.fn();
+    const setFleetRailOpen = vi.fn();
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeProjection(threadId, [makeUserRow(threadId, "u1", 0, "Build feature")]),
+      runs: [
+        {
+          id: "run-active",
+          threadId,
+          ordinal: 1,
+          providerInstanceId: "claudeAgent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          providerThreadId: null,
+          userMessageId: "msg-u1",
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: T0,
+          startedAt: T0,
+          completedAt: null,
+          contextHandoffId: null,
+        },
+      ],
+      plans: [
+        {
+          id: "plan-active",
+          kind: "todo_list",
+          threadId,
+          runId: "run-active",
+          nodeId: "node-p1",
+          status: "active",
+          explanation: "Wave 3A implementation",
+          steps: [
+            { id: "s1", text: "Audit tokens", status: "completed", durationMs: 3_000 },
+            { id: "s2", text: "Build RunControlBar", status: "running", durationAnchorAt: T0 },
+            { id: "s3", text: "Upgrade CommandRow", status: "running" },
+            { id: "s4", text: "Run tests", status: "pending" },
+          ],
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection,
+      },
+      requestFocusNeedsYou,
+      setFleetRailOpen,
+    });
+
+    await act(async () => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const bar = container.querySelector<HTMLElement>('section[aria-label="Task list"]');
+    expect(bar).not.toBeNull();
+    expect(bar?.textContent).toContain("1/4");
+    expect(bar?.textContent).toContain("Build RunControlBar");
+    expect(bar?.textContent).toContain("+1 active");
+    // Must not show Dismiss X while run is active or plan is incomplete.
+    expect(bar?.querySelector('button[aria-label="Dismiss completed task list"]')).toBeNull();
+
+    // Expand overlay drawer; verify Lucide icons (zero ASCII [x]/[>]/[ ]) and Escape restores focus to trigger.
+    const trigger = bar!.querySelector<HTMLButtonElement>(
+      'button[aria-controls="sticky-todo-drawer"]',
+    );
+    expect(trigger).not.toBeNull();
+    act(() => {
+      trigger!.click();
+    });
+
+    const drawer = container.querySelector<HTMLOListElement>("#sticky-todo-drawer");
+    expect(drawer).not.toBeNull();
+    expect(drawer?.textContent).toContain("Audit tokens");
+    expect(drawer?.textContent).toContain("Run tests");
+    expect(drawer?.textContent).not.toContain("[x]");
+    expect(drawer?.textContent).not.toContain("[>]");
+    expect(drawer?.textContent).not.toContain("[ ]");
+
+    act(() => {
+      bar!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(container.querySelector("#sticky-todo-drawer")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Operator-audience pending action takes top priority with direct Review button.
+    const pendingProjection: WireOrchestrationV2ThreadProjection = {
+      ...projection,
+      runtimeRequests: [
+        {
+          id: "req-approve-1",
+          nodeId: "node-1",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+      ],
+    };
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: { ...state.activeThread, projection: pendingProjection },
+      }));
+    });
+    const reviewBtn = Array.from(bar!.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Review",
+    );
+    expect(reviewBtn).toBeDefined();
+    act(() => {
+      reviewBtn!.click();
+    });
+    expect(requestFocusNeedsYou).toHaveBeenCalledWith({ requestId: "req-approve-1" });
+
+    // Completed idle plan shows Dismiss button and hides bar once dismissed.
+    const completedProjection: WireOrchestrationV2ThreadProjection = {
+      ...projection,
+      runs: [{ ...projection.runs[0]!, status: "completed", completedAt: T1 }],
+      plans: [
+        {
+          ...projection.plans[0]!,
+          kind: "todo_list",
+          status: "completed",
+          steps: [
+            { id: "s1", text: "Audit tokens", status: "completed" },
+            { id: "s2", text: "Build RunControlBar", status: "completed" },
+          ],
+        },
+      ],
+    };
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: { ...state.activeThread, projection: completedProjection },
+      }));
+    });
+    const dismissBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Dismiss completed task list"]',
+    );
+    expect(dismissBtn).not.toBeNull();
+    act(() => {
+      dismissBtn!.click();
+    });
+    expect(container.querySelector('section[aria-label="Task list"]')).toBeNull();
+  });
+
+  it("dims mid-turn narration without hover footer, computes Worked duration on final answer, groups reasoning/todo/file edits with U+2212 diff-stat chip, and computes plan delta chips", () => {
+    const threadId = "thread-narration-worklog";
+    const tEnd = "2026-11-27T10:00:05.000Z";
+    const userRow = makeUserRow(threadId, "u-1", 0, "Refactor timeline");
+    const narrationRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 1,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "a-narration",
+      item: {
+        id: "a-narration",
+        type: "assistant_message",
+        threadId,
+        runId: "run-1",
+        nodeId: "n-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: null,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+        messageId: "msg-narration",
+        text: "Let me inspect the files first.",
+        streaming: false,
+      },
+    };
+    const reasoningRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 2,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "r-1",
+      item: {
+        id: "r-1",
+        type: "reasoning",
+        threadId,
+        runId: "run-1",
+        nodeId: "n-2",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: null,
+        startedAt: T0,
+        completedAt: "2026-11-27T10:00:02.000Z",
+        updatedAt: "2026-11-27T10:00:02.000Z",
+        text: "**Checking** `Timeline.tsx` layout",
+        streaming: false,
+      },
+    };
+    const todoRow1: WireOrchestrationV2ProjectedTurnItem = {
+      position: 3,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "t-1",
+      item: {
+        id: "t-1",
+        type: "todo_list",
+        threadId,
+        runId: "run-1",
+        nodeId: "n-3",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 3,
+        status: "completed",
+        title: null,
+        planId: "plan-delta",
+        startedAt: "2026-11-27T10:00:02.000Z",
+        completedAt: "2026-11-27T10:00:02.000Z",
+        updatedAt: "2026-11-27T10:00:02.000Z",
+        steps: [
+          { id: "s1", text: "Audit", status: "running" },
+          { id: "s2", text: "Implement", status: "pending" },
+        ],
+      },
+    };
+    const todoRow2: WireOrchestrationV2ProjectedTurnItem = {
+      position: 4,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "t-2",
+      item: {
+        id: "t-2",
+        type: "todo_list",
+        threadId,
+        runId: "run-1",
+        nodeId: "n-4",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 4,
+        status: "completed",
+        title: null,
+        planId: "plan-delta",
+        startedAt: "2026-11-27T10:00:03.000Z",
+        completedAt: "2026-11-27T10:00:03.000Z",
+        updatedAt: "2026-11-27T10:00:03.000Z",
+        steps: [
+          { id: "s1", text: "Audit", status: "completed" },
+          { id: "s2", text: "Implement", status: "running" },
+        ],
+      },
+    };
+    const fileChangeRow1: WireOrchestrationV2ProjectedTurnItem = {
+      position: 5,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "fc-1",
+      item: {
+        id: "fc-1",
+        type: "file_change",
+        threadId,
+        runId: "run-1",
+        nodeId: "n-5",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 5,
+        status: "completed",
+        title: null,
+        startedAt: "2026-11-27T10:00:03.000Z",
+        completedAt: "2026-11-27T10:00:04.200Z",
+        updatedAt: "2026-11-27T10:00:04.200Z",
+        fileName: "/repo/src/Timeline.tsx",
+        additions: 30,
+        deletions: 7,
+      },
+    };
+    const fileChangeRow2: WireOrchestrationV2ProjectedTurnItem = {
+      position: 6,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "fc-2",
+      item: {
+        id: "fc-2",
+        type: "file_change",
+        threadId,
+        runId: "run-1",
+        nodeId: "n-6",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 6,
+        status: "completed",
+        title: null,
+        startedAt: "2026-11-27T10:00:04.000Z",
+        completedAt: "2026-11-27T10:00:04.200Z",
+        updatedAt: "2026-11-27T10:00:04.200Z",
+        fileName: "/repo/src/CommandRow.tsx",
+        additions: 18,
+        deletions: 5,
+      },
+    };
+    const finalRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 7,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "a-final",
+      item: {
+        id: "a-final",
+        type: "assistant_message",
+        threadId,
+        runId: "run-1",
+        nodeId: "n-7",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 7,
+        status: "completed",
+        title: null,
+        startedAt: T0,
+        completedAt: tEnd,
+        updatedAt: tEnd,
+        messageId: "msg-final",
+        text: "All updates complete.",
+        streaming: false,
+      },
+    };
+
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeProjection(threadId, [
+        userRow,
+        narrationRow,
+        reasoningRow,
+        todoRow1,
+        todoRow2,
+        fileChangeRow1,
+        fileChangeRow2,
+        finalRow,
+      ]),
+      runs: [
+        {
+          id: "run-1",
+          threadId,
+          ordinal: 1,
+          providerInstanceId: "claudeAgent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          providerThreadId: null,
+          userMessageId: "msg-u-1",
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "completed",
+          requestedAt: T0,
+          startedAt: T0,
+          completedAt: tEnd,
+          contextHandoffId: null,
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection,
+      },
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    // Mid-turn narration dims prose and omits hover Copy footer.
+    const narrationEl = container.querySelector<HTMLElement>(
+      '[data-message-item-id="a-narration"]',
+    );
+    expect(narrationEl?.getAttribute("data-assistant-narration")).toBe("true");
+    expect(narrationEl?.innerHTML).toContain("[--prose-ink:var(--ink-secondary)]");
+    expect(narrationEl?.querySelector('button[aria-label="Copy assistant response"]')).toBeNull();
+
+    // Final answer keeps full prose ink, Copy footer, and Worked 5s duration.
+    const finalEl = container.querySelector<HTMLElement>('[data-message-item-id="a-final"]');
+    expect(finalEl?.getAttribute("data-assistant-narration")).toBeNull();
+    expect(finalEl?.querySelector('button[aria-label="Copy assistant response"]')).not.toBeNull();
+    expect(finalEl?.textContent).toContain("Worked 5s");
+
+    // Completed reasoning + todo_list + file_change compress into one work-log group surfacing diff-stat (+48 −12) and duration (4.2s).
+    const groupEl = container.querySelector<HTMLElement>('[data-work-log-group="true"]');
+    expect(groupEl).not.toBeNull();
+    expect(groupEl?.textContent).toContain("Ran 5 actions");
+    expect(groupEl?.textContent).toContain("2 files");
+    expect(groupEl?.textContent).toContain("+48");
+    expect(groupEl?.textContent).toContain("−12");
+    expect(groupEl?.textContent).toContain("4.2s");
+
+    // Expanding the group reveals stripped reasoning preview + plan delta chips!
+    act(() => {
+      groupEl!.querySelector("button")!.click();
+    });
+    expect(groupEl?.textContent).toContain("Thought for 2s");
+    expect(groupEl?.textContent).toContain("Checking Timeline.tsx layout");
+    expect(groupEl?.textContent).toContain("Plan created · 2 steps");
+    expect(groupEl?.textContent).toContain("Plan · ✓ Audit → ◉ Implement");
+  });
+
+  it("preserves scroll anchor inside useLayoutEffect after loadOlderHistory commits prepended rows", async () => {
+    const threadId = "thread-prepend-anchor";
+    const initialRows = [
+      makeUserRow(threadId, "u-10", 10, "Message 10"),
+      makeUserRow(threadId, "u-11", 11, "Message 11"),
+    ];
+
+    let currentScrollHeight = 1000;
+    let currentScrollTop = 120;
+
+    const loadOlderHistory = vi.fn().mockImplementation(async () => {
+      await Promise.resolve();
+      currentScrollHeight = 1550;
+      const olderRows = [
+        makeUserRow(threadId, "u-8", 8, "Older 8"),
+        makeUserRow(threadId, "u-9", 9, "Older 9"),
+      ];
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          hasMoreHistory: false,
+          projection: makeProjection(threadId, [...olderRows, ...initialRows], T1),
+        },
+      }));
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        hasMoreHistory: true,
+        projection: makeProjection(threadId, initialRows, T0),
+      },
+      scrollByThreadId: {
+        [threadId]: { scrollTop: 120, followBottom: false },
+      },
+      loadOlderHistory,
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    const scroller = container.querySelector<HTMLDivElement>(".overflow-y-auto")!;
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => currentScrollHeight,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => currentScrollTop,
+      set: (value: number) => {
+        currentScrollTop = value;
+      },
+      configurable: true,
+    });
+
+    const loadBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Load earlier history"),
+    );
+    expect(loadBtn).toBeDefined();
+
+    await act(async () => {
+      loadBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(loadOlderHistory).toHaveBeenCalledTimes(1);
+    expect(currentScrollTop).toBe(120 + (1550 - 1000));
+  });
+
+  it("renders lazy UnifiedDiffView on file_change, single-well CommandExecutionExpanded with droppedLines banner, and hides redundant bars on completed send_to_user", async () => {
+    await Promise.all([import("./CommandRowExpanded.tsx"), import("./UnifiedDiffView.tsx")]);
+    const threadId = "thread-cmd-craft";
+    const fileChangeItem = {
+      id: "fc-diff-1",
+      type: "file_change" as const,
+      threadId,
+      runId: "run-1",
+      nodeId: "n-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: null,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+      fileName: "/repo/apps/cockpit/src/components/CommandRow.tsx",
+      additions: 4,
+      deletions: 0,
+      diffStr: "@@ -1,2 +1,3 @@\n const a = 1;\n+const b = 2;\n export { a };",
+    };
+
+    act(() => {
+      root.render(
+        <CommandRow
+          key="fc-diff-1"
+          threadId={threadId}
+          item={fileChangeItem}
+          projectRoot="/repo"
+          onOpenImage={vi.fn()}
+        />,
+      );
+    });
+
+    // Relativized dir/basename split and omitted 0 deletions count.
+    expect(container.textContent).toContain("apps/cockpit/src/components/");
+    expect(container.textContent).toContain("CommandRow.tsx");
+    expect(container.textContent).toContain("+4");
+    expect(container.textContent).not.toContain("−0");
+
+    await act(async () => {
+      container.querySelector("button")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector(".cockpit-diff")).not.toBeNull();
+    expect(container.textContent).toContain("Copy diff");
+
+    // CommandExecutionExpanded shows droppedLines truncation banner and Loading output for omitted output.
+    const cmdItem = {
+      id: "cmd-trunc-1",
+      type: "command_execution" as const,
+      threadId,
+      runId: "run-1",
+      nodeId: "n-2",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 2,
+      status: "completed" as const,
+      title: null,
+      startedAt: T0,
+      completedAt: "2026-11-27T10:00:03.500Z",
+      updatedAt: "2026-11-27T10:00:03.500Z",
+      input: "vp test run",
+      outputOmitted: true,
+      exitCode: 0,
+    };
+
+    const subscribeCommandOutput = vi.fn();
+    const unsubscribeCommandOutput = vi.fn();
+    useCockpitStore.setState({
+      subscribeCommandOutput,
+      unsubscribeCommandOutput,
+      commandOutputsByItemId: {},
+    });
+
+    act(() => {
+      root.render(
+        <CommandRow key="cmd-trunc-1" threadId={threadId} item={cmdItem} onOpenImage={vi.fn()} />,
+      );
+    });
+    await act(async () => {
+      container.querySelector("button")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("Loading output...");
+
+    act(() => {
+      useCockpitStore.setState({
+        commandOutputsByItemId: {
+          "cmd-trunc-1": {
+            itemId: "cmd-trunc-1",
+            threadId,
+            text: "PASS all tests",
+            truncated: true,
+            droppedLines: 42,
+            running: false,
+          },
+        },
+      });
+    });
+    expect(container.textContent).toContain("Earlier 42 lines truncated · showing live tail");
+    expect(container.textContent).toContain("PASS all tests");
+    expect(container.textContent).toContain("exit 0");
+    expect(container.textContent).toContain("3.5s");
+
+    // Completed send_to_user hides redundant bottom "Sent message" bar while allowing Inspect toggle.
+    const sentItem: WireOrchestrationV2DynamicToolTurnItem = {
+      id: "tool-sent-1",
+      type: "dynamic_tool",
+      threadId,
+      runId: "run-1",
+      nodeId: "n-3",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 3,
+      status: "completed",
+      title: "send_to_user",
+      toolName: "send_to_user",
+      input: { message: "Check this draft" },
+      output: { sentMessage: "Check this draft" },
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    };
+
+    act(() => {
+      root.render(
+        <CommandRow key="tool-sent-1" threadId={threadId} item={sentItem} onOpenImage={vi.fn()} />,
+      );
+    });
+    expect(container.textContent).toContain("Check this draft");
+    expect(container.textContent).not.toContain("Sent message");
+    const inspectBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Inspect tool call"]',
+    );
+    expect(inspectBtn).not.toBeNull();
+    await act(async () => {
+      inspectBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("Input");
   });
 });

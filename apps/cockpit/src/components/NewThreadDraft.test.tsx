@@ -1,5 +1,6 @@
 import type {
   WireOrchestrationProjectShell,
+  WireOrchestrationV2ThreadShell,
   WireProviderStatus,
   WireServerSettings,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -172,6 +173,134 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
       expect(document.activeElement).toBe(textarea);
     } finally {
       otherButton.remove();
+    }
+  });
+
+  it("aligns topbar to --topbar-height with collapsed Needs-You badge, avoids duplicate PermissionsPill, shows no-provider settings banner, renders status dots on recent chips, and closes workspace popover on capture-phase Escape", async () => {
+    const { NewThreadDraft } = await import("./NewThreadDraft.tsx");
+    const openSettingsModal = vi.fn();
+    const selectThread = vi.fn();
+    const requestFocusNeedsYou = vi.fn();
+
+    const recentWorkingThread: WireOrchestrationV2ThreadShell = {
+      createdBy: "user",
+      creationSource: "web",
+      id: "t-working",
+      projectId: "proj-a",
+      title: "Build context popover",
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      runtimeMode: "auto",
+      interactionMode: "default",
+      branch: "main",
+      worktreePath: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "t-working" },
+      forkedFrom: null,
+      activeProviderThreadId: null,
+      latestRunId: "run-1",
+      activeRunId: "run-1",
+      status: "running",
+      pendingRuntimeRequest: { id: "req-1", kind: "command", createdAt: T0 },
+      latestVisibleMessage: null,
+      latestUserMessageAt: null,
+      hasActionableProposedPlan: false,
+      itemCount: 1,
+      visibleItemCount: 1,
+      createdAt: T0,
+      updatedAt: T0,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      deletedAt: null,
+    };
+
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        projectsById: {
+          "proj-a": makeProject("proj-a", "Alpha Repo", "/home/dev/alpha"),
+        },
+        threadsById: {
+          "t-working": recentWorkingThread,
+        },
+      },
+      providers: [],
+      settings: { defaultRuntimeMode: "auto" } as unknown as WireServerSettings,
+      openSettingsModal,
+      selectThread,
+      requestFocusNeedsYou,
+    });
+
+    const textareaRef = createRef<HTMLTextAreaElement>();
+    act(() => {
+      root.render(
+        <NewThreadDraft
+          preferredProjectId="proj-a"
+          composerTextareaRef={textareaRef}
+          showNavToggle={true}
+          isSidebarCollapsed={true}
+          onOpenNav={vi.fn()}
+        />,
+      );
+    });
+
+    // Topbar height aligns to --topbar-height and renders collapsed Needs-You badge.
+    const header = container.querySelector("header");
+    expect(header?.className).toContain("h-[var(--topbar-height)]");
+    const needsYouBadge = container.querySelector<HTMLButtonElement>(
+      '[data-collapsed-needs-you-badge="true"]',
+    );
+    expect(needsYouBadge).not.toBeNull();
+    act(() => {
+      needsYouBadge!.click();
+    });
+    expect(selectThread).toHaveBeenCalledWith("t-working");
+    expect(requestFocusNeedsYou).toHaveBeenCalledTimes(1);
+
+    // Exactly ONE PermissionsPill (inside Composer, no duplicate below Composer).
+    expect(container.querySelectorAll("[data-runtime-mode]")).toHaveLength(1);
+
+    // Inline banner when no provider is configured opens Settings -> providers tab.
+    const banner = container.querySelector('[data-no-provider-banner="true"]');
+    expect(banner).not.toBeNull();
+    const configureBtn = Array.from(banner!.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Configure Provider in Settings"),
+    )!;
+    expect(configureBtn).toBeDefined();
+    act(() => {
+      configureBtn.click();
+    });
+    expect(openSettingsModal).toHaveBeenCalledWith("providers");
+
+    // Recent thread chip displays 6px static status dot.
+    expect(container.querySelector('[data-thread-status="approval"]')).not.toBeNull();
+
+    // Workspace strategy popover closes on capture-phase Escape, stopping propagation & restoring trigger focus.
+    const workspaceTrigger = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((btn) => btn.textContent?.includes("Project root"))!;
+    act(() => {
+      workspaceTrigger.click();
+    });
+    expect(
+      container.querySelector('[role="dialog"][aria-label="Workspace strategy"]'),
+    ).not.toBeNull();
+
+    const bubbleSpy = vi.fn();
+    window.addEventListener("keydown", bubbleSpy);
+    try {
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(
+        container.querySelector('[role="dialog"][aria-label="Workspace strategy"]'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(workspaceTrigger);
+      expect(bubbleSpy).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", bubbleSpy);
     }
   });
 });

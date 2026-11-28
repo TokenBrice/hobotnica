@@ -216,6 +216,7 @@ async function flushMarkdownRender(): Promise<void> {
 }
 
 describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer components", () => {
+  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
@@ -224,6 +225,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
+    useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     localStorage.clear();
   });
@@ -238,6 +240,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
       configurable: true,
       writable: true,
     });
+    useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -491,7 +494,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(stopSubagentWave).toHaveBeenCalledWith("thread-1", ["sub-2a", "sub-2b"]);
     const alertBanner = container.querySelector('[role="alert"]');
     expect(alertBanner?.textContent).toContain("Stopped 1 of 2 agents; failed:");
-    expect(alertBanner?.textContent).toContain("sub-2b (RPC timeout)");
+    expect(alertBanner?.textContent).toContain("Claude Reviewer (RPC timeout)");
 
     // Dismissing the banner removes it.
     const dismissButton = container.querySelector<HTMLButtonElement>(
@@ -503,16 +506,17 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     });
     expect(container.querySelector('[role="alert"]')).toBeNull();
 
-    // Filter tabs: Failed shows only Old Wave Failed Seat; Active shows only Wave 2 active seats.
-    const failedTab = Array.from(
+    // Filter tabs: Attention shows operator-waiting + failed seats (excluding healthy active seats); Active shows only Wave 2 active seats.
+    const attentionTab = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ).find((tab) => tab.textContent?.includes("Failed"));
-    expect(failedTab).toBeDefined();
+    ).find((tab) => tab.textContent?.includes("Attention"));
+    expect(attentionTab).toBeDefined();
     act(() => {
-      failedTab!.click();
+      attentionTab!.click();
     });
     expect(container.textContent).toContain("Old Wave Failed Seat");
-    expect(container.textContent).not.toContain("Codex Implementer");
+    expect(container.textContent).toContain("Codex Implementer");
+    expect(container.textContent).not.toContain("Claude Reviewer");
 
     const activeTab = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
@@ -542,7 +546,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(loadThreadSubagents).toHaveBeenCalledWith("thread-1");
   });
 
-  it("DelegationWaveCard switches cleanly between 1-line anchor (fleetVisible=true) and 2-column chip grid (fleetVisible=false)", () => {
+  it("DelegationWaveCard uses state-driven expansion independent of fleetVisible, exposes Focus in Fleet, and persists user expand/collapse overrides", () => {
     const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
       "child-a": makeTelemetry({
         key: "child-a",
@@ -595,33 +599,45 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     const openCompareWithKeys = vi.fn();
     useCockpitStore.setState({ highlightWave, inspectSubagent, openCompareWithKeys });
 
-    // fleetVisible=true -> 1-line anchor bar only, no agent grid cards.
+    // Active wave defaults expanded even when fleetVisible=true, and exposes Focus in Fleet.
     act(() => {
       root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={true} />);
     });
     expect(container.querySelector('[data-wave-card-mode="anchor"]')).not.toBeNull();
-    expect(container.querySelector('[data-wave-card-mode="grid"]')).toBeNull();
+    expect(container.querySelector('[data-wave-expanded="true"]')).not.toBeNull();
     expect(container.textContent).toContain("Wave 1");
     expect(container.textContent).toContain("2 agents");
-    expect(container.textContent).not.toContain("Seat Alpha");
+    expect(container.textContent).toContain("Seat Alpha");
+    expect(container.textContent).toContain("Seat Beta");
 
-    const anchorButton = container.querySelector<HTMLButtonElement>(
-      '[data-wave-card-mode="anchor"] button',
-    );
+    const focusInFleetButton = findButtonByText(container, "Focus in Fleet");
+    expect(focusInFleetButton).toBeDefined();
     act(() => {
-      anchorButton!.click();
+      focusInFleetButton!.click();
     });
     expect(highlightWave).toHaveBeenCalledWith("run-1:wave-0");
 
-    // fleetVisible=false -> 2-column live chip grid, clicking a chip inspects it.
+    // Collapsing inline persists in waveExpandedOverrideByKey so toggling fleetVisible never explodes the wave.
+    const toggleHeaderBtn = container.querySelector<HTMLButtonElement>(
+      '[data-delegation-wave-id="run-1:wave-0"] button[aria-expanded]',
+    )!;
+    act(() => {
+      toggleHeaderBtn.click();
+    });
+    expect(useCockpitStore.getState().waveExpandedOverrideByKey["run-1:wave-0"]).toBe(false);
+    expect(container.textContent).not.toContain("Seat Alpha");
+
     act(() => {
       root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />);
     });
     expect(container.querySelector('[data-wave-card-mode="grid"]')).not.toBeNull();
-    expect(container.querySelector('[data-wave-card-mode="anchor"]')).toBeNull();
-    expect(container.textContent).toContain("Seat Alpha");
-    expect(container.textContent).toContain("Seat Beta");
+    expect(container.textContent).not.toContain("Seat Alpha");
 
+    // Re-expanding reveals rows and clicking a child inspects it.
+    act(() => {
+      toggleHeaderBtn.click();
+    });
+    expect(container.textContent).toContain("Seat Alpha");
     const alphaChipButton = findButtonByText(container, "Seat Alpha");
     expect(alphaChipButton).toBeDefined();
     act(() => {
@@ -750,7 +766,10 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     await flushMarkdownRender();
 
     expect(container.textContent).toContain("App-Owned Worker");
-    expect(container.textContent).toContain("live stream");
+    expect(container.querySelector('[data-inspector-status-pill="true"]')?.textContent).toBe(
+      "Running tool",
+    );
+    expect(container.textContent).not.toContain("live stream");
     expect(container.textContent).toContain("Run fleet tests");
     expect(container.textContent).toContain("All checks are green.");
 
@@ -764,10 +783,11 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(container.textContent).toContain("Run fleet tests");
     expect(container.textContent).not.toContain("All checks are green.");
 
-    // Switch to Final Answer tab -> shows assistant markdown.
+    // Switch to Latest message tab (active child) -> shows assistant markdown.
     const finalTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
-      (tab) => tab.textContent?.includes("Final Answer"),
+      (tab) => tab.textContent?.includes("Latest message"),
     );
+    expect(finalTab).toBeDefined();
     act(() => {
       finalTab!.click();
     });
@@ -870,17 +890,31 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     await flushMarkdownRender();
 
     expect(container.textContent).toContain("Native Auditor");
-    expect(container.textContent).toContain("snapshot · refresh");
-    expect(container.textContent).toContain("Snapshot · provider_native");
+    expect(container.querySelector('[data-inspector-status-pill="true"]')?.textContent).toBe(
+      "Completed",
+    );
+    expect(container.textContent).toContain("Snapshot");
+    expect(container.textContent).not.toContain("Snapshot · provider_native");
     expect(container.textContent).toContain("Checked parameterized bindings.");
     expect(container.textContent).toContain("grep_search");
+    expect(container.textContent).toContain(
+      "Provider-native subagent · managed by parent session (read-only)",
+    );
+    // Completed child labels Tab 3 "Result".
+    expect(
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).some((tab) =>
+        tab.textContent?.includes("Result"),
+      ),
+    ).toBe(true);
     // No Direct Steer composer for provider_native children.
     expect(
       container.querySelector('textarea[aria-label="Direct steer or follow-up message"]'),
     ).toBeNull();
 
-    const refreshButton = findButtonByText(container, "Refresh");
-    expect(refreshButton).toBeDefined();
+    const refreshButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh native child snapshot"]',
+    );
+    expect(refreshButton).not.toBeNull();
     await act(async () => {
       refreshButton!.click();
       await Promise.resolve();
@@ -1059,6 +1093,11 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
       inspectSubagent,
     });
 
+    Object.defineProperty(window, "innerWidth", {
+      value: 1440,
+      configurable: true,
+      writable: true,
+    });
     act(() => {
       root.render(<CouncilCompare threadId="thread-council" />);
     });
@@ -1098,11 +1137,43 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(inspectSubagent).not.toHaveBeenCalled();
     await flushMarkdownRender();
 
-    // Heading Section-Sync: clicking "Blockers" scrolls EVERY open column's Blockers heading.
-    const scrolledHeadings: string[] = [];
-    Element.prototype.scrollIntoView = function (this: Element) {
-      scrolledHeadings.push((this.textContent ?? "").trim());
-    };
+    // Heading Section-Sync: clicking "Blockers" updates EVERY open column's scrollTop directly without scrollIntoView leaks.
+    const scrollIntoViewSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+    const scrollContainers = Array.from(
+      container.querySelectorAll<HTMLDivElement>("[data-compare-scroll-key]"),
+    );
+    expect(scrollContainers).toHaveLength(3);
+    for (const [idx, scrollEl] of scrollContainers.entries()) {
+      scrollEl.getBoundingClientRect = () =>
+        ({
+          top: 100,
+          bottom: 500,
+          left: 0,
+          right: 400,
+          width: 400,
+          height: 400,
+          x: 0,
+          y: 100,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      const blockersH2 = Array.from(scrollEl.querySelectorAll("h2")).find(
+        (h) => (h.textContent ?? "").trim() === "Blockers",
+      );
+      expect(blockersH2).toBeDefined();
+      blockersH2!.getBoundingClientRect = () =>
+        ({
+          top: 320 + idx * 40,
+          bottom: 344 + idx * 40,
+          left: 0,
+          right: 400,
+          width: 400,
+          height: 24,
+          x: 0,
+          y: 320 + idx * 40,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    }
 
     const syncBar = container.querySelector('[aria-label="Heading section sync"]');
     expect(syncBar).not.toBeNull();
@@ -1112,8 +1183,8 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     act(() => {
       blockersSyncButton!.click();
     });
-    expect(scrolledHeadings).toHaveLength(3);
-    expect(scrolledHeadings.every((text) => text === "Blockers")).toBe(true);
+    expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+    expect(scrollContainers.map((el) => el.scrollTop)).toEqual([220, 260, 300]);
 
     // Copy & Insert Digest buttons explicitly state visible scope and operate ONLY on visible columns.
     expect(findButtonByText(container, "Copy Digest (3 visible)")).toBeDefined();
@@ -1288,9 +1359,15 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     });
 
     expect(container.textContent).toContain("Claude Native Live Child");
-    expect(container.textContent).toContain("live stream");
-    expect(container.textContent).not.toContain("snapshot · refresh");
+    expect(container.querySelector('[data-inspector-status-pill="true"]')?.textContent).toBe(
+      "Running tool",
+    );
+    expect(container.textContent).not.toContain("live stream");
+    expect(container.textContent).not.toContain("Snapshot");
     expect(container.textContent).toContain("Search sanitizer");
+    expect(container.textContent).toContain(
+      "Provider-native subagent · managed by parent session (read-only)",
+    );
     expect(
       container.querySelector('textarea[aria-label="Direct steer or follow-up message"]'),
     ).toBeNull();
@@ -1409,27 +1486,70 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
 
     expect(container.textContent).toContain("Second occurrence notes");
 
-    // Clicking the SECOND duplicate `Check foo_bar` outline button scrolls the SECOND <h2>, not the first.
-    const scrolledNodes: Element[] = [];
-    Element.prototype.scrollIntoView = function (this: Element) {
-      scrolledNodes.push(this);
-    };
+    // Tucked Outline toggle expands per-column headings; clicking the SECOND duplicate `Check foo_bar` scrolls container scrollTop to the SECOND <h2>, not the first.
+    const scrollIntoViewSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
 
     const column = container.querySelector('article[data-compare-column-key="sub-hydrate"]')!;
+    const scrollContainer = column.querySelector<HTMLDivElement>("[data-compare-scroll-key]")!;
+    scrollContainer.getBoundingClientRect = () =>
+      ({
+        top: 50,
+        bottom: 450,
+        left: 0,
+        right: 400,
+        width: 400,
+        height: 400,
+        x: 0,
+        y: 50,
+        toJSON: () => ({}),
+      }) as DOMRect;
     const h2Nodes = Array.from(column.querySelectorAll("h2")).filter((el) =>
       (el.textContent ?? "").includes("Check"),
     );
     expect(h2Nodes).toHaveLength(2);
+    h2Nodes[0]!.getBoundingClientRect = () =>
+      ({
+        top: 150,
+        bottom: 174,
+        left: 0,
+        right: 400,
+        width: 400,
+        height: 24,
+        x: 0,
+        y: 150,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    h2Nodes[1]!.getBoundingClientRect = () =>
+      ({
+        top: 410,
+        bottom: 434,
+        left: 0,
+        right: 400,
+        width: 400,
+        height: 24,
+        x: 0,
+        y: 410,
+        toJSON: () => ({}),
+      }) as DOMRect;
 
-    const outlineButtons = Array.from(column.querySelectorAll("button")).filter((btn) =>
-      (btn.textContent ?? "").includes("Check"),
-    );
+    const outlineToggleBtn = findButtonByText(column, "Outline (");
+    expect(outlineToggleBtn).toBeDefined();
+    expect(outlineToggleBtn?.getAttribute("aria-expanded")).toBe("false");
+    act(() => {
+      outlineToggleBtn!.click();
+    });
+
+    const outlineButtons = Array.from(
+      column.querySelectorAll("[data-compare-column-outline] button"),
+    ).filter((btn) => (btn.textContent ?? "").includes("Check"));
     expect(outlineButtons).toHaveLength(2);
 
     act(() => {
-      outlineButtons[1]!.click();
+      (outlineButtons[1] as HTMLButtonElement).click();
     });
-    expect(scrolledNodes).toEqual([h2Nodes[1]]);
+    expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+    expect(scrollContainer.scrollTop).toBe(360);
   });
 
   it("LiveChildInspector persists steer drafts across child A -> child B -> child A, targets Review in Needs You with { childKey, requestId }, and exposes quarter-tile Nav Rail + Back controls", async () => {
@@ -2007,8 +2127,8 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
       root.render(<FleetRail threadId="thread-empty" />);
     });
 
+    expect(container.textContent).toContain("Fleet");
     expect(container.textContent).toContain("Details");
-    expect(container.textContent).toContain("Lineage");
     expect(container.textContent).toContain("No subagents on this thread yet.");
     expect(container.textContent).toContain("42.0k / 200k");
     expect(container.textContent).toContain("5h window");
@@ -2022,6 +2142,591 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
       openEditorBtn!.click();
     });
     expect(openInEditor).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo" }));
+  });
+
+  it("ElapsedTimer quiet format stays empty under 90s, surfaces quiet stall tag at 90s with 0 extra renders, and clears on completion", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+
+    let renderCount = 0;
+    const onRender = () => {
+      renderCount += 1;
+    };
+
+    act(() => {
+      root.render(
+        <Profiler id="quiet-timer" onRender={onRender}>
+          <ElapsedTimer startedAtMs={T0_MS} completedAtMs={null} format="quiet" />
+        </Profiler>,
+      );
+    });
+
+    const span = container.querySelector("span")!;
+    expect(span.className).toContain("empty:hidden");
+    expect(span.textContent).toBe("");
+    expect(renderCount).toBe(1);
+
+    vi.advanceTimersByTime(89_000);
+    expect(span.textContent).toBe("");
+    expect(renderCount).toBe(1);
+
+    vi.advanceTimersByTime(1_000);
+    expect(span.textContent).toBe("quiet 1m");
+    expect(renderCount).toBe(1);
+
+    act(() => {
+      root.render(
+        <Profiler id="quiet-timer" onRender={onRender}>
+          <ElapsedTimer startedAtMs={T0_MS} completedAtMs={T0_MS + 100_000} format="quiet" />
+        </Profiler>,
+      );
+    });
+    expect(span.textContent).toBe("");
+    expect(getActiveElapsedTimerCount()).toBe(0);
+  });
+
+  it("DelegationWaveCard defaults completed waves collapsed with frozen timer, caps avatar cluster at 6 +N, and toggles W4 planProgress checklist", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS + 600_000);
+
+    const completedTelemetry: Record<string, WireSubagentTelemetryEntry> = {};
+    for (let idx = 1; idx <= 8; idx += 1) {
+      completedTelemetry[`done-${idx}`] = makeTelemetry({
+        key: `done-${idx}`,
+        subagentId: `sub-done-${idx}`,
+        owningThreadId: "thread-w",
+        childThreadId: `done-${idx}`,
+        waveId: "run-1:wave-0",
+        role: "review",
+        title: `Reviewer ${idx}`,
+        phase: "completed",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 102_000,
+        // Deliberately omit completedAtMs on last seat to prove fallback freezes timer at max(updatedAtMs).
+        completedAtMs: idx === 8 ? null : T0_MS + 90_000,
+        planProgress:
+          idx === 1
+            ? {
+                completed: 2,
+                total: 3,
+                currentStep: "Check edge cases",
+                steps: [
+                  { text: "Audit auth guards", status: "completed" },
+                  { text: "Review SQL bindings", status: "completed" },
+                  { text: "Check edge cases", status: "running" },
+                ],
+              }
+            : null,
+      });
+    }
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-w",
+      telemetryByKey: completedTelemetry,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-w" wave={wave} fleetVisible={false} />);
+    });
+
+    // Cleanly completed wave defaults collapsed to 1 crisp line with frozen 1m 42s timer and +2 avatar overflow.
+    expect(container.querySelector('[data-wave-expanded="false"]')).not.toBeNull();
+    expect(container.querySelector('[data-wave-avatar-overflow="true"]')?.textContent).toBe("+2");
+    expect(container.textContent).toContain("✓8");
+    expect(container.textContent).toContain("1m 42s");
+    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(container.textContent).not.toContain("Reviewer 1");
+
+    // Expanding inline reveals rows and W4 clickable checklist preview.
+    const toggleBtn = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    act(() => {
+      toggleBtn.click();
+    });
+    expect(container.textContent).toContain("Reviewer 1");
+    expect(container.textContent).toContain("Check edge cases");
+
+    const checklistToggle = findButtonByText(container, "2/3");
+    expect(checklistToggle).toBeDefined();
+    act(() => {
+      checklistToggle!.click();
+    });
+    const stepsList = container.querySelector('[data-plan-steps-preview="true"]');
+    expect(stepsList).not.toBeNull();
+    expect(stepsList?.textContent).toContain("Audit auth guards");
+    expect(stepsList?.textContent).toContain("Review SQL bindings");
+  });
+
+  it("FleetRail pins Attention banner, keeps collapsible Details drawer, excludes stopped agents from Attention filter, surfaces collisions + Open as full thread, and handles roving tabs + j/k/r keys", () => {
+    const selectThread = vi.fn();
+    const requestFocusNeedsYou = vi.fn();
+
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-old-wait": makeTelemetry({
+        key: "child-old-wait",
+        subagentId: "sub-old-wait",
+        owningThreadId: "thread-fleet",
+        childThreadId: "child-old-wait",
+        waveId: "run-1:wave-0",
+        title: "Wave 1 Approver",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        model: "gpt-6.2-astra",
+        cwd: "/repo-wt-1",
+        phase: "awaiting_approval",
+        tokenUsage: { totalTokens: 18_400 },
+        toolCallCount: 12,
+        workingSet: [{ path: "src/auth.ts", op: "edit", at: T0_MS + 1_000, source: "push" }],
+        pendingActions: [
+          {
+            kind: "approval",
+            targetThreadId: "child-old-wait",
+            requestId: "req-w1",
+            audience: "operator",
+            summary: "Run schema push",
+            awaitingSinceMs: T0_MS + 1_000,
+          },
+        ],
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 2_000,
+      }),
+      "child-stopped": makeTelemetry({
+        key: "child-stopped",
+        subagentId: "sub-stopped",
+        owningThreadId: "thread-fleet",
+        childThreadId: "child-stopped",
+        waveId: "run-2:wave-0",
+        title: "Cancelled Explorer",
+        providerDriver: "gemini",
+        providerInstanceId: "antigravity",
+        phase: "interrupted",
+        startedAtMs: T0_MS + 10_000,
+        updatedAtMs: T0_MS + 12_000,
+        completedAtMs: T0_MS + 12_000,
+      }),
+      "child-peer": makeTelemetry({
+        key: "child-peer",
+        subagentId: "sub-peer",
+        owningThreadId: "thread-fleet",
+        childThreadId: "child-peer",
+        waveId: "run-2:wave-0",
+        title: "Parallel Editor",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        model: "claude-opus-4-6",
+        phase: "tool_running",
+        activeToolName: "edit_file",
+        currentActivityLabel: "Updating auth middleware",
+        workingSet: [{ path: "./src/auth.ts", op: "write", at: T0_MS + 14_000, source: "push" }],
+        startedAtMs: T0_MS + 11_000,
+        updatedAtMs: T0_MS + 15_000,
+      }),
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-fleet",
+      shell: {
+        ...useCockpitStore.getState().shell,
+        projectsById: {
+          "proj-1": {
+            id: "proj-1",
+            title: "Repo",
+            workspaceRoot: "/repo",
+            defaultModelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+            scripts: [],
+            createdAt: T0,
+            updatedAt: T0,
+          },
+        },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-fleet",
+        projection: makeBaseProjection("thread-fleet"),
+      },
+      subagentTelemetryByKey: telemetryByKey,
+      selectThread,
+      requestFocusNeedsYou,
+    });
+
+    act(() => {
+      root.render(<FleetRail threadId="thread-fleet" />);
+    });
+
+    // Header says Fleet, pinned Attention banner surfaces Wave 1 approval, and Details drawer stays available.
+    expect(container.querySelector("h2")?.textContent).toBe("Fleet");
+    const attentionBanner = container.querySelector('[data-fleet-attention-banner="true"]');
+    expect(attentionBanner?.textContent).toContain("Wave 1 Approver");
+    expect(attentionBanner?.textContent).toContain("Run schema push");
+
+    // 3-tier metadata: compact tokens, tool count, WT badge, and same-file collision warning.
+    const approverRow = container.querySelector('[data-fleet-agent-key="child-old-wait"]')!;
+    expect(approverRow.textContent).toContain("18.4k tok");
+    expect(approverRow.textContent).toContain("12 tools");
+    expect(approverRow.textContent).toContain("WT");
+    expect(approverRow.textContent).toContain("src/auth.ts also edited by Parallel Editor");
+
+    // Row action menu exposes Open as full thread -> calls selectThread(childThreadId).
+    const menuBtn = approverRow.querySelector<HTMLButtonElement>(
+      'button[aria-label="Card actions for Wave 1 Approver"]',
+    )!;
+    act(() => {
+      menuBtn.click();
+    });
+    const openThreadItem = Array.from(
+      approverRow.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+    ).find((btn) => (btn.textContent ?? "").includes("Open as full thread"));
+    expect(openThreadItem).toBeDefined();
+    act(() => {
+      openThreadItem!.click();
+    });
+    expect(selectThread).toHaveBeenCalledWith("child-old-wait");
+
+    // Collapsible Details drawer expands Branch/Worktree details even when agents exist.
+    const detailsDrawer = container.querySelector('[data-fleet-details-drawer="true"]')!;
+    const detailsToggle = detailsDrawer.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(detailsToggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => {
+      detailsToggle.click();
+    });
+    expect(detailsToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(detailsDrawer.textContent).toContain("Open workspace in editor");
+
+    // Filter tablist roving focus: ArrowRight from All moves selection and focus to Attention, excluding stopped agents.
+    const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const allTab = tabs[1]!;
+    const attentionTab = tabs[2]!;
+    act(() => {
+      allTab.focus();
+      allTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(attentionTab);
+    expect(attentionTab.getAttribute("aria-selected")).toBe("true");
+    expect(container.textContent).toContain("Wave 1 Approver");
+    expect(container.textContent).not.toContain("Cancelled Explorer");
+
+    // Keyboard j moves focus into row trigger, and r triggers Review on operator-waiting agent.
+    const aside = container.querySelector("aside")!;
+    act(() => {
+      aside.focus();
+      aside.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    });
+    const focusedTrigger = document.activeElement as HTMLElement;
+    expect(focusedTrigger.getAttribute("data-agent-key")).toBe("child-old-wait");
+    act(() => {
+      focusedTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
+    });
+    expect(requestFocusNeedsYou).toHaveBeenCalledWith({
+      childKey: "child-old-wait",
+      requestId: "req-w1",
+    });
+  });
+
+  it("LiveChildInspector renders sibling switcher, pinned child plan, clickable working set chips, collapsed brief, grouped tools in All tab, and More menu", async () => {
+    const inspectSubagent = vi.fn();
+    const selectThread = vi.fn();
+    const openInEditor = vi.fn().mockResolvedValue(undefined);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const longBrief = `${"Detailed specification line.\n".repeat(6)}${"x".repeat(220)}`;
+    const briefItem = {
+      type: "user_message" as const,
+      id: "item-user-1",
+      threadId: "child-1",
+      runId: "run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: null,
+      createdBy: "agent" as const,
+      creationSource: "mcp" as const,
+      messageId: "msg-brief",
+      inputIntent: "turn_start" as const,
+      text: longBrief,
+      attachments: [],
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    };
+    const makeCmd = (id: string, ordinal: number, title: string) => ({
+      type: "command_execution" as const,
+      id,
+      threadId: "child-1",
+      runId: "run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed" as const,
+      input: `echo ${ordinal}`,
+      title,
+      output: "ok",
+      exitCode: 0,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    });
+    const cmd1 = makeCmd("cmd-1", 2, "Check lint");
+    const cmd2 = makeCmd("cmd-2", 3, "Run tests");
+
+    const childProjection = makeBaseProjection("child-1", {
+      turnItems: [briefItem, cmd1, cmd2],
+      visibleTurnItems: [briefItem, cmd1, cmd2].map((item, position) => ({
+        position,
+        visibility: "local" as const,
+        sourceThreadId: "child-1",
+        sourceItemId: item.id,
+        item,
+      })),
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      subagentTelemetryByKey: {
+        "child-1": makeTelemetry({
+          key: "child-1",
+          subagentId: "sub-1",
+          owningThreadId: "thread-1",
+          childThreadId: "child-1",
+          title: "Seat One",
+          phase: "completed",
+          completedAtMs: T0_MS + 10_000,
+          tokenUsage: { totalTokens: 9_200 },
+          toolCallCount: 2,
+          planProgress: {
+            completed: 1,
+            total: 2,
+            currentStep: "Verify output",
+            steps: [
+              { text: "Inspect code", status: "completed" },
+              { text: "Verify output", status: "running" },
+            ],
+          },
+          workingSet: [{ path: "src/app.ts", op: "edit", at: T0_MS + 3_000, source: "push" }],
+        }),
+        "child-2": makeTelemetry({
+          key: "child-2",
+          subagentId: "sub-2",
+          owningThreadId: "thread-1",
+          childThreadId: "child-2",
+          title: "Seat Two",
+          phase: "thinking",
+          startedAtMs: T0_MS + 1_000,
+        }),
+      },
+      inspectedChild: {
+        target: {
+          key: "child-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-1",
+          synchronized: true,
+          projection: childProjection,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      inspectSubagent,
+      selectThread,
+      openInEditor,
+    });
+
+    act(() => {
+      root.render(<LiveChildInspector onBack={vi.fn()} backLabel="Fleet" />);
+    });
+
+    // Accurate Completed pill + token telemetry + Sibling switcher (1/2).
+    expect(container.querySelector('[data-inspector-status-pill="true"]')?.textContent).toBe(
+      "Completed",
+    );
+    expect(container.textContent).toContain("9.2k tok");
+    const switcher = container.querySelector('[data-inspector-sibling-switcher="true"]')!;
+    expect(switcher.textContent).toContain("1/2");
+    expect(switcher.textContent).toContain("Seat Two");
+
+    // Long initial brief collapses behind "Brief · Show full prompt".
+    expect(container.querySelector('[data-delegation-brief-card="true"]')?.textContent).toContain(
+      "Brief · Show full prompt",
+    );
+
+    // Consecutive completed tool rows group into "Ran 2 actions" in All tab, ungrouped in Tools tab.
+    expect(container.querySelector('[data-inspector-tool-group="true"]')?.textContent).toContain(
+      "Ran 2 actions",
+    );
+    const toolsTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => tab.textContent?.includes("Tools"),
+    )!;
+    act(() => {
+      toolsTab.click();
+    });
+    expect(container.textContent).toContain("Check lint");
+    expect(container.textContent).toContain("Run tests");
+
+    // Pinned child plan expands checklist; Working set expands file chip and calls openInEditor.
+    const planBarBtn = container.querySelector<HTMLButtonElement>(
+      '[data-inspector-plan-bar="true"] button',
+    )!;
+    act(() => {
+      planBarBtn.click();
+    });
+    expect(container.textContent).toContain("Inspect code");
+
+    const wsBtn = container.querySelector<HTMLButtonElement>(
+      '[data-inspector-working-set="true"] button',
+    )!;
+    act(() => {
+      wsBtn.click();
+    });
+    const fileChip = findButtonByText(
+      container.querySelector('[data-inspector-working-set="true"]')!,
+      "src/app.ts",
+    )!;
+    act(() => {
+      fileChip.click();
+    });
+    expect(openInEditor).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo/src/app.ts" }));
+
+    // More menu exposes Open as full thread + Copy subagent ID.
+    const moreBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Inspector actions"]',
+    )!;
+    act(() => {
+      moreBtn.click();
+    });
+    const openFullThread = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+    ).find((btn) => (btn.textContent ?? "").includes("Open as full thread"))!;
+    act(() => {
+      openFullThread.click();
+    });
+    expect(selectThread).toHaveBeenCalledWith("child-1");
+
+    // Pressing j on inspector cycles to next sibling.
+    const aside = container.querySelector("aside")!;
+    act(() => {
+      aside.focus();
+      aside.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    });
+    expect(inspectSubagent).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "child-2", subagentId: "sub-2" }),
+    );
+  });
+
+  it("CouncilCompare uses ephemeral wave compare seats without clobbering pins, caps to 1 column under 780px, hides B:M:m on non-review councils, and opens Inspector via Inspect", async () => {
+    const inspectSubagent = vi.fn();
+
+    const subagents = [
+      makeSubagentRecord({
+        id: "w1-a",
+        threadId: "thread-ephemeral",
+        title: "Research Alpha",
+        result: "## Overview\nAlpha findings.\n\n## Risks\nRisk note A.",
+      }),
+      makeSubagentRecord({
+        id: "w1-b",
+        threadId: "thread-ephemeral",
+        title: "Research Beta",
+        result: "## Overview\nBeta findings.",
+      }),
+      makeSubagentRecord({
+        id: "w2-a",
+        threadId: "thread-ephemeral",
+        title: "Pinned Seat",
+        result: "## Overview\nPinned note.",
+      }),
+    ];
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-ephemeral",
+      pinnedCompareKeysByThreadId: { "thread-ephemeral": ["w2-a"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-ephemeral",
+        projection: makeBaseProjection("thread-ephemeral", { subagents }),
+      },
+      inspectSubagent,
+    });
+
+    // openCompareWithKeys populates ephemeral compareSeatKeysByThreadId while keeping pins intact!
+    act(() => {
+      useCockpitStore.getState().openCompareWithKeys("thread-ephemeral", ["w1-a", "w1-b"]);
+    });
+    expect(useCockpitStore.getState().pinnedCompareKeysByThreadId["thread-ephemeral"]).toEqual([
+      "w2-a",
+    ]);
+
+    Object.defineProperty(window, "innerWidth", {
+      value: 960,
+      configurable: true,
+      writable: true,
+    });
+    act(() => {
+      root.render(<CouncilCompare threadId="thread-ephemeral" />);
+    });
+    await flushMarkdownRender();
+
+    // Displays ephemeral wave seats (w1-a, w1-b), hides B:M:m on non-review seats, and shows partial Jump all coverage (1/2).
+    const openCols = Array.from(container.querySelectorAll("article[data-compare-column-key]")).map(
+      (el) => el.getAttribute("data-compare-column-key"),
+    );
+    expect(openCols).toEqual(["w1-a", "w1-b"]);
+    expect(container.querySelector('[data-seat-severity-counts="true"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Heading section sync"]')?.textContent).toContain(
+      "Risks (1/2)",
+    );
+
+    // Narrow < 780px caps to 1 full-height column and seat strip switches visible seat.
+    act(() => {
+      Object.defineProperty(window, "innerWidth", {
+        value: 640,
+        configurable: true,
+        writable: true,
+      });
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(container.querySelector('[data-compare-max-columns="1"]')).not.toBeNull();
+    expect(container.querySelectorAll("article[data-compare-column-key]")).toHaveLength(1);
+
+    const betaSeatBtn = container.querySelector<HTMLButtonElement>(
+      'button[data-verdict-seat-key="w1-b"]',
+    )!;
+    act(() => {
+      betaSeatBtn.click();
+    });
+    expect(
+      container
+        .querySelector("article[data-compare-column-key]")
+        ?.getAttribute("data-compare-column-key"),
+    ).toBe("w1-b");
+
+    // Inspect button opens child in Inspector and closes Compare.
+    const inspectBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Inspect Research Beta"]',
+    )!;
+    act(() => {
+      inspectBtn.click();
+    });
+    expect(useCockpitStore.getState().compareOpen).toBe(false);
+    expect(inspectSubagent).toHaveBeenCalledWith(expect.objectContaining({ key: "w1-b" }));
   });
 });
 

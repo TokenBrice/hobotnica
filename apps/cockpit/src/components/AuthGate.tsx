@@ -26,8 +26,8 @@ export function AuthGate({ children }: AuthGateProps) {
 
   if (authStatus === "unknown") {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-[var(--surface-rail)] px-6 text-[var(--ink-primary)]">
-        <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-md border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-6 py-8 text-center">
+      <div className="flex h-full w-full items-center justify-center bg-[var(--surface-canvas)] px-6 text-[var(--ink-primary)]">
+        <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-6 py-8 text-center shadow-[var(--shadow-dialog)]">
           <img src="/favicon.svg" alt="" className="h-9 w-9" />
           <div className="space-y-1">
             <h1 className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
@@ -43,8 +43,10 @@ export function AuthGate({ children }: AuthGateProps) {
   }
 
   return (
-    <PanelErrorBoundary panelName="Authentication">
-      <Suspense fallback={null}>
+    <PanelErrorBoundary panelName="Authentication" placement="main">
+      <Suspense
+        fallback={<div className="h-full w-full bg-[var(--surface-canvas)]" aria-busy="true" />}
+      >
         <AuthTokenForm />
       </Suspense>
     </PanelErrorBoundary>

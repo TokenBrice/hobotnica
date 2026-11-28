@@ -97,9 +97,13 @@ function withPlanStepDurations(
     const prior = previousById.get(step.id);
     return prior?.text === step.text ? prior : undefined;
   };
-  const hasNewCompletion = plan.steps.some((step) => {
+  const hasNewTerminal = plan.steps.some((step) => {
     const prior = previousStep(step);
-    return step.status === "completed" && prior?.status !== "completed";
+    return (
+      (step.status === "completed" && prior?.status !== "completed") ||
+      (step.status === "failed" && prior?.status !== "failed") ||
+      (step.status === "skipped" && prior?.status === "running")
+    );
   });
   let fallbackCompletionConsumed = false;
 
@@ -108,10 +112,16 @@ function withPlanStepDurations(
     steps: plan.steps.map((step) => {
       const prior = previousStep(step);
       const baseStep = { id: step.id, text: step.text, status: step.status };
-      if (step.status === "completed") {
-        if (prior?.status === "completed") {
+      if (step.status === "skipped") {
+        return baseStep;
+      }
+      if (step.status === "completed" || step.status === "failed") {
+        if (prior?.status === step.status) {
           return {
             ...baseStep,
+            ...(prior.durationAnchorAt === undefined
+              ? {}
+              : { durationAnchorAt: prior.durationAnchorAt }),
             ...(prior.durationMs === undefined ? {} : { durationMs: prior.durationMs }),
           };
         }
@@ -125,6 +135,7 @@ function withPlanStepDurations(
         const durationMs = Number.isFinite(anchorMs) ? Math.max(0, occurredAtMs - anchorMs) : 0;
         return {
           ...baseStep,
+          ...(durationAnchorAt === undefined ? {} : { durationAnchorAt }),
           ...(durationMs > 0 ? { durationMs } : {}),
         };
       }
@@ -138,7 +149,7 @@ function withPlanStepDurations(
       return {
         ...baseStep,
         durationAnchorAt:
-          hasNewCompletion || prior?.status !== "pending"
+          hasNewTerminal || prior?.status !== "pending"
             ? occurredAtIso
             : (prior.durationAnchorAt ?? occurredAtIso),
       };

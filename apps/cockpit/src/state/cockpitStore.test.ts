@@ -1301,8 +1301,9 @@ describe("cockpitStore", () => {
     expect(store.getState().highlightedWaveId).toBeNull();
     expect(store.getState().halfTileMode).toBe("orchestrate");
 
-    // UI toggle helpers work deterministically (`child-a` was pinned earlier by openCompareWithKeys).
-    expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toEqual(["child-a"]);
+    // UI toggle helpers work deterministically: openCompareWithKeys writes ephemeral compareSeatKeysByThreadId without mutating pins.
+    expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toBeUndefined();
+    store.getState().togglePinForCompare("thread-1", "child-a");
     store.getState().togglePinForCompare("thread-1", "child-c");
     expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toEqual([
       "child-a",
@@ -2944,6 +2945,110 @@ describe("cockpitStore", () => {
       settledShelfExpanded: false,
     });
     expect(store.getState().lastVisitedAtByThreadId).toEqual({});
+  });
+
+  it("tracks droppedLines on command output, run control bar & plan dismissal state, decoupled compare seat keys, highlightWave auto-clear, and clears navOverlayOpen on sidebar collapse", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws = sockets[0]!;
+    ws.open();
+
+    // 1. W5 droppedLines flows through replace and append command output frames.
+    store.getState().subscribeCommandOutput("thread-1", "cmd-dropped");
+    const cmdReq = ws.findRequests("orchestration.subscribeCommandOutput")[0]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: cmdReq.id,
+      values: [
+        { kind: "replace", text: "tail-1\n", truncated: true, droppedLines: 120, running: true },
+        { kind: "append", text: "tail-2\n", truncated: true, droppedLines: 155, running: false },
+      ],
+    });
+    expect(store.getState().commandOutputsByItemId["cmd-dropped"]).toEqual({
+      itemId: "cmd-dropped",
+      threadId: "thread-1",
+      text: "tail-1\ntail-2\n",
+      truncated: true,
+      droppedLines: 155,
+      running: false,
+    });
+
+    // 2. Per-thread Run Control Bar, dismissed completed plan, and wave expand overrides.
+    store.getState().toggleRunControlBar("thread-1");
+    expect(store.getState().runControlBarExpandedByThreadId["thread-1"]).toBe(true);
+    store.getState().toggleRunControlBar("thread-1");
+    expect(store.getState().runControlBarExpandedByThreadId["thread-1"]).toBe(false);
+    store.getState().setRunControlBarExpanded("thread-1", true);
+    expect(store.getState().runControlBarExpandedByThreadId["thread-1"]).toBe(true);
+    store.getState().dismissCompletedPlan("thread-1", "plan-42");
+    expect(store.getState().dismissedCompletedPlanKeyByThreadId["thread-1"]).toBe("plan-42");
+    store.getState().setWaveExpandedOverride("wave-1", false);
+    expect(store.getState().waveExpandedOverrideByKey["wave-1"]).toBe(false);
+
+    // 3. P1-8: openCompareWithKeys writes ephemeral compareSeatKeysByThreadId without touching persistent pins.
+    store.getState().setPinnedCompareKeys("thread-1", ["pin-a", "pin-b"]);
+    store.getState().openCompareWithKeys("thread-1", ["wave-x", "wave-y", "wave-x"]);
+    expect(store.getState().compareOpen).toBe(true);
+    expect(store.getState().compareSeatKeysByThreadId["thread-1"]).toEqual(["wave-x", "wave-y"]);
+    expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toEqual(["pin-a", "pin-b"]);
+
+    store.getState().setCompareOpen(true);
+    expect(store.getState().compareSeatKeysByThreadId).toEqual({});
+    expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toEqual(["pin-a", "pin-b"]);
+
+    // 4. L5: highlightWave auto-clears after 2200ms and clears immediately on inspectSubagent.
+    store.getState().highlightWave("run-1:wave-1");
+    expect(store.getState().highlightedWaveId).toBe("run-1:wave-1");
+    vi.advanceTimersByTime(2_199);
+    expect(store.getState().highlightedWaveId).toBe("run-1:wave-1");
+    vi.advanceTimersByTime(1);
+    expect(store.getState().highlightedWaveId).toBeNull();
+
+    store.getState().highlightWave("run-1:wave-2");
+    expect(store.getState().highlightedWaveId).toBe("run-1:wave-2");
+    store.getState().inspectSubagent({
+      key: "child-1",
+      owningThreadId: "thread-1",
+      subagentId: "sub-1",
+      childThreadId: "child-1",
+      origin: "app_owned",
+    });
+    expect(store.getState().highlightedWaveId).toBeNull();
+
+    // 5. setSidebarCollapsed and toggleSidebarCollapsed always clear navOverlayOpen.
+    store.getState().setNavOverlayOpen(true);
+    store.getState().setSidebarCollapsed(true);
+    expect(store.getState().navOverlayOpen).toBe(false);
+    expect(store.getState().uiPrefs.sidebarCollapsed).toBe(true);
+
+    store.getState().setNavOverlayOpen(true);
+    store.getState().toggleSidebarCollapsed();
+    expect(store.getState().navOverlayOpen).toBe(false);
+    expect(store.getState().uiPrefs.sidebarCollapsed).toBe(false);
+
+    store.getState().reset();
+    expect(store.getState().compareSeatKeysByThreadId).toEqual({});
+    expect(store.getState().runControlBarExpandedByThreadId).toEqual({});
+    expect(store.getState().dismissedCompletedPlanKeyByThreadId).toEqual({});
+    expect(store.getState().waveExpandedOverrideByKey).toEqual({});
   });
 
   it("dismisses covering Fleet, Inspector, Nav, and Compare overlays on requestFocusNeedsYou at <= 980px and preserves per-project settled cursors", async () => {

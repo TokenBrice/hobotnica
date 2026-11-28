@@ -1,5 +1,5 @@
 import DOMPurify, { type DOMPurify as DOMPurifyInstance } from "dompurify";
-import { Check, Code2, Copy, Eye } from "lucide-react";
+import { Check, Code2, Copy, Eye, Maximize2, Minimize2 } from "lucide-react";
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 
 type PeleLazyModule = typeof import("pele/lazy");
@@ -8,17 +8,18 @@ type PeleMounted = import("pele/lazy").Mounted;
 
 export interface MermaidDiagramProps {
   readonly source: string;
+  readonly streaming?: boolean | undefined;
 }
 
 const PELE_THEME_STYLE = {
-  "--pele-bg": "var(--surface-panel)",
+  "--pele-bg": "var(--surface-code)",
   "--pele-fg": "var(--ink-primary)",
   "--pele-muted": "var(--ink-secondary)",
   "--pele-line": "var(--ink-muted)",
   "--pele-surface": "var(--surface-elevated)",
   "--pele-surface-alt": "var(--surface-canvas)",
   "--pele-border": "var(--hairline-strong)",
-  "--pele-accent": "var(--provider-glm)",
+  "--pele-accent": "var(--accent-brand)",
   "--pele-critical": "var(--status-failed)",
 } as CSSProperties;
 
@@ -147,22 +148,31 @@ function formatRenderError(error: unknown): string {
   return "Unable to render Mermaid diagram.";
 }
 
-export const MermaidDiagram = memo(function MermaidDiagram({ source }: MermaidDiagramProps) {
+export const MermaidDiagram = memo(function MermaidDiagram({
+  source,
+  streaming = false,
+}: MermaidDiagramProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const hasValidRenderRef = useRef(false);
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showSource, setShowSource] = useState(false);
+  const [fitToWidth, setFitToWidth] = useState(true);
   const [copied, setCopied] = useState(false);
   const [diagramType, setDiagramType] = useState<string | null>(null);
   const [renderState, setRenderState] = useState<"loading" | "ready" | "error">("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears mounted SVG nodes and pending error timers when diagram unmounts
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears mounted SVG nodes and pending timers when diagram unmounts
   useEffect(() => {
     return () => {
       if (errorTimerRef.current !== null) {
         clearTimeout(errorTimerRef.current);
         errorTimerRef.current = null;
+      }
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
       hasValidRenderRef.current = false;
       hostRef.current?.replaceChildren();
@@ -189,6 +199,9 @@ export const MermaidDiagram = memo(function MermaidDiagram({ source }: MermaidDi
     }
 
     const surfaceError = (error: unknown) => {
+      if (streaming) {
+        return;
+      }
       const formatted = formatRenderError(error);
       if (!hasValidRenderRef.current) {
         host.replaceChildren();
@@ -227,6 +240,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({ source }: MermaidDi
           links: false,
           images: false,
           zoom: false,
+          responsive: false,
           autoDirection: false,
           outputLimit: MERMAID_OUTPUT_LIMIT_BYTES,
           sanitize: sanitizeDiagramSvg,
@@ -267,12 +281,18 @@ export const MermaidDiagram = memo(function MermaidDiagram({ source }: MermaidDi
       }
       mounted?.destroy();
     };
-  }, [source]);
+  }, [source, streaming]);
 
   const handleCopy = () => {
     void globalThis.navigator?.clipboard?.writeText(source).then(() => {
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1600);
     });
   };
 
@@ -281,32 +301,54 @@ export const MermaidDiagram = memo(function MermaidDiagram({ source }: MermaidDi
   return (
     <div
       style={PELE_THEME_STYLE}
-      className="my-2.5 overflow-hidden rounded-md border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]"
+      className="my-2.5 overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-3 py-1 text-[11px] text-[var(--ink-muted)]">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1.5 text-[11px] text-[var(--ink-muted)]">
         <span className="font-mono">mermaid{diagramType ? ` · ${diagramType}` : ""}</span>
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setShowSource((prev) => !prev)}
-            aria-pressed={showSource}
-            aria-label={showSource ? "Show rendered diagram" : "Show Mermaid source"}
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-xs px-1.5 py-0.5 text-[11px] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] ${
-              showSource
-                ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
-                : "text-[var(--ink-secondary)]"
-            }`}
-          >
-            {showSource ? <Eye className="h-3 w-3" /> : <Code2 className="h-3 w-3" />}
-            {showSource ? "Diagram" : "Source"}
-          </button>
+          {renderState === "ready" && !showSource ? (
+            <button
+              type="button"
+              onClick={() => setFitToWidth((prev) => !prev)}
+              aria-pressed={!fitToWidth}
+              aria-label={fitToWidth ? "Show diagram at 100% scale" : "Fit diagram to width"}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] ${
+                !fitToWidth
+                  ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                  : "text-[var(--ink-secondary)]"
+              }`}
+            >
+              {fitToWidth ? <Maximize2 className="h-3 w-3" /> : <Minimize2 className="h-3 w-3" />}
+              {fitToWidth ? "100%" : "Fit"}
+            </button>
+          ) : null}
+          {renderState !== "error" ? (
+            <button
+              type="button"
+              onClick={() => setShowSource((prev) => !prev)}
+              aria-pressed={showSource}
+              aria-label={showSource ? "Show rendered diagram" : "Show Mermaid source"}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] ${
+                showSource
+                  ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                  : "text-[var(--ink-secondary)]"
+              }`}
+            >
+              {showSource ? <Eye className="h-3 w-3" /> : <Code2 className="h-3 w-3" />}
+              {showSource ? "Diagram" : "Source"}
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={handleCopy}
             aria-label="Copy Mermaid source"
-            className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]"
           >
-            {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            {copied ? (
+              <Check className="h-3 w-3 text-[var(--status-success)]" />
+            ) : (
+              <Copy className="h-3 w-3" />
+            )}
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
@@ -324,9 +366,9 @@ export const MermaidDiagram = memo(function MermaidDiagram({ source }: MermaidDi
       <div
         ref={hostRef}
         data-mermaid-diagram="true"
-        className={`overflow-x-auto p-3 [&_svg]:mx-auto [&_svg]:block [&_svg]:max-w-full ${
-          showingFallbackSource || renderState === "loading" ? "hidden" : ""
-        }`}
+        className={`overflow-x-auto p-3 [&_svg]:mx-auto [&_svg]:block [&_svg]:h-auto ${
+          fitToWidth ? "[&_svg]:max-w-full" : "[&_svg]:max-w-none"
+        } ${showingFallbackSource || renderState === "loading" ? "hidden" : ""}`}
       />
 
       {!showingFallbackSource && renderState === "loading" ? (
@@ -334,7 +376,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({ source }: MermaidDi
       ) : null}
 
       {showingFallbackSource ? (
-        <pre className="m-0 overflow-x-auto border-0 bg-[var(--surface-rail)] px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-[var(--ink-primary)]">
+        <pre className="m-0 overflow-x-auto border-0 bg-[var(--surface-code)] px-3.5 py-2.5 font-mono text-[13px] leading-[20px] text-[var(--ink-prose)]">
           <code>{source}</code>
         </pre>
       ) : null}

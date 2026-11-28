@@ -1,0 +1,14 @@
+Bundled Font Licenses
+=====================
+
+All fonts in this directory are local subsets licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+
+1. Adwaita Sans (Inter Variable derivative, v4.001, axes: opsz 14..32, wght 100..900)
+   Files: inter-var-latin.woff2, inter-var-cyrillic.woff2
+   Source: AdwaitaSans-Regular.ttf (derived from Inter by Rasmus Andersson & GNOME Adwaita Fonts)
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)
+
+2. JetBrains Mono (v2.304, weights: 400 Regular, 500 Medium)
+   Files: jetbrains-mono-400.woff2, jetbrains-mono-500.woff2
+   Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)

@@ -275,7 +275,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
 
     const header = container.querySelector("header");
     expect(header).not.toBeNull();
-    expect(header?.className).toContain("h-12");
+    expect(header?.className).toContain("h-[var(--topbar-height)]");
     expect(header?.className).toContain("@container/header");
     expect(header?.className).not.toContain("max-w-[var(--stream-measure)]");
     expect(header?.innerHTML).not.toContain("flex-wrap");
@@ -308,13 +308,14 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     expect(contextMeter?.getAttribute("title")).toContain("35,000 / 475,000");
     expect(contextMeter?.getAttribute("title")).toContain("Input: 30,000");
 
-    // Fleet toggle is borderless (no ring-focus box) and shows active/total count when agents exist.
+    // Fleet toggle is borderless (no ring-focus box) and shows live status dot + active/total count when agents exist.
     const fleetBtn = header?.querySelector<HTMLButtonElement>(
       'button[aria-label="Toggle Fleet Rail (Alt+3)"]',
     );
     expect(fleetBtn).not.toBeNull();
     expect(fleetBtn?.className).not.toContain("border-[var(--ring-focus)]");
     expect(fleetBtn?.className).toContain("bg-[var(--surface-active)]");
+    expect(fleetBtn?.querySelector('[data-fleet-status-dot="working"]')).not.toBeNull();
     expect(fleetBtn?.textContent).toContain("2/2");
 
     // Compare button toggles unified setCompareOpen without boxed border.
@@ -374,8 +375,8 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       root.render(<StreamHeader />);
     });
 
-    // Header shows single Stop button when activeRun !== null, and NO standalone Force button.
-    expect(container.querySelector('button[aria-label="Stop active run"]')).not.toBeNull();
+    // Routine Stop is consolidated into Composer; header omits standalone Stop and hides Force stop until stop is requested.
+    expect(container.querySelector('button[aria-label="Stop active run"]')).toBeNull();
     expect(container.querySelector('button[aria-label="Force stop thread"]')).toBeNull();
 
     const trigger = container.querySelector<HTMLButtonElement>(
@@ -396,9 +397,11 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       menu!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
     ).map((btn) => btn.textContent?.trim());
     expect(itemTexts).toEqual([
+      "Rename thread",
       "Fork thread",
       "Settle thread",
       "Pin thread",
+      "Stop",
       "Force stop",
       "Open workspace in editor",
       "Copy thread ID",
@@ -451,6 +454,11 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       expect.objectContaining({ type: "thread.pin", threadId }),
     );
 
+    await clickMenuItem("Stop");
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "run.interrupt", threadId, runId: "run-live-1" }),
+    );
+
     await clickMenuItem("Force stop");
     expect(forceStopThread).toHaveBeenCalledWith(threadId, "run-live-1");
 
@@ -462,7 +470,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     await clickMenuItem("Copy thread ID");
     expect(writeText).toHaveBeenCalledWith(threadId);
 
-    // When settled, pinned, and idle: labels flip to Unsettle/Unpin and Force stop disappears.
+    // When settled, pinned, and idle: labels flip to Unsettle/Unpin and Stop/Force stop disappear.
     const settledProjection = makeProjection(threadId, {
       runs: [],
       thread: {
@@ -483,6 +491,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
     ).map((btn) => btn.textContent?.trim());
     expect(idleItemTexts).toEqual([
+      "Rename thread",
       "Fork thread",
       "Unsettle thread",
       "Unpin thread",
@@ -602,5 +611,273 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     });
     expect(useCockpitStore.getState().fleetOpenByThreadId[threadId]).toBe(false);
     expect(container.querySelector('[data-right-panel-overlay="fleet"]')).toBeNull();
+  });
+
+  it("opens lazy ContextBreakdownPopover on context meter click (never toggling Fleet), shows threshold tick & critical styling, and restores focus on Escape", async () => {
+    const threadId = "thread-ctx-1";
+    const setFleetRailOpen = vi.fn();
+
+    const projectionHighContext = makeProjection(threadId, {
+      providerThreads: [
+        {
+          ...makeProjection(threadId).providerThreads[0]!,
+          contextUsage: {
+            usedTokens: 188_000,
+            maxTokens: 200_000,
+            inputTokens: 170_000,
+            outputTokens: 18_000,
+            cachedInputTokens: 90_000,
+            autoCompactThreshold: 160_000,
+          },
+        },
+      ],
+    });
+
+    useCockpitStore.setState({
+      connectionState: "connected",
+      activeThreadId: threadId,
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-1": makeProject() },
+        threadsById: { [threadId]: makeThreadShell(threadId) },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: projectionHighContext,
+      },
+      setFleetRailOpen,
+    });
+
+    act(() => {
+      root.render(<StreamHeader fleetVisible={false} />);
+    });
+
+    const contextBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Context window"]',
+    )!;
+    expect(contextBtn).not.toBeNull();
+    expect(contextBtn.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(contextBtn.getAttribute("aria-expanded")).toBe("false");
+    // Compact warning badge visible at all widths when >= 80%, and critical >= 92% uses failed bar token.
+    expect(contextBtn.querySelector('[data-context-warn-badge="true"]')?.textContent).toBe("94%");
+    const meterBar = contextBtn.querySelector<HTMLElement>('[data-context-meter-bar="true"]');
+    expect(meterBar?.style.backgroundColor).toBe("var(--status-failed)");
+
+    await act(async () => {
+      contextBtn.click();
+      await import("./ContextBreakdownPopover.tsx");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(setFleetRailOpen).not.toHaveBeenCalled();
+    expect(contextBtn.getAttribute("aria-expanded")).toBe("true");
+    const popover = container.querySelector<HTMLDivElement>(
+      '[data-context-breakdown-popover="true"]',
+    );
+    expect(popover).not.toBeNull();
+    expect(popover?.textContent).toContain("Context window");
+    expect(popover?.textContent).toContain("94%");
+    expect(popover?.textContent).toContain("188,000");
+    expect(popover?.textContent).toContain("200,000");
+    expect(popover?.textContent).toContain("170,000");
+    expect(popover?.textContent).toContain("90,000");
+    expect(popover?.textContent).toContain("18,000");
+    expect(popover?.textContent).toContain("160,000");
+    expect(popover?.textContent).toContain("Type /clear in composer for fresh context.");
+    expect(popover?.querySelector('[data-context-segment="input"]')).not.toBeNull();
+    expect(popover?.querySelector('[data-context-segment="cached"]')).not.toBeNull();
+    expect(popover?.querySelector('[data-context-segment="output"]')).not.toBeNull();
+    expect(popover?.querySelector('[data-context-threshold-tick="true"]')).not.toBeNull();
+
+    // Capture-phase Escape closes popover, stops propagation, and restores focus to trigger.
+    const bubbleSpy = vi.fn();
+    window.addEventListener("keydown", bubbleSpy);
+    try {
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(container.querySelector('[data-context-breakdown-popover="true"]')).toBeNull();
+      expect(document.activeElement).toBe(contextBtn);
+      expect(bubbleSpy).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", bubbleSpy);
+    }
+  });
+
+  it("hardens title rename (double-click / Pencil, single-commit guard, Escape focus restore), shows Force stop only when stop requested, places connection banner below header, fixes 3-zone Fleet toggle, and shows collapsed Needs-You badge", async () => {
+    const threadId = "thread-hardened-1";
+    const otherThreadId = "thread-needs-you-2";
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    const forceStopThread = vi.fn().mockResolvedValue({ stopped: true });
+    const inspectSubagent = vi.fn();
+    const setFleetRailOpen = vi.fn();
+    const selectThread = vi.fn();
+    const requestFocusNeedsYou = vi.fn();
+
+    const needsYouAgent: WireSubagentTelemetryEntry = {
+      ...makeTelemetry("child-ny", "sub-ny", threadId, "awaiting_approval"),
+      pendingActions: [
+        {
+          kind: "approval",
+          requestId: "req-1",
+          summary: "Approve command",
+          audience: "operator",
+          targetThreadId: "child-ny",
+          awaitingSinceMs: T0_MS,
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      connectionState: "reconnecting",
+      activeThreadId: threadId,
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-1": makeProject() },
+        threadsById: {
+          [threadId]: makeThreadShell(threadId, { latestRunStopRequested: true }),
+          [otherThreadId]: makeThreadShell(otherThreadId, {
+            title: "Other thread needing approval",
+            pendingRuntimeRequest: { id: "req-other", kind: "command", createdAt: T0 },
+          }),
+        },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeProjection(threadId, { runs: [makeActiveRun(threadId, "run-stop-1")] }),
+      },
+      subagentTelemetryByKey: {
+        "child-ny": needsYouAgent,
+      },
+      dispatchCommand,
+      forceStopThread,
+      inspectSubagent,
+      setFleetRailOpen,
+      selectThread,
+      requestFocusNeedsYou,
+    });
+
+    act(() => {
+      root.render(
+        <StreamHeader
+          fleetVisible={false}
+          inspectorVisible={true}
+          showNavToggle={true}
+          isSidebarCollapsed={true}
+          onOpenNav={vi.fn()}
+        />,
+      );
+    });
+
+    // Connection-lost banner sits BELOW <header> so header aligns flush at top: 0.
+    const header = container.querySelector("header")!;
+    const banner = container.querySelector('[data-connection-banner="true"]')!;
+    expect(header).not.toBeNull();
+    expect(banner).not.toBeNull();
+    expect(header.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+    // Standalone Force stop surfaces when activeRun !== null && latestRunStopRequested === true.
+    const forceStopBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Force stop thread"]',
+    )!;
+    expect(forceStopBtn).not.toBeNull();
+    await act(async () => {
+      forceStopBtn.click();
+      await Promise.resolve();
+    });
+    expect(forceStopThread).toHaveBeenCalledWith(threadId, "run-stop-1");
+
+    // Fleet pill shows amber needs_you dot + amber tint, and clicking closes Inspector AND opens Fleet.
+    const fleetBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle Fleet Rail (Alt+3)"]',
+    )!;
+    expect(fleetBtn.querySelector('[data-fleet-status-dot="needs_you"]')).not.toBeNull();
+    expect(fleetBtn.className).toContain("bg-[var(--status-needs-you-surface)]");
+    act(() => {
+      fleetBtn.click();
+    });
+    expect(inspectSubagent).toHaveBeenCalledWith(null);
+    expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, true);
+
+    // Collapsed sidebar Needs-You amber badge jumps to next thread needing attention.
+    const needsYouBadge = container.querySelector<HTMLButtonElement>(
+      '[data-collapsed-needs-you-badge="true"]',
+    )!;
+    expect(needsYouBadge).not.toBeNull();
+    expect(needsYouBadge.textContent).toContain("1");
+    act(() => {
+      needsYouBadge.click();
+    });
+    expect(selectThread).toHaveBeenCalledWith(otherThreadId);
+    expect(requestFocusNeedsYou).toHaveBeenCalledTimes(1);
+
+    // Single-click on title button does NOT enter rename mode.
+    const titleBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Thread title:"]',
+    )!;
+    act(() => {
+      titleBtn.click();
+    });
+    expect(container.querySelector('input[aria-label="Thread title"]')).toBeNull();
+
+    // Double-click enters rename; Escape cancels, stops propagation, and restores focus to title button.
+    act(() => {
+      titleBtn.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    const escapeInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Thread title"]',
+    )!;
+    expect(escapeInput).not.toBeNull();
+    const escBubble = vi.fn();
+    window.addEventListener("keydown", escBubble);
+    try {
+      act(() => {
+        escapeInput.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(container.querySelector('input[aria-label="Thread title"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('button[aria-label^="Thread title:"]'),
+      );
+      expect(escBubble).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", escBubble);
+    }
+
+    // Pencil button opens rename; submit + blur dispatches thread.metadata.update ONLY once.
+    const pencilBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Rename thread"]',
+    )!;
+    act(() => {
+      pencilBtn.click();
+    });
+    const renameInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Thread title"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    act(() => {
+      setter?.call(renameInput, "Renamed Header Title");
+      renameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      renameInput
+        .closest("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      renameInput.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    });
+    expect(dispatchCommand).toHaveBeenCalledTimes(1);
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "thread.metadata.update",
+        threadId,
+        title: "Renamed Header Title",
+      }),
+    );
   });
 });

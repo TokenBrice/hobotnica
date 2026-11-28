@@ -518,7 +518,7 @@ describe("projectFaviconCache and ProjectFavicon", () => {
     expect(readyWrapper?.getAttribute("data-state")).toBe("ready");
     expect(readyWrapper?.className).toContain("h-3.5 w-3.5");
     const visibleImg = container.querySelector<HTMLImageElement>("img");
-    expect(visibleImg?.className).toContain("rounded-[25%]");
+    expect(visibleImg?.className).toContain("rounded-[4px]");
     expect(visibleImg?.className).not.toContain("hidden");
     expect(container.querySelector('[data-slot="project-monogram"]')).toBeNull();
 

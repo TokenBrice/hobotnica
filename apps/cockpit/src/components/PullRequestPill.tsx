@@ -24,6 +24,12 @@ export interface PullRequestPillProps {
   >;
 }
 
+const CHECKS_SEVERITY: Readonly<Record<WirePullRequestChecksState, number>> = {
+  passing: 1,
+  pending: 2,
+  failing: 3,
+};
+
 function resolveThreadPullRequests(
   thread: PullRequestPillProps["thread"],
 ): ReadonlyArray<WireThreadPullRequestLink> {
@@ -70,7 +76,7 @@ export function buildPullRequestRef(
 export function stateTextColor(state: WirePullRequestState, isDraft: boolean): string {
   if (state === "open" && isDraft) return "var(--ink-muted)";
   if (state === "open") return "var(--status-success)";
-  if (state === "merged") return "var(--provider-gemini)";
+  if (state === "merged") return "var(--status-merged)";
   return "var(--status-failed)";
 }
 
@@ -100,6 +106,45 @@ export function deriveChecksStateFromList(
     }
   }
   return hasPending ? "pending" : "passing";
+}
+
+export function aggregateOpenChecksState(
+  projectId: string,
+  links: ReadonlyArray<WireThreadPullRequestLink>,
+  livePrimary: PullRequestPrimarySnapshotUpdate | null,
+): WirePullRequestChecksState | null {
+  if (links.length === 0) return null;
+  const primaryLink = links[0]!;
+  const primaryKey = `${projectId}:${primaryLink.host}:${primaryLink.repository}:${primaryLink.number}`;
+  const liveMatchesPrimary = livePrimary !== null && livePrimary.prKey === primaryKey;
+  const primaryChecks =
+    (liveMatchesPrimary ? livePrimary.checksState : null) ??
+    primaryLink.snapshot?.checksState ??
+    null;
+
+  if (links.length === 1) {
+    return primaryChecks;
+  }
+
+  let hasOpenLink = false;
+  let worst: WirePullRequestChecksState | null = null;
+  for (const link of links) {
+    const prKey = `${projectId}:${link.host}:${link.repository}:${link.number}`;
+    const isLive = livePrimary !== null && livePrimary.prKey === prKey;
+    const state = (isLive ? livePrimary.state : link.snapshot?.state) ?? "open";
+    if (state !== "open") continue;
+    hasOpenLink = true;
+    const candidate =
+      (isLive ? livePrimary.checksState : null) ?? link.snapshot?.checksState ?? null;
+    if (
+      candidate !== null &&
+      (worst === null || CHECKS_SEVERITY[candidate] > CHECKS_SEVERITY[worst])
+    ) {
+      worst = candidate;
+    }
+  }
+
+  return hasOpenLink ? worst : primaryChecks;
 }
 
 export function PullRequestPill({ thread }: PullRequestPillProps) {
@@ -154,10 +199,7 @@ export function PullRequestPill({ thread }: PullRequestPillProps) {
   const pillIsDraft = Boolean(
     liveMatchesPrimary ? livePrimary.isDraft : primaryLink.snapshot?.isDraft,
   );
-  const pillChecksState =
-    (liveMatchesPrimary ? livePrimary.checksState : null) ??
-    primaryLink.snapshot?.checksState ??
-    null;
+  const pillChecksState = aggregateOpenChecksState(thread.projectId, links, livePrimary);
   const pillChecksDot = checksDotColor(pillChecksState);
   const pillColor = stateTextColor(pillState, pillIsDraft);
 
@@ -182,7 +224,9 @@ export function PullRequestPill({ thread }: PullRequestPillProps) {
           <GitPullRequest className="h-3.5 w-3.5 shrink-0" style={{ color: pillColor }} />
         )}
         <span className="tabular-nums text-[var(--ink-primary)]">#{primaryLink.number}</span>
-        <span style={{ color: pillColor }}>{stateLabel(pillState, pillIsDraft)}</span>
+        <span className="hidden @[520px]/header:inline" style={{ color: pillColor }}>
+          {stateLabel(pillState, pillIsDraft)}
+        </span>
         {pillChecksDot ? (
           <span
             aria-label={`Checks ${pillChecksState}`}
@@ -191,7 +235,7 @@ export function PullRequestPill({ thread }: PullRequestPillProps) {
           />
         ) : null}
         {links.length > 1 ? (
-          <span className="tabular-nums rounded bg-[var(--surface-subtle)] px-1 text-[10px] text-[var(--ink-muted)]">
+          <span className="hidden @[520px]/header:inline tabular-nums rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 text-2xs text-[var(--ink-muted)]">
             +{links.length - 1}
           </span>
         ) : null}

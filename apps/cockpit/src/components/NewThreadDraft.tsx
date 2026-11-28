@@ -5,21 +5,28 @@ import type {
   WireRuntimeMode,
   WireVcsRef,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { FolderGit2, GitBranch, MessageSquare, PanelLeft } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { FolderGit2, GitBranch, PanelLeft, PanelLeftOpen } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import {
   formatRelativeAge,
   newClientId,
   pickDefaultModelSelection,
+  selectNextNeedsYouThreadId,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   DEFAULT_INTERACTION_MODE,
   resolveEffectiveDefaultRuntimeMode,
 } from "../state/providerOptions.ts";
-import { isListedOrchestratorThread } from "../state/shellReducer.ts";
-import { Composer, PermissionsPill, type ComposerSubmitPayload } from "./Composer.tsx";
+import {
+  isListedOrchestratorThread,
+  resolveThreadCardStatus,
+  selectGlobalNeedsYouCount,
+  type ThreadCardStatusKind,
+} from "../state/shellReducer.ts";
+import { useViewportClampX } from "../state/useViewportClampX.ts";
+import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { ProjectSwitcher, shortenHomePath } from "./ProjectSwitcher.tsx";
 import { WorktreeSetupStrip } from "./WorktreeSetupStrip.tsx";
 
@@ -28,9 +35,23 @@ export interface NewThreadDraftProps {
   readonly preferredProjectNonce?: number | undefined;
   readonly composerTextareaRef: RefObject<HTMLTextAreaElement | null>;
   readonly showNavToggle?: boolean | undefined;
+  readonly isSidebarCollapsed?: boolean | undefined;
   readonly onOpenNav?: (() => void) | undefined;
   readonly modelPickerOpenNonce?: number | undefined;
 }
+
+const RECENT_THREAD_STATUS_DOT_COLOR: Readonly<Record<ThreadCardStatusKind, string>> = {
+  approval: "var(--status-needs-you)",
+  input: "var(--status-input)",
+  preparing: "var(--status-working)",
+  goal: "var(--status-working)",
+  working: "var(--status-working)",
+  waiting: "var(--status-working)",
+  limited: "var(--status-needs-you)",
+  failed: "var(--status-failed)",
+  done: "var(--status-success)",
+  idle: "var(--ink-faint)",
+};
 
 type WorkspaceChoiceKind = "root" | "worktree" | "existing_worktree";
 
@@ -79,11 +100,13 @@ export function NewThreadDraft({
   preferredProjectNonce,
   composerTextareaRef,
   showNavToggle = false,
+  isSidebarCollapsed = false,
   onOpenNav,
   modelPickerOpenNonce,
 }: NewThreadDraftProps) {
-  const projectsById = useCockpitStore((state) => state.shell.projectsById);
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
+  const shell = useCockpitStore((state) => state.shell);
+  const projectsById = shell.projectsById;
+  const threadsById = shell.threadsById;
   const providers = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
   const scratchWorkspaceRoot = useCockpitStore(
@@ -95,7 +118,11 @@ export function NewThreadDraft({
   const listVcsRefs = useCockpitStore((state) => state.listVcsRefs);
   const ensureScratchProject = useCockpitStore((state) => state.ensureScratchProject);
   const openAddProjectModal = useCockpitStore((state) => state.openAddProjectModal);
+  const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const selectThread = useCockpitStore((state) => state.selectThread);
+  const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
+
+  const globalNeedsYouCount = useMemo(() => selectGlobalNeedsYouCount(shell), [shell]);
 
   const projects = useMemo(
     () =>
@@ -236,10 +263,42 @@ export function NewThreadDraft({
   const [runtimeModeOverride, setRuntimeModeOverride] = useState<WireRuntimeMode | null>(null);
 
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [workspaceFlipUp, setWorkspaceFlipUp] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const [launchingThreadId, setLaunchingThreadId] = useState<string | null>(null);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
+  const workspaceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const workspacePopoverRef = useRef<HTMLDivElement | null>(null);
   const lastFocusedNonceRef = useRef(0);
+
+  const workspaceShiftX = useViewportClampX(
+    workspaceMenuOpen,
+    workspacePopoverRef,
+    8,
+    workspaceConfig.kind,
+  );
+
+  const measureWorkspaceFlipUp = useCallback((): boolean => {
+    const trigger = workspaceTriggerRef.current;
+    const viewportHeight = globalThis.window?.innerHeight;
+    if (!trigger || !Number.isFinite(viewportHeight) || viewportHeight <= 0) return false;
+    const rect = trigger.getBoundingClientRect();
+    const spaceBelow = viewportHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    return spaceBelow < 280 && spaceAbove > spaceBelow;
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-evaluates upward popover flip when viewport resizes while workspace strategy dialog is open
+  useEffect(() => {
+    if (!workspaceMenuOpen) return;
+    const handleResize = () => {
+      setWorkspaceFlipUp(measureWorkspaceFlipUp());
+    };
+    globalThis.window?.addEventListener("resize", handleResize);
+    return () => {
+      globalThis.window?.removeEventListener("resize", handleResize);
+    };
+  }, [measureWorkspaceFlipUp, workspaceMenuOpen]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses composer textarea once per explicit draft-start nonce even after a delayed lazy chunk mount
   useEffect(() => {
@@ -311,7 +370,7 @@ export function NewThreadDraft({
     };
   }, [activeRefsFetchKey, effectiveProject?.workspaceRoot, listVcsRefs]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes workspace popover on outside click or Escape
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes workspace popover on outside click or capture-phase Escape restoring trigger focus
   useEffect(() => {
     if (!workspaceMenuOpen) return;
     const handleMouseDown = (event: MouseEvent) => {
@@ -320,13 +379,18 @@ export function NewThreadDraft({
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setWorkspaceMenuOpen(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setWorkspaceMenuOpen(false);
+        workspaceTriggerRef.current?.focus();
+      }
     };
     globalThis.document?.addEventListener("mousedown", handleMouseDown);
-    globalThis.window?.addEventListener("keydown", handleKeyDown);
+    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
       globalThis.document?.removeEventListener("mousedown", handleMouseDown);
-      globalThis.window?.removeEventListener("keydown", handleKeyDown);
+      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [workspaceMenuOpen]);
 
@@ -460,18 +524,47 @@ export function NewThreadDraft({
     ? shortenHomePath(effectiveProject.workspaceRoot)
     : null;
 
+  const handleJumpNeedsYou = () => {
+    const nextId = selectNextNeedsYouThreadId(shell, null);
+    if (nextId !== null) {
+      selectThread(nextId);
+    }
+    requestFocusNeedsYou();
+  };
+
+  const noConfiguredProvider = !settingsLoading && effectiveModelSelection === null;
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--surface-canvas)]">
       {showNavToggle ? (
-        <header className="flex h-12 shrink-0 items-center px-3">
+        <header className="flex h-[var(--topbar-height)] shrink-0 items-center gap-1.5 px-3.5">
           <button
             type="button"
             onClick={onOpenNav}
             aria-label="Open navigation"
-            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-transparent text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
-            <PanelLeft className="h-4 w-4" aria-hidden="true" />
+            {isSidebarCollapsed ? (
+              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <PanelLeft className="h-4 w-4" aria-hidden="true" />
+            )}
           </button>
+          {globalNeedsYouCount > 0 ? (
+            <button
+              type="button"
+              onClick={handleJumpNeedsYou}
+              data-collapsed-needs-you-badge="true"
+              aria-label={`Jump to next thread needing attention (${globalNeedsYouCount})`}
+              className="tabular-nums inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-2 font-mono text-2xs font-medium text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
+            >
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-needs-you)]"
+              />
+              <span>{globalNeedsYouCount}</span>
+            </button>
+          ) : null}
         </header>
       ) : null}
 
@@ -537,10 +630,29 @@ export function NewThreadDraft({
               </p>
             ) : null}
 
+            {noConfiguredProvider ? (
+              <div
+                role="status"
+                data-no-provider-banner="true"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-shell)] border border-[var(--status-needs-you)]/35 bg-[var(--status-needs-you-surface)] px-3.5 py-2.5 text-left text-xs text-[var(--ink-primary)]"
+              >
+                <span className="min-w-0 text-[var(--status-needs-you)]">
+                  No configured model provider is enabled yet.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openSettingsModal("providers")}
+                  className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+                >
+                  Configure Provider in Settings
+                </button>
+              </div>
+            ) : null}
+
             {missingExistingWorktree ? (
               <p
                 role="alert"
-                className="rounded-xl border border-[var(--status-needs-you)]/35 bg-[var(--status-needs-you-surface)] px-3 py-2 text-left text-xs text-[var(--status-needs-you)]"
+                className="rounded-[var(--radius-shell)] border border-[var(--status-needs-you)]/35 bg-[var(--status-needs-you-surface)] px-3 py-2 text-left text-xs text-[var(--status-needs-you)]"
               >
                 Select an existing worktree or switch workspace strategy.
               </p>
@@ -549,7 +661,7 @@ export function NewThreadDraft({
             {launchError ? (
               <p
                 role="alert"
-                className="rounded-xl border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-3 py-2 text-left text-xs text-[var(--status-failed)]"
+                className="rounded-[var(--radius-shell)] border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-3 py-2 text-left text-xs text-[var(--status-failed)]"
               >
                 {launchError}
               </p>
@@ -569,9 +681,9 @@ export function NewThreadDraft({
               canSubmit={
                 effectiveModelSelection !== null && !missingExistingWorktree && !settingsLoading
               }
-              showPermissionsPill={false}
+              showPermissionsPill={true}
               compactBottomSpacing
-              placeholder="Ask anything · / commands · paste image"
+              placeholder="Ask anything · / commands · paste or drop image"
               textareaRef={composerTextareaRef}
               modelPickerOpenNonce={modelPickerOpenNonce}
               onChangeModelSelection={setModelSelectionOverride}
@@ -583,16 +695,18 @@ export function NewThreadDraft({
             <div className="mx-auto flex w-full max-w-[var(--stream-measure)] items-center justify-between gap-2 px-5 pt-2 text-xs text-[var(--ink-muted)]">
               <div ref={workspaceMenuRef} className="relative">
                 <button
+                  ref={workspaceTriggerRef}
                   type="button"
                   onClick={() => {
                     const opening = !workspaceMenuOpen;
+                    setWorkspaceFlipUp(opening ? measureWorkspaceFlipUp() : false);
                     setWorkspaceMenuOpen(opening);
                     if (opening) {
                       setWorkspaceFetchSeq((prev) => prev + 1);
                     }
                   }}
                   aria-expanded={workspaceMenuOpen}
-                  className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-transparent px-2 text-xs font-medium transition-colors ${
+                  className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-xs font-medium transition-colors ${
                     workspaceMenuOpen
                       ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                       : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -608,11 +722,19 @@ export function NewThreadDraft({
 
                 {workspaceMenuOpen ? (
                   <div
+                    ref={workspacePopoverRef}
                     role="dialog"
                     aria-label="Workspace strategy"
-                    className="absolute top-full left-0 z-40 mt-1.5 w-80 max-w-[calc(100vw-24px)] space-y-3 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3 text-xs shadow-[var(--shadow-popover)]"
+                    style={
+                      workspaceShiftX !== 0
+                        ? { transform: `translateX(${workspaceShiftX}px)` }
+                        : undefined
+                    }
+                    className={`absolute left-0 z-[var(--z-popover)] w-80 max-w-[calc(100vw-24px)] space-y-3 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3 text-xs shadow-[var(--shadow-popover)] ${
+                      workspaceFlipUp ? "bottom-full mb-1.5" : "top-full mt-1.5"
+                    }`}
                   >
-                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-white/[0.05] p-0.5">
+                    <div className="grid grid-cols-3 gap-1 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5">
                       {(
                         [
                           { id: "root", label: "Project root" },
@@ -627,7 +749,7 @@ export function NewThreadDraft({
                             setLaunchError(null);
                             updateWorkspaceConfig({ kind: opt.id });
                           }}
-                          className={`cursor-pointer rounded-md py-1 text-[11px] font-medium transition-colors ${
+                          className={`cursor-pointer rounded-[var(--radius-control)] py-1 text-2xs font-medium transition-colors ${
                             workspaceConfig.kind === opt.id
                               ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
                               : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -643,7 +765,7 @@ export function NewThreadDraft({
                         <div className="space-y-1">
                           <label
                             htmlFor="draft-base-ref"
-                            className="block text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                            className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                           >
                             Base branch / ref {loadingRefs ? "(loading...)" : ""}
                           </label>
@@ -654,7 +776,7 @@ export function NewThreadDraft({
                               onChange={(event) =>
                                 updateWorkspaceConfig({ baseRef: event.target.value })
                               }
-                              className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+                              className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
                             >
                               {refs.map((ref) => (
                                 <option
@@ -675,7 +797,7 @@ export function NewThreadDraft({
                                 updateWorkspaceConfig({ baseRef: event.target.value })
                               }
                               placeholder="origin/main"
-                              className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+                              className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
                             />
                           )}
                         </div>
@@ -683,7 +805,7 @@ export function NewThreadDraft({
                         <div className="space-y-1">
                           <label
                             htmlFor="draft-custom-branch"
-                            className="block text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                            className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                           >
                             Branch name (optional)
                           </label>
@@ -695,11 +817,11 @@ export function NewThreadDraft({
                               updateWorkspaceConfig({ customBranch: event.target.value })
                             }
                             placeholder="auto-generated if empty"
-                            className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                            className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
                           />
                         </div>
 
-                        <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
+                        <label className="flex cursor-pointer items-center gap-2 text-2xs text-[var(--ink-secondary)]">
                           <input
                             type="checkbox"
                             checked={workspaceConfig.startFromOrigin}
@@ -713,7 +835,7 @@ export function NewThreadDraft({
                       </div>
                     ) : workspaceConfig.kind === "existing_worktree" ? (
                       <div className="space-y-1.5">
-                        <p className="text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+                        <p className="text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
                           Existing worktree {loadingRefs ? "(loading...)" : ""}
                         </p>
                         {existingWorktrees.length > 0 ? (
@@ -729,16 +851,16 @@ export function NewThreadDraft({
                                   });
                                   setWorkspaceMenuOpen(false);
                                 }}
-                                className={`flex w-full cursor-pointer flex-col rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                                className={`flex w-full cursor-pointer flex-col rounded-[var(--radius-card)] border px-2.5 py-1.5 text-left transition-colors ${
                                   workspaceConfig.existingWorktreePath === ref.worktreePath
                                     ? "border-[var(--hairline-strong)] bg-[var(--surface-hover)] text-[var(--ink-primary)]"
                                     : "border-transparent bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                                 }`}
                               >
-                                <span className="truncate font-mono text-[11px] font-medium">
+                                <span className="truncate font-mono text-2xs font-medium">
                                   {ref.name}
                                 </span>
-                                <span className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
+                                <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
                                   {ref.worktreePath}
                                 </span>
                               </button>
@@ -754,12 +876,12 @@ export function NewThreadDraft({
                             }}
                             placeholder="/path/to/existing/worktree"
                             aria-label="Existing worktree path"
-                            className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+                            className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
                           />
                         )}
                       </div>
                     ) : (
-                      <p className="text-[11px] text-[var(--ink-secondary)]">
+                      <p className="text-2xs text-[var(--ink-secondary)]">
                         Runs directly in{" "}
                         <code className="font-mono text-[var(--ink-primary)]">
                           {effectiveProject?.workspaceRoot ?? "project root"}
@@ -770,35 +892,37 @@ export function NewThreadDraft({
                   </div>
                 ) : null}
               </div>
-
-              <PermissionsPill
-                runtimeMode={effectiveRuntimeMode}
-                align="right"
-                onChangeRuntimeMode={setRuntimeModeOverride}
-              />
             </div>
           </div>
 
           {recentProjectThreads.length > 0 && effectiveProject ? (
             <div className="mx-auto w-full max-w-[var(--stream-measure)] space-y-2 px-5 pt-1">
-              <p className="text-[10px] font-medium tracking-wider text-[var(--ink-muted)] uppercase">
+              <p className="text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
                 Recent in {effectiveProject.title}
               </p>
               <div className="flex flex-wrap items-center gap-1.5">
-                {recentProjectThreads.map((thread) => (
-                  <button
-                    key={thread.id}
-                    type="button"
-                    onClick={() => selectThread(thread.id)}
-                    className="inline-flex max-w-[260px] cursor-pointer items-center gap-1.5 rounded-full bg-white/[0.03] px-2.5 py-1 text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{thread.title || "Untitled thread"}</span>
-                    <span className="tabular-nums shrink-0 font-mono text-[10px]">
-                      {formatRelativeAge(thread.updatedAt)}
-                    </span>
-                  </button>
-                ))}
+                {recentProjectThreads.map((thread) => {
+                  const status = resolveThreadCardStatus(thread);
+                  return (
+                    <button
+                      key={thread.id}
+                      type="button"
+                      onClick={() => selectThread(thread.id)}
+                      className="inline-flex max-w-[260px] cursor-pointer items-center gap-1.5 rounded-full bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <span
+                        data-thread-status={status.kind}
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: RECENT_THREAD_STATUS_DOT_COLOR[status.kind] }}
+                      />
+                      <span className="truncate">{thread.title || "Untitled thread"}</span>
+                      <span className="tabular-nums shrink-0 font-mono text-2xs">
+                        {formatRelativeAge(thread.updatedAt)}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ) : null}

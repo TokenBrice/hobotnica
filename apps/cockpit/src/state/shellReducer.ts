@@ -490,16 +490,46 @@ export function isThreadSettled(
 }
 
 function ownPendingOperatorActionCount(thread: WireOrchestrationV2ThreadShell): number {
+  if (Array.isArray(thread.pendingOperatorActions)) {
+    return Math.max(
+      thread.pendingOperatorActions.length,
+      typeof thread.pendingOperatorActionCount === "number"
+        ? Math.max(0, thread.pendingOperatorActionCount)
+        : 0,
+    );
+  }
   if (typeof thread.pendingOperatorActionCount === "number") {
     return Math.max(0, thread.pendingOperatorActionCount);
   }
   return thread.pendingRuntimeRequest !== null ? 1 : 0;
 }
 
+function isRuntimeRequestExcludedByAudience(thread: WireOrchestrationV2ThreadShell): boolean {
+  const req = thread.pendingRuntimeRequest;
+  if (req === null) return true;
+  if (Array.isArray(thread.pendingOperatorActions)) {
+    return !thread.pendingOperatorActions.some((action) => action.id === req.id);
+  }
+  if (typeof thread.pendingOperatorActionCount === "number") {
+    return thread.pendingOperatorActionCount <= 0 && req.kind === "user_input";
+  }
+  return false;
+}
+
 export interface ChildPendingRuntimeRequest {
   readonly threadId: string;
   readonly title: string;
   readonly request: WireOrchestrationV2PendingRuntimeRequestSummary;
+}
+
+export interface ChildPendingOperatorAction {
+  readonly threadId: string;
+  readonly title: string;
+  readonly kind: "approval" | "question" | "secret";
+  readonly id: string;
+  readonly summary: string;
+  readonly createdAt: string;
+  readonly request: WireOrchestrationV2PendingRuntimeRequestSummary | null;
 }
 
 export function selectChildPendingRuntimeRequestsForRoot(
@@ -511,17 +541,65 @@ export function selectChildPendingRuntimeRequestsForRoot(
     if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
     if (thread.lineage.relationshipToParent !== "subagent") continue;
     if (thread.lineage.rootThreadId !== rootThreadId) continue;
-    if (thread.pendingRuntimeRequest === null) continue;
+    if (isRuntimeRequestExcludedByAudience(thread)) continue;
     results.push({
       threadId: thread.id,
       title: thread.title,
-      request: thread.pendingRuntimeRequest,
+      request: thread.pendingRuntimeRequest!,
     });
   }
   return results.toSorted((left, right) => {
     const timeCmp = left.request.createdAt.localeCompare(right.request.createdAt);
     if (timeCmp !== 0) return timeCmp;
     return left.threadId.localeCompare(right.threadId);
+  });
+}
+
+export function selectChildPendingOperatorActionsForRoot(
+  state: ShellState,
+  rootThreadId: string,
+): ReadonlyArray<ChildPendingOperatorAction> {
+  const results: ChildPendingOperatorAction[] = [];
+  for (const thread of Object.values(state.threadsById)) {
+    if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
+    if (thread.lineage.relationshipToParent !== "subagent") continue;
+    if (thread.lineage.rootThreadId !== rootThreadId) continue;
+
+    if (Array.isArray(thread.pendingOperatorActions)) {
+      for (const action of thread.pendingOperatorActions) {
+        results.push({
+          threadId: thread.id,
+          title: thread.title,
+          kind: action.kind,
+          id: action.id,
+          summary: action.summary,
+          createdAt: action.createdAt,
+          request:
+            thread.pendingRuntimeRequest?.id === action.id ? thread.pendingRuntimeRequest : null,
+        });
+      }
+      continue;
+    }
+
+    if (!isRuntimeRequestExcludedByAudience(thread)) {
+      const req = thread.pendingRuntimeRequest!;
+      results.push({
+        threadId: thread.id,
+        title: thread.title,
+        kind: req.kind === "user_input" ? "question" : "approval",
+        id: req.id,
+        summary: req.kind === "user_input" ? "Question awaiting response" : "Approval required",
+        createdAt: req.createdAt,
+        request: req,
+      });
+    }
+  }
+  return results.toSorted((left, right) => {
+    const timeCmp = left.createdAt.localeCompare(right.createdAt);
+    if (timeCmp !== 0) return timeCmp;
+    const threadCmp = left.threadId.localeCompare(right.threadId);
+    if (threadCmp !== 0) return threadCmp;
+    return left.id.localeCompare(right.id);
   });
 }
 
@@ -725,8 +803,18 @@ export function resolveThreadCardStatus(
   );
 
   const pendingKind = thread.pendingRuntimeRequest?.kind ?? null;
-  const hasApprovalRequest = pendingKind !== null && pendingKind !== "user_input";
-  const hasUnexplainedOperatorAction = ownPending > 0 && pendingKind !== "user_input";
+  const ownOpActions = thread.pendingOperatorActions;
+  const hasOpApprovalOrSecret =
+    ownOpActions?.some((action) => action.kind === "approval" || action.kind === "secret") ?? false;
+  const hasOpQuestionOnly =
+    Array.isArray(ownOpActions) &&
+    ownOpActions.length > 0 &&
+    !hasOpApprovalOrSecret &&
+    ownOpActions.every((action) => action.kind === "question");
+  const hasApprovalRequest =
+    hasOpApprovalOrSecret || (pendingKind !== null && pendingKind !== "user_input");
+  const hasUnexplainedOperatorAction =
+    ownPending > 0 && pendingKind !== "user_input" && !hasOpQuestionOnly;
 
   if (hasApprovalRequest || options?.childNeedsApproval === true || hasUnexplainedOperatorAction) {
     return {
@@ -737,7 +825,7 @@ export function resolveThreadCardStatus(
     };
   }
 
-  if (pendingKind === "user_input" || options?.childNeedsInput === true) {
+  if (pendingKind === "user_input" || hasOpQuestionOnly || options?.childNeedsInput === true) {
     return {
       kind: "input",
       label: "Input",
@@ -871,7 +959,17 @@ function comparePinnedFlatThreads(left: FlatNavThreadSummary, right: FlatNavThre
   return left.thread.id.localeCompare(right.thread.id);
 }
 
+function flatThreadNeedsOperatorAttention(summary: FlatNavThreadSummary): boolean {
+  return (
+    summary.pendingOperatorActionCount > 0 || summary.childNeedsApproval || summary.childNeedsInput
+  );
+}
+
 function compareActiveFlatThreads(left: FlatNavThreadSummary, right: FlatNavThreadSummary): number {
+  const leftNeeds = flatThreadNeedsOperatorAttention(left) ? 1 : 0;
+  const rightNeeds = flatThreadNeedsOperatorAttention(right) ? 1 : 0;
+  if (leftNeeds !== rightNeeds) return rightNeeds - leftNeeds;
+
   const timeCmp = compareIsoDesc(left.thread.updatedAt, right.thread.updatedAt);
   if (timeCmp !== 0) return timeCmp;
   return left.thread.id.localeCompare(right.thread.id);
@@ -948,7 +1046,18 @@ export function selectFlatNavThreads(
     if (pending <= 0) continue;
     const rootId = thread.lineage.rootThreadId;
     childPendingByRootId.set(rootId, (childPendingByRootId.get(rootId) ?? 0) + pending);
-    if (thread.pendingRuntimeRequest?.kind === "user_input") {
+    if (Array.isArray(thread.pendingOperatorActions) && thread.pendingOperatorActions.length > 0) {
+      if (
+        thread.pendingOperatorActions.some(
+          (action) => action.kind === "approval" || action.kind === "secret",
+        )
+      ) {
+        childNeedsApprovalByRootId.add(rootId);
+      }
+      if (thread.pendingOperatorActions.some((action) => action.kind === "question")) {
+        childNeedsInputByRootId.add(rootId);
+      }
+    } else if (thread.pendingRuntimeRequest?.kind === "user_input") {
       childNeedsInputByRootId.add(rootId);
     } else {
       childNeedsApprovalByRootId.add(rootId);

@@ -1140,8 +1140,9 @@ describe("AddProjectModal", () => {
       await flushMicrotasks();
 
       const addBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-        (btn) => btn.textContent?.includes("Add") && btn.textContent?.includes("Ctrl+Enter"),
+        (btn) => btn.textContent?.trim() === "Add",
       )!;
+      expect(addBtn).toBeDefined();
       addBtn.focus();
 
       // Pressing Enter on focused "Add" button must NOT preventDefault or drill into "alpha".

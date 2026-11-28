@@ -1392,6 +1392,12 @@ export interface WireOrchestrationV2ThreadShell {
   readonly pendingRuntimeRequest: WireOrchestrationV2PendingRuntimeRequestSummary | null;
   readonly activeSubagentCount?: number;
   readonly pendingOperatorActionCount?: number;
+  readonly pendingOperatorActions?: ReadonlyArray<{
+    readonly kind: "approval" | "question" | "secret";
+    readonly id: string;
+    readonly summary: string;
+    readonly createdAt: WireIsoDateTime;
+  }>;
   readonly pendingGuestMessageCount?: number;
   readonly latestVisibleMessage: WireOrchestrationV2LatestVisibleMessageSummary | null;
   readonly latestUserMessageAt: WireIsoDateTime | null;
@@ -2160,7 +2166,7 @@ export interface WireOrchestrationV2ConversationMessage {
 export interface WireOrchestrationV2PlanStep {
   readonly id: string;
   readonly text: string;
-  readonly status: "pending" | "running" | "completed";
+  readonly status: "pending" | "running" | "completed" | "skipped" | "failed";
   readonly durationAnchorAt?: WireIsoDateTime;
   readonly durationMs?: number;
 }
@@ -4459,6 +4465,7 @@ export interface WireCommandOutputFrame {
   readonly kind: "replace" | "append";
   readonly text: string;
   readonly truncated: boolean;
+  readonly droppedLines?: number;
   readonly running: boolean;
 }
 
@@ -4700,6 +4707,10 @@ export interface WireSubagentPlanProgress {
   readonly completed: number;
   readonly total: number;
   readonly currentStep: string | null;
+  readonly steps?: ReadonlyArray<{
+    readonly text: string;
+    readonly status: WireOrchestrationV2PlanStep["status"];
+  }>;
 }
 
 export interface WireSubagentTokenUsage {
@@ -4737,6 +4748,7 @@ export interface WireSubagentTelemetryEntry {
   readonly providerDriver: string | null;
   readonly providerInstanceId: string | null;
   readonly model: string | null;
+  readonly effort?: string | null;
   readonly nativeSessionId: string | null;
   readonly cwd: string | null;
   readonly projectName: string | null;
@@ -4745,9 +4757,12 @@ export interface WireSubagentTelemetryEntry {
   readonly currentActivityLabel: string | null;
   readonly latestSnippet: string | null;
   readonly workingSet: ReadonlyArray<WireSubagentWorkingSetEntry>;
+  readonly toolCallCount?: number;
   readonly planProgress: WireSubagentPlanProgress | null;
   readonly tokenUsage: WireSubagentTokenUsage | null;
   readonly pendingActions: ReadonlyArray<WireSubagentPendingAction>;
+  readonly failureSummary?: string | null;
+  readonly failureClass?: string | null;
   readonly startedAtMs: number;
   readonly updatedAtMs: number;
   readonly completedAtMs: number | null;
@@ -4788,6 +4803,7 @@ export interface WireOrchestrationV2SubagentSummary {
   readonly role: string | null;
   readonly title: string | null;
   readonly model: string | null;
+  readonly effort?: string | null;
   readonly status: WireOrchestrationV2SubagentStatus;
   readonly phase: WireSubagentActivityPhase;
   readonly promptPreview: string;
@@ -4795,6 +4811,11 @@ export interface WireOrchestrationV2SubagentSummary {
   readonly activeToolName: string | null;
   readonly currentActivityLabel: string | null;
   readonly latestSnippet: string | null;
+  readonly toolCallCount?: number;
+  readonly failureSummary?: string | null;
+  readonly failureClass?: string | null;
+  readonly planProgress?: WireSubagentPlanProgress | null;
+  readonly tokenUsage?: WireSubagentTokenUsage | null;
   readonly pendingActionCount: number;
   readonly startedAtMs: number | null;
   readonly updatedAtMs: number;

@@ -10,6 +10,10 @@ const SAFE_CLASS_PATTERNS: ReadonlyArray<RegExp> = [
   /^highlights(?:-[a-z0-9_-]+)?$/i,
 ];
 const ALLOWED_STYLE_PROPERTIES = new Set(["color", "font-style", "font-weight"]);
+const SAFE_BG_COLOR_PATTERN =
+  /^(?:#[0-9a-f]{3,8}|rgba?\(\s*[0-9.,\s/%]+\s*\)|light-dark\(\s*#[0-9a-f]{3,8}\s*,\s*#[0-9a-f]{3,8}\s*\))$/i;
+const SAFE_TEXT_DECORATION_PATTERN =
+  /^(?:none|underline|line-through)(?:\s+(?:underline|line-through))*$/i;
 const UNSAFE_STYLE_VALUE_PATTERN = /(?:url\s*\(|expression\s*\(|@import|javascript:|vbscript:)/i;
 const CONTROL_AND_SPACE_PATTERN = /[\u0000-\u0020\u007f-\u009f]+/g;
 
@@ -36,6 +40,7 @@ const ALLOWED_TAGS = [
   "hr",
   "i",
   "img",
+  "input",
   "kbd",
   "li",
   "mark",
@@ -61,11 +66,13 @@ const ALLOWED_TAGS = [
 const ALLOWED_ATTR = [
   "align",
   "alt",
+  "checked",
   "class",
   "colspan",
   "data-lang",
   "data-thread-id",
   "decoding",
+  "disabled",
   "height",
   "href",
   "loading",
@@ -77,6 +84,7 @@ const ALLOWED_ATTR = [
   "style",
   "target",
   "title",
+  "type",
   "width",
 ];
 
@@ -87,6 +95,7 @@ const ALLOWED_URI_REGEXP =
 const SANITIZE_CONFIG: Config = {
   ALLOWED_TAGS,
   ALLOWED_ATTR,
+  ADD_URI_SAFE_ATTR: ["type", "checked", "disabled", "start", "open"],
   ALLOW_DATA_ATTR: false,
   ALLOW_ARIA_ATTR: true,
   ALLOW_UNKNOWN_PROTOCOLS: false,
@@ -178,6 +187,10 @@ function sanitizeInlineStyle(rawStyle: string): string {
     if (value.length === 0 || UNSAFE_STYLE_VALUE_PATTERN.test(value)) continue;
     if (ALLOWED_STYLE_PROPERTIES.has(prop) || prop.startsWith("--hls-")) {
       kept.push(`${prop}:${value}`);
+    } else if (prop === "background-color" && SAFE_BG_COLOR_PATTERN.test(value)) {
+      kept.push(`${prop}:${value}`);
+    } else if (prop === "text-decoration" && SAFE_TEXT_DECORATION_PATTERN.test(value)) {
+      kept.push(`${prop}:${value}`);
     }
   }
   return kept.join(";");
@@ -187,6 +200,34 @@ function ensureHooks(purifier: DOMPurifyInstance): void {
   if (configuredPurifiers.has(purifier)) return;
   purifier.addHook("afterSanitizeAttributes", (node) => {
     const tag = node.tagName.toLowerCase();
+
+    if (tag === "input") {
+      const inputType = (node.getAttribute("type") ?? "").trim().toLowerCase();
+      const parent = node.parentElement;
+      const parentTag = parent?.tagName.toLowerCase() ?? "";
+      const isLooseTaskCheckbox =
+        parentTag === "p" &&
+        parent?.parentElement?.tagName.toLowerCase() === "li" &&
+        parent.firstElementChild === node;
+      if (inputType !== "checkbox" || (parentTag !== "li" && !isLooseTaskCheckbox)) {
+        node.remove();
+        return;
+      }
+      const isChecked = node.hasAttribute("checked");
+      for (const attr of Array.from(node.attributes)) {
+        if (attr.name !== "type" && attr.name !== "checked" && attr.name !== "disabled") {
+          node.removeAttribute(attr.name);
+        }
+      }
+      node.setAttribute("type", "checkbox");
+      node.setAttribute("disabled", "");
+      node.setAttribute("tabindex", "-1");
+      node.setAttribute("aria-label", isChecked ? "Completed task" : "Incomplete task");
+      if (isChecked) {
+        node.setAttribute("checked", "");
+      }
+      return;
+    }
 
     if (node.hasAttribute("class")) {
       const cleanedClass = sanitizeClassList(node.getAttribute("class") ?? "");

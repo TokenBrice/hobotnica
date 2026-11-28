@@ -26,6 +26,12 @@ const SIZE_CLASSES: Readonly<Record<"xs" | "sm" | "md", string>> = {
   md: "h-5 w-5",
 };
 
+const RADIUS_CLASSES: Readonly<Record<"xs" | "sm" | "md", string>> = {
+  xs: "rounded-[4px]",
+  sm: "rounded-[4px]",
+  md: "rounded-[5px]",
+};
+
 interface DisplayedFavicon {
   readonly key: string;
   readonly url: string;
@@ -117,7 +123,7 @@ export function ProjectFavicon({ project, title, size = "sm", className }: Proje
         <img
           src={displayedForProject.url}
           alt=""
-          className="h-full w-full rounded-[25%] object-contain"
+          className={`h-full w-full ${RADIUS_CLASSES[size]} object-contain`}
           onError={() =>
             handleImageError(displayedForProject.url, displayedForProject.revision, true)
           }

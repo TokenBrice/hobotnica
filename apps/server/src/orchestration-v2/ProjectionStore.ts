@@ -25,10 +25,17 @@ import {
   isModelSwitchCandidate,
   isShownUserMessageItem,
 } from "./modelSwitch.ts";
+import {
+  extractEffortFromModelSelection,
+  planProgressFromSteps,
+  tokenUsageFromProviderTurn,
+  truncateBoundedText,
+} from "./subagentDiagnostics.ts";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2ExecutionNode,
   OrchestrationV2PlanArtifact,
+  OrchestrationV2PendingOperatorAction,
   OrchestrationV2PendingRuntimeRequestSummary,
   PlanId,
   OrchestrationV2ConversationMessage,
@@ -51,12 +58,18 @@ import type {
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
+  SubagentPlanProgress,
+  SubagentTokenUsage,
 } from "@hobotnica/contracts";
 import {
   IDLE_COMPACTION_TEXT,
   idleCompactionOf,
   isOrchestrationV2WorkActive,
   isQueuedProviderThreadPlaceholder,
+  SHELL_PENDING_OPERATOR_ACTION_SUMMARY_MAX_CHARS,
+  SHELL_PENDING_OPERATOR_ACTIONS_MAX_ITEMS,
+  SUBAGENT_FAILURE_CLASS_MAX_CHARS,
+  SUBAGENT_FAILURE_SUMMARY_MAX_CHARS,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
   OrchestrationV2CheckpointScopeJson as OrchestrationV2CheckpointScopeJsonSchema,
   OrchestrationV2ContextHandoffJson as OrchestrationV2ContextHandoffJsonSchema,
@@ -495,6 +508,12 @@ export interface OlderSettledThreadsListing {
 
 export type ThreadSubagentPageRow = OrchestrationV2Subagent & {
   readonly waveId: string | null;
+  readonly effort?: string | null;
+  readonly toolCallCount?: number;
+  readonly failureSummary?: string | null;
+  readonly failureClass?: string | null;
+  readonly planProgress?: SubagentPlanProgress | null;
+  readonly tokenUsage?: SubagentTokenUsage | null;
 };
 
 export interface ProjectionStoreV2Shape {
@@ -1278,6 +1297,15 @@ type ShellThreadCountRow = {
   readonly count: number;
 };
 
+type ShellPendingOperatorActionRow = {
+  readonly thread_id: string;
+  readonly kind: OrchestrationV2PendingOperatorAction["kind"];
+  readonly action_id: string;
+  readonly request_kind: string;
+  readonly created_at: string;
+  readonly item_payload_json: string | null;
+};
+
 const encodeTimelineSources = Schema.encodeEffect(
   Schema.fromJsonString(
     Schema.Array(Schema.Struct({ threadId: Schema.String, id: Schema.NullOr(Schema.String) })),
@@ -1812,6 +1840,131 @@ const linkCardStillAsks = (
   latestUserAuthoredMessageAt === null ||
   !DateTime.isGreaterThan(latestUserAuthoredMessageAt, item.startedAt ?? item.updatedAt);
 
+function defaultOperatorActionSummary(
+  kind: OrchestrationV2PendingOperatorAction["kind"],
+  requestKind: string,
+): string {
+  if (kind === "secret") return "Secret required";
+  if (kind === "question") return "Question awaiting response";
+  return (
+    truncateBoundedText(
+      `Approval required (${requestKind})`,
+      SHELL_PENDING_OPERATOR_ACTION_SUMMARY_MAX_CHARS,
+    ) ?? "Approval required"
+  );
+}
+
+function operatorActionSummaryForTurnItem(
+  item: OrchestrationV2TurnItem | null,
+  fallback: string,
+): string {
+  if (item === null) return fallback;
+  switch (item.type) {
+    case "approval_request":
+      return (
+        truncateBoundedText(
+          item.prompt ?? item.reason ?? item.title,
+          SHELL_PENDING_OPERATOR_ACTION_SUMMARY_MAX_CHARS,
+        ) ?? fallback
+      );
+    case "user_input_request": {
+      const firstQuestion = item.questions[0];
+      return (
+        truncateBoundedText(
+          firstQuestion?.header ?? firstQuestion?.question ?? item.title,
+          SHELL_PENDING_OPERATOR_ACTION_SUMMARY_MAX_CHARS,
+        ) ?? fallback
+      );
+    }
+    case "secret_request":
+      // Strict redaction: expose only the operator-facing label, never placeholders or values.
+      return (
+        truncateBoundedText(item.label, SHELL_PENDING_OPERATOR_ACTION_SUMMARY_MAX_CHARS) ?? fallback
+      );
+    default:
+      return fallback;
+  }
+}
+
+function sortAndCapPendingOperatorActions(
+  actions: ReadonlyArray<OrchestrationV2PendingOperatorAction>,
+): {
+  readonly count: number;
+  readonly actions: ReadonlyArray<OrchestrationV2PendingOperatorAction>;
+} {
+  if (actions.length === 0) return { count: 0, actions: [] };
+  const sorted = actions.toSorted((left, right) => {
+    const leftMs = Date.parse(left.createdAt);
+    const rightMs = Date.parse(right.createdAt);
+    const timeDiff =
+      Number.isFinite(leftMs) && Number.isFinite(rightMs)
+        ? rightMs - leftMs
+        : right.createdAt.localeCompare(left.createdAt);
+    return timeDiff !== 0 ? timeDiff : left.id.localeCompare(right.id);
+  });
+  return {
+    count: sorted.length,
+    actions: sorted.slice(0, SHELL_PENDING_OPERATOR_ACTIONS_MAX_ITEMS),
+  };
+}
+
+function pendingOperatorActionsFromProjection(
+  projection: OrchestrationV2ThreadProjection,
+  liveRunIds: ReadonlySet<RunId>,
+): {
+  readonly count: number;
+  readonly actions: ReadonlyArray<OrchestrationV2PendingOperatorAction>;
+} {
+  const isSubagentThread = projection.thread.lineage.relationshipToParent === "subagent";
+  const latestItemByRequestId = new Map<string, OrchestrationV2TurnItem>();
+  for (const item of projection.turnItems) {
+    if (item.type !== "approval_request" && item.type !== "user_input_request") continue;
+    const prior = latestItemByRequestId.get(item.requestId);
+    if (
+      prior === undefined ||
+      DateTime.toEpochMillis(item.updatedAt) > DateTime.toEpochMillis(prior.updatedAt) ||
+      (DateTime.toEpochMillis(item.updatedAt) === DateTime.toEpochMillis(prior.updatedAt) &&
+        item.id.localeCompare(prior.id) > 0)
+    ) {
+      latestItemByRequestId.set(item.requestId, item);
+    }
+  }
+  const actions: Array<OrchestrationV2PendingOperatorAction> = [];
+  for (const request of projection.runtimeRequests) {
+    if (request.status !== "pending") continue;
+    if (isSubagentThread && request.kind === "user_input") continue;
+    const kind = request.kind === "user_input" ? ("question" as const) : ("approval" as const);
+    const fallback = defaultOperatorActionSummary(kind, request.kind);
+    actions.push({
+      kind,
+      id: request.id,
+      summary: operatorActionSummaryForTurnItem(
+        latestItemByRequestId.get(request.id) ?? null,
+        fallback,
+      ),
+      createdAt: DateTime.formatIso(request.createdAt),
+    });
+  }
+  for (const item of projection.turnItems) {
+    if (
+      item.type !== "secret_request" ||
+      item.status !== "waiting" ||
+      item.secretStatus !== "pending" ||
+      item.runId === null ||
+      !liveRunIds.has(item.runId)
+    ) {
+      continue;
+    }
+    actions.push({
+      kind: "secret",
+      id: item.id,
+      summary: operatorActionSummaryForTurnItem(item, "Secret required"),
+      createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+    });
+  }
+  return sortAndCapPendingOperatorActions(actions);
+}
+
 export function threadShellFromProjection(
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadShell {
@@ -1882,6 +2035,7 @@ export function threadShellFromProjection(
     }
   }
   const latestUserMessage = userMessages[0] ?? null;
+  const pendingOperatorActions = pendingOperatorActionsFromProjection(projection, liveRunIds);
   const pendingBackgroundTasks = derivePendingBackgroundWork({
     latestRun,
     providerThreads: projection.providerThreads,
@@ -1955,20 +2109,10 @@ export function threadShellFromProjection(
         isOrchestrationV2WorkActive(subagent.status) &&
         (subagent.runId === null || !rolledBackRunIds.has(subagent.runId)),
     ).length,
-    pendingOperatorActionCount:
-      projection.runtimeRequests.filter(
-        (request) =>
-          request.status === "pending" &&
-          (projection.thread.lineage.relationshipToParent !== "subagent" ||
-            request.kind !== "user_input"),
-      ).length +
-      projection.turnItems.filter(
-        (item) =>
-          item.type === "secret_request" &&
-          item.status === "waiting" &&
-          item.runId !== null &&
-          liveRunIds.has(item.runId),
-      ).length,
+    pendingOperatorActionCount: pendingOperatorActions.count,
+    ...(pendingOperatorActions.actions.length > 0
+      ? { pendingOperatorActions: pendingOperatorActions.actions }
+      : {}),
     pendingGuestMessageCount: pendingGuestMessageCount(projection.thread.guestShare),
     // Thread detail owns message bodies. Keeping them out of shell rows makes
     // initial hydration and streaming updates independent of transcript size.
@@ -2107,6 +2251,7 @@ type ShellThreadState = {
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
   readonly activeSubagentCount: number;
   readonly pendingOperatorActionCount: number;
+  readonly pendingOperatorActions: ReadonlyArray<OrchestrationV2PendingOperatorAction>;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
@@ -2288,6 +2433,9 @@ function shellFromState(input: {
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     activeSubagentCount: input.state.activeSubagentCount,
     pendingOperatorActionCount: input.state.pendingOperatorActionCount,
+    ...(input.state.pendingOperatorActions.length > 0
+      ? { pendingOperatorActions: input.state.pendingOperatorActions }
+      : {}),
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
     latestVisibleMessage: null,
     latestUserMessageAt: input.state.latestUserMessageAt,
@@ -6737,15 +6885,307 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           }
         }
 
-        const subagents: ReadonlyArray<ThreadSubagentPageRow> = decodedSubagents.map(
-          (subagent) => ({
+        const childThreadIds = [
+          ...new Set(
+            decodedSubagents
+              .map((subagent) => subagent.childThreadId)
+              .filter((childThreadId): childThreadId is ThreadId => childThreadId !== null),
+          ),
+        ];
+        const nativeNodeIds = [
+          ...new Set(
+            decodedSubagents
+              .filter((subagent) => subagent.childThreadId === null)
+              .map((subagent) => subagent.id),
+          ),
+        ];
+        const failedChildThreadIds = [
+          ...new Set(
+            decodedSubagents
+              .filter(
+                (
+                  subagent,
+                ): subagent is OrchestrationV2Subagent & { readonly childThreadId: ThreadId } =>
+                  subagent.status === "failed" && subagent.childThreadId !== null,
+              )
+              .map((subagent) => subagent.childThreadId),
+          ),
+        ];
+        const failedNativeNodeIds = [
+          ...new Set(
+            decodedSubagents
+              .filter((subagent) => subagent.status === "failed" && subagent.childThreadId === null)
+              .map((subagent) => subagent.id),
+          ),
+        ];
+
+        const [
+          childThreadRows,
+          childToolCountRows,
+          nativeToolCountRows,
+          childPlanRows,
+          nativePlanRows,
+          childTurnRows,
+          nativeTurnRows,
+          childErrorRows,
+          nativeErrorRows,
+        ] = yield* Effect.all([
+          childThreadIds.length === 0
+            ? Effect.succeed(
+                [] as ReadonlyArray<{ readonly thread_id: string; readonly payload_json: string }>,
+              )
+            : sql<{ readonly thread_id: string; readonly payload_json: string }>`
+                SELECT thread_id, payload_json
+                FROM orchestration_v2_projection_threads
+                WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(childThreadIds)}))
+              `,
+          childThreadIds.length === 0
+            ? Effect.succeed(
+                [] as ReadonlyArray<{ readonly thread_id: string; readonly count: number }>,
+              )
+            : sql<{ readonly thread_id: string; readonly count: number }>`
+                SELECT thread_id, COUNT(*) AS count
+                FROM orchestration_v2_projection_turn_items
+                WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(childThreadIds)}))
+                  AND type IN ('file_change', 'command_execution', 'file_search', 'web_search', 'dynamic_tool')
+                GROUP BY thread_id
+              `,
+          nativeNodeIds.length === 0
+            ? Effect.succeed(
+                [] as ReadonlyArray<{ readonly node_id: string; readonly count: number }>,
+              )
+            : sql<{ readonly node_id: string; readonly count: number }>`
+                SELECT node_id, COUNT(*) AS count
+                FROM orchestration_v2_projection_turn_items
+                WHERE thread_id = ${input.threadId}
+                  AND node_id IN (SELECT value FROM json_each(${encodeIdList(nativeNodeIds)}))
+                  AND type IN ('file_change', 'command_execution', 'file_search', 'web_search', 'dynamic_tool')
+                GROUP BY node_id
+              `,
+          childThreadIds.length === 0
+            ? Effect.succeed(
+                [] as ReadonlyArray<{ readonly thread_id: string; readonly payload_json: string }>,
+              )
+            : sql<{ readonly thread_id: string; readonly payload_json: string }>`
+                SELECT thread_id, payload_json
+                FROM orchestration_v2_projection_plans
+                WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(childThreadIds)}))
+                  AND kind = 'todo_list'
+                ORDER BY rowid DESC
+              `,
+          nativeNodeIds.length === 0
+            ? Effect.succeed(
+                [] as ReadonlyArray<{ readonly node_id: string; readonly payload_json: string }>,
+              )
+            : sql<{ readonly node_id: string; readonly payload_json: string }>`
+                SELECT node_id, payload_json
+                FROM orchestration_v2_projection_plans
+                WHERE thread_id = ${input.threadId}
+                  AND node_id IN (SELECT value FROM json_each(${encodeIdList(nativeNodeIds)}))
+                  AND kind = 'todo_list'
+                ORDER BY rowid DESC
+              `,
+          childThreadIds.length === 0
+            ? Effect.succeed(
+                [] as ReadonlyArray<{ readonly thread_id: string; readonly payload_json: string }>,
+              )
+            : sql<{ readonly thread_id: string; readonly payload_json: string }>`
+                SELECT thread_id, payload_json
+                FROM orchestration_v2_projection_provider_turns
+                WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(childThreadIds)}))
+                  AND json_valid(payload_json)
+                  AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
+                ORDER BY ordinal DESC, rowid DESC
+              `,
+          nativeNodeIds.length === 0
+            ? Effect.succeed(
+                [] as ReadonlyArray<{ readonly node_id: string; readonly payload_json: string }>,
+              )
+            : sql<{ readonly node_id: string; readonly payload_json: string }>`
+                SELECT node_id, payload_json
+                FROM orchestration_v2_projection_provider_turns
+                WHERE thread_id = ${input.threadId}
+                  AND node_id IN (SELECT value FROM json_each(${encodeIdList(nativeNodeIds)}))
+                  AND json_valid(payload_json)
+                  AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
+                ORDER BY ordinal DESC, rowid DESC
+              `,
+          failedChildThreadIds.length === 0
+            ? Effect.succeed(
+                [] as ReadonlyArray<{ readonly thread_id: string; readonly payload_json: string }>,
+              )
+            : sql<{ readonly thread_id: string; readonly payload_json: string }>`
+                SELECT thread_id, payload_json
+                FROM orchestration_v2_projection_turn_items
+                WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(failedChildThreadIds)}))
+                  AND type = 'error'
+                ORDER BY updated_at DESC, ordinal DESC, turn_item_id DESC
+              `,
+          failedNativeNodeIds.length === 0
+            ? Effect.succeed(
+                [] as ReadonlyArray<{ readonly node_id: string; readonly payload_json: string }>,
+              )
+            : sql<{ readonly node_id: string; readonly payload_json: string }>`
+                SELECT node_id, payload_json
+                FROM orchestration_v2_projection_turn_items
+                WHERE thread_id = ${input.threadId}
+                  AND node_id IN (SELECT value FROM json_each(${encodeIdList(failedNativeNodeIds)}))
+                  AND type = 'error'
+                ORDER BY updated_at DESC, ordinal DESC, turn_item_id DESC
+              `,
+        ]);
+
+        const effortByChildThreadId = new Map<string, string | null>();
+        for (const row of childThreadRows) {
+          const decoded = yield* decodeThreadPayload(row.payload_json).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (decoded !== null) {
+            effortByChildThreadId.set(
+              row.thread_id,
+              extractEffortFromModelSelection(decoded.modelSelection),
+            );
+          }
+        }
+        const toolCountByChildThreadId = new Map(
+          childToolCountRows.map((row) => [row.thread_id, row.count] as const),
+        );
+        const toolCountByNativeNodeId = new Map(
+          nativeToolCountRows.map((row) => [row.node_id, row.count] as const),
+        );
+
+        const planProgressByChildThreadId = new Map<string, SubagentPlanProgress>();
+        for (const row of childPlanRows) {
+          if (planProgressByChildThreadId.has(row.thread_id)) continue;
+          const decoded = yield* decodePlanJson(row.payload_json).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (decoded?.kind === "todo_list") {
+            planProgressByChildThreadId.set(row.thread_id, planProgressFromSteps(decoded.steps));
+          }
+        }
+        const planProgressByNativeNodeId = new Map<string, SubagentPlanProgress>();
+        for (const row of nativePlanRows) {
+          if (planProgressByNativeNodeId.has(row.node_id)) continue;
+          const decoded = yield* decodePlanJson(row.payload_json).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (decoded?.kind === "todo_list") {
+            planProgressByNativeNodeId.set(row.node_id, planProgressFromSteps(decoded.steps));
+          }
+        }
+
+        const tokenUsageByChildThreadId = new Map<string, SubagentTokenUsage>();
+        for (const row of childTurnRows) {
+          if (tokenUsageByChildThreadId.has(row.thread_id)) continue;
+          const decoded = yield* decodeProviderTurnPayload(row.payload_json).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          const usage = decoded === null ? null : tokenUsageFromProviderTurn(decoded);
+          if (usage !== null) {
+            tokenUsageByChildThreadId.set(row.thread_id, usage);
+          }
+        }
+        const tokenUsageByNativeNodeId = new Map<string, SubagentTokenUsage>();
+        for (const row of nativeTurnRows) {
+          if (tokenUsageByNativeNodeId.has(row.node_id)) continue;
+          const decoded = yield* decodeProviderTurnPayload(row.payload_json).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          const usage = decoded === null ? null : tokenUsageFromProviderTurn(decoded);
+          if (usage !== null) {
+            tokenUsageByNativeNodeId.set(row.node_id, usage);
+          }
+        }
+
+        const failureByChildThreadId = new Map<
+          string,
+          { readonly summary: string | null; readonly failureClass: string | null }
+        >();
+        for (const row of childErrorRows) {
+          if (failureByChildThreadId.has(row.thread_id)) continue;
+          const decoded = yield* decodeTurnItemPayload(row.payload_json).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (decoded?.type === "error") {
+            failureByChildThreadId.set(row.thread_id, {
+              summary: truncateBoundedText(
+                decoded.failure.message,
+                SUBAGENT_FAILURE_SUMMARY_MAX_CHARS,
+              ),
+              failureClass: truncateBoundedText(
+                decoded.failure.class,
+                SUBAGENT_FAILURE_CLASS_MAX_CHARS,
+              ),
+            });
+          }
+        }
+        const failureByNativeNodeId = new Map<
+          string,
+          { readonly summary: string | null; readonly failureClass: string | null }
+        >();
+        for (const row of nativeErrorRows) {
+          if (failureByNativeNodeId.has(row.node_id)) continue;
+          const decoded = yield* decodeTurnItemPayload(row.payload_json).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (decoded?.type === "error") {
+            failureByNativeNodeId.set(row.node_id, {
+              summary: truncateBoundedText(
+                decoded.failure.message,
+                SUBAGENT_FAILURE_SUMMARY_MAX_CHARS,
+              ),
+              failureClass: truncateBoundedText(
+                decoded.failure.class,
+                SUBAGENT_FAILURE_CLASS_MAX_CHARS,
+              ),
+            });
+          }
+        }
+
+        const subagents: ReadonlyArray<ThreadSubagentPageRow> = decodedSubagents.map((subagent) => {
+          const failure =
+            subagent.childThreadId !== null
+              ? failureByChildThreadId.get(subagent.childThreadId)
+              : failureByNativeNodeId.get(subagent.id);
+          const effort =
+            extractEffortFromModelSelection(subagent.modelSelection) ??
+            (subagent.childThreadId !== null
+              ? (effortByChildThreadId.get(subagent.childThreadId) ?? null)
+              : null);
+          const toolCallCount =
+            subagent.childThreadId !== null
+              ? (toolCountByChildThreadId.get(subagent.childThreadId) ?? 0)
+              : (toolCountByNativeNodeId.get(subagent.id) ?? 0);
+          const planProgress =
+            subagent.childThreadId !== null
+              ? (planProgressByChildThreadId.get(subagent.childThreadId) ?? null)
+              : (planProgressByNativeNodeId.get(subagent.id) ?? null);
+          const tokenUsage =
+            subagent.childThreadId !== null
+              ? (tokenUsageByChildThreadId.get(subagent.childThreadId) ?? null)
+              : (tokenUsageByNativeNodeId.get(subagent.id) ?? null);
+          return {
             ...subagent,
             waveId:
               subagent.runId === null
                 ? null
                 : (waveBySubagentId.get(subagent.id) ?? `${subagent.runId}:wave-1`),
-          }),
-        );
+            effort,
+            toolCallCount,
+            failureSummary:
+              subagent.status === "failed"
+                ? (failure?.summary ??
+                  truncateBoundedText(
+                    subagent.result ?? subagent.progress,
+                    SUBAGENT_FAILURE_SUMMARY_MAX_CHARS,
+                  ))
+                : null,
+            failureClass: subagent.status === "failed" ? (failure?.failureClass ?? null) : null,
+            planProgress,
+            tokenUsage,
+          };
+        });
         const lastRow = pageRows.at(-1);
         const nextCursor =
           hasMore && lastRow !== undefined
@@ -8789,33 +9229,92 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         GROUP BY s.thread_id
       `;
 
-    const selectShellPendingOperatorActionCounts = (threadIds: ReadonlyArray<ThreadId>) =>
-      sql<ShellThreadCountRow>`
-        SELECT thread_id, SUM(count) AS count
-        FROM (
-          SELECT req.thread_id AS thread_id, COUNT(*) AS count
-          FROM orchestration_v2_projection_runtime_requests req
-          JOIN orchestration_v2_projection_threads t ON t.thread_id = req.thread_id
-          WHERE req.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
-            AND req.status = 'pending'
-            AND (
-              req.kind <> 'user_input'
-              OR json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
-            )
-          GROUP BY req.thread_id
-          UNION ALL
-          SELECT secret.thread_id AS thread_id, COUNT(*) AS count
-          FROM orchestration_v2_projection_runs r
-          JOIN orchestration_v2_projection_turn_items secret
-            ON secret.thread_id = r.thread_id AND secret.run_id = r.run_id
-          WHERE r.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
-            AND r.status IN ('preparing', 'starting', 'running', 'waiting')
-            AND secret.type = 'secret_request'
-            AND secret.status = 'waiting'
-          GROUP BY secret.thread_id
-        )
-        GROUP BY thread_id
+    const selectShellPendingOperatorActions = (threadIds: ReadonlyArray<ThreadId>) =>
+      sql<ShellPendingOperatorActionRow>`
+        SELECT
+          req.thread_id AS thread_id,
+          CASE WHEN req.kind = 'user_input' THEN 'question' ELSE 'approval' END AS kind,
+          req.runtime_request_id AS action_id,
+          req.kind AS request_kind,
+          req.created_at AS created_at,
+          (
+            SELECT ti.payload_json
+            FROM orchestration_v2_projection_turn_items ti
+              INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+            WHERE ti.thread_id = req.thread_id
+              AND ti.type = CASE WHEN req.kind = 'user_input' THEN 'user_input_request' ELSE 'approval_request' END
+              AND json_valid(ti.payload_json)
+              AND json_extract(ti.payload_json, '$.requestId') = req.runtime_request_id
+            ORDER BY ti.updated_at DESC, ti.turn_item_id DESC
+            LIMIT 1
+          ) AS item_payload_json
+        FROM orchestration_v2_projection_runtime_requests req
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = req.thread_id
+        WHERE req.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+          AND req.status = 'pending'
+          AND (
+            req.kind <> 'user_input'
+            OR json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+          )
+        UNION ALL
+        SELECT
+          secret.thread_id AS thread_id,
+          'secret' AS kind,
+          secret.turn_item_id AS action_id,
+          'secret' AS request_kind,
+          COALESCE(
+            CASE WHEN json_valid(secret.payload_json) THEN json_extract(secret.payload_json, '$.startedAt') END,
+            secret.updated_at
+          ) AS created_at,
+          secret.payload_json AS item_payload_json
+        FROM orchestration_v2_projection_runs r
+          INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+        CROSS JOIN orchestration_v2_projection_turn_items secret
+          INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+        WHERE r.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+          AND r.status IN ('preparing', 'starting', 'running', 'waiting')
+          AND secret.thread_id = r.thread_id
+          AND secret.run_id = r.run_id
+          AND secret.type = 'secret_request'
+          AND secret.status = 'waiting'
+          AND json_valid(secret.payload_json)
+          AND json_extract(secret.payload_json, '$.secretStatus') = 'pending'
       `;
+
+    const pendingOperatorActionsByThreadIdFromRows = Effect.fnUntraced(function* (
+      rows: ReadonlyArray<ShellPendingOperatorActionRow>,
+    ) {
+      const grouped = new Map<ThreadId, Array<OrchestrationV2PendingOperatorAction>>();
+      for (const row of rows) {
+        const threadId = ThreadId.make(row.thread_id);
+        const item =
+          row.item_payload_json === null
+            ? null
+            : yield* decodeTurnItemPayload(row.item_payload_json).pipe(
+                Effect.orElseSucceed(() => null),
+              );
+        const fallback = defaultOperatorActionSummary(row.kind, row.request_kind);
+        const list = grouped.get(threadId) ?? [];
+        list.push({
+          kind: row.kind,
+          id: row.action_id,
+          summary: operatorActionSummaryForTurnItem(item, fallback),
+          createdAt: row.created_at,
+        });
+        grouped.set(threadId, list);
+      }
+      const result = new Map<
+        ThreadId,
+        {
+          readonly count: number;
+          readonly actions: ReadonlyArray<OrchestrationV2PendingOperatorAction>;
+        }
+      >();
+      for (const [threadId, list] of grouped) {
+        result.set(threadId, sortAndCapPendingOperatorActions(list));
+      }
+      return result;
+    });
 
     const shellThreadCountMap = (rows: ReadonlyArray<ShellThreadCountRow>) =>
       new Map(rows.map((row) => [ThreadId.make(row.thread_id), row.count] as const));
@@ -9159,7 +9658,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ReadonlyArray<OrchestrationV2TurnItem>
         >;
         readonly activeSubagentCountsByThreadId: ReadonlyMap<ThreadId, number>;
-        readonly pendingOperatorActionCountsByThreadId: ReadonlyMap<ThreadId, number>;
+        readonly pendingOperatorActionsByThreadId: ReadonlyMap<
+          ThreadId,
+          {
+            readonly count: number;
+            readonly actions: ReadonlyArray<OrchestrationV2PendingOperatorAction>;
+          }
+        >;
       }) {
         const {
           row,
@@ -9169,7 +9674,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           providerThreadsByThreadId,
           pendingTurnItemsByThreadId,
           activeSubagentCountsByThreadId,
-          pendingOperatorActionCountsByThreadId,
+          pendingOperatorActionsByThreadId,
         } = input;
         const thread = yield* decodeThreadPayload(row.payload_json);
         const latestUserAuthoredMessageAt =
@@ -9314,7 +9819,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ),
           pendingRuntimeRequest,
           activeSubagentCount: activeSubagentCountsByThreadId.get(thread.id) ?? 0,
-          pendingOperatorActionCount: pendingOperatorActionCountsByThreadId.get(thread.id) ?? 0,
+          pendingOperatorActionCount: pendingOperatorActionsByThreadId.get(thread.id)?.count ?? 0,
+          pendingOperatorActions: pendingOperatorActionsByThreadId.get(thread.id)?.actions ?? [],
           latestUserMessageAt:
             row.latest_user_message_at === null
               ? null
@@ -9392,7 +9898,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         providerThreadRows,
         pendingTurnItemRows,
         activeSubagentCountRows,
-        pendingOperatorActionCountRows,
+        pendingOperatorActionRows,
       ] = yield* Effect.all([
         readForThreadIds(selectShellRunRows, forkSourceIds),
         readForThreadIds(selectShellRunItemCounts, forkSourceIds),
@@ -9415,7 +9921,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ),
         ),
         readForThreadIds(selectShellActiveSubagentCounts),
-        readForThreadIds(selectShellPendingOperatorActionCounts),
+        readForThreadIds(selectShellPendingOperatorActions),
       ]);
       return {
         targetThreadIds,
@@ -9427,7 +9933,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         providerThreadRows,
         pendingTurnItemRows,
         activeSubagentCountRows,
-        pendingOperatorActionCountRows,
+        pendingOperatorActionRows,
       };
     });
 
@@ -9441,7 +9947,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       providerThreadRows,
       pendingTurnItemRows,
       activeSubagentCountRows,
-      pendingOperatorActionCountRows,
+      pendingOperatorActionRows,
     }: Effect.Success<ReturnType<typeof readShellSnapshotRows>>) {
       const { runsByThreadId, itemCountsByThreadId } = runMapsByThreadId({
         runRows,
@@ -9449,9 +9955,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       });
       const shellItemCountsByThreadId = shellItemCountMap(shellItemCountRows);
       const activeSubagentCountsByThreadId = shellThreadCountMap(activeSubagentCountRows);
-      const pendingOperatorActionCountsByThreadId = shellThreadCountMap(
-        pendingOperatorActionCountRows,
-      );
+      const pendingOperatorActionsByThreadId =
+        yield* pendingOperatorActionsByThreadIdFromRows(pendingOperatorActionRows);
       const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
         yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
       const states = yield* Effect.forEach(threadRows, (row) =>
@@ -9463,7 +9968,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           providerThreadsByThreadId,
           pendingTurnItemsByThreadId,
           activeSubagentCountsByThreadId,
-          pendingOperatorActionCountsByThreadId,
+          pendingOperatorActionsByThreadId,
         }),
       );
       const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
@@ -9571,7 +10076,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             providerThreadsByThreadId,
             pendingTurnItemsByThreadId,
             activeSubagentCountsByThreadId: new Map(),
-            pendingOperatorActionCountsByThreadId: new Map(),
+            pendingOperatorActionsByThreadId: new Map(),
           }).pipe(
             Effect.map((state): AgentAwarenessThread => ({
               id: state.thread.id,
@@ -9936,7 +10441,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               providerThreadRows,
               pendingTurnItemRows,
               activeSubagentCountRows,
-              pendingOperatorActionCountRows,
+              pendingOperatorActionRows,
             ] = yield* Effect.all([
               forkSourceIds.length === 0
                 ? Effect.succeed([] as ReadonlyArray<ShellRunRow>)
@@ -9955,7 +10460,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ),
               ),
               selectShellActiveSubagentCounts(threadIds),
-              selectShellPendingOperatorActionCounts(threadIds),
+              selectShellPendingOperatorActions(threadIds),
             ]);
             const { runsByThreadId, itemCountsByThreadId } = runMapsByThreadId({
               runRows,
@@ -9963,9 +10468,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             });
             const shellItemCountsByThreadId = shellItemCountMap(shellItemCountRows);
             const activeSubagentCountsByThreadId = shellThreadCountMap(activeSubagentCountRows);
-            const pendingOperatorActionCountsByThreadId = shellThreadCountMap(
-              pendingOperatorActionCountRows,
-            );
+            const pendingOperatorActionsByThreadId =
+              yield* pendingOperatorActionsByThreadIdFromRows(pendingOperatorActionRows);
             const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
               yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
 
@@ -9978,7 +10482,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 providerThreadsByThreadId,
                 pendingTurnItemsByThreadId,
                 activeSubagentCountsByThreadId,
-                pendingOperatorActionCountsByThreadId,
+                pendingOperatorActionsByThreadId,
               }),
             );
             const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));

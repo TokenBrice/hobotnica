@@ -15,9 +15,10 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { extractHtmlRenderMeta, extractSentMessage } from "./cockpitHelpers.ts";
+import { formatElapsedDuration } from "./elapsedTimer.ts";
 import { resolveProviderVisualMeta } from "./providerOptions.ts";
 
-export type FleetFilterMode = "active" | "all" | "failed";
+export type FleetFilterMode = "active" | "all" | "failed" | "attention";
 
 export interface FleetAgentEntry {
   readonly key: string;
@@ -38,6 +39,7 @@ export interface FleetAgentEntry {
   readonly phase: WireSubagentActivityPhase;
   readonly isActive: boolean;
   readonly isFailed: boolean;
+  readonly isStopped: boolean;
   readonly activeToolName: string | null;
   readonly currentActivityLabel: string | null;
   readonly latestSnippet: string | null;
@@ -47,6 +49,10 @@ export interface FleetAgentEntry {
   readonly toolCount: number;
   readonly pendingActions: ReadonlyArray<WireSubagentPendingAction>;
   readonly pendingActionCount: number;
+  readonly operatorPendingActions: ReadonlyArray<WireSubagentPendingAction>;
+  readonly operatorPendingActionCount: number;
+  readonly failureSummary: string | null;
+  readonly failureClass: string | null;
   readonly promptPreview: string;
   readonly resultPreview: string | null;
   readonly fullResult: string | null;
@@ -66,6 +72,7 @@ export interface FleetWaveGroup {
   readonly activeCount: number;
   readonly completedCount: number;
   readonly failedCount: number;
+  readonly stoppedCount: number;
   readonly needsYouCount: number;
   readonly startedAtMs: number;
 }
@@ -98,9 +105,13 @@ const TERMINAL_PHASES = new Set<WireSubagentActivityPhase>(["completed", "failed
 
 const ACTIVE_STATUSES = new Set<string>(["starting", "pending", "running", "waiting"]);
 
-const FAILED_PHASES = new Set<WireSubagentActivityPhase>(["failed", "interrupted"]);
+const FAILED_PHASES = new Set<WireSubagentActivityPhase>(["failed"]);
 
-const FAILED_STATUSES = new Set<string>(["failed", "error", "cancelled", "interrupted"]);
+const FAILED_STATUSES = new Set<string>(["failed", "error"]);
+
+const STOPPED_PHASES = new Set<WireSubagentActivityPhase>(["interrupted"]);
+
+const STOPPED_STATUSES = new Set<string>(["cancelled", "interrupted"]);
 
 const TERMINAL_STATUSES = new Set<WireOrchestrationV2SubagentStatus>([
   "completed",
@@ -475,6 +486,7 @@ export function selectFleetAgentsForThread(input: {
     const isActive =
       ACTIVE_PHASES.has(phase) || (!TERMINAL_PHASES.has(phase) && ACTIVE_STATUSES.has(status));
     const isFailed = FAILED_PHASES.has(phase) || FAILED_STATUSES.has(status);
+    const isStopped = !isFailed && (STOPPED_PHASES.has(phase) || STOPPED_STATUSES.has(status));
 
     const role = nonEmptyString(telemetry?.role) ?? nonEmptyString(summary?.role) ?? null;
     const rawTitle =
@@ -503,11 +515,27 @@ export function selectFleetAgentsForThread(input: {
       nonEmptyString(proj?.model) ??
       nonEmptyString(proj?.modelSelection?.model) ??
       null;
-    const effort = extractEffort(proj, model, rawTitle);
+    const explicitEffort = nonEmptyString(telemetry?.effort) ?? nonEmptyString(summary?.effort);
+    const effort =
+      explicitEffort !== null ? explicitEffort.toLowerCase() : extractEffort(proj, model, rawTitle);
 
     const workingSet = telemetry?.workingSet ?? [];
     const pendingActions = telemetry?.pendingActions ?? [];
+    const operatorPendingActions = pendingActions.filter((action) => action.audience !== "parent");
     const pendingActionCount = Math.max(pendingActions.length, summary?.pendingActionCount ?? 0);
+    const hasFreshOrParentOnlyTelemetry =
+      telemetry !== null &&
+      (summary === null ||
+        telemetry.updatedAtMs >= summary.updatedAtMs ||
+        (pendingActions.length > 0 && operatorPendingActions.length === 0));
+    const operatorPendingActionCount = hasFreshOrParentOnlyTelemetry
+      ? operatorPendingActions.length
+      : Math.max(operatorPendingActions.length, summary?.pendingActionCount ?? 0);
+
+    const failureSummary =
+      nonEmptyString(telemetry?.failureSummary) ?? nonEmptyString(summary?.failureSummary) ?? null;
+    const failureClass =
+      nonEmptyString(telemetry?.failureClass) ?? nonEmptyString(summary?.failureClass) ?? null;
 
     const rawFullResult =
       (proj !== null && !proj.resultOmitted && nonEmptyString(proj.result) !== null
@@ -524,11 +552,24 @@ export function selectFleetAgentsForThread(input: {
     const resultPreview =
       nonEmptyString(summary?.resultPreview) ?? truncatePreview(rawFullResult) ?? null;
 
-    const workflowToolCalls = proj?.workflow?.toolCalls;
-    const toolCount =
-      typeof workflowToolCalls === "number" && Number.isFinite(workflowToolCalls)
-        ? Math.max(workflowToolCalls, workingSet.length)
-        : workingSet.length;
+    const telemetryToolCallCount =
+      typeof telemetry?.toolCallCount === "number" && Number.isFinite(telemetry.toolCallCount)
+        ? telemetry.toolCallCount
+        : 0;
+    const summaryToolCallCount =
+      typeof summary?.toolCallCount === "number" && Number.isFinite(summary.toolCallCount)
+        ? summary.toolCallCount
+        : 0;
+    const workflowToolCalls =
+      typeof proj?.workflow?.toolCalls === "number" && Number.isFinite(proj.workflow.toolCalls)
+        ? proj.workflow.toolCalls
+        : 0;
+    const toolCount = Math.max(
+      telemetryToolCallCount,
+      summaryToolCallCount,
+      workflowToolCalls,
+      workingSet.length,
+    );
 
     const nativeSessionId =
       nonEmptyString(telemetry?.nativeSessionId) ??
@@ -554,6 +595,7 @@ export function selectFleetAgentsForThread(input: {
       phase,
       isActive,
       isFailed,
+      isStopped,
       activeToolName: telemetry?.activeToolName ?? summary?.activeToolName ?? null,
       currentActivityLabel:
         telemetry?.currentActivityLabel ??
@@ -565,12 +607,16 @@ export function selectFleetAgentsForThread(input: {
         summary?.latestSnippet ??
         truncatePreview(rawFullResult ?? proj?.progress ?? turnItem?.progress) ??
         null,
-      planProgress: telemetry?.planProgress ?? null,
+      planProgress: telemetry?.planProgress ?? summary?.planProgress ?? null,
       workingSet,
-      tokenUsage: telemetry?.tokenUsage ?? null,
+      tokenUsage: telemetry?.tokenUsage ?? summary?.tokenUsage ?? null,
       toolCount,
       pendingActions,
       pendingActionCount,
+      operatorPendingActions,
+      operatorPendingActionCount,
+      failureSummary,
+      failureClass,
       promptPreview,
       resultPreview,
       fullResult: rawFullResult,
@@ -631,6 +677,7 @@ export function groupFleetAgentsByWave(
       let activeCount = 0;
       let completedCount = 0;
       let failedCount = 0;
+      let stoppedCount = 0;
       let needsYouCount = 0;
 
       for (const agent of sortedAgents) {
@@ -639,18 +686,17 @@ export function groupFleetAgentsByWave(
         if (agent.isActive) activeCount += 1;
         if (agent.isFailed) {
           failedCount += 1;
+        } else if (agent.isStopped) {
+          stoppedCount += 1;
         } else if (
           !agent.isActive &&
           (agent.phase === "completed" || agent.status === "completed")
         ) {
           completedCount += 1;
         }
-        needsYouCount +=
-          agent.pendingActionCount > 0
-            ? agent.pendingActionCount
-            : agent.phase === "awaiting_approval"
-              ? 1
-              : 0;
+        if (agent.operatorPendingActionCount > 0) {
+          needsYouCount += agent.operatorPendingActionCount;
+        }
       }
 
       return {
@@ -662,6 +708,7 @@ export function groupFleetAgentsByWave(
         activeCount,
         completedCount,
         failedCount,
+        stoppedCount,
         needsYouCount,
       };
     })
@@ -680,7 +727,11 @@ export function groupFleetAgentsByWave(
         ? wave.allAgents.filter((agent) => agent.isActive)
         : filter === "failed"
           ? wave.allAgents.filter((agent) => agent.isFailed)
-          : wave.allAgents;
+          : filter === "attention"
+            ? wave.allAgents.filter(
+                (agent) => agent.operatorPendingActionCount > 0 || agent.isFailed,
+              )
+            : wave.allAgents;
 
     if (filter !== "all" && filteredAgents.length === 0) {
       continue;
@@ -695,12 +746,144 @@ export function groupFleetAgentsByWave(
       activeCount: wave.activeCount,
       completedCount: wave.completedCount,
       failedCount: wave.failedCount,
+      stoppedCount: wave.stoppedCount,
       needsYouCount: wave.needsYouCount,
       startedAtMs: wave.startedAtMs,
     });
   }
 
   return numberedWaves.toReversed();
+}
+
+const GENERIC_WAVE_LABEL_REGEX = /^wave\s+\d+$/iu;
+
+const HUMAN_ROLE_LABELS: Readonly<Record<string, string>> = {
+  review: "Review",
+  reviewer: "Review",
+  research: "Research",
+  researcher: "Research",
+  implementation: "Implementation",
+  implementer: "Implementation",
+  design: "Design",
+  designer: "Design",
+  test: "Tests",
+  tester: "Tests",
+  security: "Security",
+  architect: "Architecture",
+  explorer: "Exploration",
+};
+
+function parseToolInputRecord(input: unknown): Readonly<Record<string, unknown>> | null {
+  if (input === null || input === undefined) return null;
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Readonly<Record<string, unknown>>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof input === "object" && !Array.isArray(input)) {
+    return input as Readonly<Record<string, unknown>>;
+  }
+  return null;
+}
+
+function extractCommonTitlePrefix(titles: ReadonlyArray<string>): string | null {
+  if (titles.length === 0) return null;
+  if (titles.length === 1) {
+    return truncatePreview(titles[0], 42);
+  }
+  const tokenized = titles
+    .map((title) => title.trim().split(/\s+/u).filter(Boolean))
+    .filter((words) => words.length > 0);
+  if (tokenized.length < 2) return null;
+
+  const first = tokenized[0]!;
+  const shared: string[] = [];
+  for (let i = 0; i < first.length; i += 1) {
+    const candidate = first[i]!;
+    const lower = candidate.toLowerCase();
+    if (tokenized.every((words) => words[i]?.toLowerCase() === lower)) {
+      shared.push(candidate);
+    } else {
+      break;
+    }
+  }
+
+  if (shared.length === 0) return null;
+  const joined = shared
+    .join(" ")
+    .replace(/[\s:–—\-/·([,]+$/u, "")
+    .trim();
+  return joined.length >= 3 ? truncatePreview(joined, 42) : null;
+}
+
+function humanizeWaveRole(role: string): string | null {
+  const cleaned = role.trim().toLowerCase();
+  if (cleaned.length === 0 || cleaned === "general") return null;
+  const mapped = HUMAN_ROLE_LABELS[cleaned];
+  if (mapped !== undefined) return mapped;
+  const words = cleaned.replace(/[_-]+/gu, " ").replace(/\s+/gu, " ").trim();
+  return words.length > 0 ? `${words[0]!.toUpperCase()}${words.slice(1)}` : null;
+}
+
+export function deriveWaveDisplayLabel(
+  wave: Pick<FleetWaveGroup, "label" | "waveNumber" | "agents">,
+  foldedTools?: ReadonlyArray<WireOrchestrationV2DynamicToolTurnItem>,
+): string {
+  const existing = nonEmptyString(wave.label);
+  if (existing !== null && !GENERIC_WAVE_LABEL_REGEX.test(existing)) {
+    return existing;
+  }
+
+  const toolTitles: string[] = [];
+  const toolRoles: string[] = [];
+  for (const tool of foldedTools ?? []) {
+    if (!isDelegationLaunchToolItem(tool)) continue;
+    const record = parseToolInputRecord(tool.input);
+    if (record === null) continue;
+    const title = nonEmptyString(typeof record.title === "string" ? record.title : null);
+    if (title !== null) toolTitles.push(title);
+    const role = nonEmptyString(typeof record.role === "string" ? record.role : null);
+    if (role !== null) toolRoles.push(role);
+  }
+
+  const fromToolTitles = extractCommonTitlePrefix(toolTitles);
+  if (fromToolTitles !== null) return fromToolTitles;
+
+  if (toolRoles.length > 0) {
+    const uniqueRoles = new Set(toolRoles.map((role) => role.toLowerCase()));
+    if (uniqueRoles.size === 1) {
+      const label = humanizeWaveRole(toolRoles[0]!);
+      if (label !== null) return label;
+    }
+  }
+
+  const agentTitles = wave.agents
+    .map((agent) => nonEmptyString(agent.title))
+    .filter((value): value is string => value !== null);
+  if (agentTitles.length >= 2) {
+    const fromAgentTitles = extractCommonTitlePrefix(agentTitles);
+    if (fromAgentTitles !== null) return fromAgentTitles;
+  }
+
+  const agentRoles = wave.agents
+    .map((agent) => nonEmptyString(agent.role))
+    .filter((value): value is string => value !== null);
+  if (agentRoles.length > 0) {
+    const uniqueAgentRoles = new Set(agentRoles.map((role) => role.toLowerCase()));
+    if (uniqueAgentRoles.size === 1) {
+      const label = humanizeWaveRole(agentRoles[0]!);
+      if (label !== null) return label;
+    }
+  }
+
+  return existing ?? `Wave ${wave.waveNumber}`;
 }
 
 export function selectActiveChildProviderColors(
@@ -1350,6 +1533,26 @@ function escapeMarkdownTableCell(value: string): string {
   return value.replace(/\|/gu, "\\|").replace(/\s+/gu, " ").trim();
 }
 
+const DIGEST_NON_REVIEW_EXCERPT_MAX_CHARS = 400;
+
+function resolveCompareSeatStatusLabel(
+  entry: FleetAgentEntry,
+  verdict: CouncilVerdictSummary,
+): string {
+  if (entry.isFailed) return "Failed";
+  if (entry.isStopped) return entry.status === "cancelled" ? "Stopped" : "Interrupted";
+  if (entry.isActive) return "Running";
+  if (verdict.kind !== "neutral") return verdict.label;
+  return "Done";
+}
+
+function resolveCompareSeatDuration(entry: FleetAgentEntry): string {
+  const endMs =
+    entry.completedAtMs ??
+    (!entry.isActive && entry.updatedAtMs > entry.startedAtMs ? entry.updatedAtMs : null);
+  return formatElapsedDuration(entry.startedAtMs, endMs);
+}
+
 export function buildCouncilCompareDigest(
   seats: ReadonlyArray<{
     readonly entry: FleetAgentEntry;
@@ -1358,6 +1561,53 @@ export function buildCouncilCompareDigest(
   }>,
 ): string {
   if (seats.length === 0) return "";
+
+  const hasReviewFindings = seats.some(
+    (seat) => seat.verdict.blockersCount + seat.verdict.majorsCount + seat.verdict.minorsCount > 0,
+  );
+
+  if (!hasReviewFindings) {
+    const lines: string[] = [
+      "## Council Compare Digest",
+      "",
+      "| Seat | Provider / Model | Status | Duration |",
+      "| --- | --- | --- | --- |",
+    ];
+
+    for (const seat of seats) {
+      const providerMeta = resolveProviderVisualMeta(
+        seat.entry.providerDriver || seat.entry.providerInstanceId,
+      );
+      const modelLabel = [
+        providerMeta.label,
+        seat.entry.model ?? null,
+        seat.entry.effort ? `(${seat.entry.effort})` : null,
+      ]
+        .filter((part): part is string => part !== null && part.length > 0)
+        .join(" · ");
+      const statusLabel = resolveCompareSeatStatusLabel(seat.entry, seat.verdict);
+      const durationLabel = resolveCompareSeatDuration(seat.entry);
+
+      lines.push(
+        `| ${escapeMarkdownTableCell(seat.entry.title)} | ${escapeMarkdownTableCell(modelLabel)} | ${escapeMarkdownTableCell(statusLabel)} | ${escapeMarkdownTableCell(durationLabel)} |`,
+      );
+    }
+
+    for (const seat of seats) {
+      const excerpt = truncatePreview(
+        nonEmptyString(seat.markdown) ?? seat.entry.resultPreview,
+        DIGEST_NON_REVIEW_EXCERPT_MAX_CHARS,
+      );
+      if (excerpt === null) continue;
+      lines.push("", `### ${seat.entry.title}`, excerpt);
+    }
+
+    const joined = lines.join("\n");
+    if (joined.length <= DIGEST_MAX_CHARS) {
+      return joined;
+    }
+    return `${joined.slice(0, DIGEST_MAX_CHARS - 20).trimEnd()}\n\n…(truncated)`;
+  }
 
   const lines: string[] = [
     "## Council Compare Digest",
@@ -1408,7 +1658,10 @@ export function buildCouncilCompareDigest(
 }
 
 const DELEGATION_LAUNCH_TOOL_REGEX = /(?:^|[._:/-])delegate_task$/i;
+const DELEGATION_FOLLOWUP_TOOL_REGEX =
+  /(?:^|[.:/-]|__|mcp_[a-z0-9-]+_)(?:task_status|task_cancel|hobotnica_thread_wait)$/i;
 const CAPABILITIES_LOOKUP_TOOL_REGEX = /(?:^|[._:/-])orchestrator_capabilities$/i;
+const FOLDABLE_LAUNCH_STATUSES = new Set<string>(["completed", "running", "pending"]);
 const DELEGATED_TASK_ID_KEYS = [
   "taskId",
   "childThreadId",
@@ -1538,41 +1791,78 @@ export function buildDelegationWaveLookups(
   };
 }
 
+export function isDelegationFollowupToolItem(
+  item: WireOrchestrationV2TurnItem,
+): item is WireOrchestrationV2DynamicToolTurnItem {
+  return (
+    item.type === "dynamic_tool" &&
+    typeof item.toolName === "string" &&
+    DELEGATION_FOLLOWUP_TOOL_REGEX.test(item.toolName.trim())
+  );
+}
+
+function matchCandidateIdsToUniqueWave(
+  candidateIds: ReadonlyArray<string>,
+  lookups: DelegationWaveLookups,
+): FleetWaveGroup | null {
+  const matchedWaves = new Map<string, FleetWaveGroup>();
+  for (const id of candidateIds) {
+    const bySubagent = lookups.waveBySubagentId.get(id);
+    if (bySubagent !== undefined) {
+      matchedWaves.set(bySubagent.waveId, bySubagent);
+    }
+    const byChildThread = lookups.waveByChildThreadId?.get(id);
+    if (byChildThread !== undefined) {
+      matchedWaves.set(byChildThread.waveId, byChildThread);
+    }
+  }
+  if (matchedWaves.size !== 1) {
+    return null;
+  }
+  return [...matchedWaves.values()][0] ?? null;
+}
+
 export function matchDelegationToolToWave(
   item: WireOrchestrationV2TurnItem,
   lookups: DelegationWaveLookups,
 ): FleetWaveGroup | null {
-  if (!isDelegationLaunchToolItem(item)) return null;
-  if (item.status !== "completed") return null;
+  if (item.type !== "dynamic_tool" || typeof item.toolName !== "string") return null;
   if (extractHtmlRenderMeta(item.output) !== null || extractSentMessage(item.output) !== null) {
     return null;
   }
 
-  const candidateIds = extractDelegatedTaskIds(item.output);
-  if (candidateIds.length > 0) {
-    const matchedWaves = new Map<string, FleetWaveGroup>();
-    for (const id of candidateIds) {
-      const bySubagent = lookups.waveBySubagentId.get(id);
-      if (bySubagent !== undefined) {
-        matchedWaves.set(bySubagent.waveId, bySubagent);
-      }
-      const byChildThread = lookups.waveByChildThreadId?.get(id);
-      if (byChildThread !== undefined) {
-        matchedWaves.set(byChildThread.waveId, byChildThread);
-      }
+  const normalizedToolName = item.toolName.trim();
+  if (DELEGATION_LAUNCH_TOOL_REGEX.test(normalizedToolName)) {
+    if (!FOLDABLE_LAUNCH_STATUSES.has(item.status)) return null;
+
+    const outputIds = extractDelegatedTaskIds(item.output);
+    if (outputIds.length > 0) {
+      return matchCandidateIdsToUniqueWave(outputIds, lookups);
     }
 
-    if (matchedWaves.size !== 1) {
+    const inputIds = extractDelegatedTaskIds(item.input);
+    if (inputIds.length > 0) {
+      const matched = matchCandidateIdsToUniqueWave(inputIds, lookups);
+      if (matched !== null) return matched;
+    }
+
+    const runId = nonEmptyString(item.runId);
+    if (runId === null || lookups.ambiguousRunIds?.has(runId)) {
       return null;
     }
-    return [...matchedWaves.values()][0] ?? null;
+    return lookups.waveByRunId?.get(runId) ?? null;
   }
 
-  const runId = nonEmptyString(item.runId);
-  if (runId === null || lookups.ambiguousRunIds?.has(runId)) {
-    return null;
+  if (DELEGATION_FOLLOWUP_TOOL_REGEX.test(normalizedToolName)) {
+    if (item.status !== "completed") return null;
+    const targetIds = [
+      ...new Set([...extractDelegatedTaskIds(item.input), ...extractDelegatedTaskIds(item.output)]),
+    ];
+    if (targetIds.length === 0) return null;
+    return matchCandidateIdsToUniqueWave(targetIds, lookups);
   }
-  return lookups.waveByRunId?.get(runId) ?? null;
+
+  return null;
 }
 
 export function resolveCompareCandidateKeys(

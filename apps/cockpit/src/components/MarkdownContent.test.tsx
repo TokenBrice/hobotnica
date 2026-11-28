@@ -3,10 +3,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { sanitizeMarkdownHtml } from "../markdown/sanitizeHtml.ts";
-import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
+import { getCachedWordsMarkdown, loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { MarkdownContent, splitSanitizedHtmlSegments } from "./MarkdownContent.tsx";
+import { HtmlRenderFrame } from "./HtmlRenderFrame.tsx";
+import {
+  MarkdownContent,
+  getCodeBlockSourceText,
+  splitSanitizedHtmlSegments,
+} from "./MarkdownContent.tsx";
 import { MermaidDiagram, sanitizeDiagramSvg } from "./MermaidDiagram.tsx";
+import { UnifiedDiffView, parseUnifiedDiffLines } from "./UnifiedDiffView.tsx";
 
 const XSS_POCS: ReadonlyArray<{ readonly name: string; readonly markdown: string }> = [
   {
@@ -144,22 +150,37 @@ describe("MarkdownContent XSS and link hardening", () => {
     expect(hashClick.defaultPrevented).toBe(false);
   });
 
-  it("renders mermaid fences via lazy MermaidDiagram with Source toggle and safe fallback on invalid diagrams", async () => {
-    const markdown = ["```mermaid", "not-a-valid-diagram %%%", "```"].join("\n");
+  it("renders mermaid fences via lazy MermaidDiagram with Source + Fit/100% toggles on valid diagrams and hides Source toggle on error fallback", async () => {
+    const validMarkdown = ["```mermaid", "flowchart LR", "  A[Start] --> B[End]", "```"].join("\n");
 
     act(() => {
-      root.render(<MarkdownContent markdown={markdown} />);
+      root.render(<MarkdownContent markdown={validMarkdown} />);
     });
     await flushAsyncRender();
     await act(async () => {
-      await import("pele/lazy");
-      for (let step = 0; step < 6; step += 1) {
+      const pele = await import("pele/lazy");
+      await pele.load("flowchart");
+      for (let step = 0; step < 8; step += 1) {
         await Promise.resolve();
       }
     });
 
     expect(container.textContent).toContain("mermaid");
-    expect(container.textContent).toContain("not-a-valid-diagram %%%");
+    const diagramHost = container.querySelector<HTMLDivElement>('[data-mermaid-diagram="true"]');
+    expect(diagramHost?.className).toContain("[&_svg]:max-w-full");
+
+    const scaleToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show diagram at 100% scale"]',
+    );
+    expect(scaleToggle).not.toBeNull();
+    act(() => {
+      scaleToggle!.click();
+    });
+    expect(diagramHost?.className).toContain("[&_svg]:max-w-none");
+    expect(
+      container.querySelector<HTMLButtonElement>('button[aria-label="Fit diagram to width"]'),
+    ).not.toBeNull();
+
     const sourceToggle = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Show Mermaid source"]',
     );
@@ -170,6 +191,30 @@ describe("MarkdownContent XSS and link hardening", () => {
     expect(
       container.querySelector<HTMLButtonElement>('button[aria-label="Show rendered diagram"]'),
     ).not.toBeNull();
+
+    // Invalid diagram (fresh mount) falls back to error + source and hides the Source/Diagram toggle so it never flips to "Diagram".
+    const invalidMarkdown = ["```mermaid", "not-a-valid-diagram %%%", "```"].join("\n");
+    act(() => {
+      root.render(<MarkdownContent key="invalid-mermaid" markdown={invalidMarkdown} />);
+    });
+    await flushAsyncRender();
+    await act(async () => {
+      await import("pele/lazy");
+      for (let step = 0; step < 8; step += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    expect(container.textContent).toContain("not-a-valid-diagram %%%");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Mermaid render failed",
+    );
+    expect(
+      container.querySelector<HTMLButtonElement>('button[aria-label="Show Mermaid source"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector<HTMLButtonElement>('button[aria-label="Show rendered diagram"]'),
+    ).toBeNull();
   });
 
   it("sanitizeDiagramSvg strips foreignObject, form, unsafe inline styles, and non-local SVG paint/filter URLs while preserving local #fragment references", () => {
@@ -360,5 +405,289 @@ describe("MarkdownContent XSS and link hardening", () => {
     });
     expect(wrapBtn?.getAttribute("aria-pressed")).toBe("false");
     expect(codeContainer?.innerHTML).not.toContain("whitespace-pre-wrap");
+  });
+
+  it("extracts nested <pre> inside <li>, <blockquote>, and <details> into HighlightedCodeBlock", async () => {
+    const markdown = [
+      "3. Step three",
+      "",
+      "   ```ts",
+      "   const nestedInList = 42;",
+      "   ```",
+      "",
+      "4. Step four",
+      "",
+      "> Quoted code",
+      ">",
+      "> ```py",
+      "> print('quoted')",
+      "> ```",
+      "",
+      "<details open><summary>Details block</summary>",
+      "",
+      "```bash",
+      "echo ok",
+      "```",
+      "",
+      "</details>",
+    ].join("\n");
+
+    act(() => {
+      root.render(<MarkdownContent markdown={markdown} />);
+    });
+    await flushAsyncRender();
+
+    const orderedList = container.querySelector("ol");
+    expect(orderedList).not.toBeNull();
+    expect(orderedList?.getAttribute("start")).toBe("3");
+    expect(orderedList?.querySelector('li button[aria-label="Copy code"]')).not.toBeNull();
+    expect(orderedList?.textContent).toContain("const nestedInList = 42;");
+    expect(orderedList?.textContent).toContain("Step four");
+
+    const blockquote = container.querySelector("blockquote");
+    expect(blockquote?.querySelector('button[aria-label="Copy code"]')).not.toBeNull();
+    expect(blockquote?.textContent).toContain("print('quoted')");
+
+    const details = container.querySelector("details");
+    expect(details?.hasAttribute("open")).toBe(true);
+    expect(details?.querySelector("summary")?.textContent).toContain("Details block");
+    expect(details?.querySelector('button[aria-label="Copy code"]')).not.toBeNull();
+  });
+
+  it("renders GFM task lists as disabled checkboxes and renders synchronously once words WASM is cached", async () => {
+    await loadWordsMarkdown();
+    expect(getCachedWordsMarkdown()).not.toBeNull();
+
+    const markdown = "- [x] Shipped task\n- [ ] Pending task";
+    act(() => {
+      root.render(<MarkdownContent markdown={markdown} />);
+    });
+
+    // Synchronous render without awaiting async microtasks once cached!
+    const checkboxes = Array.from(
+      container.querySelectorAll<HTMLInputElement>('li > input[type="checkbox"]'),
+    );
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]?.checked).toBe(true);
+    expect(checkboxes[0]?.disabled).toBe(true);
+    expect(checkboxes[0]?.getAttribute("tabindex")).toBe("-1");
+    expect(checkboxes[0]?.getAttribute("aria-label")).toBe("Completed task");
+    expect(checkboxes[1]?.checked).toBe(false);
+    expect(checkboxes[1]?.disabled).toBe(true);
+    expect(checkboxes[1]?.getAttribute("aria-label")).toBe("Incomplete task");
+  });
+
+  it("applies compact, streaming, caretColorVar, and custom className props", async () => {
+    await loadWordsMarkdown();
+    act(() => {
+      root.render(
+        <MarkdownContent
+          markdown="Streaming response"
+          compact
+          streaming
+          caretColorVar="--provider-claude"
+          className="extra-class"
+        />,
+      );
+    });
+
+    const prose = container.querySelector<HTMLDivElement>(".cockpit-prose");
+    expect(prose).not.toBeNull();
+    expect(prose?.className).toContain("cockpit-prose-compact");
+    expect(prose?.className).toContain("extra-class");
+    expect(prose?.getAttribute("data-streaming")).toBe("true");
+    expect(prose?.style.getPropertyValue("--stream-caret")).toBe("var(--provider-claude)");
+  });
+
+  it("passes full image gallery and clicked index to onOpenImage on multi-image click", async () => {
+    await loadWordsMarkdown();
+    const onOpenImage = vi.fn();
+    const markdown = [
+      '<img src="/api/assets/tok-1/a.png" alt="First">',
+      "",
+      '<img src="/api/assets/tok-2/b.png" alt="Second">',
+      "",
+      '<img src="/api/assets/tok-3/c.png" alt="Third">',
+    ].join("\n");
+
+    act(() => {
+      root.render(<MarkdownContent markdown={markdown} onOpenImage={onOpenImage} />);
+    });
+
+    const imgs = Array.from(container.querySelectorAll("img"));
+    expect(imgs).toHaveLength(3);
+
+    act(() => {
+      imgs[1]!.click();
+    });
+
+    expect(onOpenImage).toHaveBeenCalledTimes(1);
+    expect(onOpenImage).toHaveBeenCalledWith(
+      [
+        { src: "/api/assets/tok-1/a.png", name: "First" },
+        { src: "/api/assets/tok-2/b.png", name: "Second" },
+        { src: "/api/assets/tok-3/c.png", name: "Third" },
+      ],
+      1,
+    );
+  });
+
+  it("supports line-number gutter toggle, hides plain language labels, and folds long code blocks >= 40 lines", async () => {
+    await loadWordsMarkdown();
+    const longLines = Array.from({ length: 45 }, (_, idx) => `line_${idx + 1}()`).join("\n");
+    const markdown = ["```", longLines, "```"].join("\n");
+
+    act(() => {
+      root.render(<MarkdownContent markdown={markdown} />);
+    });
+
+    // Plain language label is hidden while line count is shown for >= 12 lines.
+    expect(container.textContent).not.toContain("plain");
+    expect(container.textContent).toContain("45 lines");
+    expect(container.textContent).toContain("line_28()");
+    expect(container.textContent).not.toContain("line_45()");
+
+    // Right-click code-block registry preserves full 45-line source even while folded and when line numbers toggle on.
+    const codeBlockHost = container.querySelector("[data-code-block]");
+    expect(getCodeBlockSourceText(codeBlockHost)).toBe(longLines);
+
+    const expandBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Show all 45 lines"),
+    );
+    expect(expandBtn).toBeDefined();
+    act(() => {
+      expandBtn!.click();
+    });
+    expect(container.textContent).toContain("line_45()");
+    expect(container.textContent).toContain("Collapse");
+
+    const lineNumBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle line numbers"]',
+    );
+    expect(lineNumBtn).not.toBeNull();
+    expect(lineNumBtn?.getAttribute("aria-pressed")).toBe("false");
+    act(() => {
+      lineNumBtn!.click();
+    });
+    expect(lineNumBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(container.textContent).toContain("45");
+    expect(getCodeBlockSourceText(codeBlockHost)).toBe(longLines);
+  });
+
+  it("UnifiedDiffView parses unified hunks with dual line numbers, synthesizes oldStr/newStr fallback, and folds huge diffs", () => {
+    const unified = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -10,3 +10,3 @@ export function demo() {",
+      " const keep = 1;",
+      "-const oldVal = 2;",
+      "+const newVal = 3;",
+    ].join("\n");
+
+    const parsed = parseUnifiedDiffLines({ diffStr: unified });
+    expect(parsed.find((line) => line.kind === "del")).toMatchObject({
+      oldLine: 11,
+      newLine: null,
+      text: "const oldVal = 2;",
+    });
+    expect(parsed.find((line) => line.kind === "add")).toMatchObject({
+      oldLine: null,
+      newLine: 11,
+      text: "const newVal = 3;",
+    });
+
+    const fallback = parseUnifiedDiffLines({
+      oldStr: "a\nb\nc",
+      newStr: "a\nB\nc",
+    });
+    expect(
+      fallback.map(
+        (line) => `${line.kind}:${line.oldLine ?? ""}:${line.newLine ?? ""}:${line.text}`,
+      ),
+    ).toEqual(["context:1:1:a", "del:2::b", "add::2:B", "context:3:3:c"]);
+
+    const hugeDiff = [
+      "@@ -1,130 +1,130 @@",
+      ...Array.from({ length: 130 }, (_, idx) => `+added_line_${idx + 1}`),
+    ].join("\n");
+
+    act(() => {
+      root.render(<UnifiedDiffView diffStr={hugeDiff} fileName="src/huge.ts" />);
+    });
+
+    expect(container.textContent).toContain("src/huge.ts");
+    expect(container.textContent).toContain("+130");
+    expect(container.textContent).not.toContain("added_line_130");
+
+    const showFullBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Show full diff (131 lines)"),
+    );
+    expect(showFullBtn).toBeDefined();
+    act(() => {
+      showFullBtn!.click();
+    });
+    expect(container.textContent).toContain("added_line_130");
+  });
+
+  it("HtmlRenderFrame supports tall render collapse/expand, inspect tool call button, and inline Retry on loadError", async () => {
+    const mintAssetUrl = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Mint failed"))
+      .mockResolvedValueOnce({
+        relativeUrl: "/api/assets/tok-html/tall.html",
+        expiresAt: 1_900_000_000_000,
+      });
+    const onOpenImage = vi.fn();
+    const onInspectToolCall = vi.fn();
+    useCockpitStore.setState({ mintAssetUrl });
+
+    await act(async () => {
+      root.render(
+        <HtmlRenderFrame
+          meta={{ attachmentId: "att-tall-1", title: "Tall Chart", height: 420 }}
+          onOpenImage={onOpenImage}
+          onInspectToolCall={onInspectToolCall}
+          inspectToolCallOpen={false}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Mint failed");
+    const retryBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Retry"),
+    );
+    expect(retryBtn).toBeDefined();
+
+    await act(async () => {
+      retryBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(mintAssetUrl).toHaveBeenCalledTimes(2);
+    const iframe = container.querySelector("iframe");
+    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+
+    const inspectBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Inspect tool call"]',
+    );
+    expect(inspectBtn).not.toBeNull();
+    act(() => {
+      inspectBtn!.click();
+    });
+    expect(onInspectToolCall).toHaveBeenCalledTimes(1);
+
+    const collapseBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Collapse rendered HTML"]',
+    );
+    expect(collapseBtn).not.toBeNull();
+    act(() => {
+      collapseBtn!.click();
+    });
+    expect(iframe?.className).toContain("hidden");
+    expect(
+      container.querySelector<HTMLButtonElement>('button[aria-label="Expand rendered HTML"]'),
+    ).not.toBeNull();
   });
 });

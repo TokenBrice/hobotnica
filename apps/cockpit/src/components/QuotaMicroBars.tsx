@@ -1,7 +1,7 @@
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { useMemo } from "react";
 
-import { QUOTA_WARNING_COLOR, selectProviderQuotaWindows } from "../state/providerOptions.ts";
+import { selectProviderQuotaWindows } from "../state/providerOptions.ts";
 
 export interface QuotaMicroBarsProps {
   readonly provider: WireProviderStatus | null;
@@ -24,15 +24,18 @@ export function QuotaMicroBars({ provider, layout = "inline", className }: Quota
     <div data-slot="quota-micro-bars" className={containerClass}>
       {evaluations.map((win) => {
         const remainingRounded = Math.round(win.remainingPercent);
-        const barColor = win.isWarning ? QUOTA_WARNING_COLOR : "var(--ink-secondary)";
+        const barColor = win.isWarning ? "var(--status-needs-you)" : "var(--ink-secondary)";
         const ariaLabel = `${win.label}: ${remainingRounded}% remaining${
           win.resetCountdown ? `, resets in ${win.resetCountdown}` : ""
         }`;
         return (
           <div
             key={win.id}
+            role="img"
             aria-label={ariaLabel}
-            className={`flex items-center gap-2 text-[10px] ${isStacked ? "w-full" : ""}`}
+            // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces full quota remaining and reset countdown on compact inline indicators
+            title={!isStacked ? ariaLabel : undefined}
+            className={`flex items-center gap-2 text-2xs ${isStacked ? "w-full" : ""}`}
           >
             <span
               className={`shrink-0 font-mono text-[var(--ink-muted)] ${isStacked ? "w-5" : ""}`}
@@ -40,7 +43,7 @@ export function QuotaMicroBars({ provider, layout = "inline", className }: Quota
               {win.shortLabel}
             </span>
             <div
-              className={`relative h-[3px] rounded-full bg-white/10 ${
+              className={`relative h-[3px] rounded-full bg-[var(--surface-active)] ${
                 isStacked ? "min-w-0 flex-1" : "w-11 shrink-0"
               }`}
             >
@@ -61,10 +64,15 @@ export function QuotaMicroBars({ provider, layout = "inline", className }: Quota
             </div>
             <span
               className={`tabular-nums shrink-0 font-mono ${isStacked ? "w-7 text-right" : ""}`}
-              style={{ color: win.isWarning ? QUOTA_WARNING_COLOR : "var(--ink-muted)" }}
+              style={{ color: win.isWarning ? "var(--status-needs-you)" : "var(--ink-muted)" }}
             >
               {remainingRounded}%
             </span>
+            {isStacked && win.resetCountdown ? (
+              <span className="tabular-nums shrink-0 font-mono text-[var(--ink-muted)]">
+                {win.resetCountdown}
+              </span>
+            ) : null}
           </div>
         );
       })}

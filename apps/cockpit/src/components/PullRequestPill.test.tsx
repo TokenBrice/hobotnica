@@ -7,7 +7,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { PullRequestPill, stateTextColor, type PullRequestPillProps } from "./PullRequestPill.tsx";
+import {
+  aggregateOpenChecksState,
+  PullRequestPill,
+  stateTextColor,
+  type PullRequestPillProps,
+} from "./PullRequestPill.tsx";
+import { formatOpenPullRequestLabel } from "./PullRequestPopover.tsx";
 
 const T0 = "2026-11-27T12:00:00.000Z";
 
@@ -340,14 +346,76 @@ describe("PullRequestPill lazy popover split and focus restoration", () => {
     });
   });
 
-  it("uses semantic status tokens and borderless ghost trigger styling without provider color hacks", () => {
+  it("uses semantic status tokens, responsive @container/header compaction, and aggregates worst open PR checks", () => {
     expect(stateTextColor("open", false)).toBe("var(--status-success)");
     expect(stateTextColor("open", true)).toBe("var(--ink-muted)");
-    expect(stateTextColor("merged", false)).toBe("var(--provider-gemini)");
+    expect(stateTextColor("merged", false)).toBe("var(--status-merged)");
     expect(stateTextColor("closed", false)).toBe("var(--status-failed)");
 
+    const multiPrThread: PullRequestPillProps["thread"] = {
+      projectId: "proj-1",
+      updatedAt: T0,
+      pullRequests: [
+        {
+          ...makePrThread().pullRequests![0]!,
+          snapshot: {
+            ...makePrThread().pullRequests![0]!.snapshot!,
+            checksState: "passing",
+          },
+        },
+        {
+          host: "github.com",
+          repository: "acme/hobotnica",
+          number: 78,
+          url: "https://github.com/acme/hobotnica/pull/78",
+          source: "manual",
+          linkedAt: T0,
+          snapshot: {
+            state: "open",
+            title: "Pending second PR",
+            headBranch: "feat/pr-78",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: T0,
+            syncedAt: T0,
+            checksState: "failing",
+          },
+          stack: null,
+        },
+        {
+          host: "github.com",
+          repository: "acme/hobotnica",
+          number: 76,
+          url: "https://github.com/acme/hobotnica/pull/76",
+          source: "manual",
+          linkedAt: T0,
+          snapshot: {
+            state: "merged",
+            title: "Already merged PR",
+            headBranch: "feat/pr-76",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: T0,
+            syncedAt: T0,
+            checksState: "failing",
+          },
+          stack: null,
+        },
+      ],
+    };
+
+    // Failing beats pending and passing; merged PRs are excluded from open check aggregation.
+    expect(aggregateOpenChecksState("proj-1", multiPrThread.pullRequests!, null)).toBe("failing");
+    expect(
+      aggregateOpenChecksState(
+        "proj-1",
+        [multiPrThread.pullRequests![0]!, multiPrThread.pullRequests![2]!],
+        null,
+      ),
+    ).toBe("passing");
+
     act(() => {
-      root.render(<PullRequestPill thread={makePrThread()} />);
+      root.render(<PullRequestPill thread={multiPrThread} />);
     });
 
     const trigger = container.querySelector<HTMLButtonElement>(
@@ -357,7 +425,153 @@ describe("PullRequestPill lazy popover split and focus restoration", () => {
     expect(trigger?.className).toContain("h-7");
     expect(trigger?.className).toContain("rounded-md");
     expect(trigger?.className).not.toContain("border-[var(--hairline-subtle)]");
-    const checksDot = trigger?.querySelector<HTMLSpanElement>('[aria-label="Checks passing"]');
-    expect(checksDot?.style.backgroundColor).toBe("var(--status-success)");
+
+    const stateSpan = Array.from(trigger!.querySelectorAll("span")).find(
+      (span) => span.textContent === "open",
+    );
+    expect(stateSpan?.className).toContain("hidden");
+    expect(stateSpan?.className).toContain("@[520px]/header:inline");
+
+    const countBadge = Array.from(trigger!.querySelectorAll("span")).find(
+      (span) => span.textContent === "+2",
+    );
+    expect(countBadge?.className).toContain("hidden");
+    expect(countBadge?.className).toContain("@[520px]/header:inline");
+
+    const checksDot = trigger?.querySelector<HTMLSpanElement>('[aria-label="Checks failing"]');
+    expect(checksDot?.style.backgroundColor).toBe("var(--status-failed)");
+  });
+
+  it("humanizes PR badges, derives host open label, clamps popover width, and supports segmented merge method toggle", async () => {
+    expect(formatOpenPullRequestLabel("https://github.com/acme/hobotnica/pull/77")).toBe(
+      "Open on GitHub",
+    );
+    expect(
+      formatOpenPullRequestLabel("https://gitlab.acme.dev/acme/hobotnica/-/merge_requests/9"),
+    ).toBe("Open on GitLab");
+    expect(formatOpenPullRequestLabel("https://codeberg.org/acme/hobotnica/pulls/4")).toBe(
+      "Open PR",
+    );
+    expect(formatOpenPullRequestLabel("not-a-url")).toBe("Open PR");
+
+    const gitlabSummary: WirePullRequestSummary = {
+      provider: "gitlab",
+      projectId: "proj-1",
+      repository: "acme/hobotnica",
+      number: 91,
+      title: "Polish popover controls",
+      url: "https://gitlab.com/acme/hobotnica/-/merge_requests/91",
+      state: "open",
+      isDraft: false,
+      headBranch: "feat/very-long-head-branch-name-that-truncates",
+      baseBranch: "main",
+      updatedAt: T0,
+      reviewDecision: "changes-requested",
+      mergeability: "conflicting",
+      checksState: "pending",
+      headSha: "sha-91-head",
+    };
+
+    const getPullRequestSummary = vi.fn().mockResolvedValue(gitlabSummary);
+    const getPullRequestChecks = vi.fn().mockResolvedValue({ state: "open", checks: [] });
+    const runPullRequestAction = vi.fn().mockResolvedValue({ ...gitlabSummary, state: "merged" });
+
+    useCockpitStore.setState({
+      getPullRequestSummary,
+      getPullRequestChecks,
+      runPullRequestAction,
+      prRefreshGeneration: 0,
+    });
+
+    const gitlabThread: PullRequestPillProps["thread"] = {
+      projectId: "proj-1",
+      updatedAt: T0,
+      pullRequests: [
+        {
+          host: "gitlab.com",
+          repository: "acme/hobotnica",
+          number: 91,
+          url: gitlabSummary.url,
+          source: "agent",
+          linkedAt: T0,
+          snapshot: {
+            state: "open",
+            title: gitlabSummary.title,
+            headBranch: gitlabSummary.headBranch,
+            baseBranch: gitlabSummary.baseBranch,
+            isDraft: false,
+            updatedAt: T0,
+            syncedAt: T0,
+            checksState: "pending",
+          },
+          stack: null,
+        },
+      ],
+    };
+
+    act(() => {
+      root.render(<PullRequestPill thread={gitlabThread} />);
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Pull request #91"]',
+    )!;
+    await act(async () => {
+      trigger.click();
+    });
+    await flushLazyPopover();
+
+    const dialog = container.querySelector<HTMLDivElement>('[role="dialog"]')!;
+    expect(dialog.className).toContain("z-[var(--z-popover)]");
+    expect(dialog.className).toContain("rounded-[var(--radius-shell)]");
+    expect(container.textContent).toContain("Changes requested");
+    expect(container.textContent).toContain("Conflicting");
+    expect(container.textContent).not.toContain("changes-requested");
+    expect(container.textContent).toContain("Open on GitLab");
+    expect(container.querySelector("select")).toBeNull();
+
+    // Base branch stays unclipped via shrink-0.
+    const baseBranchSpan = Array.from(dialog.querySelectorAll("span")).find(
+      (span) => span.textContent === "main",
+    );
+    expect(baseBranchSpan?.className).toContain("shrink-0");
+
+    // Segmented pill toggle offers Squash / Merge / Rebase (omitting unsupported fast-forward) and dispatches exact mergeMethod.
+    expect(dialog.querySelector('button[role="radio"][aria-label="Fast-forward"]')).toBeNull();
+    const rebaseRadio = dialog.querySelector<HTMLButtonElement>(
+      'button[role="radio"][aria-label="Rebase"]',
+    )!;
+    expect(rebaseRadio).not.toBeNull();
+    expect(rebaseRadio.textContent?.trim()).toBe("Rebase");
+    act(() => {
+      rebaseRadio.click();
+    });
+    expect(rebaseRadio.getAttribute("aria-checked")).toBe("true");
+
+    const mergeBtn = Array.from(dialog.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Merge (Rebase)"),
+    )!;
+    act(() => {
+      mergeBtn.click();
+    });
+    const confirmBtn = Array.from(dialog.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Confirm Rebase"),
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(runPullRequestAction).toHaveBeenCalledWith({
+      projectId: "proj-1",
+      host: "gitlab.com",
+      repository: "acme/hobotnica",
+      number: 91,
+      action: "merge",
+      mergeMethod: "rebase",
+      expectedHeadSha: "sha-91-head",
+      replyWithSummary: true,
+    });
   });
 });

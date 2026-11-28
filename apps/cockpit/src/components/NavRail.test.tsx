@@ -379,7 +379,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(goalCard.textContent).toContain("#123");
     const goalChildBadge = goalCard.querySelector<HTMLElement>('[aria-label="3 active subagents"]');
     expect(goalChildBadge).not.toBeNull();
-    expect(goalChildBadge?.className).toContain("text-[var(--status-success)]");
+    expect(goalChildBadge?.className).toContain("text-[var(--status-working)]");
     expect(goalCard.querySelectorAll("[data-provider-icon]").length).toBe(3);
 
     const workingCard = container.querySelector<HTMLElement>('[data-thread-card="t-working"]')!;
@@ -407,7 +407,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(amberChildBadge?.className).toContain("text-[var(--status-needs-you)]");
   });
 
-  it("filters via project scope popover, triggers Add project, and shows empty Show all projects fallback", () => {
+  it("filters via project scope popover, triggers Add project, and shows empty Show all projects fallback", async () => {
+    await import("./ProjectSwitcher.tsx");
     const onStartDraft = vi.fn();
     const openAddProjectModal = vi.fn();
 
@@ -433,8 +434,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
 
     const searchRef = createRef<HTMLInputElement>();
-    act(() => {
+    await act(async () => {
       root.render(<NavRail searchInputRef={searchRef} onStartDraft={onStartDraft} />);
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
     const scopeBtn = container.querySelector<HTMLButtonElement>(
@@ -805,10 +808,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
 
     const backdrop = container.firstElementChild as HTMLElement;
-    expect(backdrop.className).toContain("bg-black/72");
+    expect(backdrop.className).toContain("bg-[var(--surface-scrim)]");
 
     const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
-    expect(dialog.className).toContain("rounded-2xl");
+    expect(dialog.className).toContain("rounded-[var(--radius-shell)]");
     expect(dialog.className).toContain("bg-[var(--surface-popover)]");
     expect(dialog.className).toContain("shadow-[var(--shadow-dialog)]");
 
@@ -819,17 +822,16 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(threadOption).toBeDefined();
     expect(threadOption?.querySelector('[data-slot="project-favicon"]')).not.toBeNull();
 
-    // First active option uses surface-active and rounded-md.
+    // First active option uses surface-active and rounded-[var(--radius-control)].
     const activeOption = container.querySelector<HTMLElement>(
       '[role="option"][aria-selected="true"]',
     );
     expect(activeOption?.className).toContain("bg-[var(--surface-active)]");
-    expect(activeOption?.className).toContain("rounded-md");
+    expect(activeOption?.className).toContain("rounded-[var(--radius-control)]");
 
-    // Borderless kbd badges use bg-white/[0.07] with no border class.
+    // Keyboard shortcut badges use the unified cockpit-kbd class.
     const kbd = container.querySelector("kbd");
-    expect(kbd?.className).toContain("bg-white/[0.07]");
-    expect(kbd?.className).not.toContain("border-");
+    expect(kbd?.className).toContain("cockpit-kbd");
   });
 
   it("pages older settled threads per project scope so exhausting Project A keeps Show 25 more available for Project B", async () => {
@@ -1557,5 +1559,210 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       }),
     );
     closeContextMenu();
+  });
+
+  it("restores inset focus rings, supports search keyboard flow, left-aligned project filter chip, merged PR +N badge, and accessible overlay drawer", () => {
+    const selectThread = vi.fn();
+    const onStartDraft = vi.fn();
+    const setNavOverlayOpen = vi.fn();
+    const toggleSidebarCollapsed = vi.fn();
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-alpha": makeProject("proj-alpha", "Alpha Repo"),
+        "proj-beta": makeProject("proj-beta", "Beta Repo"),
+      },
+      threadsById: {
+        "t-pinned": makeThread("t-pinned", "proj-alpha", {
+          title: "Pinned Merged PR",
+          pinnedAt: T0,
+          updatedAt: T3,
+          pullRequests: [
+            {
+              host: "github.com",
+              repository: "acme/alpha",
+              number: 42,
+              url: "https://github.com/acme/alpha/pull/42",
+              source: "agent",
+              linkedAt: T2,
+              snapshot: {
+                state: "merged",
+                title: "Merged PR",
+                headBranch: "feat/a",
+                baseBranch: "main",
+                isDraft: false,
+                updatedAt: T2,
+                syncedAt: T2,
+                checksState: "passing",
+              },
+              stack: null,
+            },
+            {
+              host: "github.com",
+              repository: "acme/alpha",
+              number: 43,
+              url: "https://github.com/acme/alpha/pull/43",
+              source: "agent",
+              linkedAt: T2,
+              snapshot: null,
+              stack: null,
+            },
+          ],
+        }),
+        "t-active-failed": makeThread("t-active-failed", "proj-beta", {
+          title: "Broken Worker",
+          status: "failed",
+          updatedAt: T2,
+        }),
+        "t-settled": makeThread("t-settled", "proj-alpha", {
+          title: "Finished Work",
+          settledAt: T1,
+          updatedAt: T1,
+        }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "t-active-failed",
+      selectedProjectFilterId: null,
+      uiPrefs: {
+        showRawDelegationTools: false,
+        streamWidth: "comfortable",
+        sidebarCollapsed: false,
+        settledShelfExpanded: true,
+      },
+      selectThread,
+      setNavOverlayOpen,
+      toggleSidebarCollapsed,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={onStartDraft} />);
+    });
+
+    // Pinned micro-heading and merged PR +N suffix with --status-merged color.
+    const pinnedSection = container.querySelector<HTMLElement>('[data-thread-section="pinned"]')!;
+    expect(pinnedSection.textContent).toContain("Pinned");
+    expect(pinnedSection.textContent).toContain("#42 +1");
+    expect(pinnedSection.innerHTML).toContain("text-[var(--status-merged)]");
+
+    // Failed card has 2px urgency left bar.
+    const failedCard = container.querySelector<HTMLElement>(
+      '[data-thread-card="t-active-failed"]',
+    )!;
+    expect(failedCard.className).toContain("border-l-2");
+    expect(failedCard.className).toContain("border-l-[var(--status-failed)]");
+
+    // Interactive thread buttons restore :focus-visible via data-focus-inset and no focus:outline-none.
+    const pinnedBtn = pinnedSection.querySelector<HTMLButtonElement>(
+      "[data-thread-card] > button",
+    )!;
+    expect(pinnedBtn.dataset.focusInset).toBe("true");
+    expect(pinnedBtn.className).not.toContain("focus:outline-none");
+
+    const settledBtn = container.querySelector<HTMLButtonElement>(
+      '[data-settled-thread-row="t-settled"] > button',
+    )!;
+    expect(settledBtn.dataset.focusInset).toBe("true");
+    expect(settledBtn.className).not.toContain("focus:outline-none");
+    expect(settledBtn.textContent).toContain("Alpha Repo");
+    expect(settledBtn.querySelector("[data-provider-icon]")).not.toBeNull();
+
+    // Settled shelf sits cleanly below active threads with a hairline divider (no mt-auto chasm).
+    const settledShelf = container.querySelector<HTMLElement>('[data-settled-shelf="true"]')!;
+    expect(settledShelf.className).not.toContain("mt-auto");
+    expect(settledShelf.className).toContain("border-t");
+
+    // Search keyboard flow: ArrowDown focuses first row, Enter selects first match, Escape clears query.
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search threads"]',
+    )!;
+    act(() => {
+      searchInput.focus();
+      searchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(pinnedBtn);
+
+    act(() => {
+      searchInput.focus();
+      setNativeInputValue(searchInput, "Broken");
+    });
+    act(() => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(selectThread).toHaveBeenCalledWith("t-active-failed");
+
+    act(() => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(searchInput.value).toBe("");
+
+    // Project scope popover opens left-aligned (never right-0) and shows dismissible filter chip.
+    const scopeBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Filter by project"]',
+    )!;
+    act(() => {
+      scopeBtn.click();
+    });
+    const scopeDialog = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Filter by project"]',
+    )!;
+    expect(scopeDialog.className).toContain("left-0");
+    expect(scopeDialog.className).not.toContain("right-0");
+
+    const alphaOpt = Array.from(
+      scopeDialog.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    ).find((btn) => btn.textContent?.includes("Alpha Repo"))!;
+    act(() => {
+      alphaOpt.click();
+    });
+    const filterChip = container.querySelector<HTMLElement>(
+      '[data-active-project-filter-chip="true"]',
+    );
+    expect(filterChip).not.toBeNull();
+    expect(filterChip?.textContent).toContain("Alpha Repo");
+    act(() => {
+      filterChip!
+        .querySelector<HTMLButtonElement>('button[aria-label="Clear Alpha Repo filter"]')!
+        .click();
+    });
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBeNull();
+
+    // Collapse desktop sidebar also clears navOverlayOpen.
+    const collapseBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Collapse sidebar"]',
+    )!;
+    act(() => {
+      collapseBtn.click();
+    });
+    expect(setNavOverlayOpen).toHaveBeenCalledWith(false);
+    expect(toggleSidebarCollapsed).toHaveBeenCalledTimes(1);
+
+    // Overlay mode uses scrim, z-drawer, and modal dialog semantics.
+    act(() => {
+      root.render(
+        <NavRail
+          searchInputRef={searchRef}
+          onStartDraft={onStartDraft}
+          isOverlay={true}
+          onCloseOverlay={vi.fn()}
+        />,
+      );
+    });
+    const overlay = container.querySelector<HTMLElement>('[data-nav-overlay="true"]')!;
+    expect(overlay.className).toContain("bg-[var(--surface-scrim)]");
+    expect(overlay.className).toContain("z-[var(--z-drawer)]");
+    const overlayDialog = overlay.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]');
+    expect(overlayDialog).not.toBeNull();
   });
 });

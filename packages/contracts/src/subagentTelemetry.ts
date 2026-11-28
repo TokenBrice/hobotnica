@@ -7,6 +7,11 @@ export const SUBAGENT_ACTIVITY_LABEL_MAX_CHARS = 120;
 export const SUBAGENT_LATEST_SNIPPET_MAX_CHARS = 140;
 export const SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS = 240;
 export const SUBAGENT_WORKING_SET_MAX_ENTRIES = 16;
+export const SUBAGENT_EFFORT_MAX_CHARS = 32;
+export const SUBAGENT_FAILURE_SUMMARY_MAX_CHARS = 240;
+export const SUBAGENT_FAILURE_CLASS_MAX_CHARS = 64;
+export const SUBAGENT_PLAN_STEPS_MAX_ENTRIES = 12;
+export const SUBAGENT_PLAN_STEP_TEXT_MAX_CHARS = 80;
 
 export const SubagentActivityOrigin = Schema.Literals(["app_owned", "provider_native", "root"]);
 export type SubagentActivityOrigin = typeof SubagentActivityOrigin.Type;
@@ -42,10 +47,20 @@ export const SubagentWorkingSetEntry = Schema.Struct({
 });
 export type SubagentWorkingSetEntry = typeof SubagentWorkingSetEntry.Type;
 
+const SubagentPlanProgressStep = Schema.Struct({
+  text: Schema.String.check(Schema.isMaxLength(SUBAGENT_PLAN_STEP_TEXT_MAX_CHARS)),
+  status: Schema.Literals(["pending", "running", "completed", "skipped", "failed"]),
+});
+
 export const SubagentPlanProgress = Schema.Struct({
   completed: NonNegativeInt,
   total: NonNegativeInt,
   currentStep: Schema.NullOr(Schema.String),
+  steps: Schema.optional(
+    Schema.Array(SubagentPlanProgressStep).check(
+      Schema.isMaxLength(SUBAGENT_PLAN_STEPS_MAX_ENTRIES),
+    ),
+  ),
 });
 export type SubagentPlanProgress = typeof SubagentPlanProgress.Type;
 
@@ -88,6 +103,9 @@ export const SubagentTelemetryEntry = Schema.Struct({
   providerDriver: Schema.NullOr(Schema.String),
   providerInstanceId: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
+  effort: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(SUBAGENT_EFFORT_MAX_CHARS))),
+  ),
   nativeSessionId: Schema.NullOr(Schema.String),
   cwd: Schema.NullOr(Schema.String),
   projectName: Schema.NullOr(Schema.String),
@@ -102,9 +120,16 @@ export const SubagentTelemetryEntry = Schema.Struct({
   workingSet: Schema.Array(SubagentWorkingSetEntry).check(
     Schema.isMaxLength(SUBAGENT_WORKING_SET_MAX_ENTRIES),
   ),
+  toolCallCount: Schema.optional(NonNegativeInt),
   planProgress: Schema.NullOr(SubagentPlanProgress),
   tokenUsage: Schema.NullOr(SubagentTokenUsage),
   pendingActions: Schema.Array(SubagentPendingAction),
+  failureSummary: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(SUBAGENT_FAILURE_SUMMARY_MAX_CHARS))),
+  ),
+  failureClass: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(SUBAGENT_FAILURE_CLASS_MAX_CHARS))),
+  ),
   startedAtMs: Schema.Finite,
   updatedAtMs: Schema.Finite,
   completedAtMs: Schema.NullOr(Schema.Finite),
@@ -151,6 +176,9 @@ export const OrchestrationV2SubagentSummary = Schema.Struct({
   role: Schema.NullOr(Schema.String),
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
+  effort: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(SUBAGENT_EFFORT_MAX_CHARS))),
+  ),
   status: Schema.Literals([
     "idle",
     "pending",
@@ -173,6 +201,15 @@ export const OrchestrationV2SubagentSummary = Schema.Struct({
   latestSnippet: Schema.NullOr(
     Schema.String.check(Schema.isMaxLength(SUBAGENT_LATEST_SNIPPET_MAX_CHARS)),
   ),
+  toolCallCount: Schema.optional(NonNegativeInt),
+  failureSummary: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(SUBAGENT_FAILURE_SUMMARY_MAX_CHARS))),
+  ),
+  failureClass: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(SUBAGENT_FAILURE_CLASS_MAX_CHARS))),
+  ),
+  planProgress: Schema.optional(Schema.NullOr(SubagentPlanProgress)),
+  tokenUsage: Schema.optional(Schema.NullOr(SubagentTokenUsage)),
   pendingActionCount: NonNegativeInt,
   startedAtMs: Schema.NullOr(Schema.Finite),
   updatedAtMs: Schema.Finite,

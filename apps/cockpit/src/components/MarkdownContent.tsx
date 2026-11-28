@@ -1,9 +1,28 @@
-import { Check, Copy, WrapText } from "lucide-react";
-import { Suspense, lazy, memo, useEffect, useMemo, useState, type MouseEvent } from "react";
+import { Check, Copy, Hash, WrapText } from "lucide-react";
+import {
+  Suspense,
+  lazy,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 
-import { loadHighlightsEngine } from "../markdown/highlightBridge.ts";
-import { escapeHtmlText, sanitizeMarkdownHtml } from "../markdown/sanitizeHtml.ts";
-import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
+import {
+  getCachedHighlightsEngine,
+  loadHighlightsEngine,
+  type HighlightsEngine,
+} from "../markdown/highlightBridge.ts";
+import { escapeHtmlText, getCachedMarkdownSanitizer } from "../markdown/sanitizeBridge.ts";
+import {
+  getCachedWordsMarkdown,
+  loadWordsMarkdown,
+  type WordsMarkdownEngine,
+} from "../markdown/wordsBridge.ts";
 import {
   parseMarkdownLinkTarget,
   resolvePreferredEditor,
@@ -15,13 +34,36 @@ const MermaidDiagram = lazy(() =>
   import("./MermaidDiagram.tsx").then((mod) => ({ default: mod.MermaidDiagram })),
 );
 
+const CODE_LINE_COUNT_THRESHOLD = 12;
+const CODE_FOLD_THRESHOLD = 40;
+const CODE_FOLD_PREVIEW_LINES = 28;
+const codeBlockTextRegistry = new WeakMap<Element, string>();
+
+export function getCodeBlockSourceText(element: Element | null): string | null {
+  if (element === null) return null;
+  return codeBlockTextRegistry.get(element) ?? null;
+}
+
 export interface MarkdownContentProps {
   readonly markdown: string;
   readonly projectRoot?: string | null | undefined;
   readonly onOpenImage?:
     | ((images: ReadonlyArray<LightboxImage>, index: number) => void)
     | undefined;
+  readonly compact?: boolean | undefined;
+  readonly streaming?: boolean | undefined;
+  readonly caretColorVar?: string | undefined;
+  readonly className?: string | undefined;
 }
+
+export type MarkdownContainerTag =
+  | "ul"
+  | "ol"
+  | "li"
+  | "blockquote"
+  | "details"
+  | "summary"
+  | "div";
 
 export type MarkdownSegment =
   | { readonly key: string; readonly kind: "html"; readonly html: string }
@@ -30,7 +72,30 @@ export type MarkdownSegment =
       readonly kind: "code";
       readonly code: string;
       readonly language: string;
+    }
+  | {
+      readonly key: string;
+      readonly kind: "checkbox";
+      readonly checked: boolean;
+    }
+  | {
+      readonly key: string;
+      readonly kind: "container";
+      readonly tag: MarkdownContainerTag;
+      readonly start?: number | undefined;
+      readonly open?: boolean | undefined;
+      readonly children: ReadonlyArray<MarkdownSegment>;
     };
+
+const CONTAINER_TAGS = new Set<MarkdownContainerTag>([
+  "ul",
+  "ol",
+  "li",
+  "blockquote",
+  "details",
+  "summary",
+  "div",
+]);
 
 function wrapSanitizedTables(safeHtml: string): string {
   if (typeof globalThis.DOMParser === "undefined" || !/<table\b/i.test(safeHtml)) {
@@ -59,6 +124,183 @@ function wrapSanitizedTables(safeHtml: string): string {
   return wrapper.innerHTML;
 }
 
+function extractPreSegment(
+  el: Element,
+  key: string,
+): Extract<MarkdownSegment, { readonly kind: "code" }> {
+  const codeEl = el.querySelector("code");
+  const codeText = codeEl?.textContent ?? el.textContent ?? "";
+  const classAttr = codeEl?.getAttribute("class") ?? el.getAttribute("class") ?? "";
+  const langAttr = codeEl?.getAttribute("data-lang") ?? el.getAttribute("data-lang") ?? "";
+  const langMatch = /language-([a-z0-9_+#.-]+)/i.exec(classAttr);
+  const language = (langAttr || langMatch?.[1] || "plain").toLowerCase();
+  return {
+    key,
+    kind: "code",
+    code: codeText,
+    language,
+  };
+}
+
+function sanitizeHtmlFailClosed(rawHtml: string): string {
+  const sanitize = getCachedMarkdownSanitizer();
+  return sanitize !== null ? sanitize(rawHtml) : escapeHtmlText(rawHtml);
+}
+
+function resanitizeSliceForParent(rawHtml: string, parentTag: string): string {
+  // Re-sanitize each reassembled HTML slice as defense-in-depth against parser differentials.
+  if (parentTag === "li" && typeof globalThis.DOMParser !== "undefined") {
+    const safeWrapped = sanitizeHtmlFailClosed(`<ul><li>${rawHtml}</li></ul>`);
+    const doc = new globalThis.DOMParser().parseFromString(safeWrapped, "text/html");
+    const liInner = doc.body.querySelector("li")?.innerHTML ?? "";
+    return wrapSanitizedTables(liInner);
+  }
+  const safeSlice = sanitizeHtmlFailClosed(rawHtml);
+  return safeSlice.length > 0 ? wrapSanitizedTables(safeSlice) : "";
+}
+
+function extractSegmentsFromParent(
+  parent: Element,
+  parentTag: string,
+  keyPrefix: string,
+): ReadonlyArray<MarkdownSegment> {
+  const segments: MarkdownSegment[] = [];
+  let htmlBuffer = "";
+  let segmentIndex = 0;
+
+  const flushHtml = () => {
+    if (htmlBuffer.length === 0) return;
+    if (
+      (parentTag === "ul" || parentTag === "ol" || parentTag === "details") &&
+      htmlBuffer.trim().length === 0
+    ) {
+      htmlBuffer = "";
+      return;
+    }
+    const safeSlice = resanitizeSliceForParent(htmlBuffer, parentTag);
+    if (safeSlice.length > 0) {
+      segments.push({
+        key: `${keyPrefix}-html-${segmentIndex++}`,
+        kind: "html",
+        html: safeSlice,
+      });
+    }
+    htmlBuffer = "";
+  };
+
+  for (const node of Array.from(parent.childNodes)) {
+    if (node.nodeType === 1) {
+      const el = node as Element;
+      const tag = el.tagName.toLowerCase();
+
+      if (tag === "pre") {
+        flushHtml();
+        const codeSeg = extractPreSegment(el, `${keyPrefix}-code-${segmentIndex++}`);
+        segments.push({
+          ...codeSeg,
+          key: `${codeSeg.key}-${codeSeg.language}`,
+        });
+        continue;
+      }
+
+      if (
+        tag === "input" &&
+        parentTag === "li" &&
+        (el.getAttribute("type") ?? "").trim().toLowerCase() === "checkbox"
+      ) {
+        flushHtml();
+        segments.push({
+          key: `${keyPrefix}-checkbox-${segmentIndex++}`,
+          kind: "checkbox",
+          checked: el.hasAttribute("checked"),
+        });
+        continue;
+      }
+
+      if ((parentTag === "ul" || parentTag === "ol") && tag === "li") {
+        flushHtml();
+        const liKey = `${keyPrefix}-li-${segmentIndex++}`;
+        if (el.querySelector("pre") !== null) {
+          segments.push({
+            key: liKey,
+            kind: "container",
+            tag: "li",
+            children: extractSegmentsFromParent(el, "li", liKey),
+          });
+        } else {
+          const safeInner = resanitizeSliceForParent(el.innerHTML, "li");
+          segments.push({
+            key: liKey,
+            kind: "container",
+            tag: "li",
+            children:
+              safeInner.length > 0
+                ? [{ key: `${liKey}-html-0`, kind: "html", html: safeInner }]
+                : [],
+          });
+        }
+        continue;
+      }
+
+      if (parentTag === "details" && tag === "summary") {
+        flushHtml();
+        const summaryKey = `${keyPrefix}-summary-${segmentIndex++}`;
+        if (el.querySelector("pre") !== null) {
+          segments.push({
+            key: summaryKey,
+            kind: "container",
+            tag: "summary",
+            children: extractSegmentsFromParent(el, "summary", summaryKey),
+          });
+        } else {
+          const safeInner = resanitizeSliceForParent(el.innerHTML, "summary");
+          segments.push({
+            key: summaryKey,
+            kind: "container",
+            tag: "summary",
+            children:
+              safeInner.length > 0
+                ? [{ key: `${summaryKey}-html-0`, kind: "html", html: safeInner }]
+                : [],
+          });
+        }
+        continue;
+      }
+
+      if (el.querySelector("pre") !== null) {
+        flushHtml();
+        const resolvedTag: MarkdownContainerTag = CONTAINER_TAGS.has(tag as MarkdownContainerTag)
+          ? (tag as MarkdownContainerTag)
+          : "div";
+        const containerKey = `${keyPrefix}-${resolvedTag}-${segmentIndex++}`;
+        const startAttr = resolvedTag === "ol" ? el.getAttribute("start") : null;
+        const parsedStart =
+          startAttr !== null && /^-?\d+$/u.test(startAttr.trim())
+            ? Number.parseInt(startAttr.trim(), 10)
+            : undefined;
+        const isOpen = resolvedTag === "details" ? el.hasAttribute("open") : undefined;
+
+        segments.push({
+          key: containerKey,
+          kind: "container",
+          tag: resolvedTag,
+          ...(parsedStart !== undefined ? { start: parsedStart } : {}),
+          ...(isOpen !== undefined ? { open: isOpen } : {}),
+          children: extractSegmentsFromParent(el, resolvedTag, containerKey),
+        });
+        continue;
+      }
+
+      htmlBuffer += el.outerHTML;
+    } else if (node.nodeType === 3) {
+      // Text nodes hold decoded entities; re-escape before buffering into HTML.
+      htmlBuffer += escapeHtmlText(node.textContent ?? "");
+    }
+  }
+  flushHtml();
+  return segments;
+}
+
 export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray<MarkdownSegment> {
   if (typeof globalThis.DOMParser === "undefined") {
     return [{ key: "html-0", kind: "html", html: sanitizedHtml }];
@@ -73,6 +315,16 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
     return [{ key: "html-0", kind: "html", html: wrapSanitizedTables(sanitizedHtml) }];
   }
 
+  const hasNestedPre = Array.from(wrapper.querySelectorAll("pre")).some(
+    (preEl) => preEl.parentElement !== wrapper,
+  );
+  if (hasNestedPre) {
+    const nestedSegments = extractSegmentsFromParent(wrapper, "div", "seg");
+    return nestedSegments.length > 0
+      ? nestedSegments
+      : [{ key: "html-0", kind: "html", html: wrapSanitizedTables(sanitizedHtml) }];
+  }
+
   const segments: MarkdownSegment[] = [];
   let htmlBuffer = "";
   let segmentIndex = 0;
@@ -80,7 +332,7 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
   const flushHtml = () => {
     if (htmlBuffer.length === 0) return;
     // Re-sanitize each reassembled HTML slice as defense-in-depth against parser differentials.
-    const safeSlice = sanitizeMarkdownHtml(htmlBuffer);
+    const safeSlice = sanitizeHtmlFailClosed(htmlBuffer);
     if (safeSlice.length > 0) {
       segments.push({
         key: `html-${segmentIndex++}`,
@@ -95,18 +347,11 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
     if (node.nodeType === 1) {
       const el = node as Element;
       if (el.tagName.toLowerCase() === "pre") {
-        const codeEl = el.querySelector("code");
-        const codeText = codeEl?.textContent ?? el.textContent ?? "";
-        const classAttr = codeEl?.getAttribute("class") ?? el.getAttribute("class") ?? "";
-        const langAttr = codeEl?.getAttribute("data-lang") ?? el.getAttribute("data-lang") ?? "";
-        const langMatch = /language-([a-z0-9_+#.-]+)/i.exec(classAttr);
-        const language = (langAttr || langMatch?.[1] || "plain").toLowerCase();
         flushHtml();
+        const codeSeg = extractPreSegment(el, `code-${segmentIndex++}`);
         segments.push({
-          key: `code-${segmentIndex++}-${language}`,
-          kind: "code",
-          code: codeText,
-          language,
+          ...codeSeg,
+          key: `${codeSeg.key}-${codeSeg.language}`,
         });
         continue;
       }
@@ -122,50 +367,197 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
     : [{ key: "html-0", kind: "html", html: wrapSanitizedTables(sanitizedHtml) }];
 }
 
+function splitHighlightedCodeLines(sanitizedPreHtml: string): ReadonlyArray<string> | null {
+  if (typeof globalThis.DOMParser === "undefined") return null;
+  const doc = new globalThis.DOMParser().parseFromString(sanitizedPreHtml, "text/html");
+  const codeEl = doc.body.querySelector("code");
+  if (!codeEl) return null;
+
+  const lines: string[] = [""];
+  const appendNode = (node: Node) => {
+    if (node.nodeType === 3) {
+      const parts = (node.textContent ?? "").split("\n");
+      for (let idx = 0; idx < parts.length; idx += 1) {
+        if (idx > 0) lines.push("");
+        lines[lines.length - 1] =
+          `${lines[lines.length - 1] ?? ""}${escapeHtmlText(parts[idx] ?? "")}`;
+      }
+      return;
+    }
+    if (node.nodeType === 1) {
+      const el = node as Element;
+      if (el.tagName.toLowerCase() === "span") {
+        const style = el.getAttribute("style");
+        const openTag = style ? `<span style="${escapeHtmlText(style)}">` : "<span>";
+        const parts = (el.textContent ?? "").split("\n");
+        for (let idx = 0; idx < parts.length; idx += 1) {
+          if (idx > 0) lines.push("");
+          const chunk = parts[idx] ?? "";
+          if (chunk.length > 0) {
+            lines[lines.length - 1] =
+              `${lines[lines.length - 1] ?? ""}${openTag}${escapeHtmlText(chunk)}</span>`;
+          }
+        }
+        return;
+      }
+      for (const child of Array.from(el.childNodes)) {
+        appendNode(child);
+      }
+    }
+  };
+
+  for (const child of Array.from(codeEl.childNodes)) {
+    appendNode(child);
+  }
+  return lines;
+}
+
 const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   code,
   language,
+  streaming = false,
 }: {
   readonly code: string;
   readonly language: string;
+  readonly streaming?: boolean | undefined;
 }) {
-  const [highlightedHtml, setHighlightedHtml] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const blockRef = useRef<HTMLDivElement | null>(null);
+  const [highlightsEngine, setHighlightsEngine] = useState<HighlightsEngine | null>(() =>
+    getCachedHighlightsEngine(),
+  );
   const [copied, setCopied] = useState(false);
   const [wrapped, setWrapped] = useState(false);
+  const [showLineNumbers, setShowLineNumbers] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asynchronously loads the WASM syntax highlighter for fenced code blocks
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
   useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asynchronously loads the WASM syntax highlighter for fenced code blocks on cold first mount
+  useEffect(() => {
+    if (highlightsEngine !== null) return;
     let cancelled = false;
     void loadHighlightsEngine()
       .then((engine) => {
-        if (cancelled) return;
-        const raw = engine.highlightCodeToHtml(code, language);
-        setHighlightedHtml(sanitizeMarkdownHtml(raw));
+        if (!cancelled) setHighlightsEngine(engine);
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [code, language]);
+  }, [highlightsEngine]);
+
+  const displayCode = useMemo(() => code.replace(/\n$/u, ""), [code]);
+  const allLines = useMemo(() => displayCode.split("\n"), [displayCode]);
+  const lineCount = allLines.length;
+  const isFoldable = !streaming && lineCount >= CODE_FOLD_THRESHOLD;
+  const isFolded = isFoldable && !expanded;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers full code text for right-click "Copy code block" even when folded or line-numbered
+  useEffect(() => {
+    const el = blockRef.current;
+    if (!el) return;
+    codeBlockTextRegistry.set(el, displayCode);
+    return () => {
+      codeBlockTextRegistry.delete(el);
+    };
+  }, [displayCode]);
+  const visibleLines = useMemo(
+    () => (isFolded ? allLines.slice(0, CODE_FOLD_PREVIEW_LINES) : allLines),
+    [allLines, isFolded],
+  );
+  const visibleCode = useMemo(
+    () => (isFolded ? visibleLines.join("\n") : displayCode),
+    [displayCode, isFolded, visibleLines],
+  );
+
+  const activeEngine = highlightsEngine ?? getCachedHighlightsEngine();
+  const highlightedHtml = useMemo(() => {
+    if (activeEngine === null) return null;
+    try {
+      return sanitizeHtmlFailClosed(activeEngine.highlightCodeToHtml(visibleCode, language));
+    } catch {
+      return null;
+    }
+  }, [activeEngine, language, visibleCode]);
+
+  const highlightedLineEntries = useMemo(() => {
+    if (!showLineNumbers || highlightedHtml === null) return null;
+    const slices = splitHighlightedCodeLines(highlightedHtml);
+    if (slices === null) return null;
+    return slices.map((html, offset) => ({ lineNumber: offset + 1, html }));
+  }, [highlightedHtml, showLineNumbers]);
+
+  const rawLineEntries = useMemo(() => {
+    if (!showLineNumbers || highlightedLineEntries !== null) return null;
+    return visibleLines.map((text, offset) => ({ lineNumber: offset + 1, text }));
+  }, [highlightedLineEntries, showLineNumbers, visibleLines]);
+
+  const normalizedLang = language.trim().toLowerCase();
+  const showLangLabel =
+    normalizedLang.length > 0 && normalizedLang !== "plain" && normalizedLang !== "text";
+  const showLineCount = lineCount >= CODE_LINE_COUNT_THRESHOLD;
+  const actionsPinned = copied || wrapped || showLineNumbers;
+  const gutterWidthClass = lineCount >= 1000 ? "w-11" : lineCount >= 100 ? "w-9" : "w-7";
 
   const handleCopy = () => {
-    void globalThis.navigator?.clipboard?.writeText(code).then(() => {
+    void globalThis.navigator?.clipboard?.writeText(displayCode).then(() => {
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1600);
     });
   };
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-code)]">
-      <div className="flex items-center justify-between px-3 pt-2 pb-1 text-[11px] text-[var(--ink-muted)]">
-        <span className="font-mono">{language}</span>
-        <div className="flex items-center gap-1">
+    <div
+      ref={blockRef}
+      data-code-block="true"
+      className="group/code my-2.5 overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]"
+    >
+      <div className="flex h-7 items-center justify-between px-3 text-[11px] text-[var(--ink-muted)]">
+        <span className="flex items-center gap-2 font-mono">
+          {showLangLabel ? <span>{normalizedLang}</span> : null}
+          {showLineCount ? <span className="tabular-nums">{lineCount} lines</span> : null}
+        </span>
+        <div
+          className={`flex items-center gap-1 transition-opacity ${
+            actionsPinned
+              ? "opacity-100"
+              : "opacity-0 group-hover/code:opacity-100 group-focus-within/code:opacity-100 [@media(hover:none)]:opacity-100"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setShowLineNumbers((prev) => !prev)}
+            aria-label="Toggle line numbers"
+            aria-pressed={showLineNumbers}
+            className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
+              showLineNumbers
+                ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)]"
+            }`}
+          >
+            <Hash className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => setWrapped((prev) => !prev)}
             aria-label="Toggle line wrap"
             aria-pressed={wrapped}
-            className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
+            className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
               wrapped
                 ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                 : "text-[var(--ink-muted)]"
@@ -177,72 +569,262 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
             type="button"
             onClick={handleCopy}
             aria-label="Copy code"
-            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className={`inline-flex h-6 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
+              copied ? "px-1.5 text-[var(--status-success)]" : "w-6"
+            }`}
           >
             {copied ? (
-              <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
+              <>
+                <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                <span>Copied</span>
+              </>
             ) : (
               <Copy className="h-3.5 w-3.5" />
             )}
           </button>
         </div>
       </div>
-      {highlightedHtml !== null ? (
-        <div
-          className={`overflow-x-auto px-3.5 pt-1 pb-2.5 font-mono text-[12.5px] leading-relaxed [&_pre]:m-0 [&_pre]:border-0 [&_pre]:bg-transparent [&_pre]:p-0 ${
-            wrapped
-              ? "whitespace-pre-wrap break-words [&_code]:whitespace-pre-wrap [&_code]:break-words [&_pre]:whitespace-pre-wrap [&_pre]:break-words"
-              : "whitespace-pre [&_code]:whitespace-pre [&_pre]:whitespace-pre"
-          }`}
-          dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-        />
-      ) : (
-        <pre
-          className={`m-0 overflow-x-auto border-0 bg-transparent px-3.5 pt-1 pb-2.5 font-mono text-[12.5px] leading-relaxed text-[var(--ink-primary)] ${
-            wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
-          }`}
+
+      <div className="relative">
+        {showLineNumbers ? (
+          <div
+            className={`overflow-x-auto px-3.5 pt-0.5 pb-2.5 font-mono text-[13px] leading-[20px] text-[var(--ink-prose)] ${
+              wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
+            }`}
+          >
+            {highlightedLineEntries !== null
+              ? highlightedLineEntries.map((entry) => (
+                  <div key={`hl-${entry.lineNumber}`} className="flex">
+                    <span
+                      aria-hidden="true"
+                      className={`${gutterWidthClass} shrink-0 select-none pr-3 text-right tabular-nums text-[var(--ink-muted)]`}
+                    >
+                      {entry.lineNumber}
+                    </span>
+                    <span
+                      className="min-h-[20px] min-w-0 flex-1"
+                      dangerouslySetInnerHTML={{ __html: entry.html }}
+                    />
+                  </div>
+                ))
+              : (rawLineEntries ?? []).map((entry) => (
+                  <div key={`raw-${entry.lineNumber}`} className="flex">
+                    <span
+                      aria-hidden="true"
+                      className={`${gutterWidthClass} shrink-0 select-none pr-3 text-right tabular-nums text-[var(--ink-muted)]`}
+                    >
+                      {entry.lineNumber}
+                    </span>
+                    <span className="min-h-[20px] min-w-0 flex-1">{entry.text}</span>
+                  </div>
+                ))}
+          </div>
+        ) : highlightedHtml !== null ? (
+          <div
+            className={`overflow-x-auto px-3.5 pt-0.5 pb-2.5 font-mono text-[13px] leading-[20px] [&_pre]:m-0 [&_pre]:border-0 [&_pre]:bg-transparent [&_pre]:p-0 ${
+              wrapped
+                ? "whitespace-pre-wrap break-words [&_code]:whitespace-pre-wrap [&_code]:break-words [&_pre]:whitespace-pre-wrap [&_pre]:break-words"
+                : "whitespace-pre [&_code]:whitespace-pre [&_pre]:whitespace-pre"
+            }`}
+            dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+          />
+        ) : (
+          <pre
+            className={`m-0 overflow-x-auto border-0 bg-transparent px-3.5 pt-0.5 pb-2.5 font-mono text-[13px] leading-[20px] text-[var(--ink-prose)] ${
+              wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
+            }`}
+          >
+            <code>{visibleCode}</code>
+          </pre>
+        )}
+
+        {isFolded ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[var(--surface-code)] to-transparent"
+          />
+        ) : null}
+      </div>
+
+      {isFoldable ? (
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          className="flex w-full cursor-pointer items-center justify-center border-t border-[var(--hairline-subtle)] py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
-          <code>{code}</code>
-        </pre>
-      )}
+          {expanded ? "Collapse" : `Show all ${lineCount} lines`}
+        </button>
+      ) : null}
     </div>
   );
 });
+
+function renderSegment(segment: MarkdownSegment, streaming = false): ReactNode {
+  if (segment.kind === "code") {
+    return segment.language.toLowerCase() === "mermaid" ? (
+      <Suspense key={segment.key} fallback={null}>
+        <MermaidDiagram source={segment.code} streaming={streaming} />
+      </Suspense>
+    ) : (
+      <HighlightedCodeBlock
+        key={segment.key}
+        code={segment.code}
+        language={segment.language}
+        streaming={streaming}
+      />
+    );
+  }
+
+  if (segment.kind === "checkbox") {
+    return (
+      <input
+        key={segment.key}
+        type="checkbox"
+        checked={segment.checked}
+        disabled
+        tabIndex={-1}
+        aria-label={segment.checked ? "Completed task" : "Incomplete task"}
+      />
+    );
+  }
+
+  if (segment.kind === "html") {
+    return <div key={segment.key} dangerouslySetInnerHTML={{ __html: segment.html }} />;
+  }
+
+  const singleHtmlChild =
+    segment.children.length === 1 && segment.children[0]?.kind === "html"
+      ? segment.children[0].html
+      : null;
+
+  switch (segment.tag) {
+    case "ul":
+      return singleHtmlChild !== null ? (
+        <ul key={segment.key} dangerouslySetInnerHTML={{ __html: singleHtmlChild }} />
+      ) : (
+        <ul key={segment.key}>
+          {segment.children.map((child) => renderSegment(child, streaming))}
+        </ul>
+      );
+    case "ol":
+      return singleHtmlChild !== null ? (
+        <ol
+          key={segment.key}
+          start={segment.start}
+          dangerouslySetInnerHTML={{ __html: singleHtmlChild }}
+        />
+      ) : (
+        <ol key={segment.key} start={segment.start}>
+          {segment.children.map((child) => renderSegment(child, streaming))}
+        </ol>
+      );
+    case "li":
+      return singleHtmlChild !== null ? (
+        <li key={segment.key} dangerouslySetInnerHTML={{ __html: singleHtmlChild }} />
+      ) : (
+        <li key={segment.key}>
+          {segment.children.map((child) => renderSegment(child, streaming))}
+        </li>
+      );
+    case "blockquote":
+      return singleHtmlChild !== null ? (
+        <blockquote key={segment.key} dangerouslySetInnerHTML={{ __html: singleHtmlChild }} />
+      ) : (
+        <blockquote key={segment.key}>
+          {segment.children.map((child) => renderSegment(child, streaming))}
+        </blockquote>
+      );
+    case "details":
+      return singleHtmlChild !== null ? (
+        <details
+          key={segment.key}
+          open={segment.open}
+          dangerouslySetInnerHTML={{ __html: singleHtmlChild }}
+        />
+      ) : (
+        <details key={segment.key} open={segment.open}>
+          {segment.children.map((child) => renderSegment(child, streaming))}
+        </details>
+      );
+    case "summary":
+      return singleHtmlChild !== null ? (
+        <summary key={segment.key} dangerouslySetInnerHTML={{ __html: singleHtmlChild }} />
+      ) : (
+        <summary key={segment.key}>
+          {segment.children.map((child) => renderSegment(child, streaming))}
+        </summary>
+      );
+    case "div":
+      return singleHtmlChild !== null ? (
+        <div key={segment.key} dangerouslySetInnerHTML={{ __html: singleHtmlChild }} />
+      ) : (
+        <div key={segment.key}>
+          {segment.children.map((child) => renderSegment(child, streaming))}
+        </div>
+      );
+  }
+}
 
 export const MarkdownContent = memo(function MarkdownContent({
   markdown,
   projectRoot,
   onOpenImage,
+  compact,
+  streaming,
+  caretColorVar,
+  className,
 }: MarkdownContentProps) {
   const selectThread = useCockpitStore((state) => state.selectThread);
   const openInEditor = useCockpitStore((state) => state.openInEditor);
   const openExternal = useCockpitStore((state) => state.openExternal);
   const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
 
-  const [sanitizedHtml, setSanitizedHtml] = useState<string | null>(null);
+  const [wordsEngine, setWordsEngine] = useState<WordsMarkdownEngine | null>(() =>
+    getCachedWordsMarkdown(),
+  );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the lazy @pierre/words WASM markdown renderer off the initial bundle
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the lazy @pierre/words WASM markdown renderer off the initial bundle on cold first mount
   useEffect(() => {
+    if (wordsEngine !== null) return;
     let cancelled = false;
     void loadWordsMarkdown()
       .then((engine) => {
-        if (cancelled) return;
-        const rendered = engine.renderHtml(markdown);
-        setSanitizedHtml(sanitizeMarkdownHtml(rendered));
+        if (!cancelled) setWordsEngine(engine);
       })
-      .catch(() => {
-        if (cancelled) return;
-        setSanitizedHtml(null);
-      });
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [markdown]);
+  }, [wordsEngine]);
+
+  const activeEngine = wordsEngine ?? getCachedWordsMarkdown();
+
+  const sanitizedHtml = useMemo(() => {
+    if (activeEngine === null) return null;
+    try {
+      return sanitizeHtmlFailClosed(activeEngine.renderHtml(markdown));
+    } catch {
+      return null;
+    }
+  }, [activeEngine, markdown]);
 
   const segments = useMemo(
     () => (sanitizedHtml !== null ? splitSanitizedHtmlSegments(sanitizedHtml) : null),
     [sanitizedHtml],
   );
+
+  const rootClassName = ["cockpit-prose", compact ? "cockpit-prose-compact" : "", className ?? ""]
+    .filter((token) => token.length > 0)
+    .join(" ");
+
+  const streamStyle =
+    streaming && caretColorVar
+      ? ({
+          "--stream-caret": caretColorVar.startsWith("--")
+            ? `var(${caretColorVar})`
+            : caretColorVar,
+        } as CSSProperties)
+      : undefined;
 
   const handleClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
@@ -250,9 +832,19 @@ export const MarkdownContent = memo(function MarkdownContent({
 
     const imageEl = target.closest("img");
     if (imageEl && onOpenImage && !imageEl.closest("a[href]")) {
-      const src = imageEl.getAttribute("src");
-      if (src) {
-        onOpenImage([{ src, name: imageEl.getAttribute("alt") || "Image" }], 0);
+      const allImgs = Array.from(event.currentTarget.querySelectorAll("img[src]"));
+      const gallery: LightboxImage[] = [];
+      let clickedIndex = -1;
+      for (const img of allImgs) {
+        const src = img.getAttribute("src");
+        if (!src) continue;
+        if (img === imageEl) {
+          clickedIndex = gallery.length;
+        }
+        gallery.push({ src, name: img.getAttribute("alt") || "Image" });
+      }
+      if (gallery.length > 0 && clickedIndex >= 0) {
+        onOpenImage(gallery, clickedIndex);
       }
       return;
     }
@@ -298,29 +890,24 @@ export const MarkdownContent = memo(function MarkdownContent({
 
   if (segments === null) {
     return (
-      <div className="cockpit-prose whitespace-pre-wrap text-[var(--ink-primary)]">{markdown}</div>
+      <div
+        className={`${rootClassName} whitespace-pre-wrap text-[var(--ink-prose)]`}
+        data-streaming={streaming ? "true" : undefined}
+        style={streamStyle}
+      >
+        {markdown}
+      </div>
     );
   }
 
   return (
-    <div className="cockpit-prose" onClick={handleClick}>
-      {segments.map((segment) =>
-        segment.kind === "code" ? (
-          segment.language.toLowerCase() === "mermaid" ? (
-            <Suspense key={segment.key} fallback={null}>
-              <MermaidDiagram source={segment.code} />
-            </Suspense>
-          ) : (
-            <HighlightedCodeBlock
-              key={segment.key}
-              code={segment.code}
-              language={segment.language}
-            />
-          )
-        ) : (
-          <div key={segment.key} dangerouslySetInnerHTML={{ __html: segment.html }} />
-        ),
-      )}
+    <div
+      className={rootClassName}
+      data-streaming={streaming ? "true" : undefined}
+      style={streamStyle}
+      onClick={handleClick}
+    >
+      {segments.map((segment) => renderSegment(segment, Boolean(streaming)))}
     </div>
   );
 });

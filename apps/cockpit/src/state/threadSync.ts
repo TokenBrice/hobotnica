@@ -37,11 +37,20 @@ export interface ActiveThreadState {
 
 export interface StickyTodoPlan {
   readonly planId: string;
+  readonly runId: string | null;
   readonly steps: ReadonlyArray<WireOrchestrationV2PlanStep>;
   readonly explanation?: string;
   readonly completed: number;
+  readonly running: number;
+  readonly failed: number;
+  readonly skipped: number;
   readonly total: number;
+  readonly activeSteps: ReadonlyArray<WireOrchestrationV2PlanStep>;
+  readonly nextPendingStep: WireOrchestrationV2PlanStep | null;
   readonly currentStep: string | null;
+  readonly overallState: "running" | "completed" | "failed" | "paused" | "pending";
+  readonly isFromActiveRun: boolean;
+  readonly isFromEarlierTurn: boolean;
   readonly summaryLabel: string;
 }
 
@@ -682,9 +691,13 @@ export function selectStickyTodoPlan(
   projection: WireOrchestrationV2ThreadProjection | null,
 ): StickyTodoPlan | null {
   if (projection === null) return null;
-  const runOrdinals = new Map<string, number>();
+  const runsById = new Map<string, WireOrchestrationV2Run>();
+  let latestStartedRunOrdinal = -1;
   for (const run of projection.runs) {
-    runOrdinals.set(run.id, run.ordinal);
+    runsById.set(run.id, run);
+    if (run.status !== "queued" && run.ordinal > latestStartedRunOrdinal) {
+      latestStartedRunOrdinal = run.ordinal;
+    }
   }
   const activeRun = selectActiveRun(projection);
 
@@ -698,7 +711,7 @@ export function selectStickyTodoPlan(
     if (plan.kind !== "todo_list" || plan.status === "superseded" || plan.steps.length === 0) {
       continue;
     }
-    const runOrdinal = plan.runId === null ? 0 : (runOrdinals.get(plan.runId) ?? 0);
+    const runOrdinal = plan.runId === null ? 0 : (runsById.get(plan.runId)?.ordinal ?? 0);
     const activeBonus = activeRun !== null && plan.runId === activeRun.id ? 1_000_000 : 0;
     const score = activeBonus + runOrdinal;
     if (score >= chosenScore) {
@@ -708,21 +721,98 @@ export function selectStickyTodoPlan(
   }
 
   if (chosen === null) return null;
+
   const total = chosen.steps.length;
-  const completed = chosen.steps.filter((step) => step.status === "completed").length;
-  const runningStep = chosen.steps.find((step) => step.status === "running");
-  const nextPendingStep = chosen.steps.find((step) => step.status === "pending");
-  const currentStep = runningStep?.text ?? nextPendingStep?.text ?? null;
+  let completed = 0;
+  let running = 0;
+  let failed = 0;
+  let skipped = 0;
+  const activeSteps: WireOrchestrationV2PlanStep[] = [];
+  let nextPendingStep: WireOrchestrationV2PlanStep | null = null;
+
+  for (const step of chosen.steps) {
+    switch (step.status) {
+      case "completed":
+        completed += 1;
+        break;
+      case "running":
+        running += 1;
+        activeSteps.push(step);
+        break;
+      case "failed":
+        failed += 1;
+        break;
+      case "skipped":
+        skipped += 1;
+        break;
+      case "pending":
+        if (nextPendingStep === null) {
+          nextPendingStep = step;
+        }
+        break;
+    }
+  }
+
+  const owningRun = chosen.runId !== null ? (runsById.get(chosen.runId) ?? null) : null;
+  const isFromActiveRun = activeRun !== null && chosen.runId === activeRun.id;
+  const planRunOrdinal = owningRun?.ordinal ?? null;
+  const hasNewerRun =
+    !isFromActiveRun &&
+    ((activeRun !== null && (planRunOrdinal === null || activeRun.ordinal > planRunOrdinal)) ||
+      (planRunOrdinal !== null && latestStartedRunOrdinal > planRunOrdinal));
+
+  const isAllTerminal = completed + skipped === total && failed === 0;
+  if (hasNewerRun && isAllTerminal) {
+    return null;
+  }
+
+  const isFromEarlierTurn = hasNewerRun;
+  const currentStep = activeSteps[0]?.text ?? null;
+
+  let overallState: StickyTodoPlan["overallState"];
+  if (failed > 0 || owningRun?.status === "failed") {
+    overallState = "failed";
+  } else if (isAllTerminal && completed > 0) {
+    overallState = "completed";
+  } else if (isAllTerminal) {
+    overallState = "paused";
+  } else if (running > 0) {
+    overallState = "running";
+  } else if (
+    owningRun?.status === "interrupted" ||
+    owningRun?.status === "cancelled" ||
+    (!isFromActiveRun && (completed > 0 || skipped > 0 || owningRun?.status === "completed"))
+  ) {
+    overallState = "paused";
+  } else {
+    overallState = "pending";
+  }
+
   const summaryLabel =
-    currentStep !== null ? `${completed} / ${total} · ${currentStep}` : `${completed} / ${total}`;
+    currentStep !== null
+      ? `${completed} / ${total} · ${currentStep}`
+      : failed > 0
+        ? `${completed} / ${total} · ${failed} failed`
+        : skipped > 0
+          ? `${completed} / ${total} (${skipped} skipped)`
+          : `${completed} / ${total}`;
 
   return {
     planId: chosen.id,
+    runId: chosen.runId,
     steps: chosen.steps,
     ...(chosen.explanation === undefined ? {} : { explanation: chosen.explanation }),
     completed,
+    running,
+    failed,
+    skipped,
     total,
+    activeSteps,
+    nextPendingStep,
     currentStep,
+    overallState,
+    isFromActiveRun,
+    isFromEarlierTurn,
     summaryLabel,
   };
 }
@@ -744,9 +834,13 @@ export function selectPendingOperatorActions(
     }
   }
 
+  const isSubagentThread = projection.thread.lineage.relationshipToParent === "subagent";
+
   for (const request of projection.runtimeRequests) {
     if (request.status !== "pending") continue;
     if (request.kind === "user_input") {
+      // Subagent user_input questions are parent-audience (answered by the parent agent, not the operator).
+      if (isSubagentThread) continue;
       actions.push({
         kind: "question",
         id: `question:${request.id}`,

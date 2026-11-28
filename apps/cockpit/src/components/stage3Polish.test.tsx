@@ -1342,7 +1342,8 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     }
   });
 
-  it("NavRail renders ProjectSwitcher filter, ProjectMonogram headers, ProviderIcon rows, and compact 2-button Footer Dock", () => {
+  it("NavRail renders ProjectSwitcher filter, ProjectMonogram headers, ProviderIcon rows, and compact 2-button Footer Dock", async () => {
+    await import("./ProjectSwitcher.tsx");
     const onStartDraft = vi.fn();
     const openAddProjectModal = vi.fn();
     const openSettingsModal = vi.fn();
@@ -1411,8 +1412,10 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     });
 
     const searchRef = createRef<HTMLInputElement>();
-    act(() => {
+    await act(async () => {
       root.render(<NavRail searchInputRef={searchRef} onStartDraft={onStartDraft} />);
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
     // Thread rows render ProjectFavicon/ProjectMonogram and crisp ProviderIcon SVGs in a flat list.

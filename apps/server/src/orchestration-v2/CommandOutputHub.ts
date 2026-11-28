@@ -65,6 +65,24 @@ export class CommandOutputHub extends Context.Service<CommandOutputHub, CommandO
 
 const isCommandOutputError = Schema.is(OrchestrationV2CommandOutputError);
 
+interface LiveCommandTail {
+  readonly state: TerminalOutputState;
+  readonly totalNewlines: number;
+}
+
+function countNewlines(text: string, start = 0, end = text.length): number {
+  let count = 0;
+  for (let index = start; index < end; index += 1) {
+    if (text.charCodeAt(index) === 0x0a) count += 1;
+  }
+  return count;
+}
+
+function liveDroppedLines(tail: LiveCommandTail): number {
+  if (!tail.state.truncated) return 0;
+  return Math.max(0, tail.totalNewlines - countNewlines(tail.state.text));
+}
+
 function commandKey(target: CommandOutputTarget): string {
   return `${target.threadId}\u0000${target.itemId}`;
 }
@@ -72,19 +90,28 @@ function commandKey(target: CommandOutputTarget): string {
 function persistedCommandOutput(output: string | undefined): {
   readonly text: string;
   readonly truncated: boolean;
+  readonly droppedLines?: number;
 } {
   if (output === undefined) return { text: "", truncated: false };
   let source = output;
+  let preDroppedLines = 0;
   if (output.length > MAX_FINAL_SOURCE_CHARS) {
     // Cut at a newline to avoid splitting escape sequences.
-    source = output.slice(output.length - MAX_FINAL_SOURCE_CHARS);
-    const newline = source.indexOf("\n");
-    if (newline !== -1 && newline + 1 < source.length) source = source.slice(newline + 1);
+    const cutIndex = output.length - MAX_FINAL_SOURCE_CHARS;
+    const newline = output.indexOf("\n", cutIndex);
+    const sliceStart = newline !== -1 && newline + 1 < output.length ? newline + 1 : cutIndex;
+    preDroppedLines = countNewlines(output, 0, sliceStart);
+    source = output.slice(sliceStart);
   }
   const normalized = normalizeTerminalOutput(source);
+  const normDroppedLines = normalized.truncated
+    ? Math.max(0, countNewlines(source) - countNewlines(normalized.text))
+    : 0;
+  const droppedLines = preDroppedLines + normDroppedLines;
   return {
     text: normalized.text,
     truncated: normalized.truncated || source.length !== output.length,
+    ...(droppedLines > 0 ? { droppedLines } : {}),
   };
 }
 
@@ -106,8 +133,8 @@ function setBounded<V>(
 export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const tails = new Map<string, TerminalOutputState>();
-  const finished = new Map<string, TerminalOutputState>();
+  const tails = new Map<string, LiveCommandTail>();
+  const finished = new Map<string, LiveCommandTail>();
   const subscribers = new Map<string, Set<Subscriber>>();
 
   const wakeAll = (key: string, chunk: string) =>
@@ -131,7 +158,11 @@ export const make = Effect.gen(function* () {
     Effect.suspend(() => {
       if (chunk.length === 0) return Effect.void;
       const key = commandKey(target);
-      const tail = appendTerminalOutput(tails.get(key) ?? EMPTY_TERMINAL_OUTPUT, chunk);
+      const previous = tails.get(key);
+      const tail: LiveCommandTail = {
+        state: appendTerminalOutput(previous?.state ?? EMPTY_TERMINAL_OUTPUT, chunk),
+        totalNewlines: (previous?.totalNewlines ?? 0) + countNewlines(chunk),
+      };
       setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
         // Eviction invalidates viewers' state; resync on their next frame.
         for (const subscriber of subscribers.get(oldest) ?? []) {
@@ -247,10 +278,12 @@ export const make = Effect.gen(function* () {
           const tail = tails.get(key) ?? finished.get(key);
           if (settled !== undefined) {
             if (settled.output === undefined && tail !== undefined) {
+              const droppedLines = liveDroppedLines(tail);
               return {
                 kind: "replace",
-                text: tail.text,
-                truncated: tail.truncated,
+                text: tail.state.text,
+                truncated: tail.state.truncated,
+                ...(droppedLines > 0 ? { droppedLines } : {}),
                 running: false,
               };
             }
@@ -268,17 +301,26 @@ export const make = Effect.gen(function* () {
             if (tail === undefined) {
               return { kind: "replace", ...persistedCommandOutput(snapshotOutput), running: true };
             }
+            const droppedLines = liveDroppedLines(tail);
             // Include terminal state so clients interpret later appends identically.
             return {
               kind: "replace",
-              text: terminalOutputResumeText(tail),
-              truncated: tail.truncated,
+              text: terminalOutputResumeText(tail.state),
+              truncated: tail.state.truncated,
+              ...(droppedLines > 0 ? { droppedLines } : {}),
               running: true,
             };
           }
           const text = subscriber.pendingAppend;
           subscriber.pendingAppend = "";
-          return { kind: "append", text, truncated: tail.truncated, running: true };
+          const droppedLines = liveDroppedLines(tail);
+          return {
+            kind: "append",
+            text,
+            truncated: tail.state.truncated,
+            ...(droppedLines > 0 ? { droppedLines } : {}),
+            running: true,
+          };
         });
         return Stream.fromEffectRepeat(nextFrame).pipe(
           Stream.filter((frame) => frame.kind !== "append" || frame.text.length > 0),

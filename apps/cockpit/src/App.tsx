@@ -4,7 +4,7 @@ import type {
   WireProviderInteractionMode,
   WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { X } from "lucide-react";
+import { AlertTriangle, X } from "lucide-react";
 import {
   Suspense,
   useCallback,
@@ -28,8 +28,14 @@ import { Timeline } from "./components/Timeline.tsx";
 
 export { PanelErrorBoundary, type PanelErrorBoundaryProps };
 import { resolveCompareCandidateKeys } from "./state/fleetReducer.ts";
-import { selectChildPendingRuntimeRequestsForRoot } from "./state/shellReducer.ts";
-import { selectPendingOperatorActions, selectQueuedRuns } from "./state/threadSync.ts";
+import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts";
+import { selectChildPendingOperatorActionsForRoot } from "./state/shellReducer.ts";
+import { summarizeFleet } from "./state/subagentFormat.ts";
+import {
+  selectPendingOperatorActions,
+  selectQueuedRuns,
+  selectStickyTodoPlan,
+} from "./state/threadSync.ts";
 
 const AddProjectModal = retryableLazy(() =>
   import("./components/AddProjectModal.tsx").then((mod) => ({ default: mod.AddProjectModal })),
@@ -90,6 +96,7 @@ import { selectFleetAgentsForThread, type FleetAgentEntry } from "./state/fleetR
 import { selectActiveRun } from "./state/threadSync.ts";
 import {
   HALF_TILE_BREAKPOINT_PX,
+  INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX,
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
   readViewportWidth,
@@ -177,6 +184,7 @@ function CockpitWorkspace() {
   const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
   const [draftSelectionNonce, setDraftSelectionNonce] = useState(0);
   const [modelPickerOpenNonce, setModelPickerOpenNonce] = useState(0);
+  const [expandedErrorText, setExpandedErrorText] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
   const contextMenu = useContextMenuState();
 
@@ -184,6 +192,8 @@ function CockpitWorkspace() {
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fleetRailRef = useRef<HTMLElement | null>(null);
   const inspectorRef = useRef<HTMLElement | null>(null);
+  const fleetOverlayDialogRef = useRef<HTMLDivElement | null>(null);
+  const inspectorOverlayDialogRef = useRef<HTMLDivElement | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs persisted stream width preference onto document root data attribute for CSS custom property
   useEffect(() => {
@@ -227,11 +237,10 @@ function CockpitWorkspace() {
 
   const hasActiveThread = Boolean(activeThreadId && thread);
   const hasBlockingModalOpen = settingsModalOpen || addProjectModalOpen || commandPaletteOpen;
-  const isWorkspaceInert = hasBlockingModalOpen || lightbox !== null;
   const hasNeedsYou = Boolean(
     activeThreadId &&
     (selectPendingOperatorActions(projection).length > 0 ||
-      selectChildPendingRuntimeRequestsForRoot(shell, activeThreadId).length > 0),
+      selectChildPendingOperatorActionsForRoot(shell, activeThreadId).length > 0),
   );
   const projectionMatchesActiveThread =
     activeThreadId !== null && projection?.thread.id === activeThreadId;
@@ -263,6 +272,18 @@ function CockpitWorkspace() {
   });
   const isDesktopSidebarCollapsed =
     viewportWidth >= SIDEBAR_OVERLAY_BREAKPOINT_PX && sidebarCollapsed;
+  const hasRightPanelOverlay =
+    layout.rightPanelAsOverlay &&
+    ((layout.showFleet && activeThreadId !== null) || layout.showInspector);
+  const isModalOverlayOpen = hasBlockingModalOpen || lightbox !== null;
+  const isWorkspaceInert = isModalOverlayOpen || layout.showNavOverlay || hasRightPanelOverlay;
+  const isErrorExpanded = lastError !== null && expandedErrorText === lastError;
+
+  useRestoreFocus(
+    layout.showFleet && activeThreadId !== null && layout.rightPanelAsOverlay,
+    fleetOverlayDialogRef,
+  );
+  useRestoreFocus(layout.showInspector && layout.rightPanelAsOverlay, inspectorOverlayDialogRef);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expires stale Needs You focus target when no pending requests remain
   useEffect(() => {
@@ -364,6 +385,10 @@ function CockpitWorkspace() {
           if (currentState.navOverlayOpen) {
             currentState.setNavOverlayOpen(false);
           }
+          const inspectorAsOverlay =
+            isHalfTileNow ||
+            (viewportWidthNow < INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX &&
+              !currentState.uiPrefs.sidebarCollapsed);
           if (isHalfTileNow) {
             if (currentState.halfTileMode === "inspect") {
               currentState.setHalfTileMode("orchestrate");
@@ -371,6 +396,8 @@ function CockpitWorkspace() {
             if (currentThreadId) {
               currentState.setFleetRailOpen(currentThreadId, false);
             }
+          } else if (inspectorAsOverlay && currentState.inspectedChild.target !== null) {
+            currentState.inspectSubagent(null);
           }
           setModelPickerOpenNonce((prev) => prev + 1);
           return true;
@@ -409,6 +436,10 @@ function CockpitWorkspace() {
           if (currentState.navOverlayOpen) {
             currentState.setNavOverlayOpen(false);
           }
+          const inspectorAsOverlay =
+            isHalfTileNow ||
+            (viewportWidthNow < INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX &&
+              !currentState.uiPrefs.sidebarCollapsed);
           if (isHalfTileNow) {
             if (currentState.halfTileMode === "inspect") {
               currentState.setHalfTileMode("orchestrate");
@@ -416,6 +447,8 @@ function CockpitWorkspace() {
             if (currentThreadId) {
               currentState.setFleetRailOpen(currentThreadId, false);
             }
+          } else if (inspectorAsOverlay && currentState.inspectedChild.target !== null) {
+            currentState.inspectSubagent(null);
           }
           composerTextareaRef.current?.focus();
           setTimeout(() => composerTextareaRef.current?.focus(), 0);
@@ -430,9 +463,28 @@ function CockpitWorkspace() {
               currentAgents.length,
               currentState.fleetOpenByThreadId[currentThreadId],
             );
-            currentState.setFleetRailOpen(currentThreadId, !currentlyVisible);
-            if (!currentlyVisible) {
+            const currentLayout = resolveSpatialGridPreset({
+              viewportWidth: viewportWidthNow,
+              hasActiveThread: true,
+              fleetVisible: currentlyVisible,
+              hasInspectedChild: currentState.inspectedChild.target !== null,
+              compareOpen: currentState.compareOpen,
+              halfTileMode: currentState.halfTileMode,
+              navOverlayOpen: currentState.navOverlayOpen,
+              sidebarCollapsed: currentState.uiPrefs.sidebarCollapsed ?? false,
+            });
+            if (!currentLayout.showFleet && currentLayout.showInspector) {
+              currentState.inspectSubagent(null);
+              if (currentState.halfTileMode === "inspect") {
+                currentState.setHalfTileMode("orchestrate");
+              }
+              currentState.setFleetRailOpen(currentThreadId, true);
               setTimeout(() => fleetRailRef.current?.focus(), 0);
+            } else {
+              currentState.setFleetRailOpen(currentThreadId, !currentlyVisible);
+              if (!currentlyVisible) {
+                setTimeout(() => fleetRailRef.current?.focus(), 0);
+              }
             }
           }
           return true;
@@ -512,6 +564,33 @@ function CockpitWorkspace() {
           return true;
         }
 
+        if (matchesLetterShortcut(shortcut, "t", "KeyT")) {
+          if (currentThreadId !== null) {
+            const stickyTodo = selectStickyTodoPlan(currentState.activeThread.projection);
+            const dismissedKey =
+              currentState.dismissedCompletedPlanKeyByThreadId[currentThreadId] ?? null;
+            const visiblePlan =
+              stickyTodo !== null &&
+              dismissedKey === stickyTodo.planId &&
+              !stickyTodo.isFromActiveRun &&
+              (stickyTodo.overallState === "completed" || stickyTodo.isFromEarlierTurn)
+                ? null
+                : stickyTodo;
+            const fleetSummaryNow = summarizeFleet(
+              resolveCurrentAgents(),
+              currentState.shell.threadsById,
+            );
+            const barVisible =
+              visiblePlan !== null || fleetSummaryNow.running + fleetSummaryNow.needsYou > 0;
+            if (!barVisible) {
+              return false;
+            }
+            currentState.toggleRunControlBar(currentThreadId);
+            return true;
+          }
+          return false;
+        }
+
         if (matchesLetterShortcut(shortcut, "u", "KeyU")) {
           const nextId = selectNextNeedsYouThreadId(
             currentState.shell,
@@ -553,7 +632,7 @@ function CockpitWorkspace() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers global keyboard shortcuts (event.code for digits, event.key for letters/punctuation) and Escape cascade on window
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.repeat) return;
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
       if (
         triggerShortcut({
           key: event.key,
@@ -831,6 +910,38 @@ function CockpitWorkspace() {
     });
   };
 
+  const errorBanner = lastError ? (
+    <div
+      role="alert"
+      className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-4 py-1.5 text-xs text-[var(--status-failed)]"
+    >
+      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <button
+        type="button"
+        onClick={() => setExpandedErrorText(isErrorExpanded ? null : lastError)}
+        aria-expanded={isErrorExpanded}
+        className={
+          isErrorExpanded
+            ? "min-w-0 flex-1 cursor-pointer text-left break-words whitespace-pre-wrap"
+            : "line-clamp-2 min-w-0 flex-1 cursor-pointer text-left break-words"
+        }
+      >
+        {lastError}
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setExpandedErrorText(null);
+          setLastError(null);
+        }}
+        aria-label="Dismiss error banner"
+        className="shrink-0 cursor-pointer rounded-[var(--radius-chip)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  ) : null;
+
   return (
     <>
       <div
@@ -846,21 +957,17 @@ function CockpitWorkspace() {
           <NavRail searchInputRef={navSearchRef} onStartDraft={handleStartDraft} />
         ) : null}
 
-        {layout.showNavOverlay ? (
-          <NavRail
-            searchInputRef={navSearchRef}
-            onStartDraft={handleStartDraft}
-            isOverlay={true}
-            onCloseOverlay={() => setNavOverlayOpen(false)}
-          />
-        ) : null}
-
         {layout.showCompare && activeThreadId ? (
-          <PanelErrorBoundary panelName="Council Compare" onDismiss={() => setCompareOpen(false)}>
+          <PanelErrorBoundary
+            panelName="Council Compare"
+            placement="main"
+            onDismiss={() => setCompareOpen(false)}
+          >
             <Suspense fallback={null}>
               <CouncilCompare
                 threadId={activeThreadId}
                 showNavToggle={!layout.showNavInline}
+                isSidebarCollapsed={isDesktopSidebarCollapsed}
                 onOpenNav={handleOpenNav}
                 onInsertIntoComposer={handleInsertCompareDigest}
                 onOpenImage={handleOpenImage}
@@ -872,29 +979,17 @@ function CockpitWorkspace() {
 
         {layout.showStream ? (
           <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
-            {lastError ? (
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--status-failed)]/40 bg-[var(--surface-panel)] px-4 py-1.5 text-xs text-[var(--status-failed)]">
-                <span className="truncate">{lastError}</span>
-                <button
-                  type="button"
-                  onClick={() => setLastError(null)}
-                  aria-label="Dismiss error banner"
-                  className="cursor-pointer p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : null}
-
             {activeThreadId && thread ? (
               <>
                 <StreamHeader
                   isHalfTile={layout.isHalfTile}
                   fleetVisible={layout.showFleet}
+                  inspectorVisible={layout.showInspector}
                   showNavToggle={!layout.showNavInline}
                   isSidebarCollapsed={isDesktopSidebarCollapsed}
                   onOpenNav={handleOpenNav}
                 />
+                {errorBanner}
                 {worktreeSetup ? (
                   <PanelErrorBoundary panelName="Worktree Setup" inline={true}>
                     <Suspense fallback={null}>
@@ -910,6 +1005,7 @@ function CockpitWorkspace() {
                   key={activeThreadId}
                   threadId={activeThreadId}
                   fleetVisible={layout.showFleet}
+                  rightColumnVisible={layout.showRightColumn}
                   onOpenImage={handleOpenImage}
                   onForwardedShortcut={handleForwardedShortcut}
                 />
@@ -948,103 +1044,149 @@ function CockpitWorkspace() {
                 />
               </>
             ) : (
-              <PanelErrorBoundary panelName="New Thread" inline={true}>
-                <Suspense fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}>
-                  <NewThreadDraft
-                    preferredProjectId={draftProjectId}
-                    preferredProjectNonce={draftSelectionNonce}
-                    composerTextareaRef={composerTextareaRef}
-                    showNavToggle={!layout.showNavInline}
-                    onOpenNav={handleOpenNav}
-                    modelPickerOpenNonce={modelPickerOpenNonce}
-                  />
-                </Suspense>
-              </PanelErrorBoundary>
+              <>
+                {errorBanner}
+                <PanelErrorBoundary panelName="New Thread" inline={true}>
+                  <Suspense fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}>
+                    <NewThreadDraft
+                      preferredProjectId={draftProjectId}
+                      preferredProjectNonce={draftSelectionNonce}
+                      composerTextareaRef={composerTextareaRef}
+                      showNavToggle={!layout.showNavInline}
+                      isSidebarCollapsed={isDesktopSidebarCollapsed}
+                      onOpenNav={handleOpenNav}
+                      modelPickerOpenNonce={modelPickerOpenNonce}
+                    />
+                  </Suspense>
+                </PanelErrorBoundary>
+              </>
             )}
           </main>
         ) : null}
 
-        {layout.showFleet && activeThreadId ? (
-          layout.rightPanelAsOverlay ? (
-            <div
-              data-right-panel-overlay="fleet"
-              className="fixed inset-0 z-30 bg-black/60"
-              onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
-                  useCockpitStore.getState().setFleetRailOpen(activeThreadId, false);
+        {layout.showFleet && activeThreadId && !layout.rightPanelAsOverlay ? (
+          <PanelErrorBoundary
+            panelName="Fleet Rail"
+            placement="rail"
+            onDismiss={() => useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)}
+          >
+            <Suspense fallback={null}>
+              <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
+            </Suspense>
+          </PanelErrorBoundary>
+        ) : null}
+
+        {layout.showInspector && !layout.rightPanelAsOverlay ? (
+          <PanelErrorBoundary
+            panelName="Live Child Inspector"
+            placement="rail"
+            onDismiss={() => useCockpitStore.getState().inspectSubagent(null)}
+          >
+            <Suspense fallback={null}>
+              <LiveChildInspector
+                inspectorRef={inspectorRef}
+                showNavToggle={false}
+                onOpenNav={handleOpenNav}
+                backLabel={fleetVisible ? "Fleet" : "Chat"}
+                onBack={
+                  !layout.showFleet && fleetVisible
+                    ? () => useCockpitStore.getState().inspectSubagent(null)
+                    : undefined
                 }
-              }}
-            >
-              <div className="fixed inset-y-0 right-0 z-30 flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)]">
-                <PanelErrorBoundary
-                  panelName="Fleet Rail"
-                  onDismiss={() =>
-                    useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)
-                  }
-                >
-                  <Suspense fallback={null}>
-                    <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
-                  </Suspense>
-                </PanelErrorBoundary>
-              </div>
-            </div>
-          ) : (
+                onOpenImage={handleOpenImage}
+                onForwardedShortcut={handleForwardedShortcut}
+              />
+            </Suspense>
+          </PanelErrorBoundary>
+        ) : null}
+      </div>
+
+      {layout.showNavOverlay ? (
+        <div
+          inert={isModalOverlayOpen}
+          aria-hidden={isModalOverlayOpen || undefined}
+          onContextMenu={handleWorkspaceContextMenu}
+        >
+          <NavRail
+            searchInputRef={navSearchRef}
+            onStartDraft={handleStartDraft}
+            isOverlay={true}
+            onCloseOverlay={() => setNavOverlayOpen(false)}
+          />
+        </div>
+      ) : null}
+
+      {layout.showFleet && activeThreadId && layout.rightPanelAsOverlay ? (
+        <div
+          data-right-panel-overlay="fleet"
+          inert={isModalOverlayOpen}
+          aria-hidden={isModalOverlayOpen || undefined}
+          onContextMenu={handleWorkspaceContextMenu}
+          className="fixed inset-0 z-[var(--z-drawer)] flex justify-end bg-[var(--surface-scrim)]"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              useCockpitStore.getState().setFleetRailOpen(activeThreadId, false);
+            }
+          }}
+          onKeyDown={(event) => {
+            handleModalFocusTrap(event, fleetOverlayDialogRef.current);
+          }}
+        >
+          <div
+            ref={fleetOverlayDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Fleet rail"
+            tabIndex={-1}
+            className="flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)] focus:outline-none"
+          >
             <PanelErrorBoundary
               panelName="Fleet Rail"
+              placement="rail"
               onDismiss={() => useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)}
             >
               <Suspense fallback={null}>
                 <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
               </Suspense>
             </PanelErrorBoundary>
-          )
-        ) : null}
+          </div>
+        </div>
+      ) : null}
 
-        {layout.showInspector ? (
-          layout.rightPanelAsOverlay ? (
-            <div
-              data-right-panel-overlay="inspector"
-              className="fixed inset-0 z-30 bg-black/60"
-              onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
-                  const state = useCockpitStore.getState();
-                  state.inspectSubagent(null);
-                  if (state.halfTileMode === "inspect") {
-                    state.setHalfTileMode("orchestrate");
-                  }
-                  if (activeThreadId) {
-                    state.setFleetRailOpen(activeThreadId, false);
-                  }
-                }
-              }}
-            >
-              <div className="fixed inset-y-0 right-0 z-30 flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)]">
-                <PanelErrorBoundary
-                  panelName="Live Child Inspector"
-                  onDismiss={() => useCockpitStore.getState().inspectSubagent(null)}
-                >
-                  <Suspense fallback={null}>
-                    <LiveChildInspector
-                      inspectorRef={inspectorRef}
-                      showNavToggle={false}
-                      onOpenNav={handleOpenNav}
-                      onBack={() => {
-                        const state = useCockpitStore.getState();
-                        state.inspectSubagent(null);
-                        if (state.halfTileMode === "inspect") {
-                          state.setHalfTileMode("orchestrate");
-                        }
-                      }}
-                      onOpenImage={handleOpenImage}
-                      onForwardedShortcut={handleForwardedShortcut}
-                    />
-                  </Suspense>
-                </PanelErrorBoundary>
-              </div>
-            </div>
-          ) : (
+      {layout.showInspector && layout.rightPanelAsOverlay ? (
+        <div
+          data-right-panel-overlay="inspector"
+          inert={isModalOverlayOpen}
+          aria-hidden={isModalOverlayOpen || undefined}
+          onContextMenu={handleWorkspaceContextMenu}
+          className="fixed inset-0 z-[var(--z-drawer)] flex justify-end bg-[var(--surface-scrim)]"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              const state = useCockpitStore.getState();
+              state.inspectSubagent(null);
+              if (state.halfTileMode === "inspect") {
+                state.setHalfTileMode("orchestrate");
+              }
+              if (layout.isHalfTile && activeThreadId) {
+                state.setFleetRailOpen(activeThreadId, false);
+              }
+            }
+          }}
+          onKeyDown={(event) => {
+            handleModalFocusTrap(event, inspectorOverlayDialogRef.current);
+          }}
+        >
+          <div
+            ref={inspectorOverlayDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Live child inspector"
+            tabIndex={-1}
+            className="flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)] focus:outline-none"
+          >
             <PanelErrorBoundary
               panelName="Live Child Inspector"
+              placement="rail"
               onDismiss={() => useCockpitStore.getState().inspectSubagent(null)}
             >
               <Suspense fallback={null}>
@@ -1052,19 +1194,22 @@ function CockpitWorkspace() {
                   inspectorRef={inspectorRef}
                   showNavToggle={false}
                   onOpenNav={handleOpenNav}
-                  onBack={
-                    !layout.showFleet && fleetVisible
-                      ? () => useCockpitStore.getState().inspectSubagent(null)
-                      : undefined
-                  }
+                  backLabel={fleetVisible ? "Fleet" : "Chat"}
+                  onBack={() => {
+                    const state = useCockpitStore.getState();
+                    state.inspectSubagent(null);
+                    if (state.halfTileMode === "inspect") {
+                      state.setHalfTileMode("orchestrate");
+                    }
+                  }}
                   onOpenImage={handleOpenImage}
                   onForwardedShortcut={handleForwardedShortcut}
                 />
               </Suspense>
             </PanelErrorBoundary>
-          )
-        ) : null}
-      </div>
+          </div>
+        </div>
+      ) : null}
 
       {addProjectModalOpen ? (
         <PanelErrorBoundary panelName="Add Project" overlay={true} onDismiss={closeAddProjectModal}>

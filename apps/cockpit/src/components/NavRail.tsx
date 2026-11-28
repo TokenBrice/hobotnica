@@ -7,12 +7,10 @@ import {
   AlertTriangle,
   Archive,
   ArchiveRestore,
-  Check,
   ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleDashed,
-  CircleDot,
   CircleDotDashed,
   Command,
   Cpu,
@@ -24,7 +22,6 @@ import {
   PanelLeftClose,
   Pin,
   PinOff,
-  Plus,
   Search,
   Settings,
   ShieldQuestion,
@@ -33,12 +30,13 @@ import {
   X,
 } from "lucide-react";
 import {
-  useCallback,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from "react";
@@ -51,6 +49,7 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { isNativeEditableContextTarget, openContextMenu } from "../state/contextMenu.ts";
+import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { CANONICAL_PROVIDER_LIST, type CanonicalProviderKey } from "../state/providerOptions.ts";
 import {
   createSettledNavSummaryFromAppThread,
@@ -64,8 +63,13 @@ import {
   type ThreadCardStatus,
 } from "../state/shellReducer.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
+
+const ProjectSwitcher = retryableLazy(() =>
+  import("./ProjectSwitcher.tsx").then((mod) => ({ default: mod.ProjectSwitcher })),
+);
 
 const MINUTE_TICK_MS = 60_000;
 const NAV_SEARCH_DEBOUNCE_MS = 180;
@@ -149,7 +153,7 @@ function resolvePullRequestColorClass(
   primaryPullRequest: NonNullable<FlatNavThreadSummary["primaryPullRequest"]>,
 ): string {
   const state = primaryPullRequest.snapshot?.state;
-  if (state === "merged") return "text-[var(--provider-gemini)]";
+  if (state === "merged") return "text-[var(--status-merged)]";
   if (state === "closed" || primaryPullRequest.snapshot?.checksState === "failing") {
     return "text-[var(--status-failed)]";
   }
@@ -173,7 +177,7 @@ function ThreadCardStatusBadge({
     Date.parse(snoozedUntil) > nowMs
   ) {
     return (
-      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+      <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--ink-muted)]">
         <CircleDotDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
         <span>Snoozed</span>
       </span>
@@ -183,7 +187,7 @@ function ThreadCardStatusBadge({
   switch (status.kind) {
     case "approval":
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--status-needs-you)] tabular-nums">
+        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)] tabular-nums">
           <ShieldQuestion className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>
             {status.attentionCount > 1 ? `Approval · ${status.attentionCount}` : "Approval"}
@@ -192,14 +196,14 @@ function ThreadCardStatusBadge({
       );
     case "input":
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--status-input)] tabular-nums">
+        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-input)] tabular-nums">
           <MessageCircleQuestion className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>{status.attentionCount > 1 ? `Input · ${status.attentionCount}` : "Input"}</span>
         </span>
       );
     case "preparing":
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--status-working)]">
+        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
           <CircleDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>Setting up</span>
           {status.startedAtMs !== null ? (
@@ -207,14 +211,14 @@ function ThreadCardStatusBadge({
               startedAtMs={status.startedAtMs}
               completedAtMs={null}
               format="compact"
-              className="text-[11px]"
+              className="text-2xs"
             />
           ) : null}
         </span>
       );
     case "goal":
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--status-working)]">
+        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
           <CircleDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>Goal</span>
           {status.startedAtMs !== null ? (
@@ -222,14 +226,14 @@ function ThreadCardStatusBadge({
               startedAtMs={status.startedAtMs}
               completedAtMs={null}
               format="compact"
-              className="text-[11px]"
+              className="text-2xs"
             />
           ) : null}
         </span>
       );
     case "working":
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--status-working)]">
+        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
           <CircleDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>Working</span>
           {status.startedAtMs !== null ? (
@@ -237,14 +241,14 @@ function ThreadCardStatusBadge({
               startedAtMs={status.startedAtMs}
               completedAtMs={null}
               format="compact"
-              className="text-[11px]"
+              className="text-2xs"
             />
           ) : null}
         </span>
       );
     case "waiting":
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--ink-muted)]">
           <CircleDotDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>Waiting</span>
           {status.startedAtMs !== null ? (
@@ -252,35 +256,35 @@ function ThreadCardStatusBadge({
               startedAtMs={status.startedAtMs}
               completedAtMs={null}
               format="compact"
-              className="text-[11px]"
+              className="text-2xs"
             />
           ) : null}
         </span>
       );
     case "limited":
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--status-needs-you)]">
+        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)]">
           <CircleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>Limited</span>
         </span>
       );
     case "failed":
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--status-failed)]">
+        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-failed)]">
           <CircleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>Failed</span>
         </span>
       );
     case "done":
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--status-success)]">
+        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-success)]">
           <CircleCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>Done</span>
         </span>
       );
     case "idle":
       return (
-        <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+        <span className="text-2xs text-[var(--ink-muted)] tabular-nums">
           {formatRelativeAge(updatedAt, nowMs)}
         </span>
       );
@@ -349,13 +353,18 @@ function useRowDeleteFocus(confirmDelete: boolean) {
   return { cancelDeleteButtonRef, deleteTriggerButtonRef, restoreDeleteFocusRef };
 }
 
+const ROW_ACTION_FADE_CLASS =
+  "bg-[var(--surface-rail)] pl-1 before:pointer-events-none before:absolute before:inset-y-0 before:-left-4 before:w-4 before:bg-gradient-to-l before:from-[var(--surface-rail)] before:to-transparent";
+
 function RowDeleteConfirm({
   className,
+  isSelected = false,
   cancelButtonRef,
   onConfirm,
   onCancel,
 }: {
   readonly className: string;
+  readonly isSelected?: boolean;
   readonly cancelButtonRef: RefObject<HTMLButtonElement | null>;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
@@ -370,29 +379,35 @@ function RowDeleteConfirm({
           onCancel();
         }
       }}
-      className={`absolute z-10 flex h-5 items-center gap-1 ${className}`}
+      className={`absolute z-10 flex h-5 items-center rounded-[var(--radius-chip)] ${ROW_ACTION_FADE_CLASS} ${className}`}
     >
-      <button
-        type="button"
-        onClick={(event) => {
-          event.stopPropagation();
-          onConfirm();
-        }}
-        className="cursor-pointer rounded bg-[var(--status-failed-solid)] px-1.5 py-0.5 text-[10px] font-semibold text-white hover:brightness-110"
+      <div
+        className={`flex h-5 items-center gap-1 rounded-[var(--radius-chip)] ${
+          isSelected ? "bg-[var(--surface-active)]" : ""
+        }`}
       >
-        Del
-      </button>
-      <button
-        ref={cancelButtonRef}
-        type="button"
-        onClick={(event) => {
-          event.stopPropagation();
-          onCancel();
-        }}
-        className="cursor-pointer rounded bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-      >
-        No
-      </button>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onConfirm();
+          }}
+          className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--status-failed-solid)] px-1.5 py-0.5 text-2xs font-semibold text-white hover:brightness-110"
+        >
+          Del
+        </button>
+        <button
+          ref={cancelButtonRef}
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onCancel();
+          }}
+          className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+        >
+          No
+        </button>
+      </div>
     </div>
   );
 }
@@ -451,6 +466,8 @@ function ThreadCard({
   });
 
   const isPinned = thread.pinnedAt != null;
+  const isCriticalStatus =
+    status.kind === "approval" || status.kind === "input" || status.kind === "failed";
   const isEmphasizedTitle =
     isSelected ||
     status.kind === "approval" ||
@@ -465,6 +482,40 @@ function ThreadCard({
   const showBranch =
     primaryPullRequest === null && Boolean(thread.branch && thread.branch.length > 0);
 
+  const urgencyCardClass =
+    status.kind === "approval"
+      ? `border-l-2 border-l-[var(--status-needs-you)] ${
+          isSelected
+            ? "bg-[var(--surface-active)]"
+            : "bg-[var(--status-needs-you)]/4 hover:bg-[var(--surface-hover)]"
+        }`
+      : status.kind === "input"
+        ? `border-l-2 border-l-[var(--status-input)] ${
+            isSelected
+              ? "bg-[var(--surface-active)]"
+              : "bg-[var(--status-input)]/4 hover:bg-[var(--surface-hover)]"
+          }`
+        : status.kind === "failed"
+          ? `border-l-2 border-l-[var(--status-failed)] ${
+              isSelected
+                ? "bg-[var(--surface-active)]"
+                : "bg-[var(--status-failed)]/4 hover:bg-[var(--surface-hover)]"
+            }`
+          : isSelected
+            ? "bg-[var(--surface-active)]"
+            : "bg-transparent hover:bg-[var(--surface-hover)]";
+
+  const statusSlotVisibilityClass =
+    confirmDelete || isRenaming
+      ? "opacity-0"
+      : isCriticalStatus
+        ? actionsFocused
+          ? "mr-[68px]"
+          : "group-hover:mr-[68px]"
+        : actionsFocused
+          ? "opacity-0"
+          : "group-hover:opacity-0";
+
   const cardInner = (
     <>
       <div className="flex h-5 items-center gap-1.5">
@@ -472,14 +523,12 @@ function ThreadCard({
         {isPinned ? (
           <Pin className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
         ) : null}
-        <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--ink-muted)]">
+        <span className="min-w-0 flex-1 truncate text-2xs text-[var(--ink-muted)]">
           {project?.title ?? "No project"}
         </span>
         <div
           data-thread-status-slot="true"
-          className={`relative ml-auto flex shrink-0 items-center transition-opacity ${
-            confirmDelete || actionsFocused || isRenaming ? "opacity-0" : "group-hover:opacity-0"
-          }`}
+          className={`relative ml-auto flex shrink-0 items-center transition-[opacity,margin] ${statusSlotVisibilityClass}`}
         >
           <ThreadCardStatusBadge
             status={status}
@@ -494,12 +543,12 @@ function ThreadCard({
         {isRenaming ? (
           <InlineTitleRenameForm
             initialTitle={thread.title}
-            inputClassName="text-[13px] leading-[1.3]"
+            inputClassName="text-ui leading-[1.3]"
             onEnd={onRenameEnd}
           />
         ) : (
           <span
-            className={`min-w-0 flex-1 truncate text-[13.5px] leading-[1.3] ${
+            className={`min-w-0 flex-1 truncate text-ui leading-[1.3] ${
               isEmphasizedTitle
                 ? "font-medium text-[var(--ink-primary)]"
                 : "font-normal text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]"
@@ -510,29 +559,32 @@ function ThreadCard({
         )}
       </div>
 
-      <div className="mt-1 flex h-4 items-center gap-2 text-[11px]">
+      <div className="mt-1 flex h-4 items-center gap-2 text-2xs">
         {effectiveActiveChildCount > 0 ? (
           <span
             aria-label={`${effectiveActiveChildCount} active subagents`}
-            className={`inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-medium tabular-nums ${
+            className={`inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium tabular-nums ${
               effectiveChildNeedsApproval
                 ? "text-[var(--status-needs-you)]"
                 : effectiveChildNeedsInput
                   ? "text-[var(--status-input)]"
-                  : "text-[var(--status-success)]"
+                  : "text-[var(--status-working)]"
             }`}
           >
-            <CircleDot className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <Cpu className="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
             <span>{effectiveActiveChildCount}</span>
           </span>
         ) : null}
 
         {primaryPullRequest !== null ? (
           <span
-            className={`inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px] tabular-nums ${resolvePullRequestColorClass(primaryPullRequest)}`}
+            className={`inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs tabular-nums ${resolvePullRequestColorClass(primaryPullRequest)}`}
           >
             <GitPullRequest className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-            <span>#{primaryPullRequest.number}</span>
+            <span>
+              #{primaryPullRequest.number}
+              {summary.pullRequestCount > 1 ? ` +${summary.pullRequestCount - 1}` : ""}
+            </span>
           </span>
         ) : showBranch ? (
           <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ink-muted)]">
@@ -554,18 +606,19 @@ function ThreadCard({
   return (
     <div
       data-thread-card={thread.id}
-      className={`group relative rounded-md transition-colors ${
-        isSelected ? "bg-[var(--surface-active)]" : "bg-transparent hover:bg-[var(--surface-hover)]"
-      }`}
+      className={`group relative rounded-[var(--radius-control)] transition-colors ${urgencyCardClass}`}
     >
       {isRenaming ? (
-        <div className="block w-full rounded-md px-2.5 py-2 text-left">{cardInner}</div>
+        <div className="block w-full rounded-[var(--radius-control)] px-2.5 py-2 text-left">
+          {cardInner}
+        </div>
       ) : (
         <button
           type="button"
+          data-focus-inset="true"
           onClick={() => onSelect(thread.id)}
           aria-current={isSelected ? "page" : undefined}
-          className="block w-full cursor-pointer rounded-md px-2.5 py-2 text-left focus:outline-none"
+          className="block w-full cursor-pointer rounded-[var(--radius-control)] px-2.5 py-2 text-left"
         >
           {cardInner}
         </button>
@@ -574,6 +627,7 @@ function ThreadCard({
       {confirmDelete ? (
         <RowDeleteConfirm
           className="top-2 right-2"
+          isSelected={isSelected}
           cancelButtonRef={cancelDeleteButtonRef}
           onConfirm={() => {
             onConfirmDeleteChange(false);
@@ -593,43 +647,49 @@ function ThreadCard({
               setActionsFocused(false);
             }
           }}
-          className="pointer-events-none absolute top-2 right-2 z-10 flex h-5 items-center gap-0.5 opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"
+          className={`pointer-events-none absolute top-2 right-2 z-10 flex h-5 items-center rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS}`}
         >
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              onTogglePin(summary);
-            }}
-            aria-label={isPinned ? "Unpin thread" : "Pin thread"}
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+          <div
+            className={`flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] ${
+              isSelected ? "bg-[var(--surface-active)]" : ""
+            }`}
           >
-            {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-          </button>
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleSettle(summary);
-            }}
-            aria-label={settled ? "Move thread to active" : "Settle thread"}
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-          >
-            {settled ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
-          </button>
-          <button
-            ref={deleteTriggerButtonRef}
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              setActionsFocused(false);
-              onConfirmDeleteChange(true);
-            }}
-            aria-label="Delete thread"
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onTogglePin(summary);
+              }}
+              aria-label={isPinned ? "Unpin thread" : "Pin thread"}
+              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+            >
+              {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+            </button>
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleSettle(summary);
+              }}
+              aria-label={settled ? "Move thread to active" : "Settle thread"}
+              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+            >
+              {settled ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
+            </button>
+            <button
+              ref={deleteTriggerButtonRef}
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setActionsFocused(false);
+                onConfirmDeleteChange(true);
+              }}
+              aria-label="Delete thread"
+              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -665,24 +725,25 @@ function SettledThreadRow({
 
   const { thread, project } = summary;
   const ageTimestamp = thread.settledAt ?? thread.updatedAt;
+  const providerKey = thread.modelSelection.instanceId || thread.providerInstanceId;
   const favicon = (
     <ProjectFavicon
       project={project}
       title={project?.title ?? "Scratch"}
       size="xs"
-      className="opacity-65"
+      className="mt-0.5 opacity-65"
     />
   );
 
   return (
     <div
       data-settled-thread-row={thread.id}
-      className={`group relative flex h-8 items-center rounded-md transition-colors ${
+      className={`group relative flex items-start rounded-[var(--radius-control)] transition-colors ${
         isSelected ? "bg-[var(--surface-active)]" : "bg-transparent hover:bg-[var(--surface-hover)]"
       }`}
     >
       {isRenaming ? (
-        <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-control)] px-2 py-1.5">
           {favicon}
           <InlineTitleRenameForm
             initialTitle={thread.title}
@@ -693,33 +754,45 @@ function SettledThreadRow({
       ) : (
         <button
           type="button"
+          data-focus-inset="true"
           onClick={() => onSelect(thread.id)}
           aria-current={isSelected ? "page" : undefined}
-          className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 text-left focus:outline-none"
+          className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left"
         >
           {favicon}
-          <span
-            className={`min-w-0 flex-1 truncate text-xs ${
-              isSelected
-                ? "font-medium text-[var(--ink-primary)]"
-                : "text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            {thread.title || "Untitled thread"}
-          </span>
-          <span
-            className={`ml-auto shrink-0 text-[11px] text-[var(--ink-muted)] tabular-nums transition-opacity ${
-              confirmDelete || actionsFocused ? "opacity-0" : "group-hover:opacity-0"
-            }`}
-          >
-            {formatRelativeAge(ageTimestamp, nowMs)}
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1.5">
+              <span
+                className={`min-w-0 flex-1 truncate text-xs ${
+                  isSelected
+                    ? "font-medium text-[var(--ink-primary)]"
+                    : "text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                {thread.title || "Untitled thread"}
+              </span>
+              <span
+                className={`ml-auto shrink-0 text-2xs text-[var(--ink-muted)] tabular-nums transition-opacity ${
+                  confirmDelete || actionsFocused ? "opacity-0" : "group-hover:opacity-0"
+                }`}
+              >
+                {formatRelativeAge(ageTimestamp, nowMs)}
+              </span>
+            </span>
+            <span className="mt-0.5 flex items-center gap-1.5 text-2xs text-[var(--ink-muted)]">
+              <span className="min-w-0 truncate">{project?.title ?? "No project"}</span>
+              <span className="ml-auto shrink-0">
+                <ProviderIcon provider={providerKey} size={11} colored />
+              </span>
+            </span>
           </span>
         </button>
       )}
 
       {confirmDelete ? (
         <RowDeleteConfirm
-          className="right-1.5"
+          className="top-1.5 right-1.5"
+          isSelected={isSelected}
           cancelButtonRef={cancelDeleteButtonRef}
           onConfirm={() => {
             onConfirmDeleteChange(false);
@@ -739,32 +812,38 @@ function SettledThreadRow({
               setActionsFocused(false);
             }
           }}
-          className="pointer-events-none absolute right-1.5 z-10 flex h-5 items-center gap-0.5 opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"
+          className={`pointer-events-none absolute top-1.5 right-1.5 z-10 flex h-5 items-center rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS}`}
         >
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleSettle(summary);
-            }}
-            aria-label="Move thread to active"
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+          <div
+            className={`flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] ${
+              isSelected ? "bg-[var(--surface-active)]" : ""
+            }`}
           >
-            <ArchiveRestore className="h-3 w-3" />
-          </button>
-          <button
-            ref={deleteTriggerButtonRef}
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              setActionsFocused(false);
-              onConfirmDeleteChange(true);
-            }}
-            aria-label="Delete thread"
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleSettle(summary);
+              }}
+              aria-label="Move thread to active"
+              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+            >
+              <ArchiveRestore className="h-3 w-3" />
+            </button>
+            <button
+              ref={deleteTriggerButtonRef}
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setActionsFocused(false);
+                onConfirmDeleteChange(true);
+              }}
+              aria-label="Delete thread"
+              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -792,6 +871,7 @@ export function NavRail({
   );
   const setSettledShelfExpanded = useCockpitStore((state) => state.setSettledShelfExpanded);
   const toggleSidebarCollapsed = useCockpitStore((state) => state.toggleSidebarCollapsed);
+  const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
   const setSelectedProjectFilterId = useCockpitStore((state) => state.setSelectedProjectFilterId);
   const openAddProjectModal = useCockpitStore((state) => state.openAddProjectModal);
@@ -803,45 +883,16 @@ export function NavRail({
   const searchThreads = useCockpitStore((state) => state.searchThreads);
 
   const [query, setQuery] = useState("");
-  const [scopeOpen, setScopeOpen] = useState(false);
   const [remoteSearch, setRemoteSearch] = useState<RemoteNavSearchState | null>(null);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [confirmDeleteThreadId, setConfirmDeleteThreadId] = useState<string | null>(null);
 
-  const scopeContainerRef = useRef<HTMLDivElement | null>(null);
-  const scopeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+  const overlayDialogRef = useRef<HTMLDivElement | null>(null);
   const searchSeqRef = useRef(0);
   const nowMs = useNowMinute();
 
-  const closeScopePopover = useCallback((restoreFocus = false) => {
-    setScopeOpen(false);
-    if (restoreFocus) {
-      scopeTriggerRef.current?.focus();
-    }
-  }, []);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes project scope popover on outside click or capture-phase Escape
-  useEffect(() => {
-    if (!scopeOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (scopeContainerRef.current && !scopeContainerRef.current.contains(event.target as Node)) {
-        closeScopePopover(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeScopePopover(true);
-      }
-    };
-    globalThis.document?.addEventListener("mousedown", handlePointerDown);
-    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      globalThis.document?.removeEventListener("mousedown", handlePointerDown);
-      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [closeScopePopover, scopeOpen]);
+  useRestoreFocus(isOverlay, searchInputRef);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes overlay navigation drawer on Escape in half-tile mode
   useEffect(() => {
@@ -1270,19 +1321,53 @@ export function NavRail({
       shell.olderSettled.counts.length === 0 ||
       flatThreads.unloadedSettledCount > 0);
 
+  const firstVisibleThreadId =
+    flatThreads.pinned[0]?.thread.id ??
+    flatThreads.active[0]?.thread.id ??
+    remoteActiveSearchRows[0]?.threadId ??
+    visibleSettledRows[0]?.thread.id ??
+    remoteSettledSearchRows[0]?.threadId ??
+    null;
+
+  const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") {
+      if (query.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        setQuery("");
+      } else {
+        event.currentTarget.blur();
+      }
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      const firstRowBtn = navRef.current?.querySelector<HTMLButtonElement>(
+        "[data-thread-card] > button, [data-settled-thread-row] > button, [data-remote-active-row], [data-remote-settled-row]",
+      );
+      firstRowBtn?.focus();
+      return;
+    }
+    if (event.key === "Enter" && firstVisibleThreadId !== null) {
+      event.preventDefault();
+      handleSelectThread(firstVisibleThreadId);
+    }
+  };
+
   const renderRemoteSearchRow = (row: RemoteNavSearchRow, section: "active" | "settled") => {
     const isSelected = row.threadId === activeThreadId;
     return (
       <button
         key={row.threadId}
         type="button"
+        data-focus-inset="true"
         data-remote-active-row={section === "active" ? row.threadId : undefined}
         data-remote-settled-row={section === "settled" ? row.threadId : undefined}
         data-remote-title={row.title}
         data-remote-project={row.project?.id}
         aria-current={isSelected ? "page" : undefined}
         onClick={() => handleSelectThread(row.threadId)}
-        className={`flex w-full cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus:outline-none ${
+        className={`flex w-full cursor-pointer items-start gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors ${
           isSelected
             ? "bg-[var(--surface-active)]"
             : "bg-transparent hover:bg-[var(--surface-hover)]"
@@ -1303,13 +1388,11 @@ export function NavRail({
             {row.title}
           </span>
           {row.snippet ? (
-            <span className="block truncate text-[11px] text-[var(--ink-muted)]">
-              {row.snippet}
-            </span>
+            <span className="block truncate text-2xs text-[var(--ink-muted)]">{row.snippet}</span>
           ) : null}
         </span>
         {row.timestamp ? (
-          <span className="ml-auto shrink-0 text-[11px] text-[var(--ink-muted)] tabular-nums">
+          <span className="ml-auto shrink-0 text-2xs text-[var(--ink-muted)] tabular-nums">
             {formatRelativeAge(row.timestamp, nowMs)}
           </span>
         ) : null}
@@ -1350,10 +1433,10 @@ export function NavRail({
           : "border-[var(--hairline-subtle)]"
       }`}
     >
-      <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 px-2.5">
+      <div className="flex h-[var(--topbar-height)] shrink-0 items-center justify-between gap-1.5 px-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <img src="/favicon.svg" alt="" className="h-4 w-4 shrink-0" />
-          <span className="truncate text-[13px] font-semibold tracking-tight text-[var(--ink-primary)]">
+          <span className="truncate text-ui font-semibold tracking-tight text-[var(--ink-primary)]">
             Хоботница
           </span>
         </div>
@@ -1364,7 +1447,7 @@ export function NavRail({
               type="button"
               onClick={handleJumpNeedsYou}
               aria-label={`Needs You (${globalNeedsYouCount})`}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-needs-you)] tabular-nums hover:brightness-110"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-2 py-0.5 text-2xs font-medium text-[var(--status-needs-you)] tabular-nums hover:brightness-110"
             >
               <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{globalNeedsYouCount}</span>
@@ -1376,16 +1459,19 @@ export function NavRail({
               type="button"
               onClick={onCloseOverlay}
               aria-label="Close navigation"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           ) : (
             <button
               type="button"
-              onClick={toggleSidebarCollapsed}
+              onClick={() => {
+                setNavOverlayOpen(false);
+                toggleSidebarCollapsed();
+              }}
               aria-label="Collapse sidebar"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <PanelLeftClose className="h-3.5 w-3.5" />
             </button>
@@ -1394,13 +1480,14 @@ export function NavRail({
       </div>
 
       <div className="flex shrink-0 items-center gap-1 px-2 pb-1.5">
-        <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md bg-[var(--surface-subtle)] px-2 text-xs text-[var(--ink-primary)] transition-colors focus-within:bg-[var(--surface-hover)]">
+        <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent bg-[var(--surface-subtle)] px-2 text-xs text-[var(--ink-primary)] transition-colors focus-within:border-[var(--ring-focus)] focus-within:bg-[var(--surface-hover)]">
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
           <input
             ref={searchInputRef}
             type="text"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={handleSearchKeyDown}
             placeholder="Search"
             aria-label="Search threads"
             className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
@@ -1413,126 +1500,79 @@ export function NavRail({
                 searchInputRef.current?.focus();
               }}
               aria-label="Clear search"
-              className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+              className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3 w-3" />
             </button>
           ) : null}
         </div>
 
-        <div ref={scopeContainerRef} className="relative shrink-0">
-          <button
-            ref={scopeTriggerRef}
-            type="button"
-            onClick={() => setScopeOpen((prev) => !prev)}
-            aria-label="Filter by project"
-            aria-haspopup="dialog"
-            aria-expanded={scopeOpen}
-            className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-transparent transition-colors ${
-              scopedProject !== null
-                ? "bg-[var(--surface-active)] text-[var(--ink-primary)] hover:bg-[var(--surface-active)]"
-                : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            {scopedProject !== null ? (
-              <ProjectFavicon project={scopedProject} size="xs" />
-            ) : (
-              <Folder className="h-3.5 w-3.5" />
-            )}
-          </button>
-
-          {scopeOpen ? (
-            <div
-              role="dialog"
-              aria-label="Filter by project"
-              className="absolute top-full right-0 z-40 mt-1 w-52 max-w-[calc(100vw-24px)] overflow-hidden rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
-            >
-              <div
-                role="listbox"
-                aria-label="Projects"
-                className="max-h-64 space-y-0.5 overflow-y-auto"
+        <PanelErrorBoundary panelName="Project filter" inline={true}>
+          <Suspense
+            fallback={
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={false}
+                aria-label="Filter by project"
+                className={`inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent transition-colors ${
+                  scopedProject !== null
+                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)] hover:bg-[var(--surface-active)]"
+                    : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                }`}
               >
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={effectiveSelectedProjectId === null}
-                  onClick={() => {
-                    setSelectedProjectFilterId(null);
-                    closeScopePopover(true);
-                  }}
-                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
-                    effectiveSelectedProjectId === null
-                      ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
-                      : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-                    <span className="truncate">All projects</span>
-                  </span>
-                  {effectiveSelectedProjectId === null ? (
-                    <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ink-primary)]" />
-                  ) : null}
-                </button>
-
-                {projects.map((project) => {
-                  const isCurrent = effectiveSelectedProjectId === project.id;
-                  return (
-                    <button
-                      key={project.id}
-                      type="button"
-                      role="option"
-                      aria-selected={isCurrent}
-                      onClick={() => {
-                        setSelectedProjectFilterId(project.id);
-                        closeScopePopover(true);
-                      }}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
-                        isCurrent
-                          ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
-                          : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <ProjectFavicon project={project} size="xs" />
-                        <span className="truncate">{project.title}</span>
-                      </span>
-                      {isCurrent ? (
-                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ink-primary)]" />
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-1 border-t border-[var(--hairline-subtle)] pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    closeScopePopover(false);
-                    handleOpenAddProject();
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-                  <span>Add project</span>
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </div>
+                {scopedProject !== null ? (
+                  <ProjectFavicon project={scopedProject} size="xs" />
+                ) : (
+                  <Folder className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            }
+          >
+            <ProjectSwitcher
+              projects={projects}
+              selectedProjectId={effectiveSelectedProjectId}
+              onSelectProject={(projectId) => setSelectedProjectFilterId(projectId)}
+              onAddProject={handleOpenAddProject}
+              mode="filter"
+              variant="icon-trigger"
+              className="shrink-0"
+            />
+          </Suspense>
+        </PanelErrorBoundary>
 
         <button
           type="button"
           onClick={() => handleStartDraftFromNav(effectiveSelectedProjectId)}
           aria-label="New thread"
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           <SquarePen className="h-3.5 w-3.5" />
         </button>
       </div>
 
+      {scopedProject !== null ? (
+        <div
+          className="flex shrink-0 items-center px-2 pb-1.5"
+          data-active-project-filter-chip="true"
+        >
+          <span className="inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] bg-[var(--surface-chip)] py-0.5 pr-1 pl-1.5 text-2xs text-[var(--ink-primary)]">
+            <ProjectFavicon project={scopedProject} size="xs" />
+            <span className="truncate font-medium">{scopedProject.title}</span>
+            <button
+              type="button"
+              onClick={() => setSelectedProjectFilterId(null)}
+              aria-label={`Clear ${scopedProject.title} filter`}
+              className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </span>
+        </div>
+      ) : null}
+
       <nav
+        ref={navRef}
         aria-label="Threads"
         onContextMenu={handleNavContextMenu}
         className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-1"
@@ -1564,20 +1604,31 @@ export function NavRail({
               <button
                 type="button"
                 onClick={() => setSelectedProjectFilterId(null)}
-                className="cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 Show all projects
               </button>
             </div>
           ) : (
-            <div className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
-              No active threads.
+            <div className="flex flex-col items-center gap-2.5 px-3 py-8 text-center">
+              <p className="text-xs text-[var(--ink-muted)]">No active threads.</p>
+              <button
+                type="button"
+                onClick={() => handleStartDraftFromNav(null)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-hover)]"
+              >
+                <SquarePen className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>New thread</span>
+              </button>
             </div>
           )
         ) : (
           <div>
             {flatThreads.pinned.length > 0 ? (
               <div className="space-y-0.5" data-thread-section="pinned">
+                <div className="px-2 pt-0.5 pb-1 text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
+                  Pinned
+                </div>
                 {flatThreads.pinned.map(renderThreadCard)}
               </div>
             ) : null}
@@ -1596,12 +1647,15 @@ export function NavRail({
           </div>
         )}
 
-        <div className="mt-auto pt-2" data-settled-shelf="true">
+        <div
+          className="mt-3 border-t border-[var(--hairline-subtle)] pt-2"
+          data-settled-shelf="true"
+        >
           <button
             type="button"
             aria-expanded={isSettledShelfOpen}
             onClick={() => setSettledShelfExpanded(!settledShelfExpanded)}
-            className="flex h-8 w-full cursor-pointer items-center justify-between rounded-md px-2 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="flex h-8 w-full cursor-pointer items-center justify-between rounded-[var(--radius-control)] px-2 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <span>Settled</span>
             <span className="inline-flex items-center gap-1">
@@ -1645,7 +1699,7 @@ export function NavRail({
           ) : null}
 
           {isSettledShelfOpen && isRemoteSearching ? (
-            <p className="px-2 py-1.5 text-[11px] text-[var(--ink-muted)]">
+            <p className="px-2 py-1.5 text-2xs text-[var(--ink-muted)]">
               Searching older threads...
             </p>
           ) : null}
@@ -1661,7 +1715,7 @@ export function NavRail({
                     : loadOlderSettledThreads()
                 ).catch(() => undefined);
               }}
-              className="mt-1 flex h-7 w-full cursor-pointer items-center justify-center rounded-md text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-50"
+              className="mt-1 flex h-7 w-full cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-50"
             >
               {shell.olderSettledLoading ? "Loading..." : "Show 25 more"}
             </button>
@@ -1677,7 +1731,9 @@ export function NavRail({
             if (isOverlay) onCloseOverlay?.();
           }}
           aria-label="Open settings"
-          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces Settings shortcut hint on hover
+          title="Settings (Ctrl+,)"
+          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           <Settings className="h-3.5 w-3.5" />
         </button>
@@ -1689,7 +1745,9 @@ export function NavRail({
             if (isOverlay) onCloseOverlay?.();
           }}
           aria-label={`Providers (${providerSummary.ready}/${providerSummary.total} ready)`}
-          className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces provider readiness summary on hover
+          title={`Providers (${providerSummary.ready}/${providerSummary.total} ready)`}
+          className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           <Cpu className="h-3.5 w-3.5" />
           {providerSummary.hasWarningOrError ? (
@@ -1714,7 +1772,9 @@ export function NavRail({
             if (isOverlay) onCloseOverlay?.();
           }}
           aria-label="Keyboard shortcuts"
-          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces keyboard shortcuts label on hover
+          title="Keyboard shortcuts"
+          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           <Keyboard className="h-3.5 w-3.5" />
         </button>
@@ -1726,7 +1786,9 @@ export function NavRail({
             if (isOverlay) onCloseOverlay?.();
           }}
           aria-label="Open command palette"
-          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces Command Palette shortcut hint on hover
+          title="Command palette (Ctrl+K)"
+          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           <Command className="h-3.5 w-3.5" />
         </button>
@@ -1738,14 +1800,26 @@ export function NavRail({
     return (
       <div
         data-nav-overlay="true"
-        className="fixed inset-0 z-40 flex bg-black/72"
+        className="fixed inset-0 z-[var(--z-drawer)] flex bg-[var(--surface-scrim)]"
         onMouseDown={(event) => {
           if (event.target === event.currentTarget) {
             onCloseOverlay?.();
           }
         }}
+        onKeyDown={(event) => {
+          handleModalFocusTrap(event, overlayDialogRef.current);
+        }}
       >
-        {railContent}
+        <div
+          ref={overlayDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Workspace navigation"
+          tabIndex={-1}
+          className="flex h-full focus:outline-none"
+        >
+          {railContent}
+        </div>
       </div>
     );
   }

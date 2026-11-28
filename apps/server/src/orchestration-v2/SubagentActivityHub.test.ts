@@ -63,6 +63,7 @@ function makeSubagentRecord(
     startedAt: overrides.startedAt === undefined ? now : overrides.startedAt,
     completedAt: overrides.completedAt ?? null,
     updatedAt: overrides.updatedAt ?? now,
+    ...(overrides.modelSelection === undefined ? {} : { modelSelection: overrides.modelSelection }),
     ...(overrides.progress === undefined ? {} : { progress: overrides.progress }),
   };
 }
@@ -1383,6 +1384,728 @@ describe("SubagentActivityHub", () => {
         assert.equal(batchShell?.activeSubagentCount, 1);
         assert.equal(singleShell?.activeSubagentCount, 1);
         assert.equal(inMemoryShell.activeSubagentCount, 1);
+      }).pipe(Effect.provide(Layer.mergeAll(layerDb, layerStore)));
+    },
+  );
+
+  it.effect(
+    "tracks unbounded toolCallCount, effort, bounded failure diagnostics, and bounded plan steps preview",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make();
+        const parentId = ThreadId.make("thread-diag-parent");
+        const childId = ThreadId.make("thread-diag-child");
+        const subId = NodeId.make("sub-diag-1");
+        const now = DateTime.makeUnsafe("2026-11-28T00:00:00.000Z");
+
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: parentId,
+          event: {
+            type: "subagent.updated",
+            driver: CLAUDE_DRIVER,
+            subagent: makeSubagentRecord({
+              id: subId,
+              threadId: parentId,
+              origin: "app_owned",
+              childThreadId: childId,
+              modelSelection: {
+                instanceId: CLAUDE_INSTANCE,
+                model: "claude-opus-5-5",
+                options: [{ id: "reasoningEffort", value: "xhigh" }],
+              },
+            }),
+          },
+        });
+
+        // 20 distinct tool calls (> 16 workingSet cap), with repeated updates for the same item id.
+        for (let i = 1; i <= 20; i += 1) {
+          const itemId = TurnItemId.make(`item-tool-${i}`);
+          for (const status of ["running", "completed"] as const) {
+            yield* hub.ingestProviderEvent({
+              providerSessionId: SESSION_1,
+              providerInstanceId: CLAUDE_INSTANCE,
+              threadId: childId,
+              event: {
+                type: "turn_item.updated",
+                driver: CLAUDE_DRIVER,
+                turnItem: {
+                  id: itemId,
+                  threadId: childId,
+                  runId: RunId.make("run-1"),
+                  nodeId: null,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: i,
+                  status,
+                  title: `Edit file ${i}`,
+                  startedAt: now,
+                  completedAt: status === "completed" ? now : null,
+                  updatedAt: now,
+                  type: "file_change",
+                  fileName: `/workspace/file-${i}.ts`,
+                },
+              },
+            });
+          }
+        }
+
+        // 15 plan steps including skipped & failed plus an oversized step text (> 80 chars).
+        const longStepText = `Investigate ${"very-long-step-description-".repeat(5)}end`;
+        const steps = [
+          { id: "s1", text: "Read codebase", status: "completed" as const },
+          { id: "s2", text: longStepText, status: "running" as const },
+          { id: "s3", text: "Skip legacy path", status: "skipped" as const },
+          { id: "s4", text: "Broken lint check", status: "failed" as const },
+          ...Array.from({ length: 11 }, (_, idx) => ({
+            id: `s${idx + 5}`,
+            text: `Pending task ${idx + 5}`,
+            status: "pending" as const,
+          })),
+        ];
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: childId,
+          event: {
+            type: "plan.updated",
+            driver: CLAUDE_DRIVER,
+            plan: {
+              id: PlanId.make("plan-diag"),
+              threadId: childId,
+              runId: RunId.make("run-1"),
+              nodeId: NodeId.make("node-child"),
+              status: "active",
+              kind: "todo_list",
+              steps,
+            },
+          },
+        });
+
+        // Terminal failure with oversized failure message (> 240 chars)
+        const longFailureMessage = `Upstream failure: ${"details ".repeat(60)}`;
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: childId,
+          event: {
+            type: "turn.terminal",
+            driver: CLAUDE_DRIVER,
+            providerThreadId: ProviderThreadId.make("pt-diag"),
+            providerTurnId: ProviderTurnId.make("pturn-diag"),
+            runOrdinal: 1,
+            failureItemOrdinal: 25,
+            status: "failed",
+            failure: {
+              class: "provider_error",
+              message: longFailureMessage,
+              code: "500",
+              retryable: false,
+            },
+            threadDisposition: "reusable",
+          },
+        });
+
+        const entry = (yield* hub.getSnapshot()).find((e) => e.key === childId);
+        assert.isDefined(entry);
+        assert.equal(entry?.effort, "xhigh");
+        assert.equal(entry?.workingSet.length, 16);
+        assert.equal(entry?.toolCallCount, 20);
+        assert.equal(entry?.planProgress?.completed, 1);
+        assert.equal(entry?.planProgress?.total, 15);
+        assert.equal(entry?.planProgress?.steps?.length, 12);
+        assert.equal(entry?.planProgress?.steps?.[0]?.status, "completed");
+        assert.isAtMost(entry?.planProgress?.steps?.[1]?.text.length ?? 999, 80);
+        assert.equal(entry?.planProgress?.steps?.[2]?.status, "skipped");
+        assert.equal(entry?.planProgress?.steps?.[3]?.status, "failed");
+        assert.equal(entry?.failureClass, "provider_error");
+        assert.isNotNull(entry?.failureSummary);
+        assert.isAtMost(entry?.failureSummary?.length ?? 999, 240);
+
+        // Also verify effort extraction for `effort` and `thought_level` options.
+        const childEffortId = ThreadId.make("thread-diag-effort-opt");
+        const childThoughtId = ThreadId.make("thread-diag-thought-opt");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: parentId,
+          event: {
+            type: "subagent.updated",
+            driver: CLAUDE_DRIVER,
+            subagent: makeSubagentRecord({
+              id: NodeId.make("sub-diag-effort"),
+              threadId: parentId,
+              origin: "app_owned",
+              childThreadId: childEffortId,
+              modelSelection: {
+                instanceId: CLAUDE_INSTANCE,
+                model: "claude-opus-5-5",
+                options: [{ id: "effort", value: "max" }],
+              },
+            }),
+          },
+        });
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CODEX_INSTANCE,
+          threadId: parentId,
+          event: {
+            type: "subagent.updated",
+            driver: CODEX_DRIVER,
+            subagent: makeSubagentRecord({
+              id: NodeId.make("sub-diag-thought"),
+              threadId: parentId,
+              origin: "app_owned",
+              childThreadId: childThoughtId,
+              modelSelection: {
+                instanceId: CODEX_INSTANCE,
+                model: "gpt-5.4",
+                options: [{ id: "thought_level", value: "medium" }],
+              },
+            }),
+          },
+        });
+        const allEntries = yield* hub.getSnapshot();
+        assert.equal(allEntries.find((e) => e.key === childEffortId)?.effort, "max");
+        assert.equal(allEntries.find((e) => e.key === childThoughtId)?.effort, "medium");
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "enriches ProjectionStore.listThreadSubagentsPage with persisted effort, toolCallCount, failure diagnostics, planProgress.steps, and tokenUsage",
+    () => {
+      const layerDb = SqlitePersistence.layerMemory;
+      const layerStore = ProjectionStore.layer.pipe(Layer.provide(layerDb));
+      return Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const now = DateTime.makeUnsafe("2026-11-28T02:00:00.000Z");
+        const projectId = ProjectId.make("project-page-diag");
+        const parentId = ThreadId.make("thread-page-diag-parent");
+        const childId = ThreadId.make("thread-page-diag-child");
+        const runId = RunId.make("run-page-diag");
+        const subId = NodeId.make("sub-page-diag-1");
+
+        const createThread = (
+          id: ThreadId,
+          parentThreadId: ThreadId | null,
+          options?: ReadonlyArray<{ readonly id: string; readonly value: string }>,
+        ) =>
+          store.apply({
+            id: EventId.make(`evt-pd-t-${id}`),
+            type: "thread.created",
+            threadId: id,
+            occurredAt: now,
+            payload: {
+              createdBy: parentThreadId === null ? "user" : "agent",
+              creationSource: parentThreadId === null ? "web" : "mcp",
+              id,
+              projectId,
+              title: parentThreadId === null ? "Parent" : "Child",
+              providerInstanceId: CODEX_INSTANCE,
+              modelSelection: {
+                instanceId: CODEX_INSTANCE,
+                model: "gpt-5.4",
+                ...(options === undefined ? {} : { options }),
+              },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId,
+                relationshipToParent: parentThreadId === null ? null : "subagent",
+                rootThreadId: parentId,
+              },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          });
+
+        yield* createThread(parentId, null);
+        yield* createThread(childId, parentId, [{ id: "effort", value: "high" }]);
+
+        yield* store.apply({
+          id: EventId.make("evt-pd-sub"),
+          type: "subagent.updated",
+          threadId: parentId,
+          runId,
+          occurredAt: now,
+          payload: makeSubagentRecord({
+            id: subId,
+            threadId: parentId,
+            runId,
+            origin: "app_owned",
+            childThreadId: childId,
+            status: "failed",
+            result: "Fallback summary",
+            startedAt: now,
+            updatedAt: now,
+            completedAt: now,
+          }),
+        });
+
+        for (let i = 1; i <= 3; i += 1) {
+          yield* store.apply({
+            id: EventId.make(`evt-pd-tool-${i}`),
+            type: "turn-item.updated",
+            threadId: childId,
+            runId: RunId.make("run-child-1"),
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`ti-pd-tool-${i}`),
+              threadId: childId,
+              runId: RunId.make("run-child-1"),
+              nodeId: NodeId.make("node-child-root"),
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: i,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "command_execution",
+              input: `echo ${i}`,
+            },
+          });
+        }
+
+        yield* store.apply({
+          id: EventId.make("evt-pd-err"),
+          type: "turn-item.updated",
+          threadId: childId,
+          runId: RunId.make("run-child-1"),
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("ti-pd-err"),
+            threadId: childId,
+            runId: RunId.make("run-child-1"),
+            nodeId: NodeId.make("node-child-root"),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 4,
+            status: "failed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "error",
+            failure: {
+              class: "usage_limit",
+              message: "Quota exhausted on child worker",
+              code: "429",
+              retryable: true,
+            },
+          },
+        });
+
+        yield* store.apply({
+          id: EventId.make("evt-pd-plan"),
+          type: "plan.updated",
+          threadId: childId,
+          runId: RunId.make("run-child-1"),
+          occurredAt: now,
+          payload: {
+            id: PlanId.make("plan-pd-child"),
+            threadId: childId,
+            runId: RunId.make("run-child-1"),
+            nodeId: NodeId.make("node-child-root"),
+            status: "active",
+            kind: "todo_list",
+            steps: [
+              { id: "s1", text: "Analyze", status: "completed" },
+              { id: "s2", text: "Deploy", status: "failed" },
+              { id: "s3", text: "Cleanup", status: "skipped" },
+            ],
+          },
+        });
+
+        yield* store.apply({
+          id: EventId.make("evt-pd-pturn"),
+          type: "provider-turn.updated",
+          threadId: childId,
+          occurredAt: now,
+          payload: {
+            id: ProviderTurnId.make("pturn-pd-1"),
+            providerThreadId: ProviderThreadId.make("pt-pd-1"),
+            nodeId: NodeId.make("node-child-root"),
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "failed",
+            startedAt: now,
+            completedAt: now,
+            tokenUsage: {
+              usedTokens: 4200,
+              inputTokens: 3000,
+              outputTokens: 1200,
+              cachedInputTokens: 500,
+              updatedAt: "2026-11-28T02:00:00.000Z",
+            },
+          },
+        });
+
+        const page = yield* store.listThreadSubagentsPage({ threadId: parentId, limit: 10 });
+        assert.equal(page.subagents.length, 1);
+        const row = page.subagents[0]!;
+        assert.equal(row.effort, "high");
+        assert.equal(row.toolCallCount, 3);
+        assert.equal(row.failureClass, "usage_limit");
+        assert.equal(row.failureSummary, "Quota exhausted on child worker");
+        assert.deepStrictEqual(row.planProgress, {
+          completed: 1,
+          total: 3,
+          currentStep: null,
+          steps: [
+            { text: "Analyze", status: "completed" },
+            { text: "Deploy", status: "failed" },
+            { text: "Cleanup", status: "skipped" },
+          ],
+        });
+        assert.deepStrictEqual(row.tokenUsage, {
+          inputTokens: 3000,
+          outputTokens: 1200,
+          cachedInputTokens: 500,
+          totalTokens: 4200,
+        });
+      }).pipe(Effect.provide(Layer.mergeAll(layerDb, layerStore)));
+    },
+  );
+
+  it.effect(
+    "populates bounded pendingOperatorActions on thread shells (excluding parent-audience questions and capping at 8)",
+    () => {
+      const layerDb = SqlitePersistence.layerMemory;
+      const layerStore = ProjectionStore.layer.pipe(Layer.provide(layerDb));
+      return Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const now = DateTime.makeUnsafe("2026-11-28T01:00:00.000Z");
+        const projectId = ProjectId.make("project-op-actions");
+        const rootThreadId = ThreadId.make("thread-op-root");
+        const subThreadId = ThreadId.make("thread-op-sub");
+        const rootRunId = RunId.make("run-op-root");
+        const subRunId = RunId.make("run-op-sub");
+
+        const createThread = (id: ThreadId, parentThreadId: ThreadId | null) =>
+          store.apply({
+            id: EventId.make(`evt-t-${id}`),
+            type: "thread.created",
+            threadId: id,
+            occurredAt: now,
+            payload: {
+              createdBy: parentThreadId === null ? "user" : "agent",
+              creationSource: parentThreadId === null ? "web" : "mcp",
+              id,
+              projectId,
+              title: parentThreadId === null ? "Root" : "Subagent",
+              providerInstanceId: CODEX_INSTANCE,
+              modelSelection: {
+                instanceId: CODEX_INSTANCE,
+                model: "gpt-5.4",
+                options: [{ id: "thought_level", value: "high" }],
+              },
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId,
+                relationshipToParent: parentThreadId === null ? null : "subagent",
+                rootThreadId,
+              },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          });
+
+        const createRun = (threadId: ThreadId, runId: RunId) =>
+          store.apply({
+            id: EventId.make(`evt-r-${runId}`),
+            type: "run.created",
+            threadId,
+            runId,
+            occurredAt: now,
+            payload: {
+              id: runId,
+              threadId,
+              ordinal: 1,
+              providerInstanceId: CODEX_INSTANCE,
+              modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+              providerThreadId: null,
+              userMessageId: MessageId.make(`msg-${runId}`),
+              rootNodeId: NodeId.make(`node-${runId}`),
+              activeAttemptId: null,
+              status: "running",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: null,
+              contextHandoffId: null,
+            },
+          });
+
+        yield* createThread(rootThreadId, null);
+        yield* createThread(subThreadId, rootThreadId);
+        yield* createRun(rootThreadId, rootRunId);
+        yield* createRun(subThreadId, subRunId);
+
+        // Root thread: 8 approvals + 1 operator question + 1 waiting pending secret + 1 already-saved secret = 10 operator actions (capped to 8)
+        for (let i = 1; i <= 8; i += 1) {
+          const ts = DateTime.makeUnsafe(`2026-11-28T01:00:${String(i).padStart(2, "0")}.000Z`);
+          const reqId = RuntimeRequestId.make(`rreq-root-${i}`);
+          yield* store.apply({
+            id: EventId.make(`evt-rr-root-${i}`),
+            type: "runtime-request.updated",
+            threadId: rootThreadId,
+            runId: rootRunId,
+            occurredAt: ts,
+            payload: {
+              id: reqId,
+              nodeId: NodeId.make(`node-${rootRunId}`),
+              providerTurnId: ProviderTurnId.make("pt-1"),
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: { type: "live", providerSessionId: SESSION_1 },
+              createdAt: ts,
+              resolvedAt: null,
+            },
+          });
+          yield* store.apply({
+            id: EventId.make(`evt-ti-root-${i}`),
+            type: "turn-item.updated",
+            threadId: rootThreadId,
+            runId: rootRunId,
+            occurredAt: ts,
+            payload: {
+              id: TurnItemId.make(`ti-appr-${i}`),
+              threadId: rootThreadId,
+              runId: rootRunId,
+              nodeId: NodeId.make(`node-${rootRunId}`),
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: i,
+              status: "waiting",
+              title: null,
+              startedAt: ts,
+              completedAt: null,
+              updatedAt: ts,
+              type: "approval_request",
+              requestId: reqId,
+              requestKind: "command",
+              prompt: i === 8 ? `Run ${"long-command-".repeat(20)}` : `Approve command ${i}`,
+            },
+          });
+        }
+        const qTs = DateTime.makeUnsafe("2026-11-28T01:00:09.000Z");
+        yield* store.apply({
+          id: EventId.make("evt-rr-root-q"),
+          type: "runtime-request.updated",
+          threadId: rootThreadId,
+          runId: rootRunId,
+          occurredAt: qTs,
+          payload: {
+            id: RuntimeRequestId.make("rreq-root-q"),
+            nodeId: NodeId.make(`node-${rootRunId}`),
+            providerTurnId: ProviderTurnId.make("pt-1"),
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "live", providerSessionId: SESSION_1 },
+            createdAt: qTs,
+            resolvedAt: null,
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("evt-ti-root-q"),
+          type: "turn-item.updated",
+          threadId: rootThreadId,
+          runId: rootRunId,
+          occurredAt: qTs,
+          payload: {
+            id: TurnItemId.make("ti-root-q"),
+            threadId: rootThreadId,
+            runId: rootRunId,
+            nodeId: NodeId.make(`node-${rootRunId}`),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 9,
+            status: "waiting",
+            title: null,
+            startedAt: qTs,
+            completedAt: null,
+            updatedAt: qTs,
+            type: "user_input_request",
+            requestId: RuntimeRequestId.make("rreq-root-q"),
+            questions: [
+              { id: "q1", header: "Target env", question: "Staging or prod?", options: [] },
+            ],
+          },
+        });
+        const sTs = DateTime.makeUnsafe("2026-11-28T01:00:10.000Z");
+        yield* store.apply({
+          id: EventId.make("evt-ti-root-secret"),
+          type: "turn-item.updated",
+          threadId: rootThreadId,
+          runId: rootRunId,
+          occurredAt: sTs,
+          payload: {
+            id: TurnItemId.make("ti-root-secret"),
+            threadId: rootThreadId,
+            runId: rootRunId,
+            nodeId: NodeId.make(`node-${rootRunId}`),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 10,
+            status: "waiting",
+            title: null,
+            startedAt: sTs,
+            completedAt: null,
+            updatedAt: sTs,
+            type: "secret_request",
+            label: "NPM_TOKEN",
+            reason: "Publish package",
+            placeholder: "npm_secret_placeholder",
+            secretStatus: "pending",
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("evt-ti-root-secret-saved"),
+          type: "turn-item.updated",
+          threadId: rootThreadId,
+          runId: rootRunId,
+          occurredAt: sTs,
+          payload: {
+            id: TurnItemId.make("ti-root-secret-saved"),
+            threadId: rootThreadId,
+            runId: rootRunId,
+            nodeId: NodeId.make(`node-${rootRunId}`),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 11,
+            status: "waiting",
+            title: null,
+            startedAt: sTs,
+            completedAt: null,
+            updatedAt: sTs,
+            type: "secret_request",
+            label: "ALREADY_SAVED",
+            reason: "Already handled",
+            secretStatus: "saved",
+          },
+        });
+
+        // Subagent thread: 1 parent-audience user_input (MUST BE EXCLUDED) + 1 operator approval (INCLUDED)
+        yield* store.apply({
+          id: EventId.make("evt-rr-sub-q"),
+          type: "runtime-request.updated",
+          threadId: subThreadId,
+          runId: subRunId,
+          occurredAt: qTs,
+          payload: {
+            id: RuntimeRequestId.make("rreq-sub-q"),
+            nodeId: NodeId.make(`node-${subRunId}`),
+            providerTurnId: ProviderTurnId.make("pt-sub"),
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "live", providerSessionId: SESSION_1 },
+            createdAt: qTs,
+            resolvedAt: null,
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("evt-rr-sub-appr"),
+          type: "runtime-request.updated",
+          threadId: subThreadId,
+          runId: subRunId,
+          occurredAt: sTs,
+          payload: {
+            id: RuntimeRequestId.make("rreq-sub-appr"),
+            nodeId: NodeId.make(`node-${subRunId}`),
+            providerTurnId: ProviderTurnId.make("pt-sub"),
+            nativeRequestRef: null,
+            kind: "file-change",
+            status: "pending",
+            responseCapability: { type: "live", providerSessionId: SESSION_1 },
+            createdAt: sTs,
+            resolvedAt: null,
+          },
+        });
+
+        const snapshot = yield* store.getShellSnapshot();
+        const rootBatch = snapshot.threads.find((t) => t.id === rootThreadId)!;
+        const rootSingle = (yield* store.getThreadShell(rootThreadId))!;
+        const rootInMem = ProjectionStore.threadShellFromProjection(
+          yield* store.getThreadProjection(rootThreadId),
+        );
+
+        for (const shell of [rootBatch, rootSingle, rootInMem]) {
+          assert.equal(shell.pendingOperatorActionCount, 10);
+          assert.equal(shell.pendingOperatorActions?.length, 8);
+          assert.deepStrictEqual(shell.pendingOperatorActions?.[0], {
+            kind: "secret",
+            id: "ti-root-secret",
+            summary: "NPM_TOKEN",
+            createdAt: "2026-11-28T01:00:10.000Z",
+          });
+          assert.deepStrictEqual(shell.pendingOperatorActions?.[1], {
+            kind: "question",
+            id: "rreq-root-q",
+            summary: "Target env",
+            createdAt: "2026-11-28T01:00:09.000Z",
+          });
+          assert.equal(shell.pendingOperatorActions?.[2]?.kind, "approval");
+          assert.isAtMost(shell.pendingOperatorActions?.[2]?.summary.length ?? 999, 160);
+          assert.isFalse(
+            JSON.stringify(shell.pendingOperatorActions).includes("npm_secret_placeholder"),
+          );
+        }
+
+        const subBatch = snapshot.threads.find((t) => t.id === subThreadId)!;
+        const subSingle = (yield* store.getThreadShell(subThreadId))!;
+        const subInMem = ProjectionStore.threadShellFromProjection(
+          yield* store.getThreadProjection(subThreadId),
+        );
+        for (const shell of [subBatch, subSingle, subInMem]) {
+          assert.equal(shell.pendingOperatorActionCount, 1);
+          assert.deepStrictEqual(shell.pendingOperatorActions, [
+            {
+              kind: "approval",
+              id: "rreq-sub-appr",
+              summary: "Approval required (file-change)",
+              createdAt: "2026-11-28T01:00:10.000Z",
+            },
+          ]);
+        }
       }).pipe(Effect.provide(Layer.mergeAll(layerDb, layerStore)));
     },
   );

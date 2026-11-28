@@ -262,7 +262,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
                 triggerSubmenu(item, event.currentTarget, true);
               }
             }}
-            className={`flex w-full cursor-pointer items-center justify-between gap-4 rounded-lg px-2.5 py-1.5 text-left transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`flex w-full cursor-pointer items-center justify-between gap-4 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${
               isOpen
                 ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
                 : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus:bg-[var(--surface-hover)] focus:text-[var(--ink-primary)]"
@@ -295,7 +295,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
             closeContextMenu();
             item.onSelect();
           }}
-          className={`flex w-full cursor-pointer items-center justify-between gap-4 rounded-lg px-2.5 py-1.5 text-left transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex w-full cursor-pointer items-center justify-between gap-4 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${
             item.danger
               ? "text-[var(--status-failed)] hover:bg-[var(--status-failed-surface)] focus:bg-[var(--status-failed-surface)]"
               : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus:bg-[var(--surface-hover)] focus:text-[var(--ink-primary)]"
@@ -305,7 +305,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
           {item.checked ? (
             <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ink-primary)]" aria-hidden="true" />
           ) : item.shortcut ? (
-            <span className="shrink-0 font-mono text-[10.5px] text-[var(--ink-muted)]">
+            <span className="shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
               {item.shortcut}
             </span>
           ) : null}
@@ -333,7 +333,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
         onKeyDown={(event) => {
           handleVerticalMenuKeyDown(event, primaryMenuRef.current);
         }}
-        className="fixed z-50 min-w-[204px] max-w-[280px] rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)] focus:outline-none"
+        className="fixed z-[var(--z-critical)] min-w-[204px] max-w-[280px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)] focus:outline-none"
       >
         {renderMenuItems(items, false)}
       </div>
@@ -359,7 +359,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
             }
             handleVerticalMenuKeyDown(event, submenuRef.current);
           }}
-          className="fixed z-50 min-w-[196px] max-w-[264px] rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)]"
+          className="fixed z-[var(--z-critical)] min-w-[196px] max-w-[264px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)]"
         >
           {renderMenuItems(openSubmenu.items, true)}
         </div>

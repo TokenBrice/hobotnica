@@ -1,10 +1,39 @@
-import type { WireOrchestrationV2DynamicToolTurnItem } from "@hobotnica/contracts/cockpitWireTypes";
-import { AlertTriangle, ChevronDown, ChevronRight, Columns2, Wrench } from "lucide-react";
-import { memo, useEffect, useState } from "react";
+import type {
+  WireOrchestrationV2DynamicToolTurnItem,
+  WireOrchestrationV2PlanStep,
+  WireOrchestrationV2ThreadShell,
+  WireSubagentTelemetryEntry,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  CircleDot,
+  Columns2,
+  Crosshair,
+  Minus,
+  Wrench,
+} from "lucide-react";
+import { memo, useMemo, useState } from "react";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import type { FleetAgentEntry, FleetWaveGroup } from "../state/fleetReducer.ts";
+import {
+  deriveWaveDisplayLabel,
+  type FleetAgentEntry,
+  type FleetWaveGroup,
+} from "../state/fleetReducer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
+import { selectChildPendingRuntimeRequestsForRoot } from "../state/shellReducer.ts";
+import {
+  describeAgentStatus,
+  formatCompactModelEffort,
+  resolveFirstOperatorPendingRequestId,
+  summarizeFleet,
+} from "../state/subagentFormat.ts";
+import { selectPendingOperatorActions } from "../state/threadSync.ts";
 import { resolveDynamicToolDisplayLabel } from "./CommandRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
@@ -19,71 +48,42 @@ export interface DelegationWaveCardProps {
 }
 
 const EMPTY_FOLDED_TOOLS: ReadonlyArray<WireOrchestrationV2DynamicToolTurnItem> = [];
+const MAX_VISIBLE_AVATARS = 6;
 
-function formatModelEffort(agent: FleetAgentEntry): string | null {
-  if (agent.model && agent.effort) return `${agent.model} · ${agent.effort}`;
-  if (agent.model) return agent.model;
-  if (agent.effort) return agent.effort;
-  return null;
-}
-
-function normalizeForDedupe(value: string): string {
-  return value.trim().replace(/\s+/gu, " ").toLowerCase();
-}
-
-function resolveActivityLine(agent: FleetAgentEntry): string | null {
-  const normalizedTitle = normalizeForDedupe(agent.title);
-  const candidates: Array<string | null> = [];
-  if (agent.activeToolName && agent.currentActivityLabel) {
-    candidates.push(
-      agent.currentActivityLabel.includes(agent.activeToolName)
-        ? agent.currentActivityLabel
-        : `${agent.activeToolName} · ${agent.currentActivityLabel}`,
-    );
-  }
-  candidates.push(agent.activeToolName, agent.currentActivityLabel, agent.latestSnippet);
-
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    const trimmed = candidate.trim();
-    if (trimmed.length === 0) continue;
-    if (normalizeForDedupe(trimmed) === normalizedTitle) continue;
-    return trimmed;
-  }
-  return null;
-}
-
-function resolveFirstPendingRequestId(agent: FleetAgentEntry): string | null {
-  for (const action of agent.pendingActions) {
-    if (action.requestId) return action.requestId;
-  }
-  for (const action of agent.pendingActions) {
-    if (action.turnItemId) return action.turnItemId;
-  }
-  return null;
-}
-
-function resolveAgentStatusDotColor(agent: FleetAgentEntry): string {
-  if (agent.pendingActionCount > 0 || agent.phase === "awaiting_approval") {
-    return "var(--status-needs-you)";
-  }
-  if (agent.isFailed) return "var(--status-failed)";
-  if (agent.isActive) return "var(--status-working)";
-  return "var(--status-success)";
-}
-
-function resolveWaveCompletedAtMs(wave: FleetWaveGroup): number | null {
-  if (wave.activeCount > 0 || wave.needsYouCount > 0 || wave.agents.length === 0) {
+function resolveWaveCompletedAtMs(
+  wave: FleetWaveGroup,
+  hasActive: boolean,
+  hasAttention: boolean,
+): number | null {
+  if (hasActive || hasAttention || wave.agents.length === 0) {
     return null;
   }
   let maxCompletedAt: number | null = null;
   for (const agent of wave.agents) {
-    if (agent.completedAtMs === null) return null;
-    if (maxCompletedAt === null || agent.completedAtMs > maxCompletedAt) {
-      maxCompletedAt = agent.completedAtMs;
+    const candidate = agent.completedAtMs ?? (agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
+    if (candidate !== null && (maxCompletedAt === null || candidate > maxCompletedAt)) {
+      maxCompletedAt = candidate;
     }
   }
-  return maxCompletedAt;
+  return maxCompletedAt ?? (wave.startedAtMs > 0 ? wave.startedAtMs : null);
+}
+
+function resolveAgentCwd(
+  agent: FleetAgentEntry,
+  telemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>,
+  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
+): string | null {
+  const telemetryCwd =
+    telemetryByKey[agent.key]?.cwd ??
+    (agent.childThreadId !== null ? telemetryByKey[agent.childThreadId]?.cwd : null) ??
+    telemetryByKey[agent.subagentId]?.cwd ??
+    null;
+  if (telemetryCwd && telemetryCwd.trim().length > 0) return telemetryCwd.trim();
+  if (agent.childThreadId !== null) {
+    const childWorktree = threadsById[agent.childThreadId]?.worktreePath;
+    if (childWorktree && childWorktree.trim().length > 0) return childWorktree.trim();
+  }
+  return null;
 }
 
 function formatToolPayload(value: unknown): string {
@@ -98,6 +98,32 @@ function formatToolPayload(value: unknown): string {
 
 function resolveFoldedToolLabel(item: WireOrchestrationV2DynamicToolTurnItem): string {
   return resolveDynamicToolDisplayLabel(item, { includeInputDetail: true });
+}
+
+function keyPlanSteps<T extends { readonly text: string }>(
+  steps: ReadonlyArray<T>,
+): ReadonlyArray<{ readonly key: string; readonly step: T }> {
+  const counts = new Map<string, number>();
+  return steps.map((step) => {
+    const occurrence = (counts.get(step.text) ?? 0) + 1;
+    counts.set(step.text, occurrence);
+    return { key: `${step.text}:${occurrence}`, step };
+  });
+}
+
+function PlanStepIcon({ status }: { readonly status: WireOrchestrationV2PlanStep["status"] }) {
+  switch (status) {
+    case "completed":
+      return <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-success)]" />;
+    case "running":
+      return <CircleDot className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-working)]" />;
+    case "failed":
+      return <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-failed)]" />;
+    case "skipped":
+      return <Minus className="mt-0.5 h-3 w-3 shrink-0 text-[var(--ink-muted)]" />;
+    case "pending":
+      return <Circle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--ink-faint)]" />;
+  }
 }
 
 const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
@@ -121,29 +147,24 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
     (item.outputOmitted === true || (item.output === undefined && item.status === "completed"));
   const targetThreadId = item.threadId || threadId;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches full delegation tool input/output lazily only when a folded call is expanded
-  useEffect(() => {
-    if (!expanded || !needsHydration) return;
-    let cancelled = false;
+  const handleToggle = () => {
+    const nextExpanded = !expanded;
+    setExpanded(nextExpanded);
+    if (!nextExpanded || !needsHydration || loading) return;
     setLoading(true);
     setLoadError(null);
     void getTurnItem(targetThreadId, item.id)
       .then((res) => {
-        if (cancelled) return;
         if (res.item?.type === "dynamic_tool") {
           setHydratedItem(res.item);
         }
         setLoading(false);
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
         setLoadError(error instanceof Error ? error.message : String(error));
         setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [expanded, getTurnItem, item.id, needsHydration, targetThreadId]);
+  };
 
   const formattedInput = formatToolPayload(effectiveItem.input);
   const formattedOutput = formatToolPayload(effectiveItem.output);
@@ -154,7 +175,7 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={handleToggle}
         className={`flex min-h-6 w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-[var(--surface-hover)] ${
           failed
             ? "text-[var(--status-failed)]"
@@ -164,7 +185,7 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
         <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
         <span className="min-w-0 flex-1 truncate">{resolveFoldedToolLabel(effectiveItem)}</span>
         {failed ? (
-          <span className="shrink-0 rounded-sm bg-[var(--status-failed-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--status-failed)]">
+          <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-failed-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-failed)]">
             {effectiveItem.status}
           </span>
         ) : null}
@@ -178,29 +199,29 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
       {expanded ? (
         <div className="mt-1 space-y-2 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] p-2.5 text-xs">
           {loading ? (
-            <p className="font-mono text-[11px] text-[var(--ink-muted)]">Loading tool details...</p>
+            <p className="font-mono text-2xs text-[var(--ink-muted)]">Loading tool details...</p>
           ) : null}
           {loadError ? (
-            <p role="alert" className="text-[11px] text-[var(--status-failed)]">
+            <p role="alert" className="text-2xs text-[var(--status-failed)]">
               {loadError}
             </p>
           ) : null}
           {formattedInput ? (
             <div>
-              <p className="mb-1 text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+              <p className="mb-1 text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
                 Input
               </p>
-              <pre className="max-h-48 overflow-auto rounded-md bg-[var(--surface-panel)] p-2 font-mono text-[11px] text-[var(--ink-secondary)]">
+              <pre className="max-h-48 overflow-auto rounded-md bg-[var(--surface-panel)] p-2 font-mono text-2xs text-[var(--ink-secondary)]">
                 {formattedInput}
               </pre>
             </div>
           ) : null}
           {formattedOutput ? (
             <div>
-              <p className="mb-1 text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+              <p className="mb-1 text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
                 Output
               </p>
-              <pre className="max-h-56 overflow-auto rounded-md bg-[var(--surface-panel)] p-2 font-mono text-[11px] text-[var(--ink-secondary)]">
+              <pre className="max-h-56 overflow-auto rounded-md bg-[var(--surface-panel)] p-2 font-mono text-2xs text-[var(--ink-secondary)]">
                 {formattedOutput}
               </pre>
             </div>
@@ -232,129 +253,269 @@ const FoldedDelegationToolsDrawer = memo(function FoldedDelegationToolsDrawer({
 
 const WaveAvatarCluster = memo(function WaveAvatarCluster({
   agents,
+  threadsById,
 }: {
   readonly agents: ReadonlyArray<FleetAgentEntry>;
+  readonly threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>;
 }) {
+  const visibleAgents = agents.slice(0, MAX_VISIBLE_AVATARS);
+  const overflowCount = agents.length - visibleAgents.length;
+
   return (
-    <span className="flex shrink-0 items-center -space-x-1.5" aria-hidden="true">
-      {agents.slice(0, 8).map((agent) => (
+    <span className="flex shrink-0 items-center" aria-hidden="true">
+      <span className="flex items-center -space-x-1.5">
+        {visibleAgents.map((agent) => {
+          const childShell =
+            agent.childThreadId !== null ? (threadsById[agent.childThreadId] ?? null) : null;
+          const status = describeAgentStatus(agent, childShell);
+          return (
+            <span
+              key={agent.key}
+              className="relative inline-flex h-5 w-5 items-center justify-center rounded-full border border-[var(--surface-canvas)] bg-[var(--surface-elevated)]"
+            >
+              <ProviderIcon
+                provider={agent.providerDriver || agent.providerInstanceId}
+                size={11}
+                colored
+              />
+              <span
+                className="absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-[var(--surface-canvas)]"
+                style={{ backgroundColor: status.dotColorVar }}
+              />
+            </span>
+          );
+        })}
+      </span>
+      {overflowCount > 0 ? (
         <span
-          key={agent.key}
-          className="relative inline-flex h-5 w-5 items-center justify-center rounded-full border border-[var(--surface-canvas)] bg-[var(--surface-elevated)]"
+          data-wave-avatar-overflow="true"
+          className="tabular-nums ml-1 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-muted)]"
         >
-          <ProviderIcon
-            provider={agent.providerDriver || agent.providerInstanceId}
-            size={11}
-            colored
-          />
-          <span
-            className="absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-[var(--surface-canvas)]"
-            style={{ backgroundColor: resolveAgentStatusDotColor(agent) }}
-          />
+          +{overflowCount}
         </span>
-      ))}
+      ) : null}
     </span>
   );
 });
 
 const SubagentChildRow = memo(function SubagentChildRow({
   agent,
+  childShell,
+  threadsById,
+  hasSeparateWorktree,
   isInspected,
   onInspect,
   onReview,
 }: {
   readonly agent: FleetAgentEntry;
+  readonly childShell: WireOrchestrationV2ThreadShell | null;
+  readonly threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>;
+  readonly hasSeparateWorktree: boolean;
   readonly isInspected: boolean;
   readonly onInspect: (agent: FleetAgentEntry) => void;
-  readonly onReview: (childKey: string, requestId: string | null) => void;
+  readonly onReview: (agent: FleetAgentEntry, requestId: string | null) => void;
 }) {
+  const [stepsExpanded, setStepsExpanded] = useState(false);
+
   const provider = agent.providerDriver || agent.providerInstanceId;
   const providerMeta = resolveProviderVisualMeta(provider);
-  const modelEffort = formatModelEffort(agent);
-  const activityLine = resolveActivityLine(agent);
-  const needsYou = agent.pendingActionCount > 0 || agent.phase === "awaiting_approval";
-  const pendingRequestId = resolveFirstPendingRequestId(agent);
-  const statusDetail = needsYou
-    ? activityLine || "Waiting for your approval"
-    : agent.isFailed
-      ? activityLine || agent.status
-      : activityLine || (agent.isActive ? "Running" : "Completed");
+  const status = describeAgentStatus(agent, childShell);
+  const modelEffort = formatCompactModelEffort(agent.model, agent.effort, true);
+  const pendingRequestId = resolveFirstOperatorPendingRequestId(agent, threadsById);
+  const planProgress = agent.planProgress;
+  const planSteps = planProgress?.steps ?? [];
+  const planPercent =
+    planProgress && planProgress.total > 0
+      ? Math.min(100, Math.max(0, Math.round((planProgress.completed / planProgress.total) * 100)))
+      : 0;
+  const effectiveCompletedAtMs =
+    agent.completedAtMs ?? (status.isTerminal && agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
+  const statusDetail = status.detail ?? status.label;
+
+  const detailToneClass =
+    status.tone === "needs_you"
+      ? "text-[var(--status-needs-you)]"
+      : status.tone === "input"
+        ? "text-[var(--status-input)]"
+        : status.tone === "failed"
+          ? "text-[var(--status-failed)]"
+          : "text-[var(--ink-muted)]";
 
   return (
     <div
-      className={`flex items-center gap-2 rounded-lg px-2 py-1.5 ${
+      data-wave-child-key={agent.key}
+      className={`flex items-stretch gap-2 rounded-lg px-2 py-1.5 ${
         isInspected ? "bg-[var(--surface-active)]" : "hover:bg-[var(--surface-hover)]"
       }`}
     >
-      <button
-        type="button"
-        onClick={() => onInspect(agent)}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus:outline-none"
-      >
-        <span
-          className="relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-elevated)]"
-          aria-label={providerMeta.label}
-        >
-          <ProviderIcon provider={provider} size={13} colored />
-          <span
-            aria-hidden="true"
-            className="absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-2 ring-[var(--surface-panel)]"
-            style={{ backgroundColor: resolveAgentStatusDotColor(agent) }}
-          />
-        </span>
+      <span
+        aria-hidden="true"
+        data-provider-bar={providerMeta.key}
+        className="my-0.5 w-[2px] shrink-0 rounded-full"
+        style={{ backgroundColor: providerMeta.colorVar }}
+      />
 
-        <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
-              {agent.title}
-            </span>
-            {modelEffort ? (
-              <span className="truncate font-mono text-[10.5px] text-[var(--ink-muted)]">
-                {modelEffort}
-              </span>
-            ) : null}
-            {agent.origin === "provider_native" ? (
-              <span className="shrink-0 rounded-sm bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-[9.5px] text-[var(--ink-muted)]">
-                Native
-              </span>
-            ) : null}
-          </span>
-          <span
-            className={`block truncate text-xs ${
-              needsYou
-                ? "text-[var(--status-needs-you)]"
-                : agent.isFailed
-                  ? "text-[var(--status-failed)]"
-                  : "text-[var(--ink-muted)]"
-            }`}
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onInspect(agent)}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md text-left"
           >
-            {statusDetail}
-          </span>
-        </span>
+            <span
+              className="relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-elevated)]"
+              aria-label={providerMeta.label}
+            >
+              <ProviderIcon provider={provider} size={13} colored />
+              <span
+                aria-hidden="true"
+                className={`absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ${
+                  status.isActive && !status.needsOperatorAttention
+                    ? "ring-2 ring-[var(--status-working)]/25"
+                    : "ring-2 ring-[var(--surface-panel)]"
+                }`}
+                style={{ backgroundColor: status.dotColorVar }}
+              />
+            </span>
 
-        <span className="flex shrink-0 items-center gap-1.5">
-          <ElapsedTimer
-            startedAtMs={agent.startedAtMs}
-            completedAtMs={agent.completedAtMs}
-            className="font-mono text-[11px] text-[var(--ink-muted)]"
-          />
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60" />
-        </span>
-      </button>
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="min-w-0 flex-1 truncate text-ui font-medium text-[var(--ink-primary)]">
+                  {agent.title}
+                </span>
+                {modelEffort ? (
+                  <span className="max-w-[140px] shrink-0 truncate font-mono text-2xs text-[var(--ink-muted)]">
+                    {modelEffort}
+                  </span>
+                ) : null}
+                {agent.origin === "provider_native" ? (
+                  <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-muted)]">
+                    Native
+                  </span>
+                ) : null}
+                {hasSeparateWorktree ? (
+                  <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
+                    WT
+                  </span>
+                ) : null}
+              </span>
 
-      {needsYou ? (
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onReview(agent.key, pendingRequestId);
-          }}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[var(--status-needs-you-surface)] px-2 py-1 text-[11px] font-medium text-[var(--status-needs-you)] hover:opacity-90"
-        >
-          <AlertTriangle className="h-3 w-3" />
-          Review
-        </button>
-      ) : null}
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className={`min-w-0 truncate text-xs ${detailToneClass}`}>
+                  {statusDetail}
+                </span>
+                {status.isActive &&
+                !status.needsOperatorAttention &&
+                status.kind !== "asked_parent" &&
+                status.kind !== "waiting_children" ? (
+                  <ElapsedTimer
+                    startedAtMs={agent.updatedAtMs}
+                    completedAtMs={null}
+                    format="quiet"
+                    className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-muted)]"
+                  />
+                ) : null}
+              </span>
+            </span>
+
+            <span className="flex shrink-0 items-center gap-1.5">
+              <ElapsedTimer
+                startedAtMs={agent.startedAtMs}
+                completedAtMs={effectiveCompletedAtMs}
+                format={status.isActive ? "detailed" : "compact"}
+                className="font-mono text-2xs text-[var(--ink-muted)]"
+              />
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60" />
+            </span>
+          </button>
+
+          {status.needsOperatorAttention ? (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onReview(agent, pendingRequestId);
+              }}
+              className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium hover:opacity-90 ${
+                status.tone === "input"
+                  ? "bg-[var(--status-input-surface)] text-[var(--status-input)]"
+                  : "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]"
+              }`}
+            >
+              <AlertTriangle className="h-3 w-3" />
+              Review
+            </button>
+          ) : null}
+        </div>
+
+        {planProgress ? (
+          <div className="space-y-1 pl-8">
+            <div className="flex min-w-0 items-center gap-2 text-2xs">
+              <div className="h-[2px] w-12 shrink-0 overflow-hidden rounded-full bg-[var(--surface-active)]">
+                <div
+                  className="h-full rounded-full bg-[var(--status-working)]"
+                  style={{ width: `${planPercent}%` }}
+                />
+              </div>
+              {planSteps.length > 0 ? (
+                <button
+                  type="button"
+                  aria-expanded={stepsExpanded}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setStepsExpanded((prev) => !prev);
+                  }}
+                  className="tabular-nums inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-[var(--radius-chip)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <span>
+                    {planProgress.completed}/{planProgress.total}
+                  </span>
+                  {stepsExpanded ? (
+                    <ChevronDown className="h-2.5 w-2.5 opacity-70" />
+                  ) : (
+                    <ChevronRight className="h-2.5 w-2.5 opacity-70" />
+                  )}
+                </button>
+              ) : (
+                <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-secondary)]">
+                  {planProgress.completed}/{planProgress.total}
+                </span>
+              )}
+              {planProgress.currentStep ? (
+                <span className="min-w-0 truncate text-[var(--ink-muted)]">
+                  · {planProgress.currentStep}
+                </span>
+              ) : null}
+            </div>
+
+            {stepsExpanded && planSteps.length > 0 ? (
+              <ul
+                data-plan-steps-preview="true"
+                className="space-y-1 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-2xs"
+              >
+                {keyPlanSteps(planSteps).map(({ key, step }) => (
+                  <li key={key} className="flex items-start gap-1.5">
+                    <PlanStepIcon status={step.status} />
+                    <span
+                      className={
+                        step.status === "completed"
+                          ? "text-[var(--ink-muted)] line-through"
+                          : step.status === "running"
+                            ? "font-medium text-[var(--ink-primary)]"
+                            : step.status === "failed"
+                              ? "text-[var(--status-failed)]"
+                              : "text-[var(--ink-secondary)]"
+                      }
+                    >
+                      {step.text}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 });
@@ -369,13 +530,51 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const openCompareWithKeys = useCockpitStore((state) => state.openCompareWithKeys);
   const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
+  const setWaveExpandedOverride = useCockpitStore((state) => state.setWaveExpandedOverride);
   const inspectedKey = useCockpitStore((state) => state.inspectedChild.target?.key ?? null);
+  const expandedOverride = useCockpitStore((state) => state.waveExpandedOverrideByKey[wave.waveId]);
+  const shell = useCockpitStore((state) => state.shell);
+  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const activeThreadProjection = useCockpitStore((state) =>
+    state.activeThread.threadId === threadId ? state.activeThread.projection : null,
+  );
 
   const [toolsDrawerOpen, setToolsDrawerOpen] = useState(false);
-  const [listExpanded, setListExpanded] = useState(true);
 
   const foldedTools = foldedDelegationTools ?? EMPTY_FOLDED_TOOLS;
-  const waveCompletedAtMs = resolveWaveCompletedAtMs(wave);
+  const threadsById = shell.threadsById;
+  const parentThread = activeThreadProjection?.thread ?? threadsById[threadId] ?? null;
+  const parentProject = parentThread ? (shell.projectsById[parentThread.projectId] ?? null) : null;
+  const parentCwd = parentThread?.worktreePath ?? parentProject?.workspaceRoot ?? null;
+
+  const waveSummary = useMemo(
+    () => summarizeFleet(wave.agents, threadsById),
+    [threadsById, wave.agents],
+  );
+  const displayLabel = useMemo(
+    () => deriveWaveDisplayLabel(wave, foldedTools),
+    [foldedTools, wave],
+  );
+  const showTopicLabel = displayLabel !== wave.label;
+
+  const hasActive = wave.activeCount > 0 || waveSummary.running > 0;
+  const hasAttention = wave.needsYouCount > 0 || waveSummary.needsYou > 0;
+  const hasFailed = wave.failedCount > 0 || waveSummary.failed > 0;
+  const defaultExpanded = hasActive || hasAttention || hasFailed;
+  const isExpanded = expandedOverride ?? defaultExpanded;
+
+  const waveCompletedAtMs = resolveWaveCompletedAtMs(wave, hasActive, hasAttention);
+  const isWaveLive = hasActive || hasAttention;
+
+  const firstAttentionAgent = useMemo(
+    () =>
+      wave.agents.find((agent) => {
+        const childShell =
+          agent.childThreadId !== null ? (threadsById[agent.childThreadId] ?? null) : null;
+        return describeAgentStatus(agent, childShell).needsOperatorAttention;
+      }) ?? null,
+    [threadsById, wave.agents],
+  );
 
   const handleInspect = (agent: FleetAgentEntry) => {
     inspectSubagent({
@@ -387,8 +586,15 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     });
   };
 
-  const handleReview = (childKey: string, requestId: string | null) => {
-    requestFocusNeedsYou({ childKey, requestId });
+  const handleReview = (agent: FleetAgentEntry, requestId: string | null) => {
+    const hasLiveTrayCards =
+      selectPendingOperatorActions(activeThreadProjection).length > 0 ||
+      selectChildPendingRuntimeRequestsForRoot(shell, threadId).length > 0;
+    if (hasLiveTrayCards || (!shell.synchronized && requestId !== null)) {
+      requestFocusNeedsYou({ childKey: agent.key, requestId });
+      return;
+    }
+    handleInspect(agent);
   };
 
   const handleCompareWave = () => {
@@ -398,125 +604,220 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     );
   };
 
-  const summarySegments = (
-    <>
-      <WaveAvatarCluster agents={wave.agents} />
-      <span className="shrink-0 font-medium text-[var(--ink-primary)]">{wave.label}</span>
-      <span className="tabular-nums shrink-0 text-[var(--ink-secondary)]">
-        · {wave.totalCount} {wave.totalCount === 1 ? "agent" : "agents"}
-      </span>
-      {wave.activeCount > 0 ? (
-        <span className="tabular-nums shrink-0 text-[var(--status-working)]">
-          · {wave.activeCount} running
-        </span>
-      ) : null}
-      {wave.failedCount > 0 ? (
-        <span className="tabular-nums shrink-0 text-[var(--status-failed)]">
-          · {wave.failedCount} failed
-        </span>
-      ) : null}
-      {wave.needsYouCount > 0 ? (
-        <span className="tabular-nums shrink-0 font-medium text-[var(--status-needs-you)]">
-          · {wave.needsYouCount} needs you
-        </span>
-      ) : null}
-      <span className="shrink-0 text-[var(--ink-muted)]">·</span>
-      <ElapsedTimer
-        startedAtMs={wave.startedAtMs}
-        completedAtMs={waveCompletedAtMs}
-        className="shrink-0 font-mono text-[11px] text-[var(--ink-muted)]"
-      />
-    </>
-  );
-
-  const ghostActions = (
-    <div className="flex shrink-0 items-center gap-1">
-      {foldedTools.length > 0 ? (
-        <button
-          type="button"
-          aria-expanded={toolsDrawerOpen}
-          onClick={(event) => {
-            event.stopPropagation();
-            setToolsDrawerOpen((prev) => !prev);
-          }}
-          className="tabular-nums inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        >
-          {toolsDrawerOpen ? (
-            <ChevronDown className="h-3 w-3 opacity-70" />
-          ) : (
-            <ChevronRight className="h-3 w-3 opacity-70" />
-          )}
-          <span>Tool details ({foldedTools.length})</span>
-        </button>
-      ) : null}
-
-      {wave.totalCount >= 2 ? (
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            handleCompareWave();
-          }}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        >
-          <Columns2 className="h-3 w-3" />
-          Compare
-        </button>
-      ) : null}
-    </div>
-  );
-
-  if (fleetVisible) {
-    return (
-      <div data-wave-card-mode="anchor" data-delegation-wave-id={wave.waveId} className="text-xs">
-        <div className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--surface-hover)]">
-          <button
-            type="button"
-            onClick={() => highlightWave(wave.waveId)}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 overflow-hidden text-left focus:outline-none"
-          >
-            {summarySegments}
-          </button>
-          {ghostActions}
-        </div>
-
-        {toolsDrawerOpen && foldedTools.length > 0 ? (
-          <FoldedDelegationToolsDrawer threadId={threadId} tools={foldedTools} />
-        ) : null}
-      </div>
-    );
-  }
+  const totalForBar = Math.max(1, wave.agents.length || wave.totalCount);
+  const donePercent = Math.round((waveSummary.done / totalForBar) * 100);
+  const failedPercent = Math.round((waveSummary.failed / totalForBar) * 100);
+  const needsYouPercent = Math.round((waveSummary.needsYou / totalForBar) * 100);
+  const runningPercent = Math.round((waveSummary.running / totalForBar) * 100);
+  const cleanlyCompleted = !hasActive && !hasAttention && !hasFailed;
+  const runningDisplayCount = wave.activeCount > 0 ? wave.activeCount : waveSummary.running;
+  const needsYouDisplayCount = waveSummary.needsYou > 0 ? waveSummary.needsYou : wave.needsYouCount;
+  const failedDisplayCount = waveSummary.failed > 0 ? waveSummary.failed : wave.failedCount;
 
   return (
-    <div data-wave-card-mode="grid" data-delegation-wave-id={wave.waveId} className="text-xs">
-      <div className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--surface-hover)]">
-        <button
-          type="button"
-          aria-expanded={listExpanded}
-          onClick={() => setListExpanded((prev) => !prev)}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 overflow-hidden text-left focus:outline-none"
-        >
-          {summarySegments}
-          {listExpanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60" />
-          )}
-        </button>
-        {ghostActions}
+    <div
+      data-wave-card-mode={fleetVisible ? "anchor" : "grid"}
+      data-wave-expanded={isExpanded ? "true" : "false"}
+      data-delegation-wave-id={wave.waveId}
+      className="text-xs"
+    >
+      <div className="overflow-hidden rounded-lg hover:bg-[var(--surface-hover)]">
+        <div className="flex items-center gap-1.5 px-2.5 py-1.5">
+          <button
+            type="button"
+            aria-expanded={isExpanded}
+            onClick={() => setWaveExpandedOverride(wave.waveId, !isExpanded)}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left"
+          >
+            <WaveAvatarCluster agents={wave.agents} threadsById={threadsById} />
+
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="shrink-0 font-medium text-[var(--ink-primary)]">{wave.label}</span>
+              {showTopicLabel ? (
+                <span className="min-w-0 truncate text-[var(--ink-secondary)]">
+                  · {displayLabel}
+                </span>
+              ) : null}
+            </span>
+
+            <span className="flex shrink-0 items-center gap-1.5">
+              {cleanlyCompleted ? (
+                <>
+                  {waveSummary.done > 0 ? (
+                    <span className="tabular-nums font-mono text-2xs font-medium text-[var(--status-success)]">
+                      · ✓{waveSummary.done}
+                    </span>
+                  ) : null}
+                  {waveSummary.stopped > 0 ? (
+                    <span className="tabular-nums font-mono text-2xs text-[var(--ink-muted)]">
+                      · ■ {waveSummary.stopped} stopped
+                    </span>
+                  ) : waveSummary.done === 0 ? (
+                    <span className="tabular-nums font-mono text-2xs text-[var(--ink-muted)]">
+                      · {wave.totalCount} {wave.totalCount === 1 ? "agent" : "agents"}
+                    </span>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <span className="tabular-nums text-[var(--ink-secondary)]">
+                    · {wave.totalCount} {wave.totalCount === 1 ? "agent" : "agents"}
+                  </span>
+                  {runningDisplayCount > 0 ? (
+                    <span className="tabular-nums text-[var(--status-working)]">
+                      · {runningDisplayCount} running
+                    </span>
+                  ) : null}
+                  {failedDisplayCount > 0 ? (
+                    <span className="tabular-nums text-[var(--status-failed)]">
+                      · {failedDisplayCount} failed
+                    </span>
+                  ) : null}
+                  {needsYouDisplayCount > 0 ? (
+                    <span className="tabular-nums font-medium text-[var(--status-needs-you)]">
+                      · {needsYouDisplayCount} needs you
+                    </span>
+                  ) : null}
+                </>
+              )}
+              <span className="text-[var(--ink-muted)]">·</span>
+              <ElapsedTimer
+                startedAtMs={wave.startedAtMs}
+                completedAtMs={waveCompletedAtMs}
+                format="detailed"
+                className="font-mono text-2xs text-[var(--ink-muted)]"
+              />
+            </span>
+
+            {isExpanded ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60" />
+            )}
+          </button>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {firstAttentionAgent !== null ? (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleReview(
+                    firstAttentionAgent,
+                    resolveFirstOperatorPendingRequestId(firstAttentionAgent, threadsById),
+                  );
+                }}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[var(--status-needs-you-surface)] px-2 py-1 text-2xs font-medium text-[var(--status-needs-you)] hover:opacity-90"
+              >
+                <AlertTriangle className="h-3 w-3" />
+                Review
+              </button>
+            ) : null}
+
+            {fleetVisible ? (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  highlightWave(wave.waveId);
+                }}
+                aria-label={`Focus ${wave.label} in Fleet`}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+              >
+                <Crosshair className="h-3 w-3" />
+                <span>Focus in Fleet</span>
+              </button>
+            ) : null}
+
+            {foldedTools.length > 0 ? (
+              <button
+                type="button"
+                aria-expanded={toolsDrawerOpen}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setToolsDrawerOpen((prev) => !prev);
+                }}
+                className="tabular-nums inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+              >
+                {toolsDrawerOpen ? (
+                  <ChevronDown className="h-3 w-3 opacity-70" />
+                ) : (
+                  <ChevronRight className="h-3 w-3 opacity-70" />
+                )}
+                <span>Tool details ({foldedTools.length})</span>
+              </button>
+            ) : null}
+
+            {wave.totalCount >= 2 ? (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleCompareWave();
+                }}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+              >
+                <Columns2 className="h-3 w-3" />
+                Compare
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {isWaveLive ? (
+          <div
+            data-wave-progress-hairline="true"
+            aria-hidden="true"
+            className="flex h-[2px] w-full bg-[var(--surface-active)]"
+          >
+            {donePercent > 0 ? (
+              <span
+                className="h-full bg-[var(--status-success)]"
+                style={{ width: `${donePercent}%` }}
+              />
+            ) : null}
+            {failedPercent > 0 ? (
+              <span
+                className="h-full bg-[var(--status-failed)]"
+                style={{ width: `${failedPercent}%` }}
+              />
+            ) : null}
+            {needsYouPercent > 0 ? (
+              <span
+                className="h-full bg-[var(--status-needs-you)]"
+                style={{ width: `${needsYouPercent}%` }}
+              />
+            ) : null}
+            {runningPercent > 0 ? (
+              <span
+                className="h-full bg-[var(--status-working)]/55"
+                style={{ width: `${runningPercent}%` }}
+              />
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
-      {listExpanded ? (
+      {isExpanded ? (
         <div className="mt-1 space-y-0.5 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/70 p-1">
-          {wave.agents.map((agent) => (
-            <SubagentChildRow
-              key={agent.key}
-              agent={agent}
-              isInspected={inspectedKey === agent.key}
-              onInspect={handleInspect}
-              onReview={handleReview}
-            />
-          ))}
+          {wave.agents.map((agent) => {
+            const childShell =
+              agent.childThreadId !== null ? (threadsById[agent.childThreadId] ?? null) : null;
+            const agentCwd = resolveAgentCwd(agent, subagentTelemetryByKey, threadsById);
+            const hasSeparateWorktree = Boolean(agentCwd && parentCwd && agentCwd !== parentCwd);
+            return (
+              <SubagentChildRow
+                key={agent.key}
+                agent={agent}
+                childShell={childShell}
+                threadsById={threadsById}
+                hasSeparateWorktree={hasSeparateWorktree}
+                isInspected={inspectedKey === agent.key}
+                onInspect={handleInspect}
+                onReview={handleReview}
+              />
+            );
+          })}
         </div>
       ) : null}
 

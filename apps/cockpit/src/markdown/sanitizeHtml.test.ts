@@ -130,4 +130,62 @@ describe("sanitizeHtml", () => {
       "&lt;img src=&quot;x&quot; onerror=&#39;1&#39;&gt;&amp;",
     );
   });
+
+  it("preserves safe disabled GFM task-list checkboxes inside <li> while stripping unsafe inputs", () => {
+    const input = [
+      "<ul>",
+      '<li><input type="checkbox" checked disabled> Done task</li>',
+      '<li><input type="checkbox" onclick="alert(1)" name="evil" class="fixed" style="color:red" aria-label="spoof"> Open task</li>',
+      '<li><p><input type="checkbox" checked disabled> Loose task</p></li>',
+      '<li><input type="text" value="secret"> Text input inside li</li>',
+      '<li><input type="password" value="pw"> Password inside li</li>',
+      "<li><input> Typeless input</li>",
+      "</ul>",
+      '<div><input type="checkbox" checked disabled> Outside li</div>',
+      '<p><input type="checkbox"> Inside paragraph</p>',
+    ].join("");
+
+    const clean = sanitizeMarkdownHtml(input);
+    const doc = new DOMParser().parseFromString(clean, "text/html");
+    const inputs = Array.from(doc.querySelectorAll("input"));
+
+    expect(inputs).toHaveLength(3);
+    const [doneBox, openBox, looseBox] = inputs;
+    expect(doneBox?.parentElement?.tagName.toLowerCase()).toBe("li");
+    expect(doneBox?.getAttribute("type")).toBe("checkbox");
+    expect(doneBox?.hasAttribute("checked")).toBe(true);
+    expect(doneBox?.hasAttribute("disabled")).toBe(true);
+    expect(doneBox?.getAttribute("tabindex")).toBe("-1");
+    expect(doneBox?.getAttribute("aria-label")).toBe("Completed task");
+
+    expect(openBox?.parentElement?.tagName.toLowerCase()).toBe("li");
+    expect(openBox?.getAttribute("type")).toBe("checkbox");
+    expect(openBox?.hasAttribute("checked")).toBe(false);
+    expect(openBox?.hasAttribute("disabled")).toBe(true);
+    expect(openBox?.getAttribute("tabindex")).toBe("-1");
+    expect(openBox?.getAttribute("aria-label")).toBe("Incomplete task");
+
+    expect(looseBox?.parentElement?.tagName.toLowerCase()).toBe("p");
+    expect(looseBox?.parentElement?.parentElement?.tagName.toLowerCase()).toBe("li");
+    expect(looseBox?.hasAttribute("checked")).toBe(true);
+    expect(looseBox?.hasAttribute("disabled")).toBe(true);
+    expect(openBox?.hasAttribute("onclick")).toBe(false);
+    expect(openBox?.hasAttribute("name")).toBe(false);
+    expect(openBox?.hasAttribute("class")).toBe(false);
+    expect(openBox?.hasAttribute("style")).toBe(false);
+
+    expect(clean).not.toContain('type="text"');
+    expect(clean).not.toContain('type="password"');
+    expect(clean).not.toContain("onclick");
+    expect(clean).not.toContain("spoof");
+
+    // Re-sanitizing an already sanitized task list remains idempotent.
+    const resanitized = sanitizeMarkdownHtml(clean);
+    const resanitizedDoc = new DOMParser().parseFromString(resanitized, "text/html");
+    const resanitizedInputs = Array.from(resanitizedDoc.querySelectorAll("input"));
+    expect(resanitizedInputs).toHaveLength(3);
+    expect(resanitizedInputs[0]?.getAttribute("tabindex")).toBe("-1");
+    expect(resanitizedInputs[0]?.getAttribute("aria-label")).toBe("Completed task");
+    expect(resanitizedInputs[1]?.getAttribute("aria-label")).toBe("Incomplete task");
+  });
 });

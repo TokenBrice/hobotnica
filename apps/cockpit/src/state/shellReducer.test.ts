@@ -13,6 +13,7 @@ import {
   isThreadSettled,
   olderSettledScopeKey,
   resolveThreadCardStatus,
+  selectChildPendingOperatorActionsForRoot,
   selectChildPendingRuntimeRequestsForRoot,
   selectFlatNavThreads,
   selectGlobalNeedsYouCount,
@@ -393,6 +394,7 @@ describe("shellReducer", () => {
               kind: "user_input",
               createdAt: "2026-11-27T10:02:00.000Z",
             },
+            pendingOperatorActionCount: 1,
           }),
           makeThread("sub-1", "proj-a", {
             title: "Subagent A",
@@ -779,9 +781,10 @@ describe("shellReducer", () => {
 
     const initialAll = selectFlatNavThreads(state);
     expect(initialAll.pinned.map((item) => item.thread.id)).toEqual(["pin-1", "pin-2"]);
-    expect(initialAll.active.map((item) => item.thread.id)).toEqual(["act-new", "act-old"]);
-    expect(initialAll.active[1]?.childNeedsApproval).toBe(true);
-    expect(initialAll.active[1]?.pendingOperatorActionCount).toBe(1);
+    // act-old has a child approval pending, so it is hoisted above newer routine active threads.
+    expect(initialAll.active.map((item) => item.thread.id)).toEqual(["act-old", "act-new"]);
+    expect(initialAll.active[0]?.childNeedsApproval).toBe(true);
+    expect(initialAll.active[0]?.pendingOperatorActionCount).toBe(1);
     expect(initialAll.settled.map((item) => item.thread.id)).toEqual([
       "set-recent-b",
       "set-recent-a",
@@ -1309,5 +1312,141 @@ describe("shellReducer", () => {
     expect(selectOlderSettledCursorForScope(state, "proj-a,proj-b")).toEqual({
       settledAt: cut,
     });
+  });
+
+  it("selects W3 child pendingOperatorActions (including secrets) with fallback to pendingRuntimeRequest and excludes parent-audience actions", () => {
+    const state = applyShellStreamItem(createInitialShellState(), {
+      kind: "snapshot",
+      snapshot: {
+        schemaVersion: 2,
+        snapshotSequence: 95,
+        projects: [makeProject("proj-a", "Alpha")],
+        threads: [
+          makeThread("root-1", "proj-a"),
+          makeThread("sub-w3", "proj-a", {
+            title: "Child W3",
+            lineage: {
+              parentThreadId: "root-1",
+              relationshipToParent: "subagent",
+              rootThreadId: "root-1",
+            },
+            pendingRuntimeRequest: {
+              id: "req-w3-app",
+              kind: "command",
+              createdAt: "2026-11-27T10:01:00.000Z",
+            },
+            pendingOperatorActionCount: 2,
+            pendingOperatorActions: [
+              {
+                kind: "approval",
+                id: "req-w3-app",
+                summary: "Run pnpm build",
+                createdAt: "2026-11-27T10:01:00.000Z",
+              },
+              {
+                kind: "secret",
+                id: "sec-w3-token",
+                summary: "NPM_TOKEN",
+                createdAt: "2026-11-27T10:02:00.000Z",
+              },
+            ],
+          }),
+          makeThread("sub-parent-only", "proj-a", {
+            title: "Child Asking Parent",
+            lineage: {
+              parentThreadId: "root-1",
+              relationshipToParent: "subagent",
+              rootThreadId: "root-1",
+            },
+            pendingRuntimeRequest: {
+              id: "req-parent-q",
+              kind: "user_input",
+              createdAt: "2026-11-27T10:00:30.000Z",
+            },
+            pendingOperatorActionCount: 0,
+            pendingOperatorActions: [],
+          }),
+          makeThread("sub-parent-only-omitted-list", "proj-a", {
+            title: "Child Asking Parent (Omitted List)",
+            lineage: {
+              parentThreadId: "root-1",
+              relationshipToParent: "subagent",
+              rootThreadId: "root-1",
+            },
+            pendingRuntimeRequest: {
+              id: "req-parent-q-omitted",
+              kind: "user_input",
+              createdAt: "2026-11-27T10:00:45.000Z",
+            },
+            pendingOperatorActionCount: 0,
+          }),
+          (() => {
+            const { pendingOperatorActionCount: _omit, ...legacyThread } = makeThread(
+              "sub-legacy",
+              "proj-a",
+              {
+                title: "Child Legacy",
+                lineage: {
+                  parentThreadId: "root-1",
+                  relationshipToParent: "subagent",
+                  rootThreadId: "root-1",
+                },
+                pendingRuntimeRequest: {
+                  id: "req-legacy-q",
+                  kind: "user_input",
+                  createdAt: "2026-11-27T10:03:00.000Z",
+                },
+              },
+            );
+            return legacyThread;
+          })(),
+        ],
+        archivedThreads: [],
+      },
+    });
+
+    // W3 pendingOperatorActions exposes approval + secret, ignores parent-only, and falls back for legacy child.
+    expect(selectChildPendingOperatorActionsForRoot(state, "root-1")).toEqual([
+      {
+        threadId: "sub-w3",
+        title: "Child W3",
+        kind: "approval",
+        id: "req-w3-app",
+        summary: "Run pnpm build",
+        createdAt: "2026-11-27T10:01:00.000Z",
+        request: {
+          id: "req-w3-app",
+          kind: "command",
+          createdAt: "2026-11-27T10:01:00.000Z",
+        },
+      },
+      {
+        threadId: "sub-w3",
+        title: "Child W3",
+        kind: "secret",
+        id: "sec-w3-token",
+        summary: "NPM_TOKEN",
+        createdAt: "2026-11-27T10:02:00.000Z",
+        request: null,
+      },
+      {
+        threadId: "sub-legacy",
+        title: "Child Legacy",
+        kind: "question",
+        id: "req-legacy-q",
+        summary: "Question awaiting response",
+        createdAt: "2026-11-27T10:03:00.000Z",
+        request: {
+          id: "req-legacy-q",
+          kind: "user_input",
+          createdAt: "2026-11-27T10:03:00.000Z",
+        },
+      },
+    ]);
+
+    // selectChildPendingRuntimeRequestsForRoot excludes sub-parent-only whose pendingOperatorActions is [].
+    expect(
+      selectChildPendingRuntimeRequestsForRoot(state, "root-1").map((item) => item.request.id),
+    ).toEqual(["req-w3-app", "req-legacy-q"]);
   });
 });

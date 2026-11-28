@@ -2,13 +2,16 @@ import type {
   WirePullRequestChecks,
   WirePullRequestChecksState,
   WirePullRequestCheckStatus,
+  WirePullRequestMergeability,
   WirePullRequestMergeMethod,
   WirePullRequestRef,
+  WirePullRequestReviewDecision,
   WirePullRequestState,
   WirePullRequestSummary,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
+  ArrowRight,
   CheckCircle2,
   CircleDot,
   Clock,
@@ -22,6 +25,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { useViewportClampX } from "../state/useViewportClampX.ts";
 import {
   buildPullRequestRef,
   deriveChecksStateFromList,
@@ -42,6 +46,16 @@ export interface PullRequestPopoverProps {
   readonly onClose: (options?: { readonly restoreFocus?: boolean }) => void;
   readonly onPrimarySnapshot?: (snapshot: PullRequestPrimarySnapshotUpdate) => void;
 }
+
+const MERGE_METHOD_OPTIONS: ReadonlyArray<{
+  readonly id: WirePullRequestMergeMethod;
+  readonly shortLabel: string;
+  readonly label: string;
+}> = [
+  { id: "squash", shortLabel: "Squash", label: "Squash" },
+  { id: "merge", shortLabel: "Merge", label: "Merge" },
+  { id: "rebase", shortLabel: "Rebase", label: "Rebase" },
+];
 
 function CheckStatusIcon({ status }: { readonly status: WirePullRequestCheckStatus }) {
   switch (status) {
@@ -70,6 +84,51 @@ function mergeMethodLabel(method: WirePullRequestMergeMethod): string {
     case "fast-forward":
       return "Fast-forward";
   }
+}
+
+function formatReviewDecisionLabel(decision: WirePullRequestReviewDecision): string {
+  switch (decision) {
+    case "approved":
+      return "Approved";
+    case "changes-requested":
+      return "Changes requested";
+    case "review-required":
+      return "Review required";
+  }
+}
+
+function formatMergeabilityLabel(mergeability: WirePullRequestMergeability): string {
+  switch (mergeability) {
+    case "mergeable":
+      return "Mergeable";
+    case "conflicting":
+      return "Conflicting";
+    case "unknown":
+      return "Unknown";
+  }
+}
+
+export function formatOpenPullRequestLabel(url: string): string {
+  try {
+    const hostname = new URL(url).hostname.toLowerCase();
+    if (
+      hostname === "github.com" ||
+      hostname.endsWith(".github.com") ||
+      hostname.includes("github")
+    ) {
+      return "Open on GitHub";
+    }
+    if (
+      hostname === "gitlab.com" ||
+      hostname.endsWith(".gitlab.com") ||
+      hostname.includes("gitlab")
+    ) {
+      return "Open on GitLab";
+    }
+  } catch {
+    // Fallback below for malformed URLs.
+  }
+  return "Open PR";
 }
 
 interface PendingMergeConfirmation {
@@ -105,6 +164,7 @@ export function PullRequestPopover({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const fetchIdRef = useRef(0);
   const actionSeqRef = useRef(0);
   const activePrKeyRef = useRef<string | null>(null);
@@ -123,6 +183,8 @@ export function PullRequestPopover({
     selectedLink !== null
       ? `${projectId}:${selectedLink.host}:${selectedLink.repository}:${selectedLink.number}`
       : null;
+
+  const shiftX = useViewportClampX(true, popoverRef, 8, activePrKey ?? "");
 
   const verifiedSummary =
     loadedSummary !== null &&
@@ -326,14 +388,16 @@ export function PullRequestPopover({
 
   return (
     <div
+      ref={popoverRef}
       role="dialog"
       aria-label={`Pull request #${selectedLink.number} details`}
-      className="absolute top-full left-0 z-40 mt-1.5 w-[380px] max-w-[92vw] overflow-hidden rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-popover)]"
+      style={shiftX !== 0 ? { transform: `translateX(${shiftX}px)` } : undefined}
+      className="absolute top-full left-0 z-[var(--z-popover)] mt-1.5 w-[380px] max-w-[92vw] overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-popover)]"
     >
       <div className="flex items-start justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/60 px-3.5 py-2.5">
         <div className="min-w-0 flex-1 space-y-1">
           {links.length > 1 ? (
-            <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-[var(--surface-subtle)] p-0.5">
+            <div className="inline-flex flex-wrap items-center gap-0.5 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5">
               {links.map((link, index) => (
                 <button
                   key={`${link.host}:${link.repository}:${link.number}`}
@@ -345,7 +409,7 @@ export function PullRequestPopover({
                     setActionError(null);
                     setSelectedIndex(index);
                   }}
-                  className={`tabular-nums cursor-pointer rounded-md px-2 py-0.5 font-mono text-[10.5px] ${
+                  className={`tabular-nums cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 font-mono text-2xs ${
                     index === safeIndex
                       ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
                       : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -358,12 +422,12 @@ export function PullRequestPopover({
           ) : null}
           <div className="flex items-center gap-1.5">
             <span
-              className="tabular-nums shrink-0 font-mono text-[11px] font-semibold"
+              className="tabular-nums shrink-0 font-mono text-2xs font-semibold"
               style={{ color: stateTextColor(detailState, detailIsDraft) }}
             >
               #{selectedLink.number} · {stateLabel(detailState, detailIsDraft)}
             </span>
-            <span className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
+            <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
               {selectedLink.repository}
             </span>
           </div>
@@ -378,9 +442,9 @@ export function PullRequestPopover({
               void loadPullRequestData(buildPullRequestRef(projectId, selectedLink), activePrKey)
             }
             aria-label="Refresh pull request"
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -389,23 +453,26 @@ export function PullRequestPopover({
               onClose({ restoreFocus: true });
             }}
             aria-label="Close pull request popover"
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
 
       <div className="space-y-3 p-3.5 text-xs">
         {detailHeadBranch || detailBaseBranch ? (
-          <div className="truncate font-mono text-[11px] text-[var(--ink-muted)]">
-            {detailHeadBranch ?? "?"} -&gt; {detailBaseBranch ?? "?"}
+          <div className="flex min-w-0 items-center gap-1.5 font-mono text-2xs text-[var(--ink-muted)]">
+            <span className="min-w-0 truncate">{detailHeadBranch ?? "?"}</span>
+            <span className="sr-only"> -&gt; </span>
+            <ArrowRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+            <span className="shrink-0">{detailBaseBranch ?? "?"}</span>
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+        <div className="flex flex-wrap items-center gap-1.5 font-mono text-2xs">
           {detailAdditions !== undefined || detailDeletions !== undefined ? (
-            <span className="tabular-nums rounded-md bg-[var(--surface-subtle)] px-2 py-0.5">
+            <span className="tabular-nums rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-2 py-0.5">
               <span className="text-[var(--status-success)]">+{detailAdditions ?? 0}</span>
               {" / "}
               <span className="text-[var(--status-failed)]">-{detailDeletions ?? 0}</span>
@@ -417,7 +484,7 @@ export function PullRequestPopover({
 
           {detailReviewDecision ? (
             <span
-              className={`rounded-md px-2 py-0.5 ${
+              className={`rounded-[var(--radius-control)] px-2 py-0.5 ${
                 detailReviewDecision === "approved"
                   ? "bg-[var(--status-success-surface)] text-[var(--status-success)]"
                   : detailReviewDecision === "changes-requested"
@@ -425,58 +492,58 @@ export function PullRequestPopover({
                     : "bg-[var(--surface-subtle)] text-[var(--ink-secondary)]"
               }`}
             >
-              {detailReviewDecision}
+              {formatReviewDecisionLabel(detailReviewDecision)}
             </span>
           ) : null}
 
           {detailMergeability && detailMergeability !== "unknown" ? (
             <span
-              className={`rounded-md px-2 py-0.5 ${
+              className={`rounded-[var(--radius-control)] px-2 py-0.5 ${
                 detailMergeability === "conflicting"
                   ? "bg-[var(--status-failed-surface)] text-[var(--status-failed)]"
                   : "bg-[var(--surface-subtle)] text-[var(--ink-secondary)]"
               }`}
             >
-              {detailMergeability}
+              {formatMergeabilityLabel(detailMergeability)}
             </span>
           ) : null}
         </div>
 
         {loadError ? (
-          <p role="alert" className="text-[11px] text-[var(--status-failed)]">
+          <p role="alert" className="text-2xs text-[var(--status-failed)]">
             {loadError}
           </p>
         ) : null}
 
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+          <div className="flex items-center justify-between text-2xs text-[var(--ink-muted)]">
             <span className="font-medium text-[var(--ink-secondary)]">Checks</span>
             <span className="tabular-nums font-mono">
               {loading ? "Loading..." : activeChecks ? `${activeChecks.checks.length}` : "0"}
             </span>
           </div>
           {activeChecks && activeChecks.checks.length > 0 ? (
-            <ul className="max-h-44 space-y-0.5 overflow-y-auto rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]/70 p-1">
+            <ul className="max-h-44 space-y-0.5 overflow-y-auto rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]/70 p-1">
               {activeChecks.checks.map((check) => (
                 <li
                   key={`${check.name}:${check.url ?? ""}`}
-                  className="flex items-start justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-[var(--surface-hover)]"
+                  className="flex items-start justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 hover:bg-[var(--surface-hover)]"
                 >
                   <div className="flex min-w-0 flex-1 items-start gap-2">
                     <CheckStatusIcon status={check.status} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[11px] font-medium text-[var(--ink-primary)]">
+                        <span className="truncate text-2xs font-medium text-[var(--ink-primary)]">
                           {check.name}
                         </span>
                         {check.required ? (
-                          <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1 text-[9.5px] text-[var(--ink-muted)]">
+                          <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 text-2xs text-[var(--ink-muted)]">
                             required
                           </span>
                         ) : null}
                       </div>
                       {check.description ? (
-                        <p className="truncate text-[10px] text-[var(--ink-muted)]">
+                        <p className="truncate text-2xs text-[var(--ink-muted)]">
                           {check.description}
                         </p>
                       ) : null}
@@ -487,24 +554,24 @@ export function PullRequestPopover({
                       type="button"
                       onClick={() => void openExternal(check.url!).catch(() => undefined)}
                       aria-label={`Open check ${check.name}`}
-                      className="shrink-0 cursor-pointer rounded-md p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+                      className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
                     >
-                      <ExternalLink className="h-3 w-3" />
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
                     </button>
                   ) : null}
                 </li>
               ))}
             </ul>
           ) : !loading ? (
-            <div className="flex items-center gap-1.5 rounded-lg bg-[var(--surface-subtle)] px-2.5 py-2 text-[11px] text-[var(--ink-muted)]">
-              <CircleDot className="h-3 w-3 shrink-0" />
+            <div className="flex items-center gap-1.5 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] px-2.5 py-2 text-2xs text-[var(--ink-muted)]">
+              <CircleDot className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>No checks reported.</span>
             </div>
           ) : null}
         </div>
 
         {actionError ? (
-          <p role="alert" className="text-[11px] text-[var(--status-failed)]">
+          <p role="alert" className="text-2xs text-[var(--status-failed)]">
             {actionError}
           </p>
         ) : null}
@@ -514,10 +581,10 @@ export function PullRequestPopover({
             <button
               type="button"
               onClick={() => void openExternal(detailUrl).catch(() => undefined)}
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
-              <ExternalLink className="h-3 w-3" />
-              Open on GitHub
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              {formatOpenPullRequestLabel(detailUrl)}
             </button>
 
             {detailState === "open" && detailIsDraft ? (
@@ -525,7 +592,7 @@ export function PullRequestPopover({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void runAction("ready")}
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-[var(--ink-primary)] px-2.5 text-[11px] font-medium text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:opacity-40"
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--ink-primary)] px-2.5 text-2xs font-medium text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:opacity-40"
               >
                 {busyAction === "ready" ? "Marking ready..." : "Mark ready"}
               </button>
@@ -538,7 +605,7 @@ export function PullRequestPopover({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void runAction("update-branch")}
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-[var(--surface-elevated)] px-2.5 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-active)] disabled:opacity-40"
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--surface-elevated)] px-2.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-active)] disabled:opacity-40"
               >
                 {busyAction === "update-branch" ? "Updating..." : "Update branch"}
               </button>
@@ -546,21 +613,37 @@ export function PullRequestPopover({
           </div>
 
           {detailState === "open" && !detailIsDraft ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-subtle)] p-2">
-              <select
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-2">
+              <div
+                role="radiogroup"
                 aria-label="Merge method"
-                value={mergeMethod}
-                disabled={busyAction !== null}
-                onChange={(event) => {
-                  setMergeMethod(event.target.value as WirePullRequestMergeMethod);
-                  setConfirmingMerge(null);
-                }}
-                className="rounded-md border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-2 py-1 font-mono text-[11px] text-[var(--ink-primary)] focus:border-[var(--hairline-focus)] focus:outline-none"
+                className="inline-flex items-center gap-0.5 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-0.5"
               >
-                <option value="squash">squash</option>
-                <option value="merge">merge</option>
-                <option value="rebase">rebase</option>
-              </select>
+                {MERGE_METHOD_OPTIONS.map((option) => {
+                  const selected = mergeMethod === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      aria-label={option.label}
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        setMergeMethod(option.id);
+                        setConfirmingMerge(null);
+                      }}
+                      className={`cursor-pointer rounded-[var(--radius-chip)] px-1.5 py-0.5 text-2xs font-medium transition-colors disabled:opacity-40 ${
+                        selected
+                          ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                          : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {option.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
 
               {isConfirmingCurrentPr ? (
                 <div className="flex items-center gap-1.5">
@@ -568,7 +651,7 @@ export function PullRequestPopover({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => setConfirmingMerge(null)}
-                    className="h-7 cursor-pointer rounded-lg px-2 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    className="h-7 cursor-pointer rounded-[var(--radius-control)] px-2 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                   >
                     Cancel
                   </button>
@@ -576,7 +659,7 @@ export function PullRequestPopover({
                     type="button"
                     disabled={busyAction !== null || headSha === null}
                     onClick={handleConfirmMerge}
-                    className="h-7 cursor-pointer rounded-lg bg-[var(--status-success)] px-2.5 text-[11px] font-semibold text-[var(--surface-rail)] hover:opacity-90 disabled:opacity-40"
+                    className="h-7 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-success)] px-2.5 text-2xs font-semibold text-[var(--surface-rail)] hover:opacity-90 disabled:opacity-40"
                   >
                     {busyAction === "merge"
                       ? "Merging..."
@@ -588,9 +671,9 @@ export function PullRequestPopover({
                   type="button"
                   disabled={busyAction !== null || headSha === null}
                   onClick={handleRequestConfirmMerge}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-2.5 text-[11px] font-medium text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--ink-primary)] px-2.5 text-2xs font-medium text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  <GitMerge className="h-3 w-3" />
+                  <GitMerge className="h-3 w-3" aria-hidden="true" />
                   {headSha === null
                     ? loading
                       ? "Loading head SHA..."

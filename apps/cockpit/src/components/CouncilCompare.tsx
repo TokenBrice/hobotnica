@@ -1,11 +1,28 @@
 import type {
   WireOrchestrationV2SubagentSummary,
   WireSubagentTelemetryEntry,
+  WireSubagentTokenUsage,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { ArrowDownToLine, Check, Columns2, Copy, Link2, PanelLeft, X } from "lucide-react";
+import {
+  ArrowDownToLine,
+  Check,
+  Columns2,
+  Copy,
+  Eye,
+  Link2,
+  List,
+  PanelLeft,
+  PanelLeftOpen,
+  Pin,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { ForwardedShortcutEvent, LightboxImage } from "../state/cockpitHelpers.ts";
+import {
+  formatCompactTokens,
+  type ForwardedShortcutEvent,
+  type LightboxImage,
+} from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   buildCouncilCompareDigest,
@@ -20,13 +37,20 @@ import {
   type MarkdownHeadingAnchor,
 } from "../state/fleetReducer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
-import { HALF_TILE_BREAKPOINT_PX } from "../state/workspaceLayout.ts";
+import {
+  describeAgentStatus,
+  formatCompactModelEffort,
+  type AgentStatusDescription,
+} from "../state/subagentFormat.ts";
+import { HALF_TILE_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
+import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
 export interface CouncilCompareProps {
   readonly threadId: string;
   readonly showNavToggle?: boolean | undefined;
+  readonly isSidebarCollapsed?: boolean | undefined;
   readonly onOpenNav?: (() => void) | undefined;
   readonly onInsertIntoComposer?: ((digestMarkdown: string) => void) | undefined;
   readonly onOpenImage?:
@@ -37,7 +61,8 @@ export interface CouncilCompareProps {
 
 const EMPTY_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const EMPTY_STRINGS: ReadonlyArray<string> = [];
-const MAX_OPEN_COLUMNS = 3;
+const SINGLE_COLUMN_MAX_WIDTH_PX = 780;
+const TWO_COLUMN_MAX_WIDTH_PX = 1240;
 
 const PRIORITY_HEADING_KEYS: ReadonlyArray<string> = [
   "verdict",
@@ -56,6 +81,7 @@ const PRIORITY_HEADING_KEYS: ReadonlyArray<string> = [
 
 interface ResolvedCouncilSeat {
   readonly entry: FleetAgentEntry;
+  readonly status: AgentStatusDescription;
   readonly markdown: string;
   readonly verdict: CouncilVerdictSummary;
   readonly headings: ReadonlyArray<MarkdownHeadingAnchor>;
@@ -64,6 +90,15 @@ interface ResolvedCouncilSeat {
 interface SyncSectionPill {
   readonly key: string;
   readonly label: string;
+  readonly matchCount: number;
+}
+
+export { resolveCompareCandidateKeys } from "../state/fleetReducer.ts";
+
+function resolveMaxColumnsForWidth(widthPx: number): 1 | 2 | 3 {
+  if (widthPx < SINGLE_COLUMN_MAX_WIDTH_PX) return 1;
+  if (widthPx < TWO_COLUMN_MAX_WIDTH_PX) return 2;
+  return 3;
 }
 
 function readIsHalfTileViewport(): boolean {
@@ -73,21 +108,18 @@ function readIsHalfTileViewport(): boolean {
   return false;
 }
 
-function defaultOpenColumnCount(): number {
-  if (typeof globalThis.window?.innerWidth === "number") {
-    return globalThis.window.innerWidth >= 1536 ? 3 : 2;
+function resolveTotalTokens(usage: WireSubagentTokenUsage | null | undefined): number | null {
+  if (!usage) return null;
+  if (
+    typeof usage.totalTokens === "number" &&
+    Number.isFinite(usage.totalTokens) &&
+    usage.totalTokens > 0
+  ) {
+    return usage.totalTokens;
   }
-  return 2;
+  const sum = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+  return Number.isFinite(sum) && sum > 0 ? sum : null;
 }
-
-function formatModelEffort(entry: FleetAgentEntry): string | null {
-  if (entry.model && entry.effort) return `${entry.model} · ${entry.effort}`;
-  if (entry.model) return entry.model;
-  if (entry.effort) return entry.effort;
-  return null;
-}
-
-export { resolveCompareCandidateKeys } from "../state/fleetReducer.ts";
 
 function verdictBadgeClasses(kind: CouncilVerdictKind): string {
   switch (kind) {
@@ -101,6 +133,43 @@ function verdictBadgeClasses(kind: CouncilVerdictKind): string {
     case "neutral":
       return "bg-[var(--surface-subtle)] text-[var(--ink-muted)]";
   }
+}
+
+function resolveSeatBadge(seat: ResolvedCouncilSeat): {
+  readonly label: string;
+  readonly className: string;
+} {
+  if (seat.status.kind === "failed") {
+    return {
+      label: "Failed",
+      className: "bg-[var(--status-failed-surface)] text-[var(--status-failed)]",
+    };
+  }
+  if (seat.status.kind === "stopped" || seat.status.kind === "interrupted") {
+    return {
+      label: seat.status.label,
+      className: "bg-[var(--surface-subtle)] text-[var(--ink-muted)]",
+    };
+  }
+  if (seat.status.needsOperatorAttention) {
+    return {
+      label: "Needs You",
+      className:
+        seat.status.tone === "input"
+          ? "bg-[var(--status-input-surface)] text-[var(--status-input)]"
+          : "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]",
+    };
+  }
+  if (seat.status.isActive) {
+    return {
+      label: "Running",
+      className: "bg-[var(--status-working-surface)] text-[var(--status-working)]",
+    };
+  }
+  return {
+    label: seat.verdict.label,
+    className: verdictBadgeClasses(seat.verdict.kind),
+  };
 }
 
 function findHeadingElementInContainer(
@@ -147,16 +216,24 @@ function findHeadingElementInContainer(
 }
 
 function scrollHeadingIntoContainer(containerEl: HTMLElement, headingEl: HTMLElement): void {
-  if (typeof headingEl.scrollIntoView === "function") {
-    headingEl.scrollIntoView({ block: "start", behavior: "smooth" });
-    return;
-  }
   const containerRect = containerEl.getBoundingClientRect();
   const headingRect = headingEl.getBoundingClientRect();
-  const nextTop =
-    headingRect.top !== 0 || containerRect.top !== 0
-      ? containerEl.scrollTop + (headingRect.top - containerRect.top)
-      : headingEl.offsetTop;
+  const hasRectGeometry =
+    containerRect.height > 0 || headingRect.top !== 0 || containerRect.top !== 0;
+
+  let nextTop: number;
+  if (hasRectGeometry) {
+    nextTop = containerEl.scrollTop + (headingRect.top - containerRect.top);
+  } else {
+    let offset = 0;
+    let cursor: HTMLElement | null = headingEl;
+    while (cursor !== null && cursor !== containerEl) {
+      offset += cursor.offsetTop;
+      cursor = cursor.offsetParent instanceof HTMLElement ? cursor.offsetParent : null;
+    }
+    nextTop = offset;
+  }
+
   containerEl.scrollTop = Math.max(0, nextTop);
 }
 
@@ -167,6 +244,7 @@ function buildSectionSyncPills(
     readonly key: string;
     readonly label: string;
     readonly priority: number;
+    readonly matchCount: number;
   }> = [];
   const anchorsSeen: MarkdownHeadingAnchor[] = [];
 
@@ -182,22 +260,30 @@ function buildSectionSyncPills(
           priorityKey === heading.normalizedKey ||
           findMatchingHeadingKey([heading], priorityKey) !== null,
       );
+      const matchCount = openSeats.reduce(
+        (count, candidate) =>
+          count +
+          (findMatchingHeadingKey(candidate.headings, heading.normalizedKey) !== null ? 1 : 0),
+        0,
+      );
       collected.push({
         key: heading.normalizedKey,
         label: heading.text,
         priority: exactIdx === -1 ? PRIORITY_HEADING_KEYS.length : exactIdx,
+        matchCount,
       });
     }
   }
 
   return collected
     .toSorted((left, right) => left.priority - right.priority)
-    .map(({ key, label }) => ({ key, label }));
+    .map(({ key, label, matchCount }) => ({ key, label, matchCount }));
 }
 
 export function CouncilCompare({
   threadId,
   showNavToggle,
+  isSidebarCollapsed = false,
   onOpenNav,
   onInsertIntoComposer,
   onOpenImage,
@@ -212,15 +298,21 @@ export function CouncilCompare({
     state.activeThread.threadId === threadId ? state.activeThread.projection : null,
   );
   const shell = useCockpitStore((state) => state.shell);
+  const compareSeatKeys = useCockpitStore(
+    (state) => state.compareSeatKeysByThreadId[threadId] ?? EMPTY_STRINGS,
+  );
   const pinnedKeys = useCockpitStore(
     (state) => state.pinnedCompareKeysByThreadId[threadId] ?? EMPTY_STRINGS,
   );
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
   const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
+  const togglePinForCompare = useCockpitStore((state) => state.togglePinForCompare);
+  const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const updateThreadDraft = useCockpitStore((state) => state.updateThreadDraft);
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
 
   const [isHalfTileViewport, setIsHalfTileViewport] = useState(readIsHalfTileViewport);
+  const [containerWidth, setContainerWidth] = useState<number>(readViewportWidth);
   const [columnSelection, setColumnSelection] = useState<{
     readonly openKeys: ReadonlyArray<string>;
     readonly notice: string | null;
@@ -232,8 +324,12 @@ export function CouncilCompare({
   const [focusedHeadingBySeat, setFocusedHeadingBySeat] = useState<
     Readonly<Record<string, { readonly id: string; readonly normalizedKey: string }>>
   >({});
+  const [openOutlineBySeatKey, setOpenOutlineBySeatKey] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
   const [copiedDigest, setCopiedDigest] = useState(false);
 
+  const sectionRef = useRef<HTMLElement | null>(null);
   const mountedRef = useRef(true);
   const activeThreadIdRef = useRef(threadId);
   const inFlightHydrationIdsRef = useRef<Set<string>>(new Set());
@@ -258,41 +354,71 @@ export function CouncilCompare({
   );
 
   const candidateEntries = useMemo<ReadonlyArray<FleetAgentEntry>>(() => {
+    const byKey = new Map(allAgents.map((agent) => [agent.key, agent]));
+    if (compareSeatKeys.length > 0) {
+      const resolved = compareSeatKeys
+        .map((key) => byKey.get(key))
+        .filter((entry): entry is FleetAgentEntry => entry !== undefined);
+      if (resolved.length > 0) {
+        return resolved;
+      }
+    }
     const candidateKeys = resolveCompareCandidateKeys(allAgents, pinnedKeys);
     if (candidateKeys.length === 0) return [];
-    const byKey = new Map(allAgents.map((agent) => [agent.key, agent]));
     return candidateKeys
       .map((key) => byKey.get(key))
       .filter((entry): entry is FleetAgentEntry => entry !== undefined);
-  }, [allAgents, pinnedKeys]);
+  }, [allAgents, compareSeatKeys, pinnedKeys]);
 
   const seats = useMemo<ReadonlyArray<ResolvedCouncilSeat>>(
     () =>
       candidateEntries.map((entry) => {
+        const childShell =
+          entry.childThreadId !== null ? (shell.threadsById[entry.childThreadId] ?? null) : null;
         const hydrated =
           entry.turnItemId !== null ? (hydratedMarkdownByItemId[entry.turnItemId] ?? null) : null;
         const markdown = hydrated ?? entry.fullResult ?? entry.resultPreview ?? "";
         return {
           entry,
+          status: describeAgentStatus(entry, childShell),
           markdown,
           verdict: parseCouncilVerdict(markdown),
           headings: extractMarkdownHeadings(markdown),
         };
       }),
-    [candidateEntries, hydratedMarkdownByItemId],
+    [candidateEntries, hydratedMarkdownByItemId, shell.threadsById],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks viewport width to surface the narrow-mode navigation opener
+  const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks container width via ResizeObserver (with viewport resize fallback) to cap visible columns cleanly
   useEffect(() => {
-    if (showNavToggle !== undefined) return;
-    const handleResize = () => {
+    const syncFromWindow = () => {
       setIsHalfTileViewport(readIsHalfTileViewport());
+      const rectWidth = sectionRef.current?.getBoundingClientRect().width ?? 0;
+      setContainerWidth(rectWidth > 0 ? rectWidth : readViewportWidth());
     };
-    globalThis.window?.addEventListener("resize", handleResize);
+
+    syncFromWindow();
+    globalThis.window?.addEventListener("resize", syncFromWindow);
+
+    const el = sectionRef.current;
+    let observer: ResizeObserver | null = null;
+    if (el && typeof globalThis.ResizeObserver !== "undefined") {
+      observer = new globalThis.ResizeObserver((entries) => {
+        const measured = entries[0]?.contentRect.width ?? el.getBoundingClientRect().width;
+        if (measured > 0) {
+          setContainerWidth(measured);
+        }
+      });
+      observer.observe(el);
+    }
+
     return () => {
-      globalThis.window?.removeEventListener("resize", handleResize);
+      globalThis.window?.removeEventListener("resize", syncFromWindow);
+      observer?.disconnect();
     };
-  }, [showNavToggle]);
+  }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mount lifetime so in-flight hydrations ignore updates only after unmount
   useEffect(() => {
@@ -366,15 +492,18 @@ export function CouncilCompare({
     };
   }, [setCompareOpen]);
 
+  const maxColumns = resolveMaxColumnsForWidth(containerWidth);
+
   const effectiveOpenKeys = useMemo<ReadonlyArray<string>>(() => {
     const candidateKeySet = new Set(seats.map((seat) => seat.entry.key));
     const retained = columnSelection.openKeys.filter((key) => candidateKeySet.has(key));
     if (retained.length > 0) {
-      return retained.slice(-MAX_OPEN_COLUMNS);
+      return retained.slice(-maxColumns);
     }
-    const defaultCount = Math.min(defaultOpenColumnCount(), MAX_OPEN_COLUMNS, seats.length);
+    const defaultTarget = containerWidth >= 1536 ? 3 : 2;
+    const defaultCount = Math.min(defaultTarget, maxColumns, seats.length);
     return seats.slice(0, defaultCount).map((seat) => seat.entry.key);
-  }, [columnSelection.openKeys, seats]);
+  }, [columnSelection.openKeys, containerWidth, maxColumns, seats]);
 
   const openKeySet = useMemo(() => new Set(effectiveOpenKeys), [effectiveOpenKeys]);
 
@@ -388,11 +517,28 @@ export function CouncilCompare({
 
   const sectionSyncPills = useMemo(() => buildSectionSyncPills(openSeats), [openSeats]);
 
+  const hasAnyReviewSignals = useMemo(
+    () =>
+      seats.some(
+        (seat) =>
+          seat.verdict.kind !== "neutral" ||
+          seat.verdict.blockersCount + seat.verdict.majorsCount + seat.verdict.minorsCount > 0,
+      ),
+    [seats],
+  );
+
   const handleToggleSeat = (seatKey: string) => {
     setColumnSelection((prev) => {
       const candidateKeySet = new Set(seats.map((seat) => seat.entry.key));
       const retained = prev.openKeys.filter((key) => candidateKeySet.has(key));
-      const base = retained.length > 0 ? retained.slice(-MAX_OPEN_COLUMNS) : effectiveOpenKeys;
+      const base = retained.length > 0 ? retained.slice(-maxColumns) : effectiveOpenKeys;
+
+      if (maxColumns === 1) {
+        return {
+          openKeys: [seatKey],
+          notice: null,
+        };
+      }
 
       if (base.includes(seatKey)) {
         if (base.length <= 1) return prev;
@@ -401,14 +547,14 @@ export function CouncilCompare({
           notice: null,
         };
       }
-      if (base.length >= MAX_OPEN_COLUMNS) {
+      if (base.length >= maxColumns) {
         const displacedKey = base[0];
         const displacedSeat = seats.find((seat) => seat.entry.key === displacedKey);
         return {
           openKeys: [...base.slice(1), seatKey],
           notice: displacedSeat
-            ? `Showing ${MAX_OPEN_COLUMNS} of ${seats.length}: replaced oldest column (${displacedSeat.entry.title})`
-            : `Showing ${MAX_OPEN_COLUMNS} of ${seats.length}: replaced oldest column`,
+            ? `Showing ${maxColumns} of ${seats.length}: replaced oldest column (${displacedSeat.entry.title})`
+            : `Showing ${maxColumns} of ${seats.length}: replaced oldest column`,
         };
       }
       return {
@@ -449,6 +595,17 @@ export function CouncilCompare({
     scrollSeatColumnToHeading(seatKey, heading.normalizedKey, heading.id);
   };
 
+  const handleInspectSeat = (entry: FleetAgentEntry) => {
+    setCompareOpen(false);
+    inspectSubagent({
+      key: entry.key,
+      owningThreadId: entry.owningThreadId,
+      subagentId: entry.subagentId,
+      childThreadId: entry.childThreadId,
+      origin: entry.origin,
+    });
+  };
+
   const handleCopyDigest = () => {
     const digest = buildCouncilCompareDigest(openSeats);
     if (!digest) return;
@@ -479,39 +636,44 @@ export function CouncilCompare({
   const visibleCount = openSeats.length;
 
   const columnGridClass =
-    visibleCount <= 1
-      ? "grid-cols-1"
-      : visibleCount === 2
-        ? "grid-cols-1 lg:grid-cols-2"
-        : "grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3";
+    visibleCount <= 1 ? "grid-cols-1" : visibleCount === 2 ? "grid-cols-2" : "grid-cols-3";
 
   return (
     <section
+      ref={sectionRef}
       aria-label="Council Compare"
+      data-compare-max-columns={String(maxColumns)}
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface-rail)]"
     >
-      <header className="shrink-0 space-y-2.5 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)] px-4 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+      <header className="shrink-0 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)]">
+        {/* Topbar aligned to 44px */}
+        <div className="flex h-[var(--topbar-height)] items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 px-3.5">
+          <div className="flex min-w-0 items-center gap-2">
             {shouldShowNavToggle ? (
               <button
                 type="button"
                 aria-label="Open navigation rail (Alt+1)"
                 onClick={handleOpenNav}
-                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
-                <PanelLeft className="h-4 w-4" />
+                {isSidebarCollapsed ? (
+                  <PanelLeftOpen className="h-4 w-4" />
+                ) : (
+                  <PanelLeft className="h-4 w-4" />
+                )}
               </button>
             ) : null}
             <Columns2 className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
-            <h2 className="text-sm font-medium text-[var(--ink-primary)]">Council Compare</h2>
-            <span className="tabular-nums font-mono text-xs text-[var(--ink-muted)]">
+            <h2 className="shrink-0 text-sm font-medium text-[var(--ink-primary)]">
+              Council Compare
+            </h2>
+            <span className="tabular-nums truncate font-mono text-2xs text-[var(--ink-muted)]">
               Showing {visibleCount} of {seats.length}
-              {seats.length > MAX_OPEN_COLUMNS ? ` · max ${MAX_OPEN_COLUMNS}` : ""}
+              {seats.length > maxColumns ? ` · max ${maxColumns}` : ""}
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               disabled={visibleCount === 0}
@@ -520,7 +682,7 @@ export function CouncilCompare({
               className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
             >
               {copiedDigest ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copiedDigest ? "Copied" : `Copy Digest (${visibleCount} visible)`}
+              <span>{copiedDigest ? "Copied" : `Copy Digest (${visibleCount} visible)`}</span>
             </button>
 
             <button
@@ -531,7 +693,7 @@ export function CouncilCompare({
               className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-3 text-xs font-medium text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:opacity-40"
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
-              Insert Digest ({visibleCount} visible)
+              <span>Insert Digest ({visibleCount} visible)</span>
             </button>
 
             <button
@@ -540,129 +702,150 @@ export function CouncilCompare({
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3.5 w-3.5" />
-              Close (Esc)
+              <span>Close (Esc)</span>
             </button>
           </div>
         </div>
 
-        <div
-          aria-label="Verdict strip"
-          className="flex flex-wrap items-stretch gap-1.5 overflow-x-auto pb-0.5"
-        >
-          {seats.map((seat) => {
-            const isOpen = openKeySet.has(seat.entry.key);
-            const provider = seat.entry.providerDriver || seat.entry.providerInstanceId;
-            const providerMeta = resolveProviderVisualMeta(provider);
-            const modelEffort = formatModelEffort(seat.entry);
-
-            return (
-              <button
-                key={seat.entry.key}
-                type="button"
-                aria-pressed={isOpen}
-                data-verdict-seat-key={seat.entry.key}
-                onClick={() => handleToggleSeat(seat.entry.key)}
-                className={`flex max-w-[260px] cursor-pointer items-stretch gap-2 rounded-lg px-2 py-1.5 text-left ${
-                  isOpen
-                    ? "bg-[var(--surface-active)]"
-                    : "bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)]"
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="my-0.5 w-[2px] shrink-0 rounded-full"
-                  style={{ backgroundColor: providerMeta.colorVar }}
-                />
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className="inline-flex shrink-0 items-center"
-                        aria-label={providerMeta.label}
-                      >
-                        <ProviderIcon provider={provider} size={13} colored />
-                      </span>
-                      <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
-                        {seat.entry.title}
-                      </span>
-                    </span>
-                    <span
-                      className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9.5px] uppercase ${
-                        isOpen ? "text-[var(--ink-primary)]" : "text-[var(--ink-muted)]"
-                      }`}
-                    >
-                      {isOpen ? "visible" : "hidden"}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {modelEffort ? (
-                      <span className="max-w-[130px] truncate font-mono text-[10px] text-[var(--ink-muted)]">
-                        {modelEffort}
-                      </span>
-                    ) : null}
-                    <span
-                      className={`rounded-md px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${verdictBadgeClasses(seat.verdict.kind)}`}
-                    >
-                      {seat.verdict.label}
-                    </span>
-                    <span className="tabular-nums font-mono text-[10px] text-[var(--ink-muted)]">
-                      B:{seat.verdict.blockersCount} M:{seat.verdict.majorsCount} m:
-                      {seat.verdict.minorsCount}
-                    </span>
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {columnSelection.notice ? (
+        <div className="space-y-1.5 px-3.5 py-2">
+          {/* Single-row horizontal-scroll Seat Strip */}
           <div
-            role="status"
-            aria-live="polite"
-            className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] text-[var(--ink-secondary)]"
+            aria-label="Verdict strip"
+            className="flex flex-nowrap items-stretch gap-1.5 overflow-x-auto pb-0.5"
           >
-            <span className="min-w-0 truncate font-mono">{columnSelection.notice}</span>
-            <button
-              type="button"
-              aria-label="Dismiss column limit notice"
-              onClick={() => setColumnSelection((prev) => ({ ...prev, notice: null }))}
-              className="shrink-0 cursor-pointer rounded-md p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </div>
-        ) : null}
+            {seats.map((seat) => {
+              const isOpen = openKeySet.has(seat.entry.key);
+              const provider = seat.entry.providerDriver || seat.entry.providerInstanceId;
+              const providerMeta = resolveProviderVisualMeta(provider);
+              const modelEffort = formatCompactModelEffort(
+                seat.entry.model,
+                seat.entry.effort,
+                true,
+              );
+              const badge = resolveSeatBadge(seat);
 
-        {sectionSyncPills.length > 0 ? (
-          <div
-            aria-label="Heading section sync"
-            className="flex flex-wrap items-center gap-1 border-t border-[var(--hairline-subtle)]/60 pt-2"
-          >
-            <span className="mr-1 inline-flex items-center gap-1 font-mono text-[10px] font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-              <Link2 className="h-3 w-3" />
-              Jump all
-            </span>
-            {sectionSyncPills.map((pill) => {
-              const active = activeSyncHeadingKey === pill.key;
               return (
                 <button
-                  key={pill.key}
+                  key={seat.entry.key}
                   type="button"
-                  onClick={() => handleSyncAllToSection(pill.key)}
-                  className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] ${
-                    active
-                      ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
-                      : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  aria-pressed={isOpen}
+                  data-verdict-seat-key={seat.entry.key}
+                  onClick={() => handleToggleSeat(seat.entry.key)}
+                  className={`flex max-w-[260px] shrink-0 cursor-pointer items-stretch gap-2 rounded-lg px-2 py-1.5 text-left ${
+                    isOpen
+                      ? "bg-[var(--surface-active)]"
+                      : "bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)]"
                   }`}
                 >
-                  {pill.label}
+                  <span
+                    aria-hidden="true"
+                    className="my-0.5 w-[2px] shrink-0 rounded-full"
+                    style={{ backgroundColor: providerMeta.colorVar }}
+                  />
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="inline-flex shrink-0 items-center"
+                          aria-label={providerMeta.label}
+                        >
+                          <ProviderIcon provider={provider} size={13} colored />
+                        </span>
+                        <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
+                          {seat.entry.title}
+                        </span>
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex size-3.5 shrink-0 items-center justify-center"
+                      >
+                        {isOpen ? (
+                          <Check className="h-3 w-3 text-[var(--accent-brand)]" />
+                        ) : (
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-faint)]" />
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {modelEffort ? (
+                        <span className="max-w-[120px] truncate font-mono text-2xs text-[var(--ink-muted)]">
+                          {modelEffort}
+                        </span>
+                      ) : null}
+                      <span
+                        className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs font-medium ${badge.className}`}
+                      >
+                        {badge.label}
+                      </span>
+                      {hasAnyReviewSignals ? (
+                        <span
+                          data-seat-severity-counts="true"
+                          className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
+                        >
+                          B:{seat.verdict.blockersCount} M:{seat.verdict.majorsCount} m:
+                          {seat.verdict.minorsCount}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
                 </button>
               );
             })}
           </div>
-        ) : null}
+
+          {columnSelection.notice ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)]"
+            >
+              <span className="min-w-0 truncate font-mono">{columnSelection.notice}</span>
+              <button
+                type="button"
+                aria-label="Dismiss column limit notice"
+                onClick={() => setColumnSelection((prev) => ({ ...prev, notice: null }))}
+                className="shrink-0 cursor-pointer rounded-md p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ) : null}
+
+          {/* Single-line horizontal-scroll Jump all bar with partial coverage counts */}
+          {sectionSyncPills.length > 0 ? (
+            <div
+              aria-label="Heading section sync"
+              className="flex flex-nowrap items-center gap-1 overflow-x-auto border-t border-[var(--hairline-subtle)]/60 pt-1.5"
+            >
+              <span className="mr-1 inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
+                <Link2 className="h-3 w-3" />
+                Jump all:
+              </span>
+              {sectionSyncPills.map((pill) => {
+                const active = activeSyncHeadingKey === pill.key;
+                const partialLabel =
+                  openSeats.length > 1 && pill.matchCount < openSeats.length
+                    ? `${pill.label} (${pill.matchCount}/${openSeats.length})`
+                    : pill.label;
+                return (
+                  <button
+                    key={pill.key}
+                    type="button"
+                    onClick={() => handleSyncAllToSection(pill.key)}
+                    className={`shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-2xs ${
+                      active
+                        ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
+                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {partialLabel}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
       </header>
 
       {openSeats.length === 0 ? (
@@ -674,8 +857,17 @@ export function CouncilCompare({
           {openSeats.map((seat) => {
             const provider = seat.entry.providerDriver || seat.entry.providerInstanceId;
             const providerMeta = resolveProviderVisualMeta(provider);
-            const modelEffort = formatModelEffort(seat.entry);
+            const modelEffort = formatCompactModelEffort(seat.entry.model, seat.entry.effort, true);
             const focusedLocalHeading = focusedHeadingBySeat[seat.entry.key] ?? null;
+            const outlineOpen = openOutlineBySeatKey[seat.entry.key] === true;
+            const badge = resolveSeatBadge(seat);
+            const isPinned = pinnedSet.has(seat.entry.key);
+            const totalTokens = resolveTotalTokens(seat.entry.tokenUsage);
+            const effectiveCompletedAtMs =
+              seat.entry.completedAtMs ??
+              (seat.status.isTerminal && seat.entry.updatedAtMs > 0
+                ? seat.entry.updatedAtMs
+                : null);
 
             return (
               <article
@@ -683,9 +875,9 @@ export function CouncilCompare({
                 data-compare-column-key={seat.entry.key}
                 className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]"
               >
-                <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-panel)]/50 px-3.5 py-2.5">
+                <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-panel)]/50 px-3 py-2">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
                       <span
                         className="inline-flex shrink-0 items-center"
                         aria-label={providerMeta.label}
@@ -696,18 +888,82 @@ export function CouncilCompare({
                         {seat.entry.title}
                       </h3>
                       {modelEffort ? (
-                        <span className="truncate font-mono text-[11px] text-[var(--ink-muted)]">
+                        <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
                           {modelEffort}
                         </span>
                       ) : null}
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1">
                       <span
-                        className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold ${verdictBadgeClasses(seat.verdict.kind)}`}
+                        className={`rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs font-medium ${badge.className}`}
                       >
-                        {seat.verdict.label}
+                        {badge.label}
                       </span>
+
+                      <ElapsedTimer
+                        startedAtMs={seat.entry.startedAtMs}
+                        completedAtMs={effectiveCompletedAtMs}
+                        format={seat.status.isActive ? "detailed" : "compact"}
+                        className="font-mono text-2xs text-[var(--ink-muted)]"
+                      />
+
+                      {totalTokens !== null ? (
+                        <span className="tabular-nums font-mono text-2xs text-[var(--ink-muted)]">
+                          {formatCompactTokens(totalTokens)} tok
+                        </span>
+                      ) : null}
+
+                      {seat.headings.length > 0 ? (
+                        <button
+                          type="button"
+                          aria-expanded={outlineOpen}
+                          aria-label={`Outline (${seat.headings.length}) for ${seat.entry.title}`}
+                          onClick={() =>
+                            setOpenOutlineBySeatKey((prev) => ({
+                              ...prev,
+                              [seat.entry.key]: !outlineOpen,
+                            }))
+                          }
+                          className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-2xs ${
+                            outlineOpen
+                              ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          <List className="h-3 w-3" />
+                          <span>Outline ({seat.headings.length})</span>
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        aria-label={`Inspect ${seat.entry.title}`}
+                        onClick={() => handleInspectSeat(seat.entry)}
+                        className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        <Eye className="h-3 w-3" />
+                        <span>Inspect</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-pressed={isPinned}
+                        aria-label={
+                          isPinned
+                            ? `Unpin ${seat.entry.title} from compare`
+                            : `Pin ${seat.entry.title} for compare`
+                        }
+                        onClick={() => togglePinForCompare(threadId, seat.entry.key)}
+                        className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-md ${
+                          isPinned
+                            ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                            : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        <Pin className="h-3 w-3" />
+                      </button>
+
                       {openSeats.length > 1 ? (
                         <button
                           type="button"
@@ -721,16 +977,19 @@ export function CouncilCompare({
                     </div>
                   </div>
 
-                  {seat.headings.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1">
-                      {seat.headings.slice(0, 8).map((heading) => {
+                  {outlineOpen && seat.headings.length > 0 ? (
+                    <div
+                      data-compare-column-outline={seat.entry.key}
+                      className="flex flex-wrap items-center gap-1 border-t border-[var(--hairline-subtle)]/60 pt-1.5"
+                    >
+                      {seat.headings.slice(0, 12).map((heading) => {
                         const isFocused = focusedLocalHeading?.id === heading.id;
                         return (
                           <button
                             key={heading.id}
                             type="button"
                             onClick={() => handleColumnOutlineClick(seat.entry.key, heading)}
-                            className={`cursor-pointer rounded-md px-1.5 py-0.5 text-[10.5px] ${
+                            className={`cursor-pointer rounded-md px-1.5 py-0.5 text-2xs ${
                               isFocused
                                 ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
                                 : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -744,7 +1003,7 @@ export function CouncilCompare({
                         <button
                           type="button"
                           onClick={() => handleSyncAllToSection(focusedLocalHeading.normalizedKey)}
-                          className="ml-auto cursor-pointer rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                          className="ml-auto cursor-pointer rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                         >
                           Sync all
                         </button>
@@ -770,8 +1029,16 @@ export function CouncilCompare({
                       projectRoot={projectRoot}
                       onOpenImage={onOpenImage}
                     />
+                  ) : seat.status.isActive ? (
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      {seat.status.detail ?? "Running..."}
+                    </p>
+                  ) : seat.status.kind === "failed" ? (
+                    <p className="text-xs text-[var(--status-failed)]">
+                      {seat.status.detail ?? "Failed."}
+                    </p>
                   ) : (
-                    <p className="text-xs text-[var(--ink-muted)]">No verdict output yet.</p>
+                    <p className="text-xs text-[var(--ink-muted)]">No output yet.</p>
                   )}
                 </div>
               </article>

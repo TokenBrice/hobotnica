@@ -38,6 +38,7 @@ import {
   OrchestrationV2SubagentTelemetryError,
   OrchestrationV2ThreadLaunchError,
   SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
+  SUBAGENT_FAILURE_SUMMARY_MAX_CHARS,
   SUBAGENT_LATEST_SNIPPET_MAX_CHARS,
   SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS,
   type OrchestrationProjectShell,
@@ -81,6 +82,7 @@ import * as ThreadManagementService from "./orchestration-v2/ThreadManagementSer
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as SubagentActivityHub from "./orchestration-v2/SubagentActivityHub.ts";
+import { extractEffortFromModelSelection } from "./orchestration-v2/subagentDiagnostics.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
@@ -430,6 +432,29 @@ function summarizeSubagentWithOverlay(
   const promptPreview =
     truncateSummaryText(subagent.prompt, SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS) ?? "";
   const resultPreview = truncateSummaryText(subagent.result, SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS);
+  const effort =
+    overlay?.effort ??
+    extractEffortFromModelSelection(subagent.modelSelection) ??
+    subagent.effort ??
+    null;
+  const toolCallCount =
+    overlay?.toolCallCount === undefined && subagent.toolCallCount === undefined
+      ? undefined
+      : Math.max(overlay?.toolCallCount ?? 0, subagent.toolCallCount ?? 0);
+  const failureSummary =
+    overlay?.failureSummary ??
+    (subagent.status === "failed"
+      ? (subagent.failureSummary ??
+        truncateSummaryText(
+          subagent.result ?? subagent.progress,
+          SUBAGENT_FAILURE_SUMMARY_MAX_CHARS,
+        ))
+      : null);
+  const failureClass =
+    overlay?.failureClass ??
+    (subagent.status === "failed" ? (subagent.failureClass ?? null) : null);
+  const planProgress = overlay?.planProgress ?? subagent.planProgress ?? null;
+  const tokenUsage = overlay?.tokenUsage ?? subagent.tokenUsage ?? null;
   return {
     key:
       overlay?.key ??
@@ -451,6 +476,7 @@ function summarizeSubagentWithOverlay(
       subagent.model ??
       subagent.modelSelection?.model ??
       null,
+    effort,
     status: subagent.status,
     phase: overlay?.phase ?? phaseFromSubagentStatus(subagent.status),
     promptPreview,
@@ -462,7 +488,13 @@ function summarizeSubagentWithOverlay(
     latestSnippet:
       overlay?.latestSnippet ??
       truncateSummaryText(subagent.result ?? subagent.progress, SUBAGENT_LATEST_SNIPPET_MAX_CHARS),
-    pendingActionCount: overlay?.pendingActions.length ?? 0,
+    ...(toolCallCount === undefined ? {} : { toolCallCount }),
+    failureSummary,
+    failureClass,
+    planProgress,
+    tokenUsage,
+    pendingActionCount:
+      overlay?.pendingActions.filter((action) => action.audience !== "parent").length ?? 0,
     startedAtMs:
       overlay?.startedAtMs ??
       (subagent.startedAt === null ? null : DateTime.toEpochMillis(subagent.startedAt)),

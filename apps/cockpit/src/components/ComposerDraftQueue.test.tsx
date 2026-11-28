@@ -1127,7 +1127,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         expect(expandedCard2.contains(document.activeElement)).toBe(true);
         expect(expandedCard1.contains(document.activeElement)).toBe(false);
         expect(expandedCard3.contains(document.activeElement)).toBe(false);
-        expect(document.activeElement?.textContent).toBe("Approve");
+        expect(document.activeElement).toBe(expandedCard2);
         expect(protoScrollSpy).toHaveBeenCalled();
 
         // Now target request 3 by childKey only (requestId: null) while already expanded.
@@ -1566,9 +1566,14 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
       );
       expect(stopBtn).not.toBeNull();
       expect(container.querySelector('button[aria-label="Queue message (Enter)"]')).toBeNull();
-      // Healthy quota does NOT whisper in composer toolbar; default runtimeMode hides PermissionsPill.
+      // Healthy quota does NOT whisper in composer toolbar; default runtimeMode renders compact Shield icon trigger.
       expect(container.textContent).not.toContain("7d 70%");
-      expect(container.querySelector('button[aria-label^="Permissions:"]')).toBeNull();
+      const compactPermBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Permissions: Auto"]',
+      );
+      expect(compactPermBtn).not.toBeNull();
+      expect(compactPermBtn?.getAttribute("data-permissions-compact")).toBe("true");
+      expect(compactPermBtn?.textContent?.trim()).toBe("");
 
       act(() => {
         stopBtn!.click();
@@ -1601,14 +1606,179 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
       });
 
       expect(container.textContent).toContain("7d 14%");
-      expect(
-        container.querySelector('button[aria-label="Permissions: Full Access"]'),
-      ).not.toBeNull();
+      const fullAccessPermBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Permissions: Full Access"]',
+      );
+      expect(fullAccessPermBtn).not.toBeNull();
+      expect(fullAccessPermBtn?.getAttribute("data-permissions-compact")).toBeNull();
+      expect(fullAccessPermBtn?.className).toContain("bg-[var(--status-needs-you-surface)]");
       expect(
         container.querySelector('button[aria-label="Steer active run (Ctrl+Enter)"]'),
       ).not.toBeNull();
-      expect(container.querySelector('button[aria-label="Queue message (Enter)"]')).not.toBeNull();
+      const queueBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Queue message (Enter)"]',
+      );
+      expect(queueBtn).not.toBeNull();
+      expect(queueBtn?.textContent).toContain("Queue");
       expect(container.querySelector('button[aria-label="Stop active run"]')).not.toBeNull();
+    });
+
+    it("renders subagent-aware waiting label and clickable Fleet chip, filters unavailable built-in slash commands, and supports drag-and-drop image upload with thumbnails", async () => {
+      const setFleetRailOpen = vi.fn();
+      const inspectSubagent = vi.fn();
+      const uploadedAttachment: WireChatAttachment = {
+        type: "image",
+        id: "att-drop-1",
+        name: "dropped.png",
+        mimeType: "image/png",
+        sizeBytes: 2048,
+      };
+      const uploadAttachment = vi.fn().mockResolvedValue(uploadedAttachment);
+      const providers: WireProviderStatus[] = [
+        {
+          ...makeClaudeProvider(),
+          slashCommands: [{ name: "review", description: "Review diff", input: { hint: "<pr>" } }],
+        },
+      ];
+
+      const waitingRun: WireOrchestrationV2Run = {
+        id: "run-wait-1",
+        threadId: "thread-wait",
+        ordinal: 1,
+        providerInstanceId: "claudeAgent",
+        modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+        providerThreadId: null,
+        userMessageId: "msg-1",
+        rootNodeId: "node-1",
+        activeAttemptId: "att-1",
+        status: "waiting",
+        requestedAt: T0,
+        startedAt: T0,
+        completedAt: null,
+        contextHandoffId: null,
+      };
+
+      const makeAgentEntry = (
+        key: string,
+        subagentId: string,
+        phase: "thinking" | "completed",
+      ) => ({
+        key,
+        subagentId,
+        owningThreadId: "thread-wait",
+        parentThreadId: "thread-wait",
+        childThreadId: key,
+        origin: "app_owned" as const,
+        waveId: "run-wait-1:wave-0",
+        role: "worker",
+        title: `Worker ${subagentId}`,
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        model: "gpt-5.4",
+        nativeSessionId: null,
+        cwd: "/workspace/hobotnica",
+        projectName: "Hobotnica",
+        phase,
+        activeToolName: null,
+        currentActivityLabel: null,
+        latestSnippet: null,
+        workingSet: [],
+        planProgress: null,
+        tokenUsage: null,
+        pendingActions: [],
+        startedAtMs: Date.parse(T0),
+        updatedAtMs: Date.parse(T0) + 1_000,
+        completedAtMs: phase === "completed" ? Date.parse(T0) + 2_000 : null,
+      });
+
+      useCockpitStore.setState({
+        providers,
+        activeThreadId: "thread-wait",
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "thread-wait",
+          projection: { ...makeBaseProjection("thread-wait"), runs: [waitingRun] },
+        },
+        subagentTelemetryByKey: {
+          "c-1": makeAgentEntry("c-1", "s-1", "thinking"),
+          "c-2": makeAgentEntry("c-2", "s-2", "thinking"),
+          "c-3": makeAgentEntry("c-3", "s-3", "completed"),
+        },
+        setFleetRailOpen,
+        inspectSubagent,
+        uploadAttachment,
+      });
+
+      const textareaRef = createRef<HTMLTextAreaElement>();
+      act(() => {
+        root.render(
+          <Composer
+            draftKey="thread-wait"
+            threadId="thread-wait"
+            providers={providers}
+            modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+            runtimeMode="auto"
+            interactionMode="default"
+            hasActiveRun={true}
+            textareaRef={textareaRef}
+            onChangeModelSelection={vi.fn()}
+            onSubmitMessage={vi.fn().mockResolvedValue(undefined)}
+          />,
+        );
+      });
+
+      expect(container.textContent).toContain("Waiting on 2 agents · 1 done");
+      expect(container.textContent).not.toContain("Waiting for input...");
+      const fleetChip = container.querySelector<HTMLButtonElement>(
+        '[data-composer-fleet-chip="true"]',
+      )!;
+      expect(fleetChip).not.toBeNull();
+      expect(fleetChip.textContent).toContain("2 subagents");
+      act(() => {
+        fleetChip.click();
+      });
+      expect(inspectSubagent).toHaveBeenCalledWith(null);
+      expect(setFleetRailOpen).toHaveBeenCalledWith("thread-wait", true);
+
+      // Slash menu hides /stop, /fork, /settle when handlers are undefined, and displays inputHint.
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      act(() => {
+        setNativeInputValue(textarea, "/");
+      });
+      const options = Array.from(container.querySelectorAll('[role="option"]')).map(
+        (el) => el.textContent ?? "",
+      );
+      expect(options.some((text) => text.includes("/stop"))).toBe(false);
+      expect(options.some((text) => text.includes("/fork"))).toBe(false);
+      expect(options.some((text) => text.includes("/settle"))).toBe(false);
+      expect(options.some((text) => text.includes("/review") && text.includes("<pr>"))).toBe(true);
+
+      // Drag-and-drop image upload highlights card and attaches with thumbnail + formatted size.
+      const card = container.querySelector<HTMLDivElement>('[data-composer-card="true"]')!;
+      const file = new File([new Uint8Array(2048)], "dropped.png", { type: "image/png" });
+      act(() => {
+        const enterEvent = new Event("dragenter", { bubbles: true, cancelable: true });
+        Object.defineProperty(enterEvent, "dataTransfer", {
+          value: { types: ["Files"], files: [file] },
+        });
+        card.dispatchEvent(enterEvent);
+      });
+      expect(card.getAttribute("data-drag-over")).toBe("true");
+      expect(container.textContent).toContain("Drop images to attach");
+
+      await act(async () => {
+        const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(dropEvent, "dataTransfer", {
+          value: { types: ["Files"], files: [file] },
+        });
+        card.dispatchEvent(dropEvent);
+        await Promise.resolve();
+      });
+      expect(uploadAttachment).toHaveBeenCalledWith("thread-wait", file);
+      const readyChip = container.querySelector('[data-attachment-status="ready"]')!;
+      expect(readyChip).not.toBeNull();
+      expect(readyChip.textContent).toContain("2 KB");
+      expect(readyChip.querySelector("[data-attachment-thumb]")).not.toBeNull();
     });
 
     it("renders editorial NewThreadDraft hero with inline ProjectSwitcher favicon and below-composer ContextStrip without repeating project chrome", () => {

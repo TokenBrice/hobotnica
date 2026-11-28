@@ -11,7 +11,6 @@ import { Check, ChevronUp, Search, Shield, Sparkles, Star, X } from "lucide-reac
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -33,19 +32,13 @@ import {
   setOptionValue,
   type CanonicalProviderKey,
 } from "../state/providerOptions.ts";
+import { useViewportClampX } from "../state/useViewportClampX.ts";
 import { GlmIcon, ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
 import { QuotaMicroBars } from "./QuotaMicroBars.tsx";
 
 const FAVORITES_RAIL_ID = "__favorites__";
 const UNCONFIGURED_GLM_RAIL_ID = "__unconfigured_glm__";
 const VIEWPORT_GUTTER_PX = 12;
-
-function parseTranslateX(transform: string): number {
-  const match = /translateX\((-?\d+(?:\.\d+)?)px\)/u.exec(transform);
-  if (!match) return 0;
-  const parsed = Number(match[1]);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
 const CANONICAL_RAIL_ORDER: ReadonlyArray<CanonicalProviderKey> = [
   "codex",
   "claude",
@@ -274,11 +267,7 @@ export function ModelPickerPopover({
   const permissionsButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const anchorKey = `${align}:${placement}`;
-  const [shiftState, setShiftState] = useState<{
-    readonly anchorKey: string;
-    readonly shiftX: number;
-  }>({ anchorKey, shiftX: 0 });
-  const shiftX = shiftState.anchorKey === anchorKey ? shiftState.shiftX : 0;
+  const shiftX = useViewportClampX(true, popoverRef, VIEWPORT_GUTTER_PX, anchorKey);
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const [legacyExpandedOverride, setLegacyExpandedOverride] = useState<boolean | null>(null);
@@ -700,39 +689,6 @@ export function ModelPickerPopover({
     openSettingsModal("providers");
   }, [onClose, openSettingsModal]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clamps horizontal popover translateX within viewport gutters on mount, alignment/placement change, and window resize
-  useLayoutEffect(() => {
-    const clampToViewport = () => {
-      const el = popoverRef.current;
-      const viewportWidth = globalThis.window?.innerWidth;
-      if (!el || !Number.isFinite(viewportWidth) || viewportWidth <= 0) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const currentShift = parseTranslateX(el.style.transform);
-      const baseLeft = rect.left - currentShift;
-      const baseRight = rect.right - currentShift;
-      const maxRight = viewportWidth - VIEWPORT_GUTTER_PX;
-      let nextShift = 0;
-      if (rect.width > viewportWidth - VIEWPORT_GUTTER_PX * 2 || baseLeft < VIEWPORT_GUTTER_PX) {
-        nextShift = VIEWPORT_GUTTER_PX - baseLeft;
-      } else if (baseRight > maxRight) {
-        nextShift = maxRight - baseRight;
-      }
-      const clampedShift = Math.abs(nextShift) < 1e-6 ? 0 : nextShift;
-      setShiftState((prev) =>
-        prev.anchorKey === anchorKey && prev.shiftX === clampedShift
-          ? prev
-          : { anchorKey, shiftX: clampedShift },
-      );
-    };
-
-    clampToViewport();
-    globalThis.window?.addEventListener("resize", clampToViewport);
-    return () => {
-      globalThis.window?.removeEventListener("resize", clampToViewport);
-    };
-  }, [anchorKey]);
-
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the search input once when the popover mounts
   useEffect(() => {
     searchInputRef.current?.focus();
@@ -940,10 +896,9 @@ export function ModelPickerPopover({
         data-model-row={row.key}
         data-model-index={visibleIndex}
         data-highlighted={isHighlighted ? "true" : "false"}
-        onMouseEnter={() => setHighlightedKey(row.key)}
-        className={`group flex h-8 items-center gap-1.5 rounded-lg px-2 transition-colors ${
+        className={`group flex h-8 items-center gap-1.5 rounded-[var(--radius-card)] px-2 transition-colors ${
           isHighlighted
-            ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+            ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
             : row.isSelected
               ? "text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
               : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -955,7 +910,7 @@ export function ModelPickerPopover({
           // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces full model slug on hover
           title={`${row.model.name} (${row.model.slug})`}
           onClick={() => commitModelSelection(row, { close: true })}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[13px] font-normal focus:outline-none"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-ui font-normal focus:outline-none"
         >
           <ProviderIcon
             provider={row.provider.driver || row.provider.instanceId}
@@ -965,12 +920,10 @@ export function ModelPickerPopover({
           />
           <span className="min-w-0 truncate">{row.model.name}</span>
           {disambiguationTag ? (
-            <span className="shrink-0 text-[10px] text-[var(--ink-muted)]">
-              {disambiguationTag}
-            </span>
+            <span className="shrink-0 text-2xs text-[var(--ink-muted)]">{disambiguationTag}</span>
           ) : null}
           {row.model.badge === "new" ? (
-            <span className="shrink-0 rounded-full bg-[var(--status-success-surface)] px-1.5 py-px text-[9px] font-semibold tracking-wide text-[var(--status-success)] uppercase">
+            <span className="shrink-0 rounded-full bg-[var(--status-success-surface)] px-1.5 py-px text-2xs font-semibold tracking-wide text-[var(--status-success)] uppercase">
               New
             </span>
           ) : null}
@@ -990,12 +943,12 @@ export function ModelPickerPopover({
               () => undefined,
             );
           }}
-          className={`shrink-0 cursor-pointer rounded-md p-0.5 transition-opacity ${
+          className={`shrink-0 cursor-pointer rounded-[var(--radius-control)] p-0.5 transition-opacity ${
             isFavoritesView
-              ? "text-[var(--status-needs-you)] opacity-0 group-hover:opacity-100 focus:opacity-100"
+              ? "text-[var(--status-needs-you)] opacity-65 group-hover:opacity-100 focus:opacity-100"
               : row.isFavorite
                 ? "text-[var(--status-needs-you)] opacity-90 hover:opacity-100"
-                : "text-[var(--ink-muted)] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[var(--status-needs-you)]"
+                : "text-[var(--ink-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--status-needs-you)] focus:opacity-100"
           }`}
         >
           <Star
@@ -1006,10 +959,7 @@ export function ModelPickerPopover({
         </button>
 
         {shortcutNum !== null ? (
-          <kbd
-            aria-hidden="true"
-            className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 font-sans text-[10px] font-medium text-[var(--ink-muted)]"
-          >
+          <kbd aria-hidden="true" className="cockpit-kbd shrink-0">
             Ctrl+{shortcutNum}
           </kbd>
         ) : null}
@@ -1024,13 +974,19 @@ export function ModelPickerPopover({
     !providerActionNotice?.replaceList &&
     providerSplitRows.legacy.length > 0;
 
+  const previewHeaderLabel = previewRow
+    ? previewRow.key !== activeRow?.key
+      ? `Configuring: ${previewRow.model.shortName || previewRow.model.name}`
+      : previewRow.model.shortName || previewRow.model.name
+    : "Model options";
+
   return (
     <div
       ref={popoverRef}
       role="dialog"
       aria-label="Model and execution settings"
       style={shiftX !== 0 ? { transform: `translateX(${shiftX}px)` } : undefined}
-      className={`absolute z-50 w-[560px] max-w-[calc(100vw-24px)] rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-popover)] ${
+      className={`absolute z-[var(--z-popover)] w-[560px] max-w-[calc(100vw-24px)] rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-popover)] ${
         placement === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
       } ${align === "right" ? "right-0" : "left-0"}`}
     >
@@ -1041,7 +997,7 @@ export function ModelPickerPopover({
           aria-label="Model providers"
           aria-orientation="vertical"
           onKeyDown={handleRailKeyDown}
-          className="flex w-11 shrink-0 flex-col items-center gap-1 rounded-tl-xl border-r border-white/[0.06] bg-[var(--surface-rail)] py-2 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:rounded-t-xl max-sm:border-r-0 max-sm:border-b max-sm:px-2"
+          className="flex w-11 shrink-0 flex-col items-center gap-1 rounded-tl-[var(--radius-shell)] border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)] py-2 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:rounded-t-[var(--radius-shell)] max-sm:border-r-0 max-sm:border-b max-sm:px-2"
         >
           <button
             ref={(node) => {
@@ -1062,7 +1018,7 @@ export function ModelPickerPopover({
                 : "Favorites"
             }
             onClick={() => selectRailTab(FAVORITES_RAIL_ID)}
-            className={`relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--surface-hover)] ${
+            className={`relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] transition-colors hover:bg-[var(--surface-hover)] ${
               !isSearching && activeRailId === FAVORITES_RAIL_ID
                 ? "text-[var(--status-needs-you)]"
                 : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -1084,7 +1040,7 @@ export function ModelPickerPopover({
 
           <div
             aria-hidden="true"
-            className="my-0.5 h-px w-5 shrink-0 bg-white/[0.06] max-sm:mx-0.5 max-sm:my-0 max-sm:h-5 max-sm:w-px"
+            className="my-0.5 h-px w-5 shrink-0 bg-[var(--hairline-subtle)] max-sm:mx-0.5 max-sm:my-0 max-sm:h-5 max-sm:w-px"
           />
 
           {railEntries.map((entry) => {
@@ -1108,7 +1064,7 @@ export function ModelPickerPopover({
                 data-rail-provider={entry.canonicalKey}
                 data-unconfigured={entry.kind === "unconfigured-glm" ? "true" : undefined}
                 onClick={() => selectRailTab(entry.id)}
-                className={`relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--surface-hover)] ${
+                className={`relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] transition-colors hover:bg-[var(--surface-hover)] ${
                   isActive
                     ? "text-[var(--ink-primary)]"
                     : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -1146,7 +1102,7 @@ export function ModelPickerPopover({
         {/* Pane 2 — Center Searchable Model List */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--surface-popover)]">
           <div className="shrink-0 px-3 pt-2 pb-1.5">
-            <div className="flex h-7 items-center gap-2 border-b border-white/[0.06] pb-1.5">
+            <div className="flex h-7 items-center gap-2 border-b border-[var(--hairline-subtle)] pb-1.5">
               <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
               <input
                 ref={searchInputRef}
@@ -1159,7 +1115,7 @@ export function ModelPickerPopover({
                 onKeyDown={handleSearchKeyDown}
                 placeholder="Search models..."
                 aria-label="Search models"
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                className="min-w-0 flex-1 bg-transparent text-ui text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               {searchQuery.length > 0 ? (
                 <button
@@ -1170,7 +1126,7 @@ export function ModelPickerPopover({
                     setHighlightedKey(null);
                     searchInputRef.current?.focus();
                   }}
-                  className="shrink-0 cursor-pointer rounded-md p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
                 </button>
@@ -1191,14 +1147,14 @@ export function ModelPickerPopover({
                   <p className="text-xs font-medium text-[var(--ink-primary)]">
                     GLM (Z.AI) isn&apos;t configured yet
                   </p>
-                  <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                  <p className="text-2xs leading-relaxed text-[var(--ink-muted)]">
                     Connect GLM in Provider Settings to use Z.AI models here.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleOpenProviderSettings}
-                  className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+                  className="cursor-pointer rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
                 >
                   Configure GLM in Settings
                 </button>
@@ -1209,14 +1165,14 @@ export function ModelPickerPopover({
                   <p className="text-xs font-medium text-[var(--ink-primary)]">
                     {providerActionNotice.title}
                   </p>
-                  <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                  <p className="text-2xs leading-relaxed text-[var(--ink-muted)]">
                     {providerActionNotice.detail}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleOpenProviderSettings}
-                  className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+                  className="cursor-pointer rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
                 >
                   Open Provider Settings
                 </button>
@@ -1227,7 +1183,7 @@ export function ModelPickerPopover({
                 <p className="text-xs font-medium text-[var(--ink-primary)]">
                   No favorite models yet
                 </p>
-                <p className="text-[11px] text-[var(--ink-muted)]">
+                <p className="text-2xs text-[var(--ink-muted)]">
                   Star any model from a provider tab to pin it here.
                 </p>
               </div>
@@ -1236,26 +1192,26 @@ export function ModelPickerPopover({
                 <p className="text-xs font-medium text-[var(--ink-secondary)]">
                   No matching models
                 </p>
-                <p className="text-[11px] text-[var(--ink-muted)]">
+                <p className="text-2xs text-[var(--ink-muted)]">
                   Try another search term or pick a provider on the left.
                 </p>
               </div>
             ) : (
               <>
                 {providerActionNotice && !providerActionNotice.replaceList ? (
-                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-[var(--status-needs-you)]/35 bg-[var(--status-needs-you-surface)] px-2.5 py-2">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/35 bg-[var(--status-needs-you-surface)] px-2.5 py-2">
                     <div className="min-w-0">
-                      <p className="truncate text-[11px] font-medium text-[var(--ink-primary)]">
+                      <p className="truncate text-2xs font-medium text-[var(--ink-primary)]">
                         {providerActionNotice.title}
                       </p>
-                      <p className="truncate text-[10px] text-[var(--ink-muted)]">
+                      <p className="truncate text-2xs text-[var(--ink-muted)]">
                         {providerActionNotice.detail}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={handleOpenProviderSettings}
-                      className="shrink-0 cursor-pointer rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-[10px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+                      className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-2xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
                     >
                       Open Provider Settings
                     </button>
@@ -1269,7 +1225,7 @@ export function ModelPickerPopover({
                       type="button"
                       aria-expanded={legacyExpanded}
                       onClick={() => setLegacyExpandedOverride(!legacyExpanded)}
-                      className="mt-1 flex w-full cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-left text-[11px] font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+                      className="mt-1 flex w-full cursor-pointer items-center gap-1 rounded-[var(--radius-card)] px-2 py-1 text-left text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
                     >
                       <span>
                         Older models ({providerSplitRows.legacy.length}){" "}
@@ -1295,15 +1251,15 @@ export function ModelPickerPopover({
           ref={optionsContainerRef}
           onKeyDown={handleOptionsKeyDown}
           aria-label="Model options"
-          className="flex w-[198px] shrink-0 flex-col rounded-tr-xl border-l border-white/[0.06] bg-[var(--surface-popover)] max-sm:w-full max-sm:rounded-none max-sm:border-t max-sm:border-l-0"
+          className="flex w-[198px] shrink-0 flex-col rounded-tr-[var(--radius-shell)] border-l border-[var(--hairline-subtle)] bg-[var(--surface-popover)] max-sm:w-full max-sm:rounded-none max-sm:border-t max-sm:border-l-0"
         >
           <div className="shrink-0 px-3 pt-2 pb-1.5">
-            <div className="flex h-7 items-center border-b border-white/[0.06] pb-1.5">
+            <div className="flex h-7 items-center border-b border-[var(--hairline-subtle)] pb-1.5">
               <span
                 data-options-header="true"
                 className="truncate text-xs font-medium text-[var(--ink-secondary)]"
               >
-                {previewRow ? previewRow.model.shortName || previewRow.model.name : "Model options"}
+                {previewHeaderLabel}
               </span>
             </div>
           </div>
@@ -1321,9 +1277,9 @@ export function ModelPickerPopover({
                     return (
                       <div
                         key={descriptor.id}
-                        className="flex h-7 items-center justify-between gap-2 rounded-md px-2"
+                        className="flex h-7 items-center justify-between gap-2 rounded-[var(--radius-control)] px-2"
                       >
-                        <span className="truncate text-[13px] text-[var(--ink-secondary)]">
+                        <span className="truncate text-ui text-[var(--ink-secondary)]">
                           {descriptor.label}
                         </span>
                         <button
@@ -1332,10 +1288,10 @@ export function ModelPickerPopover({
                           aria-checked={checked}
                           aria-label={descriptor.label}
                           onClick={() => handlePreviewOptionChange(descriptor.id, !checked)}
-                          className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                          className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-2xs font-medium transition-colors ${
                             checked
                               ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                              : "bg-white/[0.05] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+                              : "bg-[var(--surface-subtle)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
                           }`}
                         >
                           {checked ? "On" : "Off"}
@@ -1361,7 +1317,7 @@ export function ModelPickerPopover({
 
                   return (
                     <div key={descriptor.id} className="space-y-1">
-                      <p className="px-2 text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+                      <p className="px-2 text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
                         {descriptor.label}
                       </p>
                       <div className="space-y-0.5">
@@ -1373,7 +1329,7 @@ export function ModelPickerPopover({
                               type="button"
                               aria-pressed={selected}
                               onClick={() => handlePreviewOptionChange(descriptor.id, choice.id)}
-                              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${
+                              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 text-left text-ui transition-colors ${
                                 choice.description ? "py-1.5" : "h-7"
                               } ${
                                 selected
@@ -1384,7 +1340,7 @@ export function ModelPickerPopover({
                               <span className="min-w-0">
                                 <span className="block truncate">{choice.label}</span>
                                 {choice.description ? (
-                                  <span className="block truncate text-[10px] font-normal text-[var(--ink-muted)]">
+                                  <span className="block truncate text-2xs font-normal text-[var(--ink-muted)]">
                                     {choice.description}
                                   </span>
                                 ) : null}
@@ -1404,9 +1360,9 @@ export function ModelPickerPopover({
                 })}
 
                 {previewSupportsUltrathink ? (
-                  <div className="border-t border-white/[0.06] pt-2">
-                    <div className="flex h-7 items-center justify-between gap-2 rounded-md px-2">
-                      <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[13px] text-[var(--ink-secondary)]">
+                  <div className="border-t border-[var(--hairline-subtle)] pt-2">
+                    <div className="flex h-7 items-center justify-between gap-2 rounded-[var(--radius-control)] px-2">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-ui text-[var(--ink-secondary)]">
                         <Sparkles
                           className="h-3 w-3 shrink-0 text-[var(--provider-claude)]"
                           aria-hidden="true"
@@ -1419,10 +1375,10 @@ export function ModelPickerPopover({
                         aria-checked={previewUltrathinkActive}
                         aria-label="Ultrathink"
                         onClick={handlePreviewUltrathinkToggle}
-                        className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-2xs font-medium transition-colors ${
                           previewUltrathinkActive
                             ? "bg-[var(--provider-claude)]/20 text-[var(--provider-claude)]"
-                            : "bg-white/[0.05] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+                            : "bg-[var(--surface-subtle)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
                         }`}
                       >
                         {previewUltrathinkActive ? "On" : "Off"}
@@ -1432,14 +1388,14 @@ export function ModelPickerPopover({
                 ) : null}
               </>
             ) : (
-              <p className="px-2 py-2 text-[11px] text-[var(--ink-muted)]">
+              <p className="px-2 py-2 text-2xs text-[var(--ink-muted)]">
                 No configurable options for this model.
               </p>
             )}
           </div>
 
           {hasQuotaWindows ? (
-            <div className="shrink-0 border-t border-white/[0.06] px-3 py-2">
+            <div className="shrink-0 border-t border-[var(--hairline-subtle)] px-3 py-2">
               <QuotaMicroBars provider={quotaProvider} layout="stacked" />
             </div>
           ) : null}
@@ -1447,7 +1403,7 @@ export function ModelPickerPopover({
       </div>
 
       {/* Bottom Footer */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 rounded-b-xl border-t border-white/[0.06] bg-[var(--surface-rail)]/80 px-2.5">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 rounded-b-[var(--radius-shell)] border-t border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-2.5">
         <div ref={permissionsContainerRef} className="relative flex items-center">
           {onChangeRuntimeMode ? (
             <>
@@ -1458,10 +1414,12 @@ export function ModelPickerPopover({
                 aria-expanded={permissionsMenuOpen}
                 aria-label="Runtime permission mode"
                 onClick={() => setPermissionsMenuOpen((prev) => !prev)}
-                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-transparent px-2 text-xs font-medium transition-colors ${
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-xs font-medium transition-colors ${
                   permissionsMenuOpen
                     ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                    : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    : runtimeMode === "full-access"
+                      ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
+                      : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -1476,7 +1434,7 @@ export function ModelPickerPopover({
                 <div
                   role="menu"
                   aria-label="Runtime permission modes"
-                  className="absolute bottom-full left-0 z-50 mb-1.5 w-[272px] max-w-[calc(100vw-36px)] rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
+                  className="absolute bottom-full left-0 z-[var(--z-popover)] mb-1.5 w-[272px] max-w-[calc(100vw-36px)] rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
                 >
                   {RUNTIME_MODE_OPTIONS.map((option) => {
                     const selected = runtimeMode === option.id;
@@ -1491,7 +1449,7 @@ export function ModelPickerPopover({
                           setPermissionsMenuOpen(false);
                           permissionsButtonRef.current?.focus();
                         }}
-                        className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                        className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left transition-colors ${
                           selected
                             ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
                             : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -1501,7 +1459,7 @@ export function ModelPickerPopover({
                           <p className="text-xs font-medium text-[var(--ink-primary)]">
                             {option.label}
                           </p>
-                          <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
+                          <p className="text-2xs leading-snug text-[var(--ink-muted)]">
                             {option.description}
                           </p>
                         </div>
@@ -1517,18 +1475,25 @@ export function ModelPickerPopover({
                 </div>
               ) : null}
             </>
-          ) : (
-            <span className="font-mono text-[10px] text-[var(--ink-muted)]">
-              ↑↓ Navigate · ↵ Pick · Ctrl+1–9
-            </span>
-          )}
+          ) : null}
         </div>
+
+        <span
+          data-shortcut-legend="true"
+          className="hidden items-center gap-1.5 text-2xs text-[var(--ink-muted)] sm:flex"
+        >
+          <kbd className="cockpit-kbd">↑↓</kbd>
+          <span aria-hidden="true">·</span>
+          <kbd className="cockpit-kbd">↵</kbd>
+          <span aria-hidden="true">·</span>
+          <kbd className="cockpit-kbd">Ctrl+1–9</kbd>
+        </span>
 
         {onChangeInteractionMode ? (
           <div
             role="group"
             aria-label="Interaction mode"
-            className="inline-flex items-center rounded-lg bg-white/[0.05] p-0.5"
+            className="inline-flex items-center rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5"
           >
             {INTERACTION_MODE_OPTIONS.map((option) => {
               const selected = interactionMode === option.id;
@@ -1538,7 +1503,7 @@ export function ModelPickerPopover({
                   type="button"
                   aria-pressed={selected}
                   onClick={() => onChangeInteractionMode(option.id)}
-                  className={`cursor-pointer rounded-md px-2.5 py-0.5 text-xs transition-colors ${
+                  className={`cursor-pointer rounded-[var(--radius-control)] px-2.5 py-0.5 text-xs transition-colors ${
                     selected
                       ? "bg-[var(--surface-elevated)] font-medium text-[var(--ink-primary)]"
                       : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"

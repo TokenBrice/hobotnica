@@ -4,7 +4,9 @@ export type HalfTileMode = "orchestrate" | "inspect";
 
 export const SIDEBAR_OVERLAY_BREAKPOINT_PX = 768;
 export const RIGHT_PANEL_OVERLAY_BREAKPOINT_PX = 980;
-export const HALF_TILE_BREAKPOINT_PX = RIGHT_PANEL_OVERLAY_BREAKPOINT_PX;
+export const HALF_TILE_BREAKPOINT_PX = 980;
+export const INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX = 1080;
+export const FOUR_ZONE_INSPECT_BREAKPOINT_PX = 1680;
 
 export function readViewportWidth(): number {
   if (typeof globalThis.window === "undefined") return 1440;
@@ -20,12 +22,12 @@ export function resolveEffectiveFleetOpen(
   return explicitOpen ?? (viewportWidth > RIGHT_PANEL_OVERLAY_BREAKPOINT_PX && fleetAgentCount > 0);
 }
 
-const FOUR_ZONE_INSPECT_BREAKPOINT_PX = 1600;
 const MEDIUM_NAV_TRACK = "minmax(224px, 252px)";
 const WIDE_NAV_TRACK = "minmax(236px, 268px)";
-const FLEET_TRACK = "minmax(280px, 340px)";
-const INSPECTOR_THREE_ZONE_TRACK = "minmax(340px, 44%)";
-const INSPECTOR_FOUR_ZONE_TRACK = "minmax(340px, 36%)";
+const MAIN_INLINE_RIGHT_TRACK = "minmax(440px, 1fr)";
+const FLEET_TRACK = "minmax(276px, 320px)";
+const INSPECTOR_THREE_ZONE_TRACK = "clamp(340px, 34vw, 500px)";
+const INSPECTOR_FOUR_ZONE_TRACK = "minmax(340px, min(500px, 30vw))";
 
 export interface SpatialLayoutInput {
   readonly viewportWidth: number;
@@ -46,6 +48,7 @@ export interface SpatialLayoutState {
   readonly showStream: boolean;
   readonly showFleet: boolean;
   readonly showInspector: boolean;
+  readonly showRightColumn: boolean;
   readonly showCompare: boolean;
   readonly rightPanelAsOverlay: boolean;
   readonly gridTemplateColumns: string;
@@ -58,10 +61,18 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
   const canShowNavInline = input.viewportWidth >= SIDEBAR_OVERLAY_BREAKPOINT_PX;
   const showNavInline = canShowNavInline && !sidebarCollapsed;
   const showNavOverlay = !showNavInline && input.navOverlayOpen;
-  const rightPanelAsOverlay = input.viewportWidth <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX;
-  const isHalfTile = rightPanelAsOverlay;
+  const isHalfTile = input.viewportWidth <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX;
+  // Auto-overlay Inspector when inline nav + Inspector would squeeze the main stream below 440px.
+  const inspectorNeedsOverlay =
+    !isHalfTile &&
+    showNavInline &&
+    input.hasActiveThread &&
+    input.hasInspectedChild &&
+    !input.compareOpen &&
+    input.viewportWidth < INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX;
+  const rightPanelAsOverlay = isHalfTile || inspectorNeedsOverlay;
 
-  const navTrack = rightPanelAsOverlay ? MEDIUM_NAV_TRACK : WIDE_NAV_TRACK;
+  const navTrack = isHalfTile ? MEDIUM_NAV_TRACK : WIDE_NAV_TRACK;
   const withNav = (tracks: string) => (showNavInline ? `${navTrack} ${tracks}` : tracks);
 
   if (input.compareOpen && input.hasActiveThread) {
@@ -73,26 +84,29 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
       showStream: false,
       showFleet: false,
       showInspector: false,
+      showRightColumn: false,
       showCompare: true,
-      rightPanelAsOverlay,
+      rightPanelAsOverlay: isHalfTile,
       gridTemplateColumns: withNav("minmax(0, 1fr)"),
     };
   }
 
   if (rightPanelAsOverlay) {
-    const showInspector =
-      input.hasActiveThread && input.hasInspectedChild && input.halfTileMode === "inspect";
+    const showInspector = inspectorNeedsOverlay
+      ? true
+      : input.hasActiveThread && input.hasInspectedChild && input.halfTileMode === "inspect";
     const showFleet = !showInspector && input.hasActiveThread && input.fleetVisible;
     const preset: SpatialPreset = showInspector ? "inspect" : showFleet ? "fleet" : "solo";
 
     return {
       preset,
-      isHalfTile: true,
+      isHalfTile,
       showNavInline,
       showNavOverlay,
       showStream: true,
       showFleet,
       showInspector,
+      showRightColumn: showFleet || showInspector,
       showCompare: false,
       rightPanelAsOverlay: true,
       gridTemplateColumns: withNav("minmax(0, 1fr)"),
@@ -102,8 +116,8 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
   if (input.hasInspectedChild && input.hasActiveThread) {
     const showFleet = input.fleetVisible && input.viewportWidth >= FOUR_ZONE_INSPECT_BREAKPOINT_PX;
     const mainAndRight = showFleet
-      ? `minmax(0, 1fr) ${FLEET_TRACK} ${INSPECTOR_FOUR_ZONE_TRACK}`
-      : `minmax(0, 1fr) ${INSPECTOR_THREE_ZONE_TRACK}`;
+      ? `${MAIN_INLINE_RIGHT_TRACK} ${FLEET_TRACK} ${INSPECTOR_FOUR_ZONE_TRACK}`
+      : `${MAIN_INLINE_RIGHT_TRACK} ${INSPECTOR_THREE_ZONE_TRACK}`;
 
     return {
       preset: "inspect",
@@ -113,6 +127,7 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
       showStream: true,
       showFleet,
       showInspector: true,
+      showRightColumn: true,
       showCompare: false,
       rightPanelAsOverlay: false,
       gridTemplateColumns: withNav(mainAndRight),
@@ -128,9 +143,10 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
       showStream: true,
       showFleet: true,
       showInspector: false,
+      showRightColumn: true,
       showCompare: false,
       rightPanelAsOverlay: false,
-      gridTemplateColumns: withNav(`minmax(0, 1fr) ${FLEET_TRACK}`),
+      gridTemplateColumns: withNav(`${MAIN_INLINE_RIGHT_TRACK} ${FLEET_TRACK}`),
     };
   }
 
@@ -142,6 +158,7 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
     showStream: true,
     showFleet: false,
     showInspector: false,
+    showRightColumn: false,
     showCompare: false,
     rightPanelAsOverlay: false,
     gridTemplateColumns: withNav("minmax(0, 1fr)"),

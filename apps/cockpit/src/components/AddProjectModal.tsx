@@ -29,6 +29,7 @@ import {
 
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
 import { GitHubLogoIcon, GitLogoIcon } from "./ProviderIcons.tsx";
 
@@ -253,54 +254,21 @@ function isCloneDonePhase(phase: WireProjectCloneSnapshot["phase"] | string): bo
   return phase === "done" || phase === "completed";
 }
 
+function clonePhaseBadgeClass(phase: WireProjectCloneSnapshot["phase"] | string): string {
+  if (phase === "running") {
+    return "bg-[var(--status-working-surface)] text-[var(--status-working)]";
+  }
+  if (isCloneDonePhase(phase)) {
+    return "bg-[var(--status-success-surface)] text-[var(--status-success)]";
+  }
+  if (phase === "failed") {
+    return "bg-[var(--status-failed-surface)] text-[var(--status-failed)]";
+  }
+  return "bg-[var(--surface-chip)] text-[var(--ink-secondary)]";
+}
+
 function errorMessageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]:not([tabindex="-1"])',
-  'button:not([disabled]):not([tabindex="-1"])',
-  'input:not([disabled]):not([type="hidden"]):not([tabindex="-1"])',
-  'select:not([disabled]):not([tabindex="-1"])',
-  'textarea:not([disabled]):not([tabindex="-1"])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(", ");
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
-    if (el.hasAttribute("disabled") || el.getAttribute("aria-hidden") === "true") return false;
-    if (el.closest("[hidden], [inert]")) return false;
-    return true;
-  });
-}
-
-function handleModalFocusTrap(
-  container: HTMLElement | null,
-  event: globalThis.KeyboardEvent,
-): void {
-  if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey || !container) {
-    return;
-  }
-  const focusables = getFocusableElements(container);
-  if (focusables.length === 0) {
-    event.preventDefault();
-    container.focus();
-    return;
-  }
-  const first = focusables[0]!;
-  const last = focusables[focusables.length - 1]!;
-  const active = globalThis.document?.activeElement;
-  const activeInside = active instanceof HTMLElement && container.contains(active);
-
-  if (event.shiftKey) {
-    if (!activeInside || active === first || active === container) {
-      event.preventDefault();
-      last.focus();
-    }
-  } else if (!activeInside || active === last || active === container) {
-    event.preventDefault();
-    first.focus();
-  }
 }
 
 const SOURCE_OPTIONS: ReadonlyArray<SourceOption> = [
@@ -414,12 +382,13 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const [activeCloneId, setActiveCloneId] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
   const sourcesInputRef = useRef<HTMLInputElement | null>(null);
   const newNameInputRef = useRef<HTMLInputElement | null>(null);
   const localFilterInputRef = useRef<HTMLInputElement | null>(null);
   const gitUrlInputRef = useRef<HTMLInputElement | null>(null);
   const githubInputRef = useRef<HTMLInputElement | null>(null);
+  const sourceOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const localOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const requestSeqRef = useRef(0);
   const lookupSeqRef = useRef(0);
   const latestGithubInputRef = useRef("");
@@ -427,12 +396,10 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const startingCloneRef = useRef(false);
   const completedCloneHandledRef = useRef<string | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- captures activeElement before dialog takes focus, restores it on unmount, traps Tab, binds capture-phase Escape, and cleans up idle clone subscriptions
-  useEffect(() => {
-    const active = globalThis.document?.activeElement;
-    previousFocusRef.current = active instanceof HTMLElement ? active : null;
-    sourcesInputRef.current?.focus();
+  useRestoreFocus(true, sourcesInputRef);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- traps Tab, binds capture-phase Escape, and cleans up idle clone subscriptions on unmount
+  useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -440,7 +407,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         onClose();
         return;
       }
-      handleModalFocusTrap(dialogRef.current, event);
+      handleModalFocusTrap(event, dialogRef.current);
     };
     globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
@@ -454,11 +421,6 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         if (!anyRunning) {
           unsubscribeProjectClones();
         }
-      }
-      const toRestore = previousFocusRef.current;
-      previousFocusRef.current = null;
-      if (toRestore && toRestore.isConnected) {
-        toRestore.focus();
       }
     };
   }, [onClose, unsubscribeProjectClones]);
@@ -638,6 +600,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const clampedSourceIndex =
     filteredSources.length === 0 ? 0 : Math.min(sourceIndex, filteredSources.length - 1);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls keyboard-selected source option into view inside listbox
+  useEffect(() => {
+    if (view !== "sources") return;
+    sourceOptionRefs.current[clampedSourceIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [clampedSourceIndex, view]);
+
   const handleSourcesPaste = (event: ClipboardEvent<HTMLInputElement>) => {
     const pasted = event.clipboardData?.getData("text") ?? "";
     const detected = detectAddProjectInput(pasted);
@@ -750,6 +718,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
   const clampedLocalIndex =
     visibleEntries.length === 0 ? 0 : Math.min(localSelectedIndex, visibleEntries.length - 1);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls keyboard-selected folder entry into view inside overflow listbox
+  useEffect(() => {
+    if (view !== "local") return;
+    localOptionRefs.current[clampedLocalIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [clampedLocalIndex, view]);
 
   const addTargetDir = localFilterIsDirectPath
     ? stripTrailingSlashes(trimmedLocalFilter) || activeDir
@@ -984,20 +958,25 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     const isFailed = snapshot.phase === "failed";
     const isCancelled = snapshot.phase === "cancelled";
     const percent = snapshot.percent;
+    const stageText = `${cloneStageLabel(snapshot.stage)}${
+      snapshot.stalled ? " · Stalled" : snapshot.detail ? ` · ${snapshot.detail}` : ""
+    }`;
 
     return (
-      <div className="space-y-3 p-4">
-        <div className="rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
+      <div className="scrollbar-gutter-both min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+        <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
               <p className="truncate text-xs font-semibold text-[var(--ink-primary)]">
                 {snapshot.repository?.nameWithOwner ?? snapshot.remoteUrl}
               </p>
-              <p className="truncate font-mono text-[11px] text-[var(--ink-muted)]">
+              <p className="truncate font-mono text-2xs text-[var(--ink-muted)]">
                 {shortenHomePath(snapshot.destinationPath)}
               </p>
             </div>
-            <span className="shrink-0 rounded-full bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-2xs font-medium ${clonePhaseBadgeClass(snapshot.phase)}`}
+            >
               {snapshot.phase}
             </span>
           </div>
@@ -1005,31 +984,41 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
           {isRunning ? (
             <div className="mt-3 space-y-2">
               <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
-                <span>
-                  {cloneStageLabel(snapshot.stage)}
-                  {snapshot.stalled ? " · Stalled" : snapshot.detail ? ` · ${snapshot.detail}` : ""}
-                </span>
+                <span>{stageText}</span>
                 {percent !== null ? (
-                  <span className="tabular-nums font-mono text-[11px] text-[var(--ink-primary)]">
+                  <span className="tabular-nums font-mono text-2xs text-[var(--ink-primary)]">
                     {percent}%
                   </span>
-                ) : null}
+                ) : (
+                  <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
+                    In progress
+                  </span>
+                )}
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              {percent !== null ? (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-chip)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--accent-primary)]"
+                    style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
+                  />
+                </div>
+              ) : (
                 <div
-                  className="h-full rounded-full bg-[var(--accent-primary)]"
-                  style={{ width: `${percent ?? 15}%` }}
-                />
-              </div>
+                  aria-label="Clone in progress"
+                  className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-chip)]"
+                >
+                  <div className="mx-auto h-full w-1/3 rounded-full bg-[var(--hairline-strong)]" />
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] text-[var(--ink-muted)]">
+                <span className="text-2xs text-[var(--ink-muted)]">
                   Closing keeps this clone running in the background.
                 </span>
                 <button
                   type="button"
                   disabled={cancellingClone}
                   onClick={() => void handleCancelClone()}
-                  className="shrink-0 cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                  className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                 >
                   Cancel
                 </button>
@@ -1041,7 +1030,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             <div className="mt-3 space-y-2.5">
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-lg border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
+                className="flex items-start gap-2 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
               >
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{snapshot.error || "Clone failed."}</span>
@@ -1050,14 +1039,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 <button
                   type="button"
                   onClick={() => setActiveCloneId(null)}
-                  className="cursor-pointer rounded-lg px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   Edit
                 </button>
                 <button
                   type="button"
                   onClick={handleRetryClone}
-                  className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
+                  className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
                 >
                   Retry
                 </button>
@@ -1072,14 +1061,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 <button
                   type="button"
                   onClick={() => setActiveCloneId(null)}
-                  className="cursor-pointer rounded-lg px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   Edit
                 </button>
                 <button
                   type="button"
                   onClick={handleRetryClone}
-                  className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
+                  className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
                 >
                   Retry
                 </button>
@@ -1093,10 +1082,10 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
   const renderProtocolToggle = () => (
     <div className="space-y-1">
-      <span className="block text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+      <span className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
         Protocol
       </span>
-      <div className="inline-flex rounded-lg bg-white/[0.05] p-0.5">
+      <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5">
         {CLONE_PROTOCOL_OPTIONS.map((option) => {
           const active = cloneProtocol === option.id;
           return (
@@ -1105,7 +1094,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               type="button"
               aria-pressed={active}
               onClick={() => setCloneProtocol(option.id)}
-              className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              className={`cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
                 active
                   ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -1119,9 +1108,41 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     </div>
   );
 
+  const footerHints: ReadonlyArray<{ readonly keycap: string; readonly label: string }> =
+    view === "sources"
+      ? [
+          { keycap: "↑↓", label: "Navigate" },
+          { keycap: "Enter", label: "Select" },
+          { keycap: "Esc", label: "Close" },
+        ]
+      : view === "local"
+        ? [
+            { keycap: "↑↓", label: "Navigate" },
+            { keycap: "Enter", label: "Open" },
+            { keycap: "Backspace", label: "Up" },
+            { keycap: "Ctrl+Enter", label: "Add" },
+            { keycap: "Esc", label: "Close" },
+          ]
+        : view === "new"
+          ? [
+              { keycap: "Ctrl+Enter", label: "Create" },
+              { keycap: "Esc", label: "Close" },
+            ]
+          : activeCloneSnapshot !== null
+            ? [{ keycap: "Esc", label: "Close" }]
+            : view === "github" && activeResolvedRepo === null
+              ? [
+                  { keycap: "Enter", label: "Look up" },
+                  { keycap: "Esc", label: "Close" },
+                ]
+              : [
+                  { keycap: "Ctrl+Enter", label: "Clone" },
+                  { keycap: "Esc", label: "Close" },
+                ];
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--surface-scrim)] p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -1134,12 +1155,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         aria-modal="true"
         aria-label="Add project"
         tabIndex={-1}
-        className="flex w-[560px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)] focus:outline-none"
+        className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)] focus:outline-none"
       >
         {backgroundRunningClone !== null ? (
           <div
             role="status"
-            className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2 text-[11px] text-[var(--ink-secondary)]"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2 text-2xs text-[var(--ink-secondary)]"
           >
             <span className="min-w-0 truncate">
               Cloning{" "}
@@ -1157,15 +1178,15 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               type="button"
               disabled={cancellingClone}
               onClick={() => void handleCancelClone(backgroundRunningClone.projectId)}
-              className="shrink-0 cursor-pointer rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+              className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
             >
               Cancel
             </button>
           </div>
         ) : null}
         {view === "sources" ? (
-          <div onKeyDown={handleSourcesKeyDown}>
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
+          <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleSourcesKeyDown}>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <FolderPlus className="h-4 w-4 text-[var(--ink-secondary)]" />
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">Add project</h2>
@@ -1174,13 +1195,13 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 type="button"
                 onClick={onClose}
                 aria-label="Close add project dialog"
-                className="cursor-pointer rounded-lg border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex items-center gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-4 py-2.5">
+            <div className="flex shrink-0 items-center gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2.5 transition-colors focus-within:border-[var(--ring-focus)]">
               <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
               <input
                 ref={sourcesInputRef}
@@ -1198,24 +1219,26 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             </div>
 
             {smartMatch !== null ? (
-              <div className="border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2">
+              <div className="shrink-0 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2">
                 <button
                   type="button"
                   onClick={() => navigateToView(smartMatch.view, smartMatch.value)}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-[var(--surface-hover)] px-2.5 py-1.5 text-left text-xs text-[var(--ink-primary)]"
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--surface-active)] px-2.5 py-1.5 text-left text-xs text-[var(--ink-primary)]"
                 >
                   <span className="truncate">
                     Open <span className="font-mono">{smartMatch.value}</span> in{" "}
                     <span className="font-medium">{smartMatch.label}</span>
                   </span>
-                  <kbd className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 font-sans text-[10px] font-medium text-[var(--ink-secondary)]">
-                    Enter
-                  </kbd>
+                  <kbd className="cockpit-kbd shrink-0">Enter</kbd>
                 </button>
               </div>
             ) : null}
 
-            <div role="listbox" aria-label="Project sources" className="space-y-1 p-2">
+            <div
+              role="listbox"
+              aria-label="Project sources"
+              className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2"
+            >
               {filteredSources.length === 0 ? (
                 <p className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">
                   No matching sources.
@@ -1226,26 +1249,29 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   return (
                     <button
                       key={option.id}
+                      ref={(el) => {
+                        sourceOptionRefs.current[index] = el;
+                      }}
                       type="button"
                       role="option"
                       aria-selected={isActive}
                       onMouseEnter={() => setSourceIndex(index)}
                       onClick={() => navigateToView(option.id)}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                      className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--radius-card)] px-3 py-2.5 text-left transition-colors ${
                         isActive
-                          ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                          ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                           : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       <span className="flex min-w-0 items-center gap-3">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]">
                           {option.icon}
                         </span>
                         <span className="flex min-w-0 flex-col">
                           <span className="text-xs font-medium text-[var(--ink-primary)]">
                             {option.title}
                           </span>
-                          <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                          <span className="truncate text-2xs text-[var(--ink-muted)]">
                             {option.description}
                           </span>
                         </span>
@@ -1261,6 +1287,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
         {view === "new" ? (
           <div
+            className="flex min-h-0 flex-1 flex-col"
             onKeyDown={(event) => {
               if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
                 event.preventDefault();
@@ -1277,35 +1304,35 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               }
             }}
           >
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setView("sources")}
                   aria-label="Back to sources"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   <span>Sources</span>
                 </button>
-                <span className="text-[var(--hairline-strong)]">/</span>
+                <span className="text-[var(--ink-muted)]">/</span>
                 <span className="text-sm font-semibold text-[var(--ink-primary)]">New project</span>
               </div>
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Close add project dialog"
-                className="cursor-pointer rounded-lg border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {newProjectWarning !== null ? (
-              <div className="space-y-3 p-4">
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
                 <div
                   role="status"
-                  className="flex items-start gap-2.5 rounded-xl border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] p-3 text-xs"
+                  className="flex items-start gap-2.5 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] p-3 text-xs"
                 >
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-needs-you)]" />
                   <div className="min-w-0 space-y-1">
@@ -1316,7 +1343,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                       </span>
                       , but the initial Git commit failed.
                     </p>
-                    <p className="text-[11px] text-[var(--ink-secondary)]">
+                    <p className="text-2xs text-[var(--ink-secondary)]">
                       {newProjectWarning.commitError}
                     </p>
                   </div>
@@ -1328,18 +1355,21 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                       onProjectCreated?.(newProjectWarning.projectId);
                       onClose();
                     }}
-                    className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
+                    className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
                   >
                     Done
                   </button>
                 </div>
               </div>
             ) : (
-              <form onSubmit={handleNewProjectSubmit} className="space-y-3.5 p-4">
+              <form
+                onSubmit={handleNewProjectSubmit}
+                className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4"
+              >
                 <div className="space-y-1">
                   <label
                     htmlFor="add-project-new-name"
-                    className="block text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                    className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                   >
                     Project name
                   </label>
@@ -1350,14 +1380,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     value={newProjectName}
                     onChange={(event) => setNewProjectName(event.target.value)}
                     placeholder="my-new-app"
-                    className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                    className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
                   />
                 </div>
 
                 <div className="space-y-1">
                   <label
                     htmlFor="add-project-new-parent"
-                    className="block text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                    className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                   >
                     Parent directory
                   </label>
@@ -1367,11 +1397,11 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     value={newProjectParent}
                     onChange={(event) => setNewProjectParent(event.target.value)}
                     placeholder={defaultNewParent || "~/Projects"}
-                    className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                    className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
                   />
                 </div>
 
-                <p className="rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 text-[11px] text-[var(--ink-secondary)]">
+                <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 text-2xs text-[var(--ink-secondary)]">
                   Creates{" "}
                   <span className="font-mono text-[var(--ink-primary)]">
                     {newProjectDestPreview}
@@ -1382,7 +1412,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 {newProjectError ? (
                   <p
                     role="alert"
-                    className="rounded-lg border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
+                    className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
                   >
                     {newProjectError}
                   </p>
@@ -1392,14 +1422,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   <button
                     type="button"
                     onClick={() => setView("sources")}
-                    className="cursor-pointer rounded-lg px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    className="cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                   >
                     Back
                   </button>
                   <button
                     type="submit"
                     disabled={newProjectName.trim().length === 0 || creatingNew}
-                    className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
+                    className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
                   >
                     {creatingNew ? "Creating..." : "Create project"}
                   </button>
@@ -1410,21 +1440,21 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         ) : null}
 
         {view === "local" ? (
-          <div onKeyDown={handleLocalKeyDown}>
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-3 py-2.5">
+          <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleLocalKeyDown}>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-3 py-2.5">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setView("sources")}
                   aria-label="Back to sources"
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   <span>Back</span>
                 </button>
                 <nav
                   aria-label="Current directory path"
-                  className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto font-mono text-[11px]"
+                  className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto font-mono text-2xs"
                 >
                   {breadcrumbs.map((segment, index) => {
                     const isLast = index === breadcrumbs.length - 1;
@@ -1437,7 +1467,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                         <button
                           type="button"
                           onClick={() => navigateLocalDir(segment.path)}
-                          className={`cursor-pointer rounded-md px-1.5 py-0.5 transition-colors hover:bg-[var(--surface-hover)] ${
+                          className={`cursor-pointer rounded-[var(--radius-chip)] px-1.5 py-0.5 transition-colors hover:bg-[var(--surface-hover)] ${
                             isLast
                               ? "font-semibold text-[var(--ink-primary)]"
                               : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -1451,40 +1481,17 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 </nav>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                {canOpenFileManager ? (
-                  <button
-                    type="button"
-                    onClick={handleOpenInFiles}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    <FolderOpen className="h-3 w-3" />
-                    <span>Open in Files</span>
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  disabled={addingLocal || addTargetDir.trim().length === 0}
-                  onClick={() => void handleAddLocalDirectory()}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-2.5 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
-                >
-                  <span>{addingLocal ? "Adding..." : "Add"}</span>
-                  <kbd className="rounded bg-black/20 px-1 py-0.5 font-sans text-[9px] font-medium">
-                    Ctrl+Enter
-                  </kbd>
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close add project dialog"
-                  className="cursor-pointer rounded-lg border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close add project dialog"
+                className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
-            <div className="flex items-center gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-3 py-2">
+            <div className="flex shrink-0 items-center gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 transition-colors focus-within:border-[var(--ring-focus)]">
               <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
               <input
                 ref={localFilterInputRef}
@@ -1505,10 +1512,10 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   setShowHidden((prev) => !prev);
                   setLocalSelectedIndex(0);
                 }}
-                className={`shrink-0 cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                className={`shrink-0 cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-2xs font-medium transition-colors ${
                   showHidden
                     ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                    : "bg-white/[0.05] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+                    : "bg-[var(--surface-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
                 }`}
               >
                 .hidden
@@ -1518,7 +1525,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             {browseError ? (
               <div
                 role="alert"
-                className="border-b border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
+                className="shrink-0 border-b border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
               >
                 {browseError}
               </div>
@@ -1527,7 +1534,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             <div
               role="listbox"
               aria-label="Folders"
-              className="h-[280px] space-y-0.5 overflow-y-auto p-1.5"
+              className="h-[280px] min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1.5"
             >
               {browseLoading && visibleEntries.length === 0 ? (
                 <p className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
@@ -1548,14 +1555,17 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   return (
                     <button
                       key={entry.fullPath}
+                      ref={(el) => {
+                        localOptionRefs.current[index] = el;
+                      }}
                       type="button"
                       role="option"
                       aria-selected={isSelected}
                       onMouseEnter={() => setLocalSelectedIndex(index)}
                       onClick={() => navigateLocalDir(entry.fullPath)}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-xs transition-colors ${
                         isSelected
-                          ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                          ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                           : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
@@ -1563,7 +1573,13 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                         <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]" />
                         <span className="truncate font-medium">{entry.name}</span>
                         {alreadyAdded ? (
-                          <span className="shrink-0 rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-[var(--ink-muted)]">
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-2xs ${
+                              isSelected
+                                ? "bg-[var(--surface-kbd)] text-[var(--ink-secondary)]"
+                                : "bg-[var(--surface-chip)] text-[var(--ink-muted)]"
+                            }`}
+                          >
                             Already added
                           </span>
                         ) : null}
@@ -1576,15 +1592,42 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             </div>
 
             {matchingBrowseResult?.truncated === true ? (
-              <div className="border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1.5 text-[11px] text-[var(--ink-muted)]">
+              <div className="shrink-0 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1.5 text-2xs text-[var(--ink-muted)]">
                 Showing first 500 folders. Type to filter.
               </div>
             ) : null}
+
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] bg-[var(--surface-popover)] px-3.5 py-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                {canOpenFileManager ? (
+                  <button
+                    type="button"
+                    onClick={handleOpenInFiles}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>Open in Files</span>
+                  </button>
+                ) : null}
+                <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
+                  {shortenHomePath(addTargetDir)}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={addingLocal || addTargetDir.trim().length === 0}
+                onClick={() => void handleAddLocalDirectory()}
+                className="inline-flex shrink-0 cursor-pointer items-center rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
+              >
+                {addingLocal ? "Adding..." : "Add"}
+              </button>
+            </div>
           </div>
         ) : null}
 
         {view === "git-url" ? (
           <div
+            className="flex min-h-0 flex-1 flex-col"
             onKeyDown={(event) => {
               if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
                 event.preventDefault();
@@ -1604,7 +1647,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               }
             }}
           >
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1613,12 +1656,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     setView("sources");
                   }}
                   aria-label="Back to sources"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   <span>Sources</span>
                 </button>
-                <span className="text-[var(--hairline-strong)]">/</span>
+                <span className="text-[var(--ink-muted)]">/</span>
                 <GitLogoIcon size={14} />
                 <span className="text-sm font-semibold text-[var(--ink-primary)]">Git URL</span>
               </div>
@@ -1626,7 +1669,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 type="button"
                 onClick={onClose}
                 aria-label="Close add project dialog"
-                className="cursor-pointer rounded-lg border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1640,12 +1683,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   event.preventDefault();
                   void handleStartClone("git-url");
                 }}
-                className="space-y-3.5 p-4"
+                className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4"
               >
                 <div className="space-y-1">
                   <label
                     htmlFor="add-project-git-url"
-                    className="block text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                    className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                   >
                     Remote URL
                   </label>
@@ -1665,14 +1708,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                       }
                     }}
                     placeholder="https://github.com/org/repo.git or git@github.com:org/repo.git"
-                    className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                    className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
                   />
                 </div>
 
                 <div className="space-y-1">
                   <label
                     htmlFor="add-project-git-dest"
-                    className="block text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                    className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                   >
                     Destination directory
                   </label>
@@ -1685,7 +1728,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                       setCloneDestEdited(true);
                     }}
                     placeholder={joinPathDisplay(defaultCloneBase, "repo")}
-                    className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                    className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
                   />
                 </div>
 
@@ -1694,7 +1737,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 {cloneError ? (
                   <p
                     role="alert"
-                    className="rounded-lg border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
+                    className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
                   >
                     {cloneError}
                   </p>
@@ -1704,7 +1747,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   <button
                     type="button"
                     onClick={() => setView("sources")}
-                    className="cursor-pointer rounded-lg px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    className="cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                   >
                     Back
                   </button>
@@ -1715,7 +1758,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                       remoteUrlInput.trim().length === 0 ||
                       cloneDestInput.trim().length === 0
                     }
-                    className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
+                    className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
                   >
                     {startingClone ? "Starting clone..." : "Clone"}
                   </button>
@@ -1727,6 +1770,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
         {view === "github" ? (
           <div
+            className="flex min-h-0 flex-1 flex-col"
             onKeyDown={(event) => {
               if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
                 event.preventDefault();
@@ -1751,7 +1795,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               }
             }}
           >
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1761,12 +1805,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     setView("sources");
                   }}
                   aria-label="Back to sources"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   <span>Sources</span>
                 </button>
-                <span className="text-[var(--hairline-strong)]">/</span>
+                <span className="text-[var(--ink-muted)]">/</span>
                 <GitHubLogoIcon size={14} colored />
                 <span className="text-sm font-semibold text-[var(--ink-primary)]">
                   GitHub repository
@@ -1776,7 +1820,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 type="button"
                 onClick={onClose}
                 aria-label="Close add project dialog"
-                className="cursor-pointer rounded-lg border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1794,12 +1838,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     void handleStartClone("github");
                   }
                 }}
-                className="space-y-3.5 p-4"
+                className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4"
               >
                 <div className="space-y-1">
                   <label
                     htmlFor="add-project-github-repo"
-                    className="block text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                    className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                   >
                     Repository
                   </label>
@@ -1825,13 +1869,13 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                         }
                       }}
                       placeholder="owner/repo"
-                      className="min-w-0 flex-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                      className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
                     />
                     <button
                       type="button"
                       disabled={lookingUpRepo || githubRepoInput.trim().length === 0}
                       onClick={() => void handleLookupGithub()}
-                      className="shrink-0 cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-40"
+                      className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-40"
                     >
                       {lookingUpRepo ? "Looking up..." : "Look up"}
                     </button>
@@ -1840,12 +1884,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
                 {activeResolvedRepo !== null ? (
                   <div className="space-y-3">
-                    <div className="rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3 text-xs">
+                    <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3 text-xs shadow-[var(--edge-light)]">
                       <div className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
                         <GitHubLogoIcon size={14} colored />
                         <span>{activeResolvedRepo.nameWithOwner}</span>
                       </div>
-                      <dl className="mt-2 space-y-1 font-mono text-[11px] text-[var(--ink-secondary)]">
+                      <dl className="mt-2 space-y-1 font-mono text-2xs text-[var(--ink-secondary)]">
                         <div className="flex items-center gap-2">
                           <dt className="w-11 shrink-0 text-[var(--ink-muted)]">HTTPS</dt>
                           <dd className="min-w-0 truncate">{activeResolvedRepo.url}</dd>
@@ -1860,7 +1904,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     <div className="space-y-1">
                       <label
                         htmlFor="add-project-github-dest"
-                        className="block text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                        className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                       >
                         Destination directory
                       </label>
@@ -1873,7 +1917,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                           setCloneDestEdited(true);
                         }}
                         placeholder={joinPathDisplay(defaultCloneBase, "repo")}
-                        className="w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                        className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
                       />
                     </div>
 
@@ -1884,7 +1928,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 {cloneError ? (
                   <p
                     role="alert"
-                    className="rounded-lg border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
+                    className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
                   >
                     {cloneError}
                   </p>
@@ -1897,7 +1941,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                       lookupSeqRef.current += 1;
                       setView("sources");
                     }}
-                    className="cursor-pointer rounded-lg px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    className="cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                   >
                     Back
                   </button>
@@ -1905,7 +1949,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     <button
                       type="submit"
                       disabled={startingClone || cloneDestInput.trim().length === 0}
-                      className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
+                      className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
                     >
                       {startingClone ? "Starting clone..." : "Clone"}
                     </button>
@@ -1916,37 +1960,13 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-3.5 py-2 text-[10px] text-[var(--ink-muted)]">
-          <span className="inline-flex items-center gap-1">
-            <kbd className="rounded bg-white/[0.07] px-1.5 py-0.5 font-sans text-[10px] font-medium text-[var(--ink-muted)]">
-              ↑↓
-            </kbd>
-            <span>Navigate</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <kbd className="rounded bg-white/[0.07] px-1.5 py-0.5 font-sans text-[10px] font-medium text-[var(--ink-muted)]">
-              Enter
-            </kbd>
-            <span>Select</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <kbd className="rounded bg-white/[0.07] px-1.5 py-0.5 font-sans text-[10px] font-medium text-[var(--ink-muted)]">
-              Backspace
-            </kbd>
-            <span>Back</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <kbd className="rounded bg-white/[0.07] px-1.5 py-0.5 font-sans text-[10px] font-medium text-[var(--ink-muted)]">
-              Ctrl+Enter
-            </kbd>
-            <span>Add</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <kbd className="rounded bg-white/[0.07] px-1.5 py-0.5 font-sans text-[10px] font-medium text-[var(--ink-muted)]">
-              Esc
-            </kbd>
-            <span>Close</span>
-          </span>
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3.5 py-2 text-2xs text-[var(--ink-muted)]">
+          {footerHints.map((hint) => (
+            <span key={`${hint.keycap}:${hint.label}`} className="inline-flex items-center gap-1">
+              <kbd className="cockpit-kbd">{hint.keycap}</kbd>
+              <span>{hint.label}</span>
+            </span>
+          ))}
         </div>
       </div>
     </div>

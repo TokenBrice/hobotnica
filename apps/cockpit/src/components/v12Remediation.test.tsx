@@ -692,4 +692,129 @@ describe("v1.2 Council remediation — overlays, shared Fleet visibility, and la
       vi.resetModules();
     }
   });
+
+  it("renders lastError below StreamHeader with expand toggle, wires Alt+T and 3-zone Alt+3, and keeps overlay drawers accessible outside inert workspace", async () => {
+    await Promise.all([import("./FleetRail.tsx"), import("./LiveChildInspector.tsx")]);
+
+    const threadId = "thread-wave3d";
+    const childThreadId = "child-wave3d";
+    const initialize = vi.fn().mockResolvedValue({ authenticated: true });
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": makeProject() },
+      threadsById: {
+        [threadId]: makeThreadShell(threadId, {
+          title: "Wave 3D Shell",
+          activeSubagentCount: 1,
+        }),
+        [childThreadId]: makeThreadShell(childThreadId, {
+          createdBy: "agent",
+          creationSource: "provider",
+          title: "Inspector Worker",
+          lineage: {
+            parentThreadId: threadId,
+            relationshipToParent: "subagent",
+            rootThreadId: threadId,
+          },
+        }),
+      },
+    };
+
+    const subagentTelemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      [childThreadId]: makeTelemetryEntry({
+        key: childThreadId,
+        subagentId: "sub-wave3d",
+        owningThreadId: threadId,
+        childThreadId,
+        title: "Inspector Worker",
+      }),
+    };
+
+    setWindowWidth(1280);
+    useCockpitStore.setState({
+      authStatus: "authenticated",
+      connectionState: "connected",
+      initialize,
+      shell,
+      activeThreadId: threadId,
+      lastError: "Long provider error message that can be expanded cleanly",
+      fleetOpenByThreadId: { [threadId]: true },
+      subagentTelemetryByKey,
+      inspectedChild: {
+        ...useCockpitStore.getState().inspectedChild,
+        target: {
+          key: childThreadId,
+          owningThreadId: threadId,
+          subagentId: "sub-wave3d",
+          childThreadId,
+          origin: "app_owned",
+        },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeProjection(threadId),
+      },
+    });
+
+    await act(async () => {
+      root.render(<App />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 1. Error banner renders BELOW StreamHeader with role="alert", status-failed-surface, and click-to-expand.
+    const main = container.querySelector("main")!;
+    const header = main.querySelector("header")!;
+    const alert = main.querySelector<HTMLElement>('[role="alert"]')!;
+    expect(header).not.toBeNull();
+    expect(alert).not.toBeNull();
+    expect(header.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(alert.className).toContain("bg-[var(--status-failed-surface)]");
+    const expandBtn = alert.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(expandBtn.className).toContain("line-clamp-2");
+    act(() => {
+      expandBtn.click();
+    });
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(expandBtn.className).not.toContain("line-clamp-2");
+
+    // 2. Alt+T toggles runControlBarExpandedByThreadId for the active thread.
+    expect(useCockpitStore.getState().runControlBarExpandedByThreadId[threadId]).toBeUndefined();
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "KeyT", key: "t", altKey: true, cancelable: true }),
+      );
+    });
+    expect(useCockpitStore.getState().runControlBarExpandedByThreadId[threadId]).toBe(true);
+
+    // 3. In 3-zone inspect mode (1280px: !showFleet && showInspector), Alt+3 closes Inspector and opens Fleet!
+    expect(useCockpitStore.getState().inspectedChild.target).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "Digit3", key: "3", altKey: true, cancelable: true }),
+      );
+    });
+    expect(useCockpitStore.getState().inspectedChild.target).toBeNull();
+    expect(useCockpitStore.getState().fleetOpenByThreadId[threadId]).toBe(true);
+
+    // 4. At 900px, Fleet overlay drawer sits OUTSIDE the inert workspace grid and uses dialog semantics + scrim.
+    await act(async () => {
+      setWindowWidth(900);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const workspaceGrid = container.querySelector<HTMLElement>("[data-spatial-preset]")!;
+    const fleetOverlay = container.querySelector<HTMLElement>(
+      '[data-right-panel-overlay="fleet"]',
+    )!;
+    expect(workspaceGrid.hasAttribute("inert")).toBe(true);
+    expect(workspaceGrid.contains(fleetOverlay)).toBe(false);
+    expect(fleetOverlay.className).toContain("bg-[var(--surface-scrim)]");
+    expect(fleetOverlay.className).toContain("z-[var(--z-drawer)]");
+    expect(fleetOverlay.querySelector('[role="dialog"][aria-modal="true"]')).not.toBeNull();
+  });
 });

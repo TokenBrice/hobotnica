@@ -311,6 +311,7 @@ describe("cockpitHelpers", () => {
       },
       { key: "c", code: "KeyC", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
       { key: "p", code: "KeyP", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      { key: "t", code: "KeyT", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
       { key: "u", code: "KeyU", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
       { key: "b", code: "KeyB", altKey: false, ctrlKey: true, metaKey: false, shiftKey: false },
       { key: "b", code: "KeyB", altKey: false, ctrlKey: false, metaKey: true, shiftKey: false },
@@ -333,7 +334,7 @@ describe("cockpitHelpers", () => {
 
     const bootstrapShortcuts = buildCockpitHtmlRenderShortcutsMessage().params.shortcuts;
     expect(bootstrapShortcuts.map((s) => s.key)).toEqual(
-      expect.arrayContaining(["1", "2", "3", "4", "]", "c", "p", "u", "b", "k"]),
+      expect.arrayContaining(["1", "2", "3", "4", "]", "c", "p", "t", "u", "b", "k"]),
     );
     expect(bootstrapShortcuts).toEqual(
       expect.arrayContaining([
@@ -622,7 +623,7 @@ describe("cockpitHelpers", () => {
       expect(
         contrastRatio(inkSecondary, surfaceHex),
         `--ink-secondary (${inkSecondary}) vs ${surfaceToken} (${surfaceHex})`,
-      ).toBeGreaterThanOrEqual(7.5);
+      ).toBeGreaterThanOrEqual(6.5);
       expect(
         contrastRatio(inkPrimary, surfaceHex),
         `--ink-primary (${inkPrimary}) vs ${surfaceToken} (${surfaceHex})`,

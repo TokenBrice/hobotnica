@@ -3387,10 +3387,14 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
                     [
                       { title: "Create a.txt", status: "in_progress" },
                       { title: "Create b.txt", status: "pending" },
+                      { title: "Skip c.txt", status: "skipped" },
+                      { title: "Check d.txt", status: "failed" },
                     ],
                     [
                       { title: "Create a.txt", status: "done" },
                       { title: "Create b.txt", status: "in_progress" },
+                      { title: "Skip c.txt", status: "skipped" },
+                      { title: "Check d.txt", status: "failed" },
                     ],
                   ];
                   for (const [index, steps] of calls.entries()) {
@@ -3496,6 +3500,8 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
       assert.deepEqual(plans.at(-1), [
         ["Create a.txt", "completed"],
         ["Create b.txt", "running"],
+        ["Skip c.txt", "skipped"],
+        ["Check d.txt", "failed"],
       ]);
     }).pipe(Effect.provide(layerSession)),
   );

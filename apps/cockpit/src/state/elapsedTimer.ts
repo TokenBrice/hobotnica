@@ -1,6 +1,10 @@
 const TICK_INTERVAL_MS = 1_000;
+// oxlint-disable-next-line t3code/no-em-dash-copy -- missing-timestamp placeholder glyph, not prose copy
+const EMPTY_DURATION_PLACEHOLDER = "—";
 
-export type ElapsedTimerFormat = "detailed" | "compact";
+const QUIET_DURATION_THRESHOLD_MS = 90_000;
+
+export type ElapsedTimerFormat = "detailed" | "compact" | "quiet";
 
 interface RegisteredElapsedEntry {
   readonly startedAtMs: number;
@@ -26,15 +30,30 @@ export function formatCompactDuration(ms: number): string {
   return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
 }
 
+export function formatQuietDuration(updatedAtMs: number, nowMs: number = Date.now()): string {
+  if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0 || !Number.isFinite(nowMs)) {
+    return "";
+  }
+  const diffMs = nowMs - updatedAtMs;
+  if (diffMs < QUIET_DURATION_THRESHOLD_MS) {
+    return "";
+  }
+  return `quiet ${formatCompactDuration(diffMs)}`;
+}
+
 export function formatElapsedDuration(
   startedAtMs: number,
   completedAtMs: number | null,
   nowMs: number = Date.now(),
   format: ElapsedTimerFormat = "detailed",
 ): string {
-  if (!Number.isFinite(startedAtMs)) return "0s";
+  if (format === "quiet") {
+    if (completedAtMs !== null) return "";
+    return formatQuietDuration(startedAtMs, nowMs);
+  }
+  if (!Number.isFinite(startedAtMs) || startedAtMs <= 0) return EMPTY_DURATION_PLACEHOLDER;
   const endMs = completedAtMs !== null ? completedAtMs : nowMs;
-  if (!Number.isFinite(endMs)) return "0s";
+  if (!Number.isFinite(endMs)) return EMPTY_DURATION_PLACEHOLDER;
   const diffMs = Math.max(0, endMs - startedAtMs);
   if (format === "compact") {
     return formatCompactDuration(diffMs);
@@ -90,7 +109,7 @@ export function registerElapsedElement(
   const initialText = formatElapsedDuration(startedAtMs, completedAtMs, Date.now(), format);
   element.textContent = initialText;
 
-  if (completedAtMs !== null) {
+  if (completedAtMs !== null || !Number.isFinite(startedAtMs) || startedAtMs <= 0) {
     activeElements.delete(element);
     stopSharedIntervalIfIdle();
     return () => undefined;

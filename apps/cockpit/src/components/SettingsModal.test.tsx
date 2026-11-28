@@ -715,14 +715,14 @@ describe("SettingsModal", () => {
       patch: { defaultRuntimeMode: "full-access" },
     });
 
-    const rawToggleLabel = Array.from(container.querySelectorAll("label")).find((el) =>
-      el.textContent?.includes("Show raw delegation tool calls in timeline"),
+    const rawSwitch = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"]#settings-raw-delegation-tools',
     )!;
-    const rawCheckbox = rawToggleLabel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(rawCheckbox.checked).toBe(false);
+    expect(rawSwitch).not.toBeNull();
+    expect(rawSwitch.getAttribute("aria-checked")).toBe("false");
 
     act(() => {
-      rawCheckbox.click();
+      rawSwitch.click();
     });
     expect(setShowRawDelegationTools).toHaveBeenCalledWith(true);
   });
@@ -1424,5 +1424,95 @@ describe("SettingsModal", () => {
 
     expect(container.querySelector('[data-slot="project-favicon"]')).not.toBeNull();
     expect(container.textContent).toContain("hobotnica");
+  });
+
+  it("closes on backdrop mousedown only, disables clean Save buttons with inline Saved/validation feedback, and lists Ctrl+B and Alt+T in Keybindings", async () => {
+    const settings = makeSettings({
+      addProjectBaseDirectory: "/home/dev/git",
+      sidebarAutoSettleAfterDays: 7,
+    });
+    const updateSettings = vi
+      .fn()
+      .mockImplementation(async (input: { readonly patch: Partial<WireServerSettings> }) => {
+        const merged = { ...useCockpitStore.getState().settings!, ...input.patch };
+        useCockpitStore.setState({ settings: merged });
+        return merged;
+      });
+    useCockpitStore.setState({
+      providers: [],
+      settings,
+      serverConfig: makeServerConfigState(settings, []),
+      updateSettings,
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    const onClose = vi.fn();
+    act(() => {
+      root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={onClose} />);
+    });
+
+    // Clicking backdrop without mousedown (e.g. text-selection drag release) must NOT close.
+    const backdrop = container.firstElementChild as HTMLElement;
+    act(() => {
+      backdrop.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Base directory Save button starts disabled when clean, enables when dirty, and shows Saved.
+    const baseDirInput = container.querySelector<HTMLInputElement>("#settings-project-base-dir")!;
+    const baseDirForm = baseDirInput.closest("form")!;
+    const baseDirSaveBtn = baseDirForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(baseDirSaveBtn.disabled).toBe(true);
+
+    act(() => {
+      setInputValue(baseDirInput, "/home/dev/workspaces");
+    });
+    expect(baseDirSaveBtn.disabled).toBe(false);
+
+    await act(async () => {
+      baseDirSaveBtn.click();
+    });
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: { addProjectBaseDirectory: "/home/dev/workspaces" },
+    });
+    expect(baseDirForm.textContent).toContain("Saved");
+    expect(baseDirSaveBtn.disabled).toBe(true);
+
+    // Auto-settle days renders inline validation error below the input without crashing.
+    const autoSettleInput = container.querySelector<HTMLInputElement>(
+      "#settings-auto-settle-days",
+    )!;
+    const autoSettleForm = autoSettleInput.closest("form")!;
+    const autoSettleSaveBtn =
+      autoSettleForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(autoSettleSaveBtn.disabled).toBe(true);
+
+    act(() => {
+      setInputValue(autoSettleInput, "0");
+    });
+    expect(autoSettleSaveBtn.disabled).toBe(false);
+    act(() => {
+      autoSettleForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(autoSettleForm.querySelector('[role="alert"]')?.textContent).toContain(
+      "positive whole number",
+    );
+
+    // Keybindings tab includes Ctrl+B and Alt+T rendered with .cockpit-kbd.
+    act(() => {
+      root.render(<SettingsModal open tab="keybindings" onTabChange={vi.fn()} onClose={onClose} />);
+    });
+    expect(container.textContent).toContain("Ctrl+B");
+    expect(container.textContent).toContain("Toggle sidebar");
+    expect(container.textContent).toContain("Alt+T");
+    expect(container.textContent).toContain("Toggle task list / run bar");
+    expect(container.querySelectorAll("kbd.cockpit-kbd").length).toBeGreaterThanOrEqual(17);
+
+    // Direct mousedown on backdrop closes modal.
+    act(() => {
+      backdrop.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

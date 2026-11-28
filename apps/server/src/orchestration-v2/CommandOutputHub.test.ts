@@ -276,6 +276,8 @@ layer("CommandOutputHub", (it) => {
       assert.isTrue(final.truncated);
       assert.isAtMost(final.text.length, TERMINAL_OUTPUT_TAIL_CHARS);
       assert.isTrue(final.text.endsWith("line 399999"));
+      const keptLineCount = final.text.split("\n").length;
+      assert.equal(final.droppedLines, 400_000 - keptLineCount);
       assert.equal(yield* Queue.take(frames), "ended");
     }),
   );
@@ -293,9 +295,69 @@ layer("CommandOutputHub", (it) => {
       const final = yield* takeFrame(frames);
       assert.equal(final.kind, "replace");
       assert.isTrue(final.truncated);
+      assert.isUndefined(final.droppedLines);
       assert.isTrue(final.text.includes("xxxx"));
       assert.isAtMost(final.text.length, TERMINAL_OUTPUT_TAIL_CHARS);
     }),
+  );
+
+  it.effect(
+    "reports droppedLines on live append deltas, late replace snapshots, and finished tails",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* CommandOutputHub.CommandOutputHub;
+        const threadId = yield* seedThread;
+        yield* writeCommandItem(threadId, { status: "running" });
+
+        const earlyFrames = yield* subscribeFrames(threadId);
+        const initial = yield* takeFrame(earlyFrames);
+        assert.equal(initial.kind, "replace");
+        assert.isFalse(initial.truncated);
+        assert.isUndefined(initial.droppedLines);
+
+        yield* TestClock.adjust("1 second");
+        // Stream 8,000 short lines (~80 KiB > 64 KiB tail) across multiple chunks so the live tail truncates.
+        const totalLines = 8_000;
+        const batchSize = 1_000;
+        for (let start = 0; start < totalLines; start += batchSize) {
+          const chunk = Array.from(
+            { length: batchSize },
+            (_, offset) => `row-${String(start + offset).padStart(5, "0")}\n`,
+          ).join("");
+          yield* hub.append({ threadId, itemId: ITEM_ID, chunk });
+        }
+        const overflowFrame = yield* takeFrame(earlyFrames);
+        assert.isTrue(overflowFrame.truncated);
+        assert.isDefined(overflowFrame.droppedLines);
+        assert.isAbove(overflowFrame.droppedLines!, 0);
+
+        // Next small chunk emits a delta append frame carrying the current droppedLines count.
+        yield* TestClock.adjust("1 second");
+        yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "row-08000\n" });
+        const appendFrame = yield* takeFrame(earlyFrames);
+        assert.equal(appendFrame.kind, "append");
+        assert.isTrue(appendFrame.truncated);
+        assert.isDefined(appendFrame.droppedLines);
+        assert.isAbove(appendFrame.droppedLines!, 0);
+
+        // Late subscriber gets a replace snapshot with exact droppedLines.
+        const lateFrames = yield* subscribeFrames(threadId);
+        const lateSnapshot = yield* takeFrame(lateFrames);
+        assert.equal(lateSnapshot.kind, "replace");
+        assert.isTrue(lateSnapshot.truncated);
+        assert.equal(lateSnapshot.droppedLines, appendFrame.droppedLines);
+
+        // Interrupted command without persisted output finishes with the live tail's droppedLines.
+        yield* TestClock.adjust("1 second");
+        yield* hub.finish({ threadId, itemId: ITEM_ID });
+        yield* writeCommandItem(threadId, { status: "interrupted" });
+        const finalFrame = yield* takeFrame(lateFrames);
+        assert.equal(finalFrame.kind, "replace");
+        assert.isFalse(finalFrame.running);
+        assert.isTrue(finalFrame.truncated);
+        assert.equal(finalFrame.droppedLines, appendFrame.droppedLines);
+        assert.equal(yield* Queue.take(lateFrames), "ended");
+      }),
   );
 
   it.effect("an early Claude row's raw Bash result shows as its stdout and stderr", () =>
