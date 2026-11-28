@@ -189,23 +189,24 @@ it.effect.each([["sql", layerSql]] as const)(
             assert.equal(isSnoozed(candidate, DateTime.toEpochMillis(now)), snoozed);
           }
         });
-      yield* setRequest({
+      const olderQuestion = {
         ...question,
         id: RuntimeRequestId.make("older-question"),
         createdAt: old,
-      });
+      };
+      yield* setRequest(olderQuestion);
       yield* setRequest(question);
-      yield* assertPending(question.id, true);
+      yield* assertPending(olderQuestion.id, true);
 
       // A request becoming pending can retain a creation time older than the snooze.
       yield* setRequest(approval);
       yield* assertPending(approval.id, false);
       yield* setRequest(newerApproval);
-      yield* assertPending(newerApproval.id, false);
-      yield* setRequest({ ...newerApproval, status: "resolved", resolvedAt: now });
       yield* assertPending(approval.id, false);
       yield* setRequest({ ...approval, status: "resolved", resolvedAt: now });
-      yield* assertPending(question.id, true);
+      yield* assertPending(newerApproval.id, false);
+      yield* setRequest({ ...newerApproval, status: "resolved", resolvedAt: now });
+      yield* assertPending(olderQuestion.id, true);
     }).pipe(Effect.provide(testLayer)),
 );
 

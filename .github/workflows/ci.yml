@@ -211,6 +211,9 @@ jobs:
           if ldd "$browser" | grep '=> not found'; then
             node apps/server/node_modules/playwright-core/cli.js install-deps chromium
           fi
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
           echo "HOBOTNICA_TEST_HEADLESS_SHELL=$browser" >> "$GITHUB_ENV"
           echo "HOBOTNICA_BROWSER_EXECUTABLE=$browser" >> "$GITHUB_ENV"
 
