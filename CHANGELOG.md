@@ -6,8 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-28
+
 ### Added
 
+- F-03 dot-matrix Hobotnica brand mark, updated desktop icons, and Cockpit sidebar brand banner with live server version badge.
+- Static sidebar thread ordering with drag-and-drop thread reordering in Cockpit (`@hobotnica/cockpit`, `@hobotnica/contracts`).
 - `CHANGELOG.md`, `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE/feature_request.yml`, and `.github/dependabot.yml`; added Security Advisories contact link to issue templates and `apps/desktop` to issue/PR templates.
 - `vp run desktop:clippy` and `vp run desktop:fmt:check` scripts, Rust MSRV (`1.90`) metadata in `apps/desktop/Cargo.toml`, and `HOBOTNICA_SERVICE_MANAGED=1` support in `hobotnica.service` / server startup so managed background services do not log single-use launch nonces to journald.
 - Automatic `cssAudit.test.ts`, `noPhoneHome.test.ts`, `desktop:fmt:check`, `desktop:test`, and `desktop:clippy` coverage in `vp run check:changed`, plus a dedicated `Zero phone-home audit` step in CI `static`, `v*` tag triggers, and `cargo fmt --check` / `cargo build --release --locked` in `test_desktop`.
@@ -19,6 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Updated `TaskFolders`, `WorkspaceFolders`, and MCP project handlers to prefer `hobotnica.json` over `t3.json` (and report actual filenames in `T3ProjectFileLoadError`).
 - Fixed `scripts/dev-runner.ts` and `scripts/profile-startup.mjs` to emit `HOBOTNICA_*` environment variables (with fail-fast validation on malformed primary values) and `.hobotnica/startup-profiles`, and extended `noPhoneHome.test.ts` to scan `apps/desktop/src/*.rs`, `packaging/linux/*`, and non-test `scripts/*`.
 - Hardened `packaging/linux/install-user-service.sh` and `hobotnica-open.sh` (`XDG_CONFIG_HOME` / `XDG_DATA_HOME` support with `~/.t3` guards, Node `engines.node` check, minted URL port validation), updated `.devcontainer/` with Rust and WebKitGTK/GTK deps, pruned stale entries from `third-party-licenses.config.json`, and updated workspace manifests to `0.1.2` with MIT/repository metadata.
+
+### Fixed
+
+- Extracted lazy-only wave label formatting (`fleetWaveLabel.ts`) out of the Cockpit entry chunk to stay within the `175 KB` entry JS gzip budget after adding sidebar thread drag-and-drop.
 
 ### Removed
 
@@ -49,6 +57,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/TokenBrice/hobotnica/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/TokenBrice/hobotnica/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/TokenBrice/hobotnica/releases/tag/v0.1.0
