@@ -720,6 +720,13 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
     useCockpitStore.setState({
       shell,
+      environment: {
+        environmentId: "env-local",
+        label: "local",
+        platform: { os: "linux", arch: "x64" },
+        serverVersion: "0.1.2",
+        capabilities: { repositoryIdentity: true },
+      },
       providers: [
         makeProvider("codex", "codex", "Codex", "ready"),
         makeProvider("claudeAgent", "claudeAgent", "Claude", "ready"),
@@ -736,11 +743,14 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
     });
 
-    // Sidebar brand banner renders enlarged logo + stylized Cyrillic wordmark.
+    // Sidebar brand banner renders enlarged logo + stylized Cyrillic wordmark + live app version.
     const brandBanner = container.querySelector('[data-slot="sidebar-brand-banner"]');
     expect(brandBanner).not.toBeNull();
     expect(brandBanner?.querySelector('img[src="/favicon.svg"]')).not.toBeNull();
     expect(brandBanner?.textContent).toContain("Хоботница");
+    expect(brandBanner?.querySelector('[data-slot="sidebar-app-version"]')?.textContent).toBe(
+      "v0.1.2",
+    );
 
     // Inline desktop collapse button.
     const collapseBtn = container.querySelector<HTMLButtonElement>(

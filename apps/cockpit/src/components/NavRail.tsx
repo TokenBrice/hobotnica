@@ -1017,6 +1017,11 @@ export function NavRail({
   const settledShelfExpanded = useCockpitStore(
     (state) => state.uiPrefs.settledShelfExpanded === true,
   );
+  const serverVersion = useCockpitStore((state) => state.environment?.serverVersion ?? null);
+  const appVersionLabel =
+    serverVersion && serverVersion.trim().length > 0
+      ? `v${serverVersion.trim().replace(/^v/i, "")}`
+      : null;
   const showClaudeVillePortraits = useCockpitStore(
     (state) => state.uiPrefs.showClaudeVillePortraits !== false,
   );
@@ -1622,9 +1627,17 @@ export function NavRail({
                   <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-glm)]" />
                   <span className="h-1 w-1 rounded-[1px] bg-[var(--status-success)]" />
                 </span>
-                <span className="truncate font-mono text-[9px] font-medium tracking-[0.09em] text-[var(--ink-muted)] uppercase">
+                <span className="truncate font-mono text-[9px] font-medium tracking-[0.08em] text-[var(--ink-muted)] uppercase">
                   cockpit
                 </span>
+                {appVersionLabel ? (
+                  <span
+                    data-slot="sidebar-app-version"
+                    className="shrink-0 font-mono text-[9px] font-medium tracking-normal text-[var(--accent-brand)] tabular-nums"
+                  >
+                    {appVersionLabel}
+                  </span>
+                ) : null}
               </div>
             </div>
           </div>
