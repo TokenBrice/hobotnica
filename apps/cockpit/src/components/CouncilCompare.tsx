@@ -40,12 +40,8 @@ import {
   type FleetAgentEntry,
 } from "../state/fleetReducer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
-import {
-  describeAgentStatus,
-  detectWorkingSetCollisions,
-  formatCompactModelEffort,
-  type AgentStatusDescription,
-} from "../state/subagentFormat.ts";
+import { detectWorkingSetCollisions, formatCompactModelEffort } from "../state/subagentDetails.ts";
+import { describeAgentStatus, type AgentStatusDescription } from "../state/subagentFormat.ts";
 import { HALF_TILE_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";

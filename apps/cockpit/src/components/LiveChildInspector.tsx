@@ -57,11 +57,10 @@ import {
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectFleetAgentsForThread, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import {
-  describeAgentStatus,
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
-  type AgentStatusTone,
-} from "../state/subagentFormat.ts";
+} from "../state/subagentDetails.ts";
+import { describeAgentStatus, type AgentStatusTone } from "../state/subagentFormat.ts";
 import {
   selectActiveRun,
   selectPendingOperatorActions,

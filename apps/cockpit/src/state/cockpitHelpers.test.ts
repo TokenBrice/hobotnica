@@ -9,19 +9,21 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
+import { pickDefaultModelSelection } from "../components/NewThreadDraft.tsx";
+import { deriveSettingsPath } from "../components/SettingsModal.tsx";
+import {
+  extractHtmlRenderMeta,
+  parseBuiltinSlashCommand,
+  parseMarkdownLinkTarget,
+  resolveComposerSendIntent,
+  selectNextNeedsYouThreadId,
+} from "./cockpitHelpers.ts";
 import {
   buildSecretRequestAnswerPayload,
   buildUserInputAnswersPayload,
   createInitialQuestionDrafts,
-  deriveSettingsPath,
-  extractHtmlRenderMeta,
-  parseBuiltinSlashCommand,
-  parseMarkdownLinkTarget,
-  pickDefaultModelSelection,
-  resolveComposerSendIntent,
-  selectNextNeedsYouThreadId,
   validateQuestionDrafts,
-} from "./cockpitHelpers.ts";
+} from "./questionDrafts.ts";
 import {
   buildCockpitHtmlRenderShortcutsMessage,
   isForwardedCockpitShortcut,
