@@ -58,7 +58,7 @@
     "@hobotnica/contracts": "workspace:*",
     "@hobotnica/provider-core": "workspace:*",
     "@hobotnica/shared": "workspace:*",
-    "diff": "8.0.3",
+    "diff": "9.0.0",
     "effect": "catalog:"
   },
   "devDependencies": {
