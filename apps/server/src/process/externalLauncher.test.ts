@@ -108,6 +108,7 @@ const layerTest = (input: {
       ),
     ),
     Layer.succeed(HostProcess.Platform, input.platform),
+    Layer.succeed(HostProcess.Environment, input.env ?? { DISPLAY: ":0" }),
     Layer.succeed(
       SpawnExecutableResolution,
       (command) => input.resolveExecutable?.(command) ?? command,

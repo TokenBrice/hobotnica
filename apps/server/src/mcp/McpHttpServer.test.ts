@@ -2215,11 +2215,10 @@ it.effect(
                   } as unknown as ThreadLaunchService.ThreadLaunchResult);
                 },
               }),
-              DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+              DocumentText.layer,
               ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-launch-policy-" }),
-              NodeServices.layer,
               NodeCrypto.layer,
-            ),
+            ).pipe(Layer.provideMerge(NodeServices.layer)),
           ),
         );
         yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(

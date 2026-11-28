@@ -25,7 +25,10 @@ import { HtmlRenderBrowserError } from "./headlessChrome.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 
-const TEST_BROWSER_ENV = "T3CODE_TEST_HEADLESS_SHELL";
+const TEST_BROWSER_ENV = "HOBOTNICA_TEST_HEADLESS_SHELL";
+const testBrowserExecutable = HostProcess.Environment.pipe(
+  Effect.map((env) => env[TEST_BROWSER_ENV] || env.T3CODE_TEST_HEADLESS_SHELL),
+);
 
 const layerHtmlRender = (
   executable?: string,
@@ -564,7 +567,7 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
 
   it.live("matches preview media queries and text colors to the requested appearance", (ctx) =>
     Effect.gen(function* () {
-      const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];
+      const executable = yield* testBrowserExecutable;
       if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
       yield* Effect.gen(function* () {
         const htmlRender = yield* HtmlRender.HtmlRender;
@@ -589,7 +592,7 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
 
   it.live("keeps every local file but the page itself out of the browser", (ctx) =>
     Effect.gen(function* () {
-      const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];
+      const executable = yield* testBrowserExecutable;
       if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
       yield* Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -617,7 +620,7 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
 
   it.live("keeps the page off this machine's local network", (ctx) =>
     Effect.gen(function* () {
-      const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];
+      const executable = yield* testBrowserExecutable;
       if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
       const requests: Array<string> = [];
       const server = yield* Effect.acquireRelease(

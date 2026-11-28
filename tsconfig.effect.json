@@ -6,6 +6,8 @@
         "namespaceImportPackages": ["@effect/platform-node", "effect"],
         "effectFn": ["span", "inferred-span", "suggested-span"],
         "diagnosticSeverity": {
+          // Branded schema classes are opt-in in this codebase.
+          "schemaClassMissingBrand": "off",
           "abortControllerInEffect": "error",
           "runEffectInsideEffect": "error",
           "flatMapConditionalToFilterOrFail": "error",

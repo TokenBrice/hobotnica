@@ -1755,7 +1755,6 @@ export const layerWsRpc = (
               providerInstanceMutator !== undefined &&
               (providerInstanceMutation !== undefined ||
                 patch.providerInstances !== undefined ||
-                patch.providers !== undefined ||
                 patch.projectSettingsOverrides !== undefined)
             ) {
               yield* serverSettings.getSettings.pipe(

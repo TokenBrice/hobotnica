@@ -1,7 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
-  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProviderInstanceId,
   ProviderInteractionMode,

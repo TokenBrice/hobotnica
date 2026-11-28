@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { describe, expect, it, vi } from "@effect/vitest";
@@ -84,9 +85,9 @@ describe("terminatePosixOwnedProcessTree", () => {
 
   it.live("sweeps empty t3-acp sibling leases owned by dead pids only", () =>
     Effect.sync(() => {
-      const scratchRoot = NodePath.join(process.cwd(), "tmp");
-      NodeFS.mkdirSync(scratchRoot, { recursive: true });
-      const parent = NodeFS.mkdtempSync(NodePath.join(scratchRoot, "acp-cgroup-stale-siblings-"));
+      const parent = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "acp-cgroup-stale-siblings-"),
+      );
       // Unlike cgroupfs, temp directories cannot rmdir with control files; inject populated/remove.
       const populatedByPath = new Map<string, "0" | "1">();
       const writeSibling = (name: string, populated: "0" | "1" | null) => {
@@ -141,9 +142,7 @@ describe("terminatePosixOwnedProcessTree", () => {
       if ((yield* HostProcess.Platform) !== "linux") return;
       const lease = AcpSessionRuntime.makeLinuxCgroupController().create();
       if (lease === undefined) return;
-      const scratchRoot = NodePath.join(process.cwd(), "tmp");
-      NodeFS.mkdirSync(scratchRoot, { recursive: true });
-      const scratch = NodeFS.mkdtempSync(NodePath.join(scratchRoot, "acp-cgroup-wrapper-"));
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "acp-cgroup-wrapper-"));
       const linkedNode = NodePath.join(scratch, "T3 Code AppImage 'quoted'");
       const bareGrok = NodePath.join(scratch, "grok");
       const relativeBin = NodePath.join(scratch, "relative-bin");
@@ -218,9 +217,7 @@ describe("terminatePosixOwnedProcessTree", () => {
 
   it("contains a packaged-runtime command without requiring cgroup delegation", () => {
     if (HostProcess.Platform.defaultValue() !== "linux") return;
-    const scratchRoot = NodePath.join(process.cwd(), "tmp");
-    NodeFS.mkdirSync(scratchRoot, { recursive: true });
-    const scratch = NodeFS.mkdtempSync(NodePath.join(scratchRoot, "acp-cgroup-wrapper-fake-"));
+    const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "acp-cgroup-wrapper-fake-"));
     const leasePath = NodePath.join(scratch, "lease with spaces");
     const outputPath = NodePath.join(scratch, "argv output");
     NodeFS.mkdirSync(leasePath);
