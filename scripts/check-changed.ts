@@ -334,9 +334,28 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       if (entry.startsWith(prefix) && TEST.test(entry)) tests.add(path.join(dir, entry));
     }
   }
-  // It reads files other than the ones beside it, so no changed file selects it.
+  // These audit tests read files across packages, so no changed file beside them selects them.
+  const auditTests: Array<string> = [];
   if (affected.includes("hobotnica")) {
-    tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
+    auditTests.push("apps/server/src/provider/AgentContextBudget.test.ts");
+  }
+  if (affected.includes("@hobotnica/cockpit")) {
+    auditTests.push("apps/cockpit/src/styles/cssAudit.test.ts");
+  }
+  if (
+    affected.includes("hobotnica") ||
+    affected.includes("@hobotnica/cockpit") ||
+    files.some(
+      (file) =>
+        /^(?:apps\/|packages\/|packaging\/linux\/|scripts\/)/.test(file) &&
+        !TEST.test(file) &&
+        file !== "packaging/linux/README.md",
+    )
+  ) {
+    auditTests.push("apps/server/src/security/noPhoneHome.test.ts");
+  }
+  for (const auditTest of auditTests) {
+    if (yield* fs.exists(inRoot(auditTest))) tests.add(auditTest);
   }
 
   const runKnip = files.some(
@@ -356,12 +375,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   // Output is piped, so keep the colors a terminal would get.
   const env = process.stdout.isTTY ? { FORCE_COLOR: "1" } : {};
-  const vp = (args: ReadonlyArray<string>, cwd = root) =>
+  const execCommand = (executable: string, commandArgs: ReadonlyArray<string>, cwd = root) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const [command, commandArgs] = vitePlusCommand(args, platform);
         const handle = yield* spawner.spawn(
-          ChildProcess.make(command, commandArgs, {
+          ChildProcess.make(executable, commandArgs, {
             cwd,
             env,
             extendEnv: true,
@@ -375,6 +393,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         return { ok: exitCode === 0, output };
       }),
     ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })));
+  const vp = (args: ReadonlyArray<string>, cwd = root) => {
+    const [executable, commandArgs] = vitePlusCommand(args, platform);
+    return execCommand(executable, commandArgs, cwd);
+  };
 
   // Resolve without the lockfile in a temp copy to preserve the working tree and lockfile.
   // Cached registry metadata limits this to patches stranded by local changes, not registry drift.
@@ -458,7 +480,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         ]
       : []),
     ...(files.some((file) => file.startsWith("apps/desktop/"))
-      ? [command("test desktop", ["run", "desktop:test"])]
+      ? [
+          command("desktop fmt", ["run", "desktop:fmt:check"]),
+          { ...command("test desktop", ["run", "desktop:test"]), serial: true },
+          { ...command("desktop clippy", ["run", "desktop:clippy"]), serial: true },
+        ]
       : []),
   ];
 
@@ -477,7 +503,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const ciOnly = Object.entries({
     "full test suites": outputs.test || outputs.test_cockpit || outputs.test_server,
     "server browser tests": outputs.test_server,
-    "desktop clippy": outputs.test_desktop,
     build: outputs.build,
   }).flatMap(([job, runs]) => (runs ? [job] : []));
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);

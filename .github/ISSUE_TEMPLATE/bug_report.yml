@@ -28,6 +28,7 @@ body:
       options:
         - apps/cockpit
         - apps/server
+        - apps/desktop
         - packages/*
         - packaging/linux
         - CI / Build

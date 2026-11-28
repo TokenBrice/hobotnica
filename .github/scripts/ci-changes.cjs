@@ -8,6 +8,10 @@ const root = path.resolve(__dirname, "../..");
 const INERT = [
   /^docs\//,
   /^\.(agents|cursor|vscode|devcontainer|repos)\//,
+  /^\.github\/ISSUE_TEMPLATE\//,
+  /^\.github\/pull_request_template\.md$/,
+  /^\.github\/SECURITY\.md$/,
+  /^packaging\/linux\/README\.md$/,
   /^[^/]+\.md$/,
   /^LICENSE$/,
 ];
@@ -22,6 +26,8 @@ const RUNS_EVERYTHING = [
 const EXTRA_OWNERS = [
   // Vite configs and tsconfigs of these apps import scripts/lib directly.
   [/^scripts\/lib\//, ["@hobotnica/cockpit", "hobotnica"]],
+  [/^scripts\/smoke-installed-artifact\.ts$/, ["@hobotnica/cockpit", "hobotnica"]],
+  [/^packaging\/linux\/(?!README\.md$)/, ["hobotnica"]],
 ];
 
 // These tests read other packages without declaring runtime dependencies.

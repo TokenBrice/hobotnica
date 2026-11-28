@@ -36,9 +36,33 @@ describe("check:changed", () => {
     assert.strictEqual(defaultConcurrency(1, 64 * GiB), 1);
   });
 
-  it("leaves docs out of affected packages", () => {
+  it("leaves docs and inert repo metadata out of affected packages", () => {
     const packages = readWorkspace();
-    assert.deepStrictEqual(decide(["docs/user/install.md"], packages, false).affected, []);
+    for (const file of [
+      "docs/user/install.md",
+      ".github/ISSUE_TEMPLATE/bug_report.yml",
+      ".github/pull_request_template.md",
+      ".github/SECURITY.md",
+      "packaging/linux/README.md",
+      "CHANGELOG.md",
+      "CODE_OF_CONDUCT.md",
+    ]) {
+      assert.deepStrictEqual(decide([file], packages, false).affected, [], file);
+    }
+  });
+
+  it("maps smoke-installed-artifact and Linux packaging scripts to their owning apps", () => {
+    const packages = readWorkspace();
+    const smoke = decide(["scripts/smoke-installed-artifact.ts"], packages, false);
+    assert.includeMembers(smoke.affected, ["@hobotnica/cockpit", "hobotnica"]);
+    assert.isTrue(smoke.outputs.build);
+    assert.isTrue(smoke.outputs.test_cockpit);
+    assert.isTrue(smoke.outputs.test_server);
+
+    const linuxPkg = decide(["packaging/linux/install-user-service.sh"], packages, false);
+    assert.includeMembers(linuxPkg.affected, ["hobotnica"]);
+    assert.isTrue(linuxPkg.outputs.test_server);
+    assert.isTrue(linuxPkg.outputs.build);
   });
 
   it.effect(
@@ -366,7 +390,7 @@ it("lists ignored check inputs without entering node_modules", async () => {
   assert.deepStrictEqual(await inFixture(ignoredCheckInputs(project.root)), old);
 });
 
-function launcherFixture() {
+function launcherFixture(extraCommittedFiles: ReadonlyArray<readonly [string, string]> = []) {
   const root = NodeFS.realpathSync(
     NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica checks & (fixture) ")),
   );
@@ -382,7 +406,7 @@ function launcherFixture() {
   ]) {
     write(file, NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8"));
   }
-  write(".gitignore", "node_modules/\nrecords/\n");
+  write(".gitignore", "node_modules/\nrecords/\ncargo-records/\nstub-bin/\n");
   write("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
   write("package.json", JSON.stringify({ type: "module" }));
   write("packages/example/package.json", JSON.stringify({ name: "example" }));
@@ -421,6 +445,9 @@ function launcherFixture() {
       "junction",
     );
   }
+  for (const [relativePath, contents] of extraCommittedFiles) {
+    write(relativePath, contents);
+  }
   const git = (...args: Array<string>) =>
     NodeChildProcess.execFileSync("git", args, { cwd: root, stdio: "pipe", env });
   git("init");
@@ -448,7 +475,12 @@ function launcherFixture() {
       return NodeChildProcess.spawnSync(process.execPath, ["scripts/check-changed.ts", "HEAD"], {
         cwd: root,
         encoding: "utf8",
-        env: { ...env, TEMP: NodeOS.tmpdir(), RECORDS: records, FAIL_STEP: failStep },
+        env: {
+          ...env,
+          TEMP: NodeOS.tmpdir(),
+          RECORDS: records,
+          FAIL_STEP: failStep,
+        },
       });
     },
     calls: (): Array<{ args: Array<string>; cwd: string }> =>
@@ -481,8 +513,24 @@ it("checks changed source paths through the Windows launcher", () => {
   expect(result.stdout).toContain("fixture stderr: lint");
 });
 
-it("runs the desktop test script without package checks for a Rust-only change", () => {
+it("auto-includes cssAudit and noPhoneHome audit tests when present", () => {
   using project = launcherFixture();
+  project.write("pnpm-workspace.yaml", "packages:\n  - apps/*\n  - packages/*\n");
+  project.write("apps/cockpit/package.json", JSON.stringify({ name: "@hobotnica/cockpit" }));
+  project.write("apps/cockpit/src/styles/cssAudit.test.ts", "export {};\n");
+  project.write("apps/server/src/security/noPhoneHome.test.ts", "export {};\n");
+  project.write("apps/cockpit/src/App.tsx", "export const App = () => null;\n");
+  const result = project.run();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const testCall = project.calls().find(({ args }) => args[0] === "test");
+  expect(testCall?.args).toContain("apps/cockpit/src/styles/cssAudit.test.ts");
+  expect(testCall?.args).toContain("apps/server/src/security/noPhoneHome.test.ts");
+});
+
+it("runs desktop fmt, test, clippy, and zero-phone-home audit for a Rust-only change", () => {
+  using project = launcherFixture([
+    ["apps/server/src/security/noPhoneHome.test.ts", "export {};\n"],
+  ]);
   const source = "apps/desktop/src/main.rs";
   project.write(source, "fn main() {}\n");
   const result = project.run();
@@ -494,8 +542,18 @@ it("runs the desktop test script without package checks for a Rust-only change",
       .sort(),
   ).toEqual([
     ["fmt", "--check", "--no-error-on-unmatched-pattern", source],
+    ["run", "desktop:clippy"],
+    ["run", "desktop:fmt:check"],
     ["run", "desktop:test"],
+    [
+      "test",
+      "run",
+      "--passWithNoTests",
+      "--maxWorkers=4",
+      "apps/server/src/security/noPhoneHome.test.ts",
+    ],
   ]);
+  expect(result.stdout).not.toMatch(/CI also runs:.*desktop clippy/);
 });
 
 it.each(["install", "lint"])("reports a failing %s step with its output", (step) => {

@@ -64,20 +64,13 @@ export const DEFAULT_HOBOTNICA_DEV_HOME = Effect.map(Effect.service(Path.Path), 
 );
 
 const MODE_ARGS = {
-  dev: [
-    "run",
-    "--filter=@hobotnica/contracts",
-    "--filter=@hobotnica/cockpit",
-    "--filter=hobotnica",
-    "--parallel",
-    "dev",
-  ],
+  dev: ["run", "--filter=@hobotnica/cockpit", "--filter=hobotnica", "--parallel", "dev"],
   "dev:server": ["run", "--filter=hobotnica", "dev"],
   "dev:cockpit": ["run", "--filter=@hobotnica/cockpit", "dev"],
 } as const satisfies Record<string, ReadonlyArray<string>>;
 
 type DevMode = keyof typeof MODE_ARGS;
-// Only backend ports honor --host/T3CODE_HOST; web ports stay loopback.
+// Only backend ports honor --host/HOBOTNICA_HOST; web ports stay loopback.
 type PortAvailabilityCheck<R = never> = (
   port: number,
   role?: "server" | "web",
@@ -104,7 +97,7 @@ export class DevRunnerConfigurationError extends Schema.TaggedError<DevRunnerCon
 export class DevRunnerInvalidPortOffsetError extends Schema.TaggedError<DevRunnerInvalidPortOffsetError>()(
   "DevRunnerInvalidPortOffsetError",
   {
-    configKey: Schema.Literal("T3CODE_PORT_OFFSET"),
+    configKey: Schema.Literal("HOBOTNICA_PORT_OFFSET"),
     portOffset: Schema.Number,
     minimum: Schema.Number,
   },
@@ -173,24 +166,27 @@ export class DevRunnerHostNotProxiableError extends Schema.TaggedError<DevRunner
   }
 }
 
-const optionalStringConfig = (name: string): Config.Config<string | undefined> =>
-  Config.String(name).pipe(
-    Config.option,
-    Config.map((value) => Option.getOrUndefined(value)),
-  );
-const optionalBooleanConfig = (name: string): Config.Config<boolean | undefined> =>
-  Config.Boolean(name).pipe(
-    Config.option,
-    Config.map((value) => Option.getOrUndefined(value)),
-  );
-const optionalIntegerConfig = (name: string): Config.Config<number | undefined> =>
-  Config.Int(name).pipe(
-    Config.option,
-    Config.map((value) => Option.getOrUndefined(value)),
+const optionalWithFallback = <A>(
+  primary: Config.Config<A>,
+  legacy: Config.Config<A>,
+): Config.Config<A | undefined> =>
+  Config.option(primary).pipe(
+    Config.flatMap(
+      Option.match({
+        onSome: Config.succeed,
+        onNone: () => Config.option(legacy).pipe(Config.map(Option.getOrUndefined)),
+      }),
+    ),
   );
 const OffsetConfig = Config.all({
-  portOffset: optionalIntegerConfig("T3CODE_PORT_OFFSET"),
-  devInstance: optionalStringConfig("T3CODE_DEV_INSTANCE"),
+  portOffset: optionalWithFallback(
+    Config.Int("HOBOTNICA_PORT_OFFSET"),
+    Config.Int("T3CODE_PORT_OFFSET"),
+  ),
+  devInstance: optionalWithFallback(
+    Config.String("HOBOTNICA_DEV_INSTANCE"),
+    Config.String("T3CODE_DEV_INSTANCE"),
+  ),
 });
 
 export function resolveOffset(config: {
@@ -205,7 +201,7 @@ export function resolveOffset(config: {
     if (config.portOffset < 0) {
       return Effect.fail(
         new DevRunnerInvalidPortOffsetError({
-          configKey: "T3CODE_PORT_OFFSET",
+          configKey: "HOBOTNICA_PORT_OFFSET",
           portOffset: config.portOffset,
           minimum: 0,
         }),
@@ -213,7 +209,7 @@ export function resolveOffset(config: {
     }
     return Effect.succeed({
       offset: config.portOffset,
-      source: `T3CODE_PORT_OFFSET=${config.portOffset}`,
+      source: `HOBOTNICA_PORT_OFFSET=${config.portOffset}`,
     });
   }
 
@@ -222,12 +218,12 @@ export function resolveOffset(config: {
     if (/^\d+$/.test(seed)) {
       return Effect.succeed({
         offset: Number(seed),
-        source: `numeric T3CODE_DEV_INSTANCE=${seed}`,
+        source: `numeric HOBOTNICA_DEV_INSTANCE=${seed}`,
       });
     }
 
     const offset = ((Hash.string(seed) >>> 0) % MAX_HASH_OFFSET) + 1;
-    return Effect.succeed({ offset, source: `hashed T3CODE_DEV_INSTANCE=${seed}` });
+    return Effect.succeed({ offset, source: `hashed HOBOTNICA_DEV_INSTANCE=${seed}` });
   }
 
   const worktreePath = config.worktreePath?.trim();
@@ -276,7 +272,6 @@ interface CreateDevRunnerEnvInput {
 }
 
 export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(function* ({
-  mode,
   baseEnv,
   serverOffset,
   webOffset,
@@ -314,6 +309,12 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   delete output.T3CODE_NPM_LAUNCHER_PATH;
   delete output.T3CODE_BOOTSTRAP_FD;
   delete output.T3CODE_MODE;
+  delete output.T3CODE_NO_BROWSER;
+  delete output.T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD;
+  delete output.T3CODE_LOG_WS_EVENTS;
+  delete output.T3CODE_TELEMETRY_ENABLED;
+  delete output.T3CODE_SINGLE_ORIGIN_DEV;
+  delete output.T3CODE_DESKTOP_WS_URL;
 
   // Managed service shells leak launcher variables that make dev servers fail version checks.
   delete output.T3_SERVICE_LAUNCHER_CONTEXT;
@@ -321,27 +322,15 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
 
   // Each worktree has its own state, so a dev server would count as a new
   // install of the developer's real accounts. Set it explicitly to opt in.
-  output.T3CODE_TELEMETRY_ENABLED = baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
+  output.HOBOTNICA_TELEMETRY_ENABLED =
+    baseEnv.HOBOTNICA_TELEMETRY_ENABLED ?? baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
 
   output.HOBOTNICA_PORT = String(serverPort);
   // An inherited HOST can pin Vite's HMR socket.
   delete output.HOST;
-  if (mode === "dev" || mode === "dev:cockpit") {
-    // Browser dev is single-origin: everything (including /ws) is proxied
-    // through Vite, so the client must resolve its backend from
-    // window.location.origin rather than a baked-in localhost URL.
-    delete output.VITE_HTTP_URL;
-    delete output.VITE_WS_URL;
-    // Deleting is not enough on its own: vite.config.ts calls loadRepoEnv,
-    // which merges `.env`/`.env.local` *under* this env, so a developer
-    // with either URL in their `.env` would get it back and silently lose
-    // single-origin mode.
-    output.T3CODE_SINGLE_ORIGIN_DEV = "1";
-  } else {
-    output.VITE_HTTP_URL = `http://localhost:${serverPort}`;
-    output.VITE_WS_URL = `ws://localhost:${serverPort}`;
-    delete output.T3CODE_SINGLE_ORIGIN_DEV;
-  }
+  // Dev is single-origin (Vite proxies /api and /ws to HOBOTNICA_PORT); never bake origin URLs.
+  delete output.VITE_HTTP_URL;
+  delete output.VITE_WS_URL;
 
   // Agent shells inherit the parent server's bind settings; only --host widens the dev server.
   if (host !== undefined) {
@@ -350,21 +339,19 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
     delete output.HOBOTNICA_HOST;
   }
 
-  output.T3CODE_NO_BROWSER = browser === true ? "0" : "1";
+  output.HOBOTNICA_NO_BROWSER = browser === true ? "0" : "1";
 
   if (autoBootstrapProjectFromCwd !== undefined) {
-    output.T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD = autoBootstrapProjectFromCwd ? "1" : "0";
+    output.HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD = autoBootstrapProjectFromCwd ? "1" : "0";
   } else {
-    delete output.T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD;
+    delete output.HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD;
   }
 
   if (logWebSocketEvents !== undefined) {
-    output.T3CODE_LOG_WS_EVENTS = logWebSocketEvents ? "1" : "0";
+    output.HOBOTNICA_LOG_WS_EVENTS = logWebSocketEvents ? "1" : "0";
   } else {
-    delete output.T3CODE_LOG_WS_EVENTS;
+    delete output.HOBOTNICA_LOG_WS_EVENTS;
   }
-
-  delete output.T3CODE_DESKTOP_WS_URL;
 
   return output;
 });
@@ -566,7 +553,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     Effect.mapError(
       (cause) =>
         new DevRunnerConfigurationError({
-          configKeys: ["T3CODE_PORT_OFFSET", "T3CODE_DEV_INSTANCE"],
+          configKeys: ["HOBOTNICA_PORT_OFFSET", "HOBOTNICA_DEV_INSTANCE"],
           cause,
         }),
     ),
@@ -712,14 +699,24 @@ const devRunnerCli = Command.make("dev-runner", {
   ),
   autoBootstrapProjectFromCwd: Flag.Boolean("auto-bootstrap-project-from-cwd").pipe(
     Flag.withDescription(
-      "Auto-bootstrap toggle (equivalent to T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD).",
+      "Auto-bootstrap toggle (equivalent to HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD).",
     ),
-    Flag.withFallbackConfig(optionalBooleanConfig("T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD")),
+    Flag.withFallbackConfig(
+      optionalWithFallback(
+        Config.Boolean("HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD"),
+        Config.Boolean("T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD"),
+      ),
+    ),
   ),
   logWebSocketEvents: Flag.Boolean("log-websocket-events").pipe(
-    Flag.withDescription("WebSocket event logging toggle (equivalent to T3CODE_LOG_WS_EVENTS)."),
+    Flag.withDescription("WebSocket event logging toggle (equivalent to HOBOTNICA_LOG_WS_EVENTS)."),
     Flag.withAlias("log-ws-events"),
-    Flag.withFallbackConfig(optionalBooleanConfig("T3CODE_LOG_WS_EVENTS")),
+    Flag.withFallbackConfig(
+      optionalWithFallback(
+        Config.Boolean("HOBOTNICA_LOG_WS_EVENTS"),
+        Config.Boolean("T3CODE_LOG_WS_EVENTS"),
+      ),
+    ),
   ),
   host: Flag.String("host").pipe(
     Flag.withDescription(
@@ -751,12 +748,12 @@ const devRunnerCli = Command.make("dev-runner", {
   memoryLimitGb: Flag.Int("memory-limit-gb").pipe(
     Flag.withSchema(NonNegativeInt),
     Flag.withDescription(
-      "Stop the dev server when it and its child processes use more than this many GiB of RAM plus swap (equivalent to T3CODE_DEV_MEMORY_LIMIT_GB). Defaults to half of RAM, at most 16. 0 turns it off. Linux only.",
+      "Stop the dev server when it and its child processes use more than this many GiB of RAM plus swap (equivalent to HOBOTNICA_DEV_MEMORY_LIMIT_GB). Defaults to half of RAM, at most 16. 0 turns it off. Linux only.",
     ),
     Flag.withFallbackConfig(
-      Config.schema(NonNegativeInt, "T3CODE_DEV_MEMORY_LIMIT_GB").pipe(
-        Config.option,
-        Config.map(Option.getOrUndefined),
+      optionalWithFallback(
+        Config.schema(NonNegativeInt, "HOBOTNICA_DEV_MEMORY_LIMIT_GB"),
+        Config.schema(NonNegativeInt, "T3CODE_DEV_MEMORY_LIMIT_GB"),
       ),
     ),
   ),

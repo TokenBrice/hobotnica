@@ -67,14 +67,16 @@ console.log(
   `Cached tests: ${files.length} files, ${groupSize} per task, concurrency ${concurrency}`,
 );
 const run = NodeCrypto.randomBytes(16).toString("hex");
+const cachedTestsPayload = JSON.stringify({
+  run,
+  files,
+  groupSize,
+  uncached: values.uncached.map((file) => NodePath.relative(root, NodePath.resolve(file))),
+});
 const env = {
   ...process.env,
-  T3_CACHED_TESTS: JSON.stringify({
-    run,
-    files,
-    groupSize,
-    uncached: values.uncached.map((file) => NodePath.relative(root, NodePath.resolve(file))),
-  }),
+  HOBOTNICA_CACHED_TESTS: cachedTestsPayload,
+  T3_CACHED_TESTS: cachedTestsPayload,
 };
 const started = performance.now();
 const result = NodeChildProcess.spawnSync(

@@ -11,6 +11,7 @@ Use a conventional commit title in plain language, such as
 
 - [ ] `apps/cockpit`
 - [ ] `apps/server`
+- [ ] `apps/desktop`
 - [ ] `packages/*`
 - [ ] `packaging/linux` / CI / Docs
 

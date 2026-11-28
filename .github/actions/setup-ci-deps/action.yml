@@ -68,7 +68,7 @@ runs:
       run: vp pm cache dir
 
     - name: Save Vite+
-      if: steps.vp.outputs.version != '' && steps.vp_cache.outputs.cache-hit != 'true'
+      if: inputs.save-pnpm-store == 'true' && steps.vp.outputs.version != '' && steps.vp_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.vite-plus
@@ -127,7 +127,7 @@ runs:
       env:
         INSTALL_ARGS: ${{ inputs.install-args }}
       # Unquoted so each filter is its own argument.
-      run: vp install $INSTALL_ARGS
+      run: vp install --frozen-lockfile $INSTALL_ARGS
 
     - name: Save lockfile verification
       if: inputs.install == 'true' && steps.pnpm_verified.outputs.cache-hit != 'true'

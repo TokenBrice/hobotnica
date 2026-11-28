@@ -57,7 +57,7 @@ function mockProcess(exit: number | PlatformError.PlatformError) {
 }
 
 // The runner locks its home on disk, so tests never point it at a shared path.
-const devServerHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-dev-runner-"));
+const devServerHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-dev-runner-"));
 afterAll(() => NodeFS.rmSync(devServerHome, { recursive: true, force: true }));
 
 const devServerInput = {
@@ -75,28 +75,6 @@ const devServerInput = {
 
 it.layer(NodeServices.layer)("dev-runner", (it) => {
   describe("createDevRunnerEnv", () => {
-    it.effect("forwards the reusable auth token to cockpit dev", () =>
-      Effect.gen(function* () {
-        const input = {
-          baseEnv: { T3CODE_DEV_AUTH_TOKEN: "reusable-dev-auth-token-that-is-long-enough" },
-          serverOffset: 0,
-          webOffset: 0,
-          t3Home: undefined,
-          browser: undefined,
-          autoBootstrapProjectFromCwd: undefined,
-          logWebSocketEvents: undefined,
-          host: undefined,
-          port: undefined,
-          devUrl: undefined,
-        } as const;
-        const full = yield* createDevRunnerEnv({ ...input, mode: "dev" });
-        const cockpit = yield* createDevRunnerEnv({ ...input, mode: "dev:cockpit" });
-
-        assert.equal(full.T3CODE_DEV_AUTH_TOKEN, input.baseEnv.T3CODE_DEV_AUTH_TOKEN);
-        assert.equal(cockpit.T3CODE_DEV_AUTH_TOKEN, input.baseEnv.T3CODE_DEV_AUTH_TOKEN);
-      }),
-    );
-
     it.effect("turns product analytics off unless the developer opts in", () =>
       Effect.gen(function* () {
         const input = {
@@ -114,11 +92,47 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         const byDefault = yield* createDevRunnerEnv({ ...input, baseEnv: {} });
         const optedIn = yield* createDevRunnerEnv({
           ...input,
+          baseEnv: { HOBOTNICA_TELEMETRY_ENABLED: "true" },
+        });
+        const legacyOptedIn = yield* createDevRunnerEnv({
+          ...input,
           baseEnv: { T3CODE_TELEMETRY_ENABLED: "true" },
         });
 
-        assert.equal(byDefault.T3CODE_TELEMETRY_ENABLED, "false");
-        assert.equal(optedIn.T3CODE_TELEMETRY_ENABLED, "true");
+        assert.equal(byDefault.HOBOTNICA_TELEMETRY_ENABLED, "false");
+        assert.equal(byDefault.T3CODE_TELEMETRY_ENABLED, undefined);
+        assert.equal(optedIn.HOBOTNICA_TELEMETRY_ENABLED, "true");
+        assert.equal(legacyOptedIn.HOBOTNICA_TELEMETRY_ENABLED, "true");
+        assert.equal(legacyOptedIn.T3CODE_TELEMETRY_ENABLED, undefined);
+      }),
+    );
+
+    it.effect("emits HOBOTNICA_* runtime toggles and strips legacy T3CODE_* equivalents", () =>
+      Effect.gen(function* () {
+        const env = yield* createDevRunnerEnv({
+          mode: "dev",
+          baseEnv: {
+            T3CODE_NO_BROWSER: "0",
+            T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "1",
+            T3CODE_LOG_WS_EVENTS: "1",
+          },
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          browser: false,
+          autoBootstrapProjectFromCwd: true,
+          logWebSocketEvents: true,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        });
+
+        assert.equal(env.HOBOTNICA_NO_BROWSER, "1");
+        assert.equal(env.HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD, "1");
+        assert.equal(env.HOBOTNICA_LOG_WS_EVENTS, "1");
+        assert.equal(env.T3CODE_NO_BROWSER, undefined);
+        assert.equal(env.T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD, undefined);
+        assert.equal(env.T3CODE_LOG_WS_EVENTS, undefined);
       }),
     );
 
@@ -146,8 +160,8 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       }),
     );
 
-    it.effect.each(["dev", "dev:cockpit"] as const)(
-      "leaves the client backend URLs unset in %s mode",
+    it.effect.each(["dev", "dev:cockpit", "dev:server"] as const)(
+      "leaves client backend URLs and legacy single-origin flag unset in %s mode",
       (mode) =>
         Effect.gen(function* () {
           const env = yield* createDevRunnerEnv({
@@ -155,6 +169,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             baseEnv: {
               VITE_HTTP_URL: "http://localhost:1234",
               VITE_WS_URL: "ws://localhost:1234",
+              T3CODE_SINGLE_ORIGIN_DEV: "1",
             },
             serverOffset: 0,
             webOffset: 0,
@@ -171,7 +186,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           assert.equal(env.VITE_WS_URL, undefined);
           assert.equal(env.HOBOTNICA_PORT, "13873");
           assert.equal(env.T3CODE_PORT, undefined);
-          assert.equal(env.T3CODE_SINGLE_ORIGIN_DEV, "1");
+          assert.equal(env.T3CODE_SINGLE_ORIGIN_DEV, undefined);
         }),
     );
 
@@ -258,6 +273,71 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       const output = `${result.stdout}${result.stderr}`;
       assert.match(output, /serverPort=\d+ /);
       assert.notMatch(output, /serverPort=3773 /);
+    });
+
+    it("honors HOBOTNICA_PORT_OFFSET and falls back to legacy T3CODE_PORT_OFFSET", () => {
+      const repoRoot = NodePath.resolve(import.meta.dirname, "..");
+      const primary = NodeChildProcess.spawnSync(
+        process.execPath,
+        ["scripts/dev-runner.ts", "dev:server", "--dry-run"],
+        {
+          cwd: repoRoot,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOBOTNICA_PORT_OFFSET: "200",
+            T3CODE_PORT_OFFSET: "300",
+          },
+        },
+      );
+      assert.equal(primary.status, 0, primary.stderr);
+      assert.include(`${primary.stdout}${primary.stderr}`, "source=HOBOTNICA_PORT_OFFSET=200");
+
+      const legacy = NodeChildProcess.spawnSync(
+        process.execPath,
+        ["scripts/dev-runner.ts", "dev:server", "--dry-run"],
+        {
+          cwd: repoRoot,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOBOTNICA_PORT_OFFSET: undefined,
+            T3CODE_PORT_OFFSET: "201",
+          },
+        },
+      );
+      assert.equal(legacy.status, 0, legacy.stderr);
+      assert.include(`${legacy.stdout}${legacy.stderr}`, "source=HOBOTNICA_PORT_OFFSET=201");
+
+      const invalidOnly = NodeChildProcess.spawnSync(
+        process.execPath,
+        ["scripts/dev-runner.ts", "dev:server", "--dry-run"],
+        {
+          cwd: repoRoot,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOBOTNICA_PORT_OFFSET: "not-a-number",
+            T3CODE_PORT_OFFSET: undefined,
+          },
+        },
+      );
+      assert.notEqual(invalidOnly.status, 0);
+
+      const invalidWithLegacy = NodeChildProcess.spawnSync(
+        process.execPath,
+        ["scripts/dev-runner.ts", "dev:server", "--dry-run"],
+        {
+          cwd: repoRoot,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOBOTNICA_PORT_OFFSET: "not-a-number",
+            T3CODE_PORT_OFFSET: "201",
+          },
+        },
+      );
+      assert.notEqual(invalidWithLegacy.status, 0);
     });
   });
 
@@ -456,6 +536,36 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
   });
 
   describe("runDevRunnerWithInput", () => {
+    it.effect("spawns dev mode for cockpit and server without no-op contracts filter", () => {
+      let spawnedArgs: ReadonlyArray<string> = [];
+      const spawnerLayer = Layer.succeed(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make((command) => {
+          spawnedArgs = (command as unknown as { readonly args: ReadonlyArray<string> }).args;
+          return Effect.succeed(mockProcess(0));
+        }),
+      );
+
+      return Effect.gen(function* () {
+        yield* runDevRunnerWithInput({
+          ...devServerInput,
+          mode: "dev",
+          runArgs: [],
+        }).pipe(
+          Effect.provide(Layer.mergeAll(emptyConfigLayer, netServiceLayer, spawnerLayer)),
+          Effect.provideService(HostProcess.Platform, "linux"),
+        );
+
+        assert.deepStrictEqual(spawnedArgs, [
+          "run",
+          "--filter=@hobotnica/cockpit",
+          "--filter=hobotnica",
+          "--parallel",
+          "dev",
+        ]);
+      }).pipe(Effect.scoped);
+    });
+
     it.effect("preserves process spawn context and the exact platform cause", () => {
       const cause = PlatformError.systemError({
         _tag: "NotFound",

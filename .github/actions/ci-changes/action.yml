@@ -45,6 +45,9 @@ runs:
           mode=()
         else
           base=$BEFORE_SHA
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            fail_open "New ref push."
+          fi
           git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$base" \
             || fail_open "Could not fetch ${base}."
           # main keeps a full run as the backstop for anything the gate misses.

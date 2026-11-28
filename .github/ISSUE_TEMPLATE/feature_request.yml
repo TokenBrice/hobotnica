@@ -1,0 +1,71 @@
+name: Feature request
+description: Propose a new feature, enhancement, or architectural change for Hobotnica.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for feature requests, focused enhancements, or architectural proposals.
+        For larger changes, align on design and scope here before opening a pull request.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: This proposal is scoped to a single feature or architectural change.
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Surface
+      description: Which part of Hobotnica does this proposal affect?
+      options:
+        - apps/cockpit
+        - apps/server
+        - apps/desktop
+        - packages/*
+        - packaging/linux
+        - Docs / CI
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What problem does this solve, or what workflow is missing or painful today?
+      placeholder: Describe the use case and why the current behavior falls short.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design or behavior
+      description: Describe the expected UX, architecture, contracts, or configuration changes.
+      placeholder: Outline the proposed approach and any key trade-offs.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches or workarounds you considered.
+    validations:
+      required: false
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Scope, constraints, or compatibility notes
+      description: Mention any provider differences, security boundaries, or performance budgets to keep in mind.
+    validations:
+      required: false

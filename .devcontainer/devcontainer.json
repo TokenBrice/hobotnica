@@ -9,7 +9,8 @@
     "ghcr.io/devcontainers/features/node:2": {
       "version": "26"
     },
-    "ghcr.io/devcontainers/features/github-cli:1": {}
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers/features/rust:1": {}
   },
   "hostRequirements": {
     "cpus": 4,
@@ -47,7 +48,7 @@
       "openFiles": ["docs/operations/00_development.md"]
     },
     "vscode": {
-      "extensions": ["oxc.oxc-vscode"],
+      "extensions": ["oxc.oxc-vscode", "TypeScriptTeam.native-preview"],
       "settings": {
         // .repos is a large vendored read-only reference tree; watching it
         // burns CPU and file handles.
