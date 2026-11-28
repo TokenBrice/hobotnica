@@ -2005,7 +2005,6 @@ function BridgeTab() {
         <span
           role="status"
           data-claudeville-status={portraitStatus.available ? "available" : "unavailable"}
-          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces portrait asset version detail on hover
           title={
             portraitStatus.available && portraitStatus.assetVersion
               ? `Portrait asset version: ${portraitStatus.assetVersion}`

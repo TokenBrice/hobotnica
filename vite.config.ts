@@ -24,7 +24,7 @@ export default defineConfig({
   run: {
     cache: taskCacheConfig,
     tasks: {
-      ...cachedTestTasks(process.env.T3_CACHED_TESTS),
+      ...cachedTestTasks(process.env.HOBOTNICA_CACHED_TESTS ?? process.env.T3_CACHED_TESTS),
       "knip:check:all": {
         command: 'node -e ""',
         dependsOn: ["knip:check:files", "knip:check:exports"],
@@ -120,10 +120,7 @@ export default defineConfig({
       "packages/source-control-github/schema/**",
     ],
     plugins: ["eslint", "oxc", "react", "unicorn", "typescript"],
-    jsPlugins: ["./oxlint-plugin-t3code/index.ts", "@shadcn/lint"],
-    settings: {
-      shadcn: { ui: "~/components/ui" },
-    },
+    jsPlugins: ["./oxlint-plugin-t3code/index.ts"],
     categories: {
       correctness: "warn",
       suspicious: "warn",
@@ -192,7 +189,6 @@ export default defineConfig({
       "t3code/no-inline-schema-compile": "error",
       "t3code/no-low-value-comments": "error",
       "t3code/no-manual-effect-runtime-in-tests": "error",
-      "t3code/no-native-title-tooltip": "error",
       "t3code/no-polling-loop-in-tests": "error",
       "t3code/no-layout-command-approval-writes": "error",
       "t3code/no-raw-mcp-registration": "error",

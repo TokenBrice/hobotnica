@@ -914,7 +914,6 @@ export function ModelPickerPopover({
         <button
           type="button"
           tabIndex={-1}
-          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces full model slug on hover
           title={`${row.model.name} (${row.model.slug})`}
           onClick={() => commitModelSelection(row, { close: true })}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-ui font-normal focus:outline-none"
@@ -1018,7 +1017,6 @@ export function ModelPickerPopover({
             role="tab"
             aria-selected={!isSearching && activeRailId === FAVORITES_RAIL_ID}
             aria-label="Favorites"
-            // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces rail label on hover
             title={
               pickableFavoriteRows.length > 0
                 ? `Favorites (${pickableFavoriteRows.length})`
@@ -1066,7 +1064,6 @@ export function ModelPickerPopover({
                 role="tab"
                 aria-selected={isActive}
                 aria-label={entry.label}
-                // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title exposes provider health status on hover
                 title={entry.title}
                 data-rail-provider={entry.canonicalKey}
                 data-unconfigured={entry.kind === "unconfigured-glm" ? "true" : undefined}

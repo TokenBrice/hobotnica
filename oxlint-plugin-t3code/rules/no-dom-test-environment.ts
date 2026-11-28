@@ -2,7 +2,7 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 
 const DOM_ENVIRONMENT_PACKAGE = /^(?:jsdom|happy-dom)(?:\/|$)/u;
 const MESSAGE =
-  "Select test environments in Vitest project configuration instead of a per-file pragma or a DOM emulator import. Web DOM tests belong in *.browser.test.{ts,tsx}.";
+  "Select test environments in Vitest project configuration instead of a per-file pragma or a DOM emulator import. Cockpit DOM unit tests run under the jsdom environment configured in apps/cockpit/vite.config.ts.";
 
 export default defineRule({
   meta: {

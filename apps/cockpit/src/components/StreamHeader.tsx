@@ -457,11 +457,7 @@ export function StreamHeader({
               </div>
             ) : null}
 
-            <span
-              className="inline-flex shrink-0 items-center"
-              // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces project workspace path on hover
-              title={project?.workspaceRoot}
-            >
+            <span className="inline-flex shrink-0 items-center" title={project?.workspaceRoot}>
               <ProjectFavicon project={project} title={project?.title ?? "Scratch"} size="sm" />
             </span>
 
@@ -507,7 +503,6 @@ export function StreamHeader({
                   ref={titleButtonRef}
                   type="button"
                   onDoubleClick={startEditingTitle}
-                  // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces full thread title and double-click rename hint
                   title={thread.title || "Untitled thread"}
                   aria-label={`Thread title: ${thread.title || "Untitled thread"}`}
                   className="min-w-0 max-w-full cursor-default truncate rounded-[var(--radius-control)] px-1 py-0.5 text-left text-sm font-medium tracking-[-0.01em] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
@@ -565,7 +560,6 @@ export function StreamHeader({
                   }
                   aria-haspopup="dialog"
                   aria-expanded={contextPopoverOpen}
-                  // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces full token breakdown on hover
                   title={formatContextBreakdownTitle(contextUsage)}
                   aria-label={`Context window ${formatCompactTokens(contextUsage.usedTokens)} tokens used`}
                   className={`${

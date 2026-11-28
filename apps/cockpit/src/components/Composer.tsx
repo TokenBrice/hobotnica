@@ -276,7 +276,6 @@ function PermissionsPill({
       <span
         data-runtime-mode={runtimeMode}
         data-permissions-compact={compact ? "true" : undefined}
-        // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces active permission mode on compact shield indicator
         title={compact ? `Permissions: ${label}` : undefined}
         className={`inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] text-xs ${
           compact ? "size-7" : "h-7 px-2"
@@ -302,7 +301,6 @@ function PermissionsPill({
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-label={`Permissions: ${label}`}
-        // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title exposes current permission posture on hover
         title={`Permissions: ${label}`}
         onClick={() => setMenuOpen((prev) => !prev)}
         className={`inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] border border-transparent text-xs font-medium transition-colors ${

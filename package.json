@@ -1,6 +1,15 @@
 {
   "name": "@hobotnica/monorepo",
   "private": true,
+  "homepage": "https://github.com/TokenBrice/hobotnica#readme",
+  "bugs": {
+    "url": "https://github.com/TokenBrice/hobotnica/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TokenBrice/hobotnica.git"
+  },
   "type": "module",
   "scripts": {
     "prepare": "vp config --no-agent",
@@ -13,7 +22,9 @@
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "build": "vp run --filter './apps/*' build",
     "desktop:build": "cargo build --release --manifest-path apps/desktop/Cargo.toml",
-    "desktop:test": "cargo test --manifest-path apps/desktop/Cargo.toml",
+    "desktop:test": "cargo test --locked --manifest-path apps/desktop/Cargo.toml",
+    "desktop:clippy": "cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings",
+    "desktop:fmt:check": "cargo fmt --manifest-path apps/desktop/Cargo.toml --check",
     "smoke:artifact": "node scripts/smoke-installed-artifact.ts",
     "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
     "tc": "vp run -r --cache --concurrency-limit 4 typecheck",
@@ -28,12 +39,11 @@
     "test:cached": "node scripts/test-cached.ts",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
-    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/*/dist packages/*/dist .vite-plus apps/*/.vite-plus packages/*/.vite-plus",
+    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules oxlint-plugin-t3code/node_modules scripts/node_modules apps/*/dist packages/*/dist apps/desktop/target apps/desktop/gen/schemas .vite-plus apps/*/.vite-plus packages/*/.vite-plus",
     "sync:repos": "node scripts/sync-reference-repos.ts"
   },
   "devDependencies": {
     "@effect/tsgo": "0.67.1",
-    "@shadcn/lint": "0.1.5",
     "@types/node": "catalog:",
     "knip": "6.34.0",
     "vite-plus": "catalog:"

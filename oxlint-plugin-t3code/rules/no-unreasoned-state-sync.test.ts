@@ -7,7 +7,7 @@ const reports = (output: string) =>
 const lint = (filename: string) =>
   createOxlintRuleHarness("t3code/no-unreasoned-state-sync", { filename });
 
-const component = lint("apps/web/src/Panel.tsx");
+const component = lint("apps/cockpit/src/Panel.tsx");
 
 describe("t3code/no-unreasoned-state-sync", () => {
   component.invalid(
@@ -20,7 +20,12 @@ export function Panel() {
   return null;
 }
 `,
-    (output) => assert.strictEqual(reports(output), 3),
+    (output) => {
+      assert.strictEqual(reports(output), 3);
+      assert.include(output, "Zustand");
+      assert.notInclude(output, "the compiler memoizes");
+      assert.notInclude(output, "from an atom");
+    },
   );
 
   component.valid(
@@ -44,9 +49,9 @@ const alias = useEffect;
   );
 
   for (const filename of [
-    "apps/web/src/Panel.test.tsx",
-    "apps/web/src/Panel.spec.tsx",
-    "apps/web/tests/Panel.tsx",
+    "apps/cockpit/src/Panel.test.tsx",
+    "apps/cockpit/src/Panel.spec.tsx",
+    "apps/cockpit/tests/Panel.tsx",
   ]) {
     lint(filename).valid(
       `skips ${filename}`,

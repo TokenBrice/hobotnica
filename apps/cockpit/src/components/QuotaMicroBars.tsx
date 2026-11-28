@@ -33,7 +33,6 @@ export function QuotaMicroBars({ provider, layout = "inline", className }: Quota
             key={win.id}
             role="img"
             aria-label={ariaLabel}
-            // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces full quota remaining and reset countdown on compact inline indicators
             title={!isStacked ? ariaLabel : undefined}
             className={`flex items-center gap-2 text-2xs ${isStacked ? "w-full" : ""}`}
           >
