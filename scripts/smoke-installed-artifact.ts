@@ -483,6 +483,53 @@ async function verifyHttpEndpoint(baseUrl: string, pathname: string): Promise<nu
   return body.byteLength;
 }
 
+function pruneStagedClientAssetsToManifest(stagedClientDir: string, indexHtmlPath: string): void {
+  const manifestPath = NodePath.join(stagedClientDir, ".vite/manifest.json");
+  const assetsDir = NodePath.join(stagedClientDir, "assets");
+  if (!NodeFS.existsSync(manifestPath) || !NodeFS.existsSync(assetsDir)) {
+    return;
+  }
+  const manifest = JSON.parse(NodeFS.readFileSync(manifestPath, "utf8")) as Record<
+    string,
+    {
+      readonly file?: unknown;
+      readonly css?: unknown;
+      readonly assets?: unknown;
+    }
+  >;
+  const keepAssetNames = new Set<string>();
+  const recordAsset = (relative: unknown) => {
+    if (typeof relative !== "string") return;
+    const normalized = relative.replace(/^\/+/, "");
+    if (!normalized.startsWith("assets/")) return;
+    const name = normalized.slice("assets/".length);
+    if (name.length === 0 || name.includes("/")) return;
+    keepAssetNames.add(name);
+    keepAssetNames.add(`${name}.map`);
+  };
+  for (const entry of Object.values(manifest)) {
+    recordAsset(entry.file);
+    if (Array.isArray(entry.css)) {
+      for (const css of entry.css) recordAsset(css);
+    }
+    if (Array.isArray(entry.assets)) {
+      for (const asset of entry.assets) recordAsset(asset);
+    }
+  }
+  if (NodeFS.existsSync(indexHtmlPath)) {
+    const html = NodeFS.readFileSync(indexHtmlPath, "utf8");
+    for (const match of html.matchAll(/(?:src|href)="\/(assets\/[^"?#]+)"/g)) {
+      recordAsset(match[1]);
+    }
+  }
+  if (keepAssetNames.size === 0) return;
+  for (const name of NodeFS.readdirSync(assetsDir)) {
+    if (!keepAssetNames.has(name)) {
+      NodeFS.rmSync(NodePath.join(assetsDir, name), { recursive: true, force: true });
+    }
+  }
+}
+
 async function main(): Promise<void> {
   assertCondition(
     NodeFS.existsSync(serverDistSource),
@@ -524,8 +571,10 @@ async function main(): Promise<void> {
     NodeFS.mkdirSync(tempHome, { recursive: true });
 
     const stagedBin = NodePath.resolve(stageRoot, binRelativePath);
-    const stagedIndexHtml = NodePath.join(stagedDist, "client/index.html");
-    const stagedAssetsDir = NodePath.join(stagedDist, "client/assets");
+    const stagedClientDir = NodePath.join(stagedDist, "client");
+    const stagedIndexHtml = NodePath.join(stagedClientDir, "index.html");
+    const stagedAssetsDir = NodePath.join(stagedClientDir, "assets");
+    pruneStagedClientAssetsToManifest(stagedClientDir, stagedIndexHtml);
 
     assertCondition(NodeFS.existsSync(stagedBin), `Missing staged binary ${stagedBin}`);
     assertCondition(NodeFS.existsSync(stagedIndexHtml), `Missing staged client ${stagedIndexHtml}`);

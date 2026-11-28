@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { lock } from "proper-lockfile";
 
 import { findEsmImportsOfExternalPackages } from "../../../scripts/lib/cli-executable-imports.ts";
 import { injectLinuxArm64Sea } from "../../../scripts/lib/linux-arm64-sea.ts";
@@ -20,6 +23,12 @@ import {
   ServerCliCommandExitError,
   ServerCliExecutableImportError,
 } from "./cliErrors.ts";
+import { syncClientDistAdditive } from "./syncClientDistAdditive.ts";
+
+class ServerCliBuildLockError extends Schema.TaggedError<ServerCliBuildLockError>()(
+  "ServerCliBuildLockError",
+  { lockfilePath: Schema.String, cause: Schema.Defect() },
+) {}
 
 const RepoRoot = Effect.service(Path.Path).pipe(
   Effect.flatMap((path) => path.fromFileUrl(new URL("../../..", import.meta.url))),
@@ -44,6 +53,10 @@ const buildCmd = Command.make(
   "build",
   {
     verbose: Flag.Boolean("verbose").pipe(Flag.withDefault(false)),
+    clean: Flag.Boolean("clean").pipe(
+      Flag.withDescription("Remove retired client assets for a release build."),
+      Flag.withDefault(false),
+    ),
   },
   (config) =>
     Effect.gen(function* () {
@@ -51,10 +64,19 @@ const buildCmd = Command.make(
       const fs = yield* FileSystem.FileSystem;
       const repoRoot = yield* RepoRoot;
       const serverDir = path.join(repoRoot, "apps/server");
+      const dist = path.join(serverDir, "dist");
+      const clientTarget = path.join(dist, "client");
+      const cockpitDist = path.join(repoRoot, "apps/cockpit/dist");
+      const cockpitIndex = path.join(cockpitDist, "index.html");
+      if (!(yield* fs.exists(cockpitIndex))) {
+        return yield* new ServerCliBuildAssetMissingError({ assetPath: cockpitIndex });
+      }
 
+      const clean = config.clean || (yield* Config.Boolean("CI").pipe(Config.withDefault(false)));
+      const staging = yield* fs.makeTempDirectoryScoped({ directory: serverDir, prefix: ".dist-" });
       yield* Effect.log("[cli] Running tsdown...");
       yield* runCommand(
-        ChildProcess.make(process.execPath, ["--run", "build:bundle"], {
+        ChildProcess.make(process.execPath, ["--run", "build:bundle", "--", "--out-dir", staging], {
           cwd: serverDir,
           stdout: config.verbose ? "inherit" : "ignore",
           stderr: "inherit",
@@ -62,23 +84,37 @@ const buildCmd = Command.make(
         }),
       );
 
-      const cockpitDist = path.join(repoRoot, "apps/cockpit/dist");
-      const cockpitIndex = path.join(cockpitDist, "index.html");
-      if (!(yield* fs.exists(cockpitIndex))) {
-        return yield* new ServerCliBuildAssetMissingError({ assetPath: cockpitIndex });
+      const outputs = new Set(yield* fs.readDirectory(staging));
+      const entrypoints = ["bin.mjs", "process-launcher.mjs", "claude-history-worker.mjs"];
+      for (const entry of entrypoints) {
+        if (!outputs.has(entry)) {
+          return yield* new ServerCliBuildAssetMissingError({
+            assetPath: path.join(staging, entry),
+          });
+        }
       }
 
-      const clientTarget = path.join(serverDir, "dist/client");
-      yield* fs.remove(clientTarget, { recursive: true, force: true });
-      yield* fs.copy(cockpitDist, clientTarget);
-
-      for (const requiredAsset of [
-        path.join(clientTarget, "index.html"),
-        path.join(serverDir, "dist/process-launcher.mjs"),
-        path.join(serverDir, "dist/claude-history-worker.mjs"),
+      const lockfilePath = path.join(serverDir, ".hobotnica", "dist.lock");
+      yield* fs.makeDirectory(path.dirname(lockfilePath), { recursive: true });
+      yield* Effect.acquireRelease(
+        Effect.tryPromise({
+          try: () => lock(serverDir, { lockfilePath }),
+          catch: (cause) => new ServerCliBuildLockError({ lockfilePath, cause }),
+        }),
+        (release) => Effect.promise(() => release()),
+      );
+      yield* fs.makeDirectory(dist, { recursive: true });
+      // Install chunks before their entrypoints so a new process can always resolve its imports.
+      for (const entry of [
+        ...[...outputs].filter((entry) => !entrypoints.includes(entry)),
+        ...entrypoints,
       ]) {
-        if (!(yield* fs.exists(requiredAsset))) {
-          return yield* new ServerCliBuildAssetMissingError({ assetPath: requiredAsset });
+        yield* fs.rename(path.join(staging, entry), path.join(dist, entry));
+      }
+      yield* syncClientDistAdditive(cockpitDist, clientTarget, clean ? { retentionMs: 0 } : {});
+      for (const entry of yield* fs.readDirectory(dist)) {
+        if (entry !== "client" && !outputs.has(entry)) {
+          yield* fs.remove(path.join(dist, entry), { recursive: true, force: true });
         }
       }
 

@@ -57,6 +57,7 @@ import type {
 import { create } from "zustand";
 
 import {
+  CockpitHttpError,
   bootstrapLocalAuth as defaultBootstrapLocalAuth,
   fetchAuthSession as defaultFetchAuthSession,
   fetchShellSnapshot as defaultFetchShellSnapshot,
@@ -70,6 +71,7 @@ import {
   computeReconnectDelayMs,
   type CockpitRpcClientOptions,
   type CockpitRpcConnectionState,
+  type CockpitRpcError,
   type RpcSubscriptionHandle,
 } from "../wire/rpcClient.ts";
 import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
@@ -657,6 +659,16 @@ function compareIsoTimestamps(left: string, right: string): number {
   return left.localeCompare(right);
 }
 
+function isThreadNotFoundRpcError(error: CockpitRpcError): boolean {
+  return (
+    error.kind === "fail" &&
+    error.tag === "OrchestrationV2GetThreadProjectionError" &&
+    typeof error.rawError === "object" &&
+    error.rawError !== null &&
+    (error.rawError as { reason?: unknown }).reason === "not_found"
+  );
+}
+
 export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   const createRpcClient = deps.createRpcClient ?? ((options) => new CockpitRpcClient(options));
   const bootstrapLocalAuth = deps.bootstrapLocalAuth ?? defaultBootstrapLocalAuth;
@@ -687,6 +699,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   let shellRetryAttempt = 0;
   let threadRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let threadRetryAttempt = 0;
+  let unavailableThreadId: string | null = null;
+  let historyCursorRefreshAttempted = false;
   let inspectedChildRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let inspectedChildRetryAttempt = 0;
   let telemetryRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -956,10 +970,27 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       return { shell, globalNeedsYouCount };
     };
 
+    const handleHttpAuthError = (error: unknown): boolean => {
+      if (!(error instanceof CockpitHttpError) || error.status !== 401) return false;
+      if (rpcClient !== null) {
+        rpcClient.markUnauthenticated();
+      } else {
+        set({ authStatus: "unauthenticated", connectionState: "unauthenticated" });
+      }
+      return true;
+    };
+
     const ensureRpcClient = (): CockpitRpcClient => {
       if (rpcClient !== null) return rpcClient;
       rpcClient = createRpcClient({
-        checkSession: async () => (await fetchAuthSessionHttp()).authenticated,
+        checkSession: async () => {
+          try {
+            return (await fetchAuthSessionHttp()).authenticated;
+          } catch (error) {
+            if (error instanceof CockpitHttpError && error.status === 401) return false;
+            throw error;
+          }
+        },
         onStateChange: (connectionState, previousState) => {
           if (connectionState === "unauthenticated") {
             teardownStreams(false);
@@ -970,18 +1001,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             });
             return;
           }
-          set((state) => ({
+          set({
             connectionState,
-            ...(connectionState === "connected"
-              ? {
-                  lastError: null,
-                  activeThread:
-                    state.activeThread.error !== null
-                      ? { ...state.activeThread, error: null }
-                      : state.activeThread,
-                }
-              : {}),
-          }));
+            ...(connectionState === "connected" ? { lastError: null } : {}),
+          });
           if (connectionState === "connected") {
             startCoreSubscriptions();
             if (
@@ -1412,7 +1435,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
     const scheduleThreadResubscribe = (threadId: string) => {
       if (rpcClient === null || rpcClient.connectionState !== "connected") return;
-      if (get().activeThreadId !== threadId) return;
+      if (get().activeThreadId !== threadId || unavailableThreadId === threadId) return;
       if (threadRetryTimer !== null) return;
       threadRetryAttempt += 1;
       const delayMs = computeReconnectDelayMs(threadRetryAttempt, {
@@ -1479,14 +1502,30 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           onError: (error) => {
             if (threadSub !== handle) return;
             threadSub = null;
+            const unavailable = isThreadNotFoundRpcError(error);
+            if (unavailable) {
+              unavailableThreadId = threadId;
+              clearThreadRetryTimer();
+              writePersistedNavigation(
+                { activeThreadId: null, activeNavTab: get().activeNavTab },
+                storage,
+              );
+            }
             set((state) => ({
               activeThread:
                 state.activeThread.threadId === threadId
-                  ? { ...state.activeThread, error: error.message }
+                  ? {
+                      ...(unavailable
+                        ? selectActiveThreadState(state.activeThread, threadId)
+                        : state.activeThread),
+                      synchronized: false,
+                      error: error.message,
+                      unavailable,
+                    }
                   : state.activeThread,
-              lastError: error.message,
+              ...(unavailable ? {} : { lastError: error.message }),
             }));
-            scheduleThreadResubscribe(threadId);
+            if (!unavailable) scheduleThreadResubscribe(threadId);
           },
         },
       );
@@ -1495,8 +1534,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
     const scheduleInspectedChildResubscribe = (childThreadId: string) => {
       if (rpcClient === null || rpcClient.connectionState !== "connected") return;
-      const target = get().inspectedChild.target;
-      if (target === null || target.childThreadId !== childThreadId) {
+      const { target, activeThread } = get().inspectedChild;
+      if (target?.childThreadId !== childThreadId || activeThread.unavailable) {
         return;
       }
       if (inspectedChildRetryTimer !== null) return;
@@ -1574,21 +1613,34 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           onError: (error) => {
             if (inspectedChildSub !== handle) return;
             inspectedChildSub = null;
+            const unavailable = isThreadNotFoundRpcError(error);
+            if (unavailable) clearInspectedChildRetryTimer();
             set((state) => {
               if (state.inspectedChild.target?.childThreadId !== childThreadId) {
                 return state;
               }
+              const current = state.inspectedChild.activeThread;
+              const activeThread = unavailable
+                ? {
+                    ...selectActiveThreadState(current, childThreadId),
+                    snapshotGeneration: allocateInspectedChildGeneration(
+                      current.snapshotGeneration,
+                    ),
+                  }
+                : current;
               return {
                 inspectedChild: {
                   ...state.inspectedChild,
                   activeThread: {
-                    ...state.inspectedChild.activeThread,
+                    ...activeThread,
+                    synchronized: false,
                     error: error.message,
+                    unavailable,
                   },
                 },
               };
             });
-            scheduleInspectedChildResubscribe(childThreadId);
+            if (!unavailable) scheduleInspectedChildResubscribe(childThreadId);
           },
         },
       );
@@ -1612,6 +1664,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           startShellSubscription();
         }
       } catch (error) {
+        handleHttpAuthError(error);
         set({ lastError: errorMessageOf(error) });
       } finally {
         shellResyncInFlight = false;
@@ -2096,7 +2149,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       startPullRequestsRefreshSubscription();
 
       const { activeThreadId, inspectedChild } = get();
-      if (activeThreadId !== null) {
+      if (activeThreadId !== null && activeThreadId !== unavailableThreadId) {
         subscribeToActiveThread(activeThreadId, true);
         void get()
           .loadThreadSubagents(activeThreadId, { reset: true })
@@ -2104,7 +2157,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       }
 
       const inspectedTarget = inspectedChild.target;
-      if (inspectedTarget !== null) {
+      if (inspectedTarget !== null && !inspectedChild.activeThread.unavailable) {
         if (inspectedTarget.childThreadId !== null) {
           subscribeToInspectedChild(inspectedTarget.childThreadId, true);
         } else if (inspectedTarget.origin === "provider_native") {
@@ -2196,6 +2249,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           }
           return session;
         } catch (error) {
+          handleHttpAuthError(error);
           set({
             authStatus: "unauthenticated",
             lastError: errorMessageOf(error),
@@ -2217,6 +2271,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       signOut: async () => {
         storeEpoch += 1;
+        historyCursorRefreshAttempted = false;
         nativeWorkRequestId += 1;
         pendingFocus = null;
         clearHighlightWaveTimer();
@@ -2231,6 +2286,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         try {
           const result = await signOutSessionHttp();
           const resetShell = createInitialShellState();
+          const { activeThread, activeThreadId } = get();
           set({
             session: result,
             authStatus: "unauthenticated",
@@ -2240,7 +2296,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             providers: [],
             settings: null,
             ...syncShellDerived(resetShell),
-            activeThread: selectActiveThreadState(get().activeThread, get().activeThreadId),
+            activeThread: {
+              ...selectActiveThreadState(activeThread, activeThreadId),
+              error: activeThread.unavailable ? activeThread.error : null,
+              unavailable: activeThread.unavailable,
+            },
             commandOutputsByItemId: {},
             worktreeSetupByThreadId: {},
             subagentTelemetryByKey: {},
@@ -2275,6 +2335,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             lastError: null,
           });
         } catch (error) {
+          handleHttpAuthError(error);
           set({ lastError: errorMessageOf(error) });
           throw error;
         }
@@ -2282,15 +2343,26 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       setActiveNavTab: (tab) => {
         set({ activeNavTab: tab });
+        const { activeThreadId } = get();
         writePersistedNavigation(
-          { activeThreadId: get().activeThreadId, activeNavTab: tab },
+          {
+            activeThreadId: activeThreadId === unavailableThreadId ? null : activeThreadId,
+            activeNavTab: tab,
+          },
           storage,
         );
       },
 
       selectThread: (threadId) => {
-        const previousThreadId = get().activeThreadId;
-        if (previousThreadId === threadId && threadSub !== null) return;
+        const { activeThreadId: previousThreadId, activeThread } = get();
+        if (
+          previousThreadId === threadId &&
+          threadSub !== null &&
+          (activeThread.projection !== null || activeThread.error === null)
+        )
+          return;
+        unavailableThreadId = null;
+        historyCursorRefreshAttempted = false;
         const switchingRootThread = previousThreadId !== threadId;
         clearThreadRetryTimer();
         threadSub?.unsubscribe();
@@ -2373,6 +2445,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const targetThreadId = activeThread.threadId;
         const expectedGeneration = activeThread.snapshotGeneration;
         const cursor = activeThread.historyCursor;
+        const epoch = storeEpoch;
 
         set((state) => ({
           activeThread:
@@ -2386,21 +2459,43 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             cursor,
             deferWork: "1",
           });
-          set((state) => ({
-            activeThread: mergeOlderHistoryPage(state.activeThread, expectedGeneration, page),
-          }));
+          set((state) => {
+            if (epoch !== storeEpoch) return state;
+            const next = mergeOlderHistoryPage(state.activeThread, expectedGeneration, page);
+            if (next === state.activeThread) return state;
+            historyCursorRefreshAttempted = false;
+            return { activeThread: next };
+          });
         } catch (error) {
+          handleHttpAuthError(error);
+          if (
+            epoch !== storeEpoch ||
+            get().activeThread.snapshotGeneration !== expectedGeneration
+          ) {
+            throw error;
+          }
+          const invalidCursor =
+            error instanceof CockpitHttpError &&
+            error.status === 400 &&
+            (error.reason === "invalid_history_cursor" || error.code === "invalid_history_cursor");
+          const refresh = invalidCursor && !historyCursorRefreshAttempted;
+          if (refresh) historyCursorRefreshAttempted = true;
+          const message = errorMessageOf(error);
+          // Clear the resume point so a reconnect also fetches a fresh history cursor.
           set((state) => ({
-            activeThread:
-              state.activeThread.snapshotGeneration === expectedGeneration
-                ? {
-                    ...state.activeThread,
-                    loadingOlderHistory: false,
-                    error: errorMessageOf(error),
-                  }
-                : state.activeThread,
-            lastError: errorMessageOf(error),
+            activeThread: {
+              ...state.activeThread,
+              loadingOlderHistory: false,
+              ...(invalidCursor ? { historyCursor: null, hasMoreHistory: false } : {}),
+              ...(refresh ? { lastSequence: null, synchronized: false } : { error: message }),
+            },
+            ...(refresh ? {} : { lastError: message }),
           }));
+          if (refresh) {
+            clearThreadRetryTimer();
+            subscribeToActiveThread(targetThreadId, false);
+            return;
+          }
           throw error;
         }
       },
@@ -2453,6 +2548,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ),
           }));
         } catch (error) {
+          handleHttpAuthError(error);
           set((state) => {
             if (state.activeThread.snapshotGeneration !== expectedGeneration) {
               return { lastError: errorMessageOf(error) };
@@ -2505,7 +2601,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               willContinue =
                 !addedNew &&
                 limit > 0 &&
-                page.threads.length >= limit &&
                 attempt + 1 < MAX_DEDUP_SKIP_PAGES &&
                 nextCursor !== null &&
                 (nextCursor.settledAt !== cursor!.settledAt ||
@@ -2763,6 +2858,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             };
           });
         } catch (error) {
+          handleHttpAuthError(error);
           const latest = get().inspectedChild.activeThread;
           if (
             latest.threadId !== targetThreadId ||
@@ -2856,6 +2952,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             };
           });
         } catch (error) {
+          handleHttpAuthError(error);
           const latest = get().inspectedChild.activeThread;
           if (
             latest.threadId !== targetThreadId ||
@@ -3400,9 +3497,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         try {
           await uploadAttachmentFileHttp(signed.relativeUrl, file, { contentType: mimeType });
         } catch (error) {
-          await client
-            .callUnary("attachments.delete", { attachmentId: signed.attachmentId })
-            .catch(() => undefined);
+          if (!handleHttpAuthError(error)) {
+            await client
+              .callUnary("attachments.delete", { attachmentId: signed.attachmentId })
+              .catch(() => undefined);
+          }
           throw error;
         }
         return isImage
@@ -3939,6 +4038,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       setLastError: (lastError) => set({ lastError }),
 
       reset: () => {
+        unavailableThreadId = null;
+        historyCursorRefreshAttempted = false;
         storeEpoch += 1;
         nativeWorkRequestId += 1;
         pendingFocus = null;

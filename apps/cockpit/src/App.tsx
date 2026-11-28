@@ -4,7 +4,7 @@ import type {
   WireProviderInteractionMode,
   WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle, PanelLeft, PanelLeftOpen, X } from "lucide-react";
 import {
   Suspense,
   useCallback,
@@ -233,6 +233,8 @@ function CockpitWorkspace() {
   const projection = activeThread.projection;
   const shellThread = activeThreadId ? (shell.threadsById[activeThreadId] ?? null) : null;
   const thread = projection?.thread ?? shellThread;
+  const reconnectingThread =
+    projection === null && !activeThread.unavailable && activeThread.error !== null;
   const activeRun = selectActiveRun(projection);
   const project = thread ? (shell.projectsById[thread.projectId] ?? null) : null;
   const cwd = thread?.worktreePath ?? project?.workspaceRoot ?? null;
@@ -969,7 +971,9 @@ function CockpitWorkspace() {
         className="relative grid h-full overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
       >
         {layout.showNavInline ? (
-          <NavRail searchInputRef={navSearchRef} onStartDraft={handleStartDraft} />
+          <PanelErrorBoundary panelName="Navigation" placement="left-rail">
+            <NavRail searchInputRef={navSearchRef} onStartDraft={handleStartDraft} />
+          </PanelErrorBoundary>
         ) : null}
 
         {layout.showCompare && activeThreadId ? (
@@ -994,7 +998,10 @@ function CockpitWorkspace() {
 
         {layout.showStream ? (
           <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
-            {activeThreadId && thread ? (
+            {activeThreadId !== null &&
+            thread !== null &&
+            !activeThread.unavailable &&
+            !reconnectingThread ? (
               <PanelErrorBoundary panelName="Stream" placement="main" resetKey={activeThreadId}>
                 <Suspense
                   fallback={
@@ -1038,6 +1045,67 @@ function CockpitWorkspace() {
                   />
                 </Suspense>
               </PanelErrorBoundary>
+            ) : activeThreadId !== null ? (
+              <>
+                {errorBanner}
+                {!layout.showNavInline ? (
+                  <header className="flex h-[var(--topbar-height)] shrink-0 items-center px-3.5">
+                    <button
+                      type="button"
+                      onClick={handleOpenNav}
+                      aria-label="Open navigation"
+                      className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      {isDesktopSidebarCollapsed ? (
+                        <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <PanelLeft className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </header>
+                ) : null}
+                <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto scrollbar-gutter-both p-4">
+                  {activeThread.unavailable || reconnectingThread ? (
+                    <section className="w-full max-w-lg space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-4">
+                      <div
+                        role={activeThread.unavailable ? "alert" : "status"}
+                        className="space-y-1"
+                      >
+                        <h1 className="text-sm font-semibold">
+                          {activeThread.unavailable ? "Thread unavailable" : "Reconnecting..."}
+                        </h1>
+                        {activeThread.unavailable ? (
+                          <p className="text-xs break-words text-[var(--ink-secondary)]">
+                            {activeThread.error}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => selectThread(activeThreadId)}
+                          className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium hover:border-[var(--ink-secondary)]"
+                        >
+                          Retry
+                        </button>
+                        {activeThread.unavailable ? (
+                          <button
+                            type="button"
+                            onClick={() => selectThread(null)}
+                            className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                          >
+                            New thread
+                          </button>
+                        ) : null}
+                      </div>
+                    </section>
+                  ) : (
+                    <p role="status" className="text-xs text-[var(--ink-muted)]">
+                      Loading thread...
+                    </p>
+                  )}
+                </div>
+              </>
             ) : (
               <>
                 {errorBanner}
@@ -1102,12 +1170,19 @@ function CockpitWorkspace() {
           aria-hidden={isModalOverlayOpen || undefined}
           onContextMenu={handleWorkspaceContextMenu}
         >
-          <NavRail
-            searchInputRef={navSearchRef}
-            onStartDraft={handleStartDraft}
-            isOverlay={true}
-            onCloseOverlay={() => setNavOverlayOpen(false)}
-          />
+          <PanelErrorBoundary
+            panelName="Navigation"
+            placement="left-rail"
+            overlay={true}
+            onDismiss={() => setNavOverlayOpen(false)}
+          >
+            <NavRail
+              searchInputRef={navSearchRef}
+              onStartDraft={handleStartDraft}
+              isOverlay={true}
+              onCloseOverlay={() => setNavOverlayOpen(false)}
+            />
+          </PanelErrorBoundary>
         </div>
       ) : null}
 
@@ -1273,9 +1348,16 @@ function CockpitWorkspace() {
         </PanelErrorBoundary>
       ) : null}
       {contextMenu ? (
-        <Suspense fallback={null}>
-          <ContextMenu key={contextMenu.id} menu={contextMenu} />
-        </Suspense>
+        <PanelErrorBoundary
+          panelName="Menu"
+          overlay={true}
+          onDismiss={closeContextMenu}
+          resetKey={contextMenu.id}
+        >
+          <Suspense fallback={null}>
+            <ContextMenu key={contextMenu.id} menu={contextMenu} />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : null}
     </>
   );

@@ -307,11 +307,14 @@ const makeEventStore = Effect.gen(function* () {
   const promptHints = new Map<string, number>();
   const restoredPayloadJson = sql`CASE
     WHEN orchestration_events.event_type IN ('subagent.updated', 'turn-item.updated')
-      AND json_type(orchestration_events.payload_json, '$.promptSequence') = 'integer'
+      AND CASE WHEN json_valid(orchestration_events.payload_json)
+        THEN json_type(orchestration_events.payload_json, '$.promptSequence') = 'integer'
+        ELSE 0 END
     THEN json_set(
       json_remove(orchestration_events.payload_json, '$.promptSequence'),
       '$.prompt',
-      (SELECT json_extract(anchor.payload_json, '$.prompt')
+      (SELECT CASE WHEN json_valid(anchor.payload_json)
+         THEN json_extract(anchor.payload_json, '$.prompt') END
        FROM orchestration_events AS anchor
        WHERE anchor.sequence = json_extract(orchestration_events.payload_json, '$.promptSequence'))
     )

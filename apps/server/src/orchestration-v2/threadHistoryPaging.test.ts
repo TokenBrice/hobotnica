@@ -562,47 +562,34 @@ describe("threadHistoryPaging", () => {
     expect(decodeThreadHistoryCursor(page.nextCursor!).si).toBe(page.items[0]?.sourceItemId);
   });
 
-  it("recovers identity-miss cursors when position is past a shrunken timeline", () => {
+  it("requires an anchor identity and source thread even when the position looks valid", () => {
     const items = Array.from({ length: 5 }, (_, index) => makeRow(index));
-    const cursor = encodeThreadHistoryCursor({
-      snapshotSequence: 3,
-      sourceThreadId: THREAD,
-      sourceItemId: TurnItemId.make("item-deleted-long-ago"),
-      position: 40,
-    });
-    const page = selectHistoryPageFromCursor({
-      items,
-      cursor,
-      snapshotSequence: 3,
-      policy: { maxItems: 2, maxEncodedBytes: 10_000_000 },
-    });
-    expect(page.items.map((row) => row.sourceItemId)).toEqual(["item-3", "item-4"]);
-    expect(page.hasMoreHistory).toBe(true);
-    expect(page.nextCursor).not.toBeNull();
-    const sparse = [makeRow(0), makeRow(10), makeRow(20)];
-    const middle = selectHistoryPageFromCursor({
-      items: sparse,
-      cursor: encodeThreadHistoryCursor({
+    for (const [sourceThreadId, sourceItemId] of [
+      [THREAD, "item-deleted"],
+      ["another-thread", items[3]!.sourceItemId],
+    ] as const) {
+      const cursor = encodeThreadHistoryCursor({
         snapshotSequence: 3,
-        sourceThreadId: THREAD,
-        sourceItemId: "item-hidden",
-        position: 15,
-      }),
-      snapshotSequence: 3,
-    });
-    expect(middle.items.map((row) => row.sourceItemId)).toEqual(["item-0", "item-10"]);
+        sourceThreadId,
+        sourceItemId,
+        position: 3,
+      });
+      expect(() => selectHistoryPageFromCursor({ items, cursor, snapshotSequence: 3 })).toThrow(
+        "Refresh thread history.",
+      );
+    }
     const work = Array.from({ length: 80 }, (_, index) => {
       const row = makeRow(index);
       return { ...row, item: { ...row.item, runId: RUN, ordinal: index + 100 } };
     });
-    const tail = work[75]!;
+    const tail = work[74]!;
     const deferred = selectDeferredWorkPage({
-      items: work.filter((row) => row !== tail).map((row, position) => ({ ...row, position })),
+      items: work,
       cursor: encodeThreadHistoryCursor({
         snapshotSequence: 3,
         sourceThreadId: THREAD,
         sourceItemId: tail.sourceItemId,
-        position: tail.item.ordinal,
+        position: 0,
         inclusive: true,
       }),
       throughEntryId: work[0]!.sourceItemId,

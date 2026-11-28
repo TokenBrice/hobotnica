@@ -47,13 +47,25 @@ const isThreadTranscriptTooLargeError = Schema.is(
   ThreadManagementService.ThreadTranscriptTooLargeError,
 );
 
-function isThreadNotFound(error: unknown): boolean {
-  return (
-    Predicate.hasProperty(error, "cause") &&
-    Predicate.hasProperty(error.cause, "_tag") &&
-    error.cause._tag === "ProjectionStoreThreadNotFoundError"
-  );
+function hasErrorCause(error: unknown, matches: (value: unknown) => boolean): boolean {
+  for (let depth = 0; depth < 16; depth += 1) {
+    if (matches(error)) return true;
+    if (!Predicate.hasProperty(error, "cause")) break;
+    error = error.cause;
+  }
+  return false;
 }
+
+const isThreadNotFound = (error: unknown) =>
+  hasErrorCause(
+    error,
+    (cause) =>
+      Predicate.hasProperty(cause, "_tag") && cause._tag === "ProjectionStoreThreadNotFoundError",
+  );
+const isInvalidHistoryCursor = (error: unknown) =>
+  hasErrorCause(error, isInvalidThreadHistoryCursorError);
+
+const displayShellOptions = { isolateUnreadable: true } as const;
 
 export const layer = HttpApiBuilder.group(
   EnvironmentHttpApi,
@@ -92,6 +104,7 @@ export const layer = HttpApiBuilder.group(
           listShellIndex: threadManagement.listActiveShellIndex(),
           readThreads: (threadIds) =>
             threadManagement.readShellSnapshot({
+              ...displayShellOptions,
               location: "active",
               ...(threadIds === undefined ? {} : { threadIds }),
             }),
@@ -302,6 +315,8 @@ export const layer = HttpApiBuilder.group(
                 Effect.fnUntraced(function* (cause) {
                   if (isThreadNotFound(cause))
                     return yield* failEnvironmentNotFound("thread_not_found");
+                  if (isInvalidHistoryCursor(cause))
+                    return yield* failEnvironmentInvalidRequest("invalid_history_cursor");
                   return yield* failEnvironmentInternal(
                     "orchestration_thread_history_failed",
                     cause,

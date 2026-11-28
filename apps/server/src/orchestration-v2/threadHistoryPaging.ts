@@ -22,6 +22,10 @@ export const THREAD_HISTORY_PAGE_POLICY = {
 
 export const THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 150;
 
+// Leave room for the response envelope and cursor. Very large legacy tool rows are summarized in SQLite.
+export const THREAD_HISTORY_PAGE_BODY_BYTES = THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes - 4_096;
+export const THREAD_HISTORY_MAX_RAW_ROW_BYTES = THREAD_HISTORY_PAGE_BODY_BYTES / 2;
+
 export const OLDER_THREAD_USER_TURN_LIMIT = 20;
 
 export function isConversationHistoryItem(item: Pick<OrchestrationV2TurnItem, "type">): boolean {
@@ -102,7 +106,7 @@ export class InvalidThreadHistoryCursorError extends Schema.TaggedError<InvalidT
   {},
 ) {
   override get message(): string {
-    return "Invalid thread history cursor.";
+    return "Invalid thread history cursor. Refresh thread history.";
   }
 }
 
@@ -276,13 +280,16 @@ export function selectDeferredWorkPage<Row extends HistoryRow>(input: {
   readonly items: ReadonlyArray<Row>;
   readonly cursor: string;
   readonly throughEntryId?: string | undefined;
+  readonly exclusiveEndIndex?: number | undefined;
   readonly snapshotSequence: number;
   readonly rowEncodedBytes?: ((row: Row) => number) | undefined;
+  readonly policy?: ThreadHistoryPagePolicy | undefined;
 }): SelectTimelinePageResult<Row> {
   const cursor = decodeThreadHistoryCursor(input.cursor);
-  const end = findCursorEndIndex(input.items, cursor);
+  const end = input.exclusiveEndIndex ?? findCursorEndIndex(input.items, cursor);
   const start = input.items.findIndex((row) => row.sourceItemId === input.throughEntryId);
-  if (start < 0 || start >= end) throw new InvalidThreadHistoryCursorError();
+  if (start < 0 || start >= end || input.items[start]?.sourceThreadId !== cursor.st)
+    throw new InvalidThreadHistoryCursorError();
   const anchor = input.items[start]!;
   const items = input.items
     .slice(start, end)
@@ -298,7 +305,7 @@ export function selectDeferredWorkPage<Row extends HistoryRow>(input: {
     exclusiveEndIndex: items.length,
     snapshotSequence: input.snapshotSequence,
     rowEncodedBytes: input.rowEncodedBytes,
-    policy: THREAD_HISTORY_PAGE_POLICY,
+    policy: input.policy ?? THREAD_HISTORY_PAGE_POLICY,
   });
 }
 
@@ -428,16 +435,8 @@ export function findCursorEndIndex(
   const byIdentity = items.findIndex(
     (row) => String(row.sourceThreadId) === cursor.st && String(row.sourceItemId) === cursor.si,
   );
-  if (byIdentity !== -1) {
-    return byIdentity + (cursor.inclusive ? 1 : 0);
-  }
-  // Inclusive deferred cursors carry source ordinals; ordinary cursors carry visible positions.
-  const byPosition = items.findIndex((row) =>
-    cursor.inclusive
-      ? String(row.sourceThreadId) === cursor.st && (row.item.ordinal ?? row.position) > cursor.p
-      : row.position >= cursor.p,
-  );
-  return byPosition === -1 ? items.length : byPosition;
+  if (byIdentity === -1) throw new InvalidThreadHistoryCursorError();
+  return byIdentity + (cursor.inclusive ? 1 : 0);
 }
 
 /**
@@ -450,13 +449,16 @@ export function olderHistoryPagePolicy<Row extends HistoryRow>(input: {
   readonly cursor: string;
   readonly policy?: ThreadHistoryPagePolicy | undefined;
   readonly throughEntryId?: string | undefined;
+  readonly exclusiveEndIndex?: number | undefined;
 }): ThreadHistoryPagePolicy {
   const policy = input.policy ?? {
     ...THREAD_HISTORY_PAGE_POLICY,
     maxUserTurns: OLDER_THREAD_USER_TURN_LIMIT,
   };
   if (input.throughEntryId === undefined) return policy;
-  const anchorIndex = findCursorEndIndex(input.items, decodeThreadHistoryCursor(input.cursor));
+  const anchorIndex =
+    input.exclusiveEndIndex ??
+    findCursorEndIndex(input.items, decodeThreadHistoryCursor(input.cursor));
   const targetIndex = input.items.findIndex(
     (row) => (row.item.messageId ?? row.item.id) === input.throughEntryId,
   );

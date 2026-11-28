@@ -18,6 +18,8 @@ import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.t
 
 const RetryNonceContext = createContext(0);
 let nextRetryGeneration = 1;
+const CHUNK_LOAD_ERROR =
+  /Failed to fetch dynamically imported module|Importing a module script failed|Unable to preload/i;
 
 type LazyTarget = Parameters<typeof lazy>[0] extends () => Promise<{ default: infer C }>
   ? C
@@ -110,7 +112,7 @@ export interface PanelErrorBoundaryProps {
   readonly children: ReactNode;
   readonly overlay?: boolean;
   readonly inline?: boolean;
-  readonly placement?: "rail" | "main" | undefined;
+  readonly placement?: "rail" | "left-rail" | "main" | undefined;
   readonly resetKey?: string | number | null | undefined;
   readonly onDismiss?: (() => void) | undefined;
 }
@@ -139,7 +141,7 @@ export class PanelErrorBoundary extends Component<
       return null;
     }
     return state.error !== null
-      ? { error: null, prevResetKey: props.resetKey }
+      ? { error: null, retryNonce: nextRetryGeneration++, prevResetKey: props.resetKey }
       : { prevResetKey: props.resetKey };
   }
 
@@ -159,6 +161,10 @@ export class PanelErrorBoundary extends Component<
 
   override render() {
     if (this.state.error !== null) {
+      const wasUpdated = CHUNK_LOAD_ERROR.test(this.state.error.message);
+      const retry = { label: "Retry", onClick: this.handleRetry };
+      const reload = { label: "Reload app", onClick: this.handleReloadApp };
+      const [primary, secondary] = wasUpdated ? [reload, retry] : [retry, reload];
       const cardRadius = this.props.inline
         ? "rounded-[var(--radius-card)]"
         : "rounded-[var(--radius-shell)] shadow-[var(--shadow-dialog)]";
@@ -168,9 +174,11 @@ export class PanelErrorBoundary extends Component<
           className={`flex flex-col gap-2.5 border border-[var(--status-failed)]/35 bg-[var(--surface-panel)] p-3.5 text-xs text-[var(--ink-primary)] ${cardRadius}`}
         >
           <div className="flex items-start justify-between gap-2">
-            <div className="space-y-0.5">
-              <p className="font-semibold text-[var(--status-failed)]">Panel failed to load</p>
-              <p className="text-2xs text-[var(--ink-secondary)]">
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-semibold text-[var(--status-failed)]">
+                {wasUpdated ? "Hobotnica was updated" : "Panel failed to load"}
+              </p>
+              <p className="text-2xs break-words text-[var(--ink-secondary)]">
                 {this.props.panelName}: {this.state.error.message || "Unexpected error"}
               </p>
             </div>
@@ -188,17 +196,17 @@ export class PanelErrorBoundary extends Component<
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={this.handleRetry}
+              onClick={primary.onClick}
               className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)]"
             >
-              Retry
+              {primary.label}
             </button>
             <button
               type="button"
-              onClick={this.handleReloadApp}
+              onClick={secondary.onClick}
               className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink-primary)]"
             >
-              Reload app
+              {secondary.label}
             </button>
           </div>
         </div>
@@ -216,9 +224,12 @@ export class PanelErrorBoundary extends Component<
         return <div className="w-full p-2">{card}</div>;
       }
 
-      if (this.props.placement === "rail") {
+      if (this.props.placement === "rail" || this.props.placement === "left-rail") {
+        const border = this.props.placement === "left-rail" ? "border-r" : "border-l";
         return (
-          <div className="flex h-full min-h-0 items-start justify-center border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] p-3">
+          <div
+            className={`flex h-full min-h-0 items-start justify-center ${border} border-[var(--hairline-subtle)] bg-[var(--surface-rail)] p-3`}
+          >
             <div className="w-full">{card}</div>
           </div>
         );

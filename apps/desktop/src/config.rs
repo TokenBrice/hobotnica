@@ -96,6 +96,87 @@ impl SmoothScrollAccumulator {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub enum CrashRecoveryAction {
+    Reload,
+    ReloadWithoutAcceleration,
+    ShowFallback,
+    Stop,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub struct CrashRecoveryTracker {
+    crashes: Vec<Instant>,
+    session_crashes: usize,
+    tripped: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl CrashRecoveryTracker {
+    pub fn record(&mut self, now: Instant) -> CrashRecoveryAction {
+        if self.tripped {
+            return CrashRecoveryAction::Stop;
+        }
+        self.crashes
+            .retain(|at| now.saturating_duration_since(*at) < Duration::from_secs(30));
+        if self.crashes.len() == 3 {
+            self.tripped = true;
+            return CrashRecoveryAction::ShowFallback;
+        }
+        self.crashes.push(now);
+        self.session_crashes += 1;
+        if self.session_crashes == 1 {
+            CrashRecoveryAction::Reload
+        } else {
+            CrashRecoveryAction::ReloadWithoutAcceleration
+        }
+    }
+
+    pub(crate) fn is_tripped(&self) -> bool {
+        self.tripped
+    }
+
+    pub fn reset(&mut self) {
+        self.crashes.clear();
+        self.tripped = false;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReloadAction {
+    Normal,
+    BypassCache,
+}
+
+#[cfg(target_os = "linux")]
+pub fn classify_reload_shortcut(
+    key: gtk::gdk::keys::Key,
+    modifiers: gtk::gdk::ModifierType,
+) -> Option<ReloadAction> {
+    use gtk::gdk::{keys::constants as key, ModifierType as Mod};
+
+    if modifiers.intersects(Mod::MOD1_MASK | Mod::SUPER_MASK | Mod::META_MASK) {
+        return None;
+    }
+    let ctrl = modifiers.contains(Mod::CONTROL_MASK);
+    let shift = modifiers.contains(Mod::SHIFT_MASK);
+    match (key, ctrl, shift) {
+        (key::R | key::r, true, true) | (key::F5, true, false) => Some(ReloadAction::BypassCache),
+        (key::F5, false, _) => Some(ReloadAction::Normal),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebviewHwAccel {
+    Auto,
+    On,
+    Never,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopConfig {
     pub base_url: Url,
@@ -104,6 +185,7 @@ pub struct DesktopConfig {
     pub webview_data_dir: PathBuf,
     pub devtools_enabled: bool,
     pub allow_non_loopback: bool,
+    pub webview_hw_accel: WebviewHwAccel,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +201,7 @@ pub struct EnvSnapshot {
     pub no_mint: Option<String>,
     pub devtools: Option<String>,
     pub allow_non_loopback: Option<String>,
+    pub webview_hw_accel: Option<String>,
 }
 
 impl EnvSnapshot {
@@ -135,6 +218,7 @@ impl EnvSnapshot {
             no_mint: non_empty_env("HOBOTNICA_NO_MINT"),
             devtools: non_empty_env("HOBOTNICA_DESKTOP_DEVTOOLS"),
             allow_non_loopback: non_empty_env("HOBOTNICA_ALLOW_NON_LOOPBACK"),
+            webview_hw_accel: non_empty_env("HOBOTNICA_WEBKIT_HW_ACCEL"),
         }
     }
 }
@@ -342,15 +426,29 @@ pub fn is_same_app_origin(candidate: &Url, allowed_base: &Url, allow_non_loopbac
                 .map(|inner| is_same_app_origin(&inner, allowed_base, allow_non_loopback))
                 .unwrap_or(false);
         }
-        "tauri" => return true,
+        "tauri" => {}
+        "http" | "https" if candidate.host_str() == Some("tauri.localhost") => {}
         "http" | "https" => {
-            if matches!(candidate.host_str(), Some("tauri.localhost")) {
-                return true;
-            }
+            return is_same_server_origin(candidate, allowed_base, allow_non_loopback)
         }
         _ => return false,
     }
 
+    // The bundled fallback polls its target before navigating to it.
+    candidate
+        .query_pairs()
+        .find(|(key, _)| key == "target")
+        .is_none_or(|(_, target)| {
+            Url::parse(&target)
+                .is_ok_and(|url| is_same_server_origin(&url, allowed_base, allow_non_loopback))
+        })
+}
+
+pub(crate) fn is_same_server_origin(
+    candidate: &Url,
+    allowed_base: &Url,
+    allow_non_loopback: bool,
+) -> bool {
     if candidate.scheme() != allowed_base.scheme() {
         return false;
     }
@@ -484,6 +582,16 @@ impl DesktopConfig {
     }
 
     pub fn from_snapshot(env: &EnvSnapshot, attempt_mint: bool) -> Result<Self, String> {
+        let webview_hw_accel = match env.webview_hw_accel.as_deref() {
+            None | Some("auto") => WebviewHwAccel::Auto,
+            Some("on") => WebviewHwAccel::On,
+            Some("never") => WebviewHwAccel::Never,
+            Some(raw) => {
+                return Err(format!(
+                    "invalid HOBOTNICA_WEBKIT_HW_ACCEL={raw} (expected auto, on, or never)."
+                ));
+            }
+        };
         let home_dir = env
             .home
             .as_deref()
@@ -526,6 +634,7 @@ impl DesktopConfig {
             webview_data_dir,
             devtools_enabled,
             allow_non_loopback,
+            webview_hw_accel,
         })
     }
 }
@@ -564,6 +673,7 @@ mod tests {
             no_mint: Some("1".to_string()),
             devtools: None,
             allow_non_loopback: None,
+            webview_hw_accel: None,
         }
     }
 
@@ -583,12 +693,135 @@ mod tests {
         let cfg = DesktopConfig::from_snapshot(&base_env(&home), false).expect("valid config");
         assert_eq!(cfg.base_url.as_str(), "http://127.0.0.1:3873/");
         assert_eq!(cfg.launch_url.as_str(), "http://127.0.0.1:3873/");
+        assert_eq!(cfg.webview_hw_accel, WebviewHwAccel::Auto);
         assert_eq!(cfg.hobotnica_home, home.join(".local/share/hobotnica"));
         assert_eq!(
             cfg.webview_data_dir,
             home.join(".local/share/hobotnica/desktop-webview")
         );
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn parses_webview_hardware_acceleration_policy() {
+        let home = temp_test_dir("webview-hw-accel");
+        let mut env = base_env(&home);
+        for (raw, expected) in [
+            ("auto", WebviewHwAccel::Auto),
+            ("on", WebviewHwAccel::On),
+            ("never", WebviewHwAccel::Never),
+        ] {
+            env.webview_hw_accel = Some(raw.into());
+            let cfg = DesktopConfig::from_snapshot(&env, false).unwrap();
+            assert_eq!(cfg.webview_hw_accel, expected);
+        }
+        env.webview_hw_accel = Some("always".into());
+        assert_eq!(
+            DesktopConfig::from_snapshot(&env, true).unwrap_err(),
+            "invalid HOBOTNICA_WEBKIT_HW_ACCEL=always (expected auto, on, or never)."
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn trips_crash_recovery_and_stays_open_until_manual_reset() {
+        let mut tracker = CrashRecoveryTracker::default();
+        let start = Instant::now();
+        assert!(!tracker.is_tripped());
+        for (seconds, expected) in [
+            (0, CrashRecoveryAction::Reload),
+            (1, CrashRecoveryAction::ReloadWithoutAcceleration),
+            (2, CrashRecoveryAction::ReloadWithoutAcceleration),
+            (3, CrashRecoveryAction::ShowFallback),
+            (4, CrashRecoveryAction::Stop),
+        ] {
+            assert_eq!(
+                tracker.record(start + Duration::from_secs(seconds)),
+                expected
+            );
+            assert_eq!(tracker.is_tripped(), seconds >= 3);
+        }
+        tracker.reset();
+        assert!(!tracker.is_tripped());
+        assert_eq!(
+            tracker.record(start + Duration::from_secs(5)),
+            CrashRecoveryAction::ReloadWithoutAcceleration
+        );
+        tracker.record(start + Duration::from_secs(6));
+        tracker.record(start + Duration::from_secs(7));
+        assert_eq!(
+            tracker.record(start + Duration::from_secs(8)),
+            CrashRecoveryAction::ShowFallback
+        );
+        assert_eq!(
+            tracker.record(start + Duration::from_secs(40)),
+            CrashRecoveryAction::Stop
+        );
+        assert!(tracker.is_tripped());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn expires_crashes_individually_at_the_window_boundary() {
+        let mut tracker = CrashRecoveryTracker::default();
+        let start = Instant::now();
+        tracker.record(start);
+        tracker.record(start + Duration::from_secs(1));
+        tracker.record(start + Duration::from_secs(2));
+        assert_eq!(
+            tracker.record(start + Duration::from_secs(30)),
+            CrashRecoveryAction::ReloadWithoutAcceleration
+        );
+        assert_eq!(
+            tracker.record(start + Duration::from_secs(60)),
+            CrashRecoveryAction::ReloadWithoutAcceleration
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn downgrades_acceleration_after_two_crashes_outside_the_window() {
+        let mut tracker = CrashRecoveryTracker::default();
+        let start = Instant::now();
+        assert_eq!(tracker.record(start), CrashRecoveryAction::Reload);
+        for seconds in [45, 90, 135, 180] {
+            assert_eq!(
+                tracker.record(start + Duration::from_secs(seconds)),
+                CrashRecoveryAction::ReloadWithoutAcceleration
+            );
+            assert!(!tracker.is_tripped());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn classifies_reload_shortcuts() {
+        use gtk::gdk::{keys::constants as key, ModifierType as Mod};
+
+        let ctrl = Mod::CONTROL_MASK;
+        let shift = Mod::SHIFT_MASK;
+        let none = Mod::empty();
+        for (key, modifiers, expected) in [
+            (key::R, ctrl | shift, Some(ReloadAction::BypassCache)),
+            (
+                key::r,
+                ctrl | shift | Mod::LOCK_MASK,
+                Some(ReloadAction::BypassCache),
+            ),
+            (key::F5, ctrl, Some(ReloadAction::BypassCache)),
+            (key::F5, none, Some(ReloadAction::Normal)),
+            (key::F5, shift, Some(ReloadAction::Normal)),
+            (key::r, ctrl, None),
+            (key::R, shift, None),
+            (key::F5, ctrl | shift, None),
+            (key::F5, Mod::MOD1_MASK, None),
+            (key::R, ctrl | shift | Mod::SUPER_MASK, None),
+            (key::F5, ctrl | Mod::META_MASK, None),
+            (key::F6, none, None),
+        ] {
+            assert_eq!(classify_reload_shortcut(key, modifiers), expected);
+        }
     }
 
     #[test]
@@ -725,6 +958,23 @@ mod tests {
         assert!(!is_allowed_external_url(
             &Url::parse("javascript:alert(1)").unwrap()
         ));
+    }
+
+    #[test]
+    fn validates_fallback_poll_targets_against_the_configured_server() {
+        let base = Url::parse("https://cockpit.example:7443/").unwrap();
+        let mut fallback = Url::parse("tauri://localhost/index.html").unwrap();
+        for (target, allowed) in [
+            ("https://cockpit.example:7443/thread/123", true),
+            ("https://cockpit.example:7444/thread/123", false),
+            ("https://other.example:7443/thread/123", false),
+            ("javascript:void(0)", false),
+        ] {
+            fallback.set_query(None);
+            fallback.query_pairs_mut().append_pair("target", target);
+            assert_eq!(is_same_app_origin(&fallback, &base, true), allowed);
+            assert!(!is_same_app_origin(&fallback, &base, false));
+        }
     }
 
     #[test]

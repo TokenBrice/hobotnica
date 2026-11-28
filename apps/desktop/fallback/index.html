@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
-    <title>Хоботница — Connecting</title>
+    <title>Хоботница - Connecting</title>
     <style>
       :root {
         color-scheme: dark;
@@ -77,12 +77,12 @@
   </head>
   <body>
     <div class="card">
-      <h1>Hobotnica server is unreachable</h1>
-      <p>
+      <h1 id="heading">Hobotnica server is unreachable</h1>
+      <p id="description">
         Could not connect to <strong id="target-url">http://127.0.0.1:3873</strong>. Start your
         local user service and retry:
       </p>
-      <code>systemctl --user start hobotnica.service</code>
+      <code id="service-command">systemctl --user start hobotnica.service</code>
       <div class="row">
         <button id="retry-btn" type="button">Retry now</button>
         <span class="status" id="status-text">Checking every 2s…</span>
@@ -90,31 +90,44 @@
     </div>
     <script>
       const params = new URLSearchParams(window.location.search);
-      const rawTarget = params.get("target") || "http://127.0.0.1:3873";
-      const targetUrl = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):[0-9]+([/?#].*)?$/.test(
-        rawTarget,
-      )
-        ? rawTarget
-        : "http://127.0.0.1:3873";
+      const rawTarget = params.get("target");
+      let targetUrl = "http://127.0.0.1:3873";
+      try {
+        const target = new URL(rawTarget);
+        if (target.protocol === "http:" || target.protocol === "https:") {
+          targetUrl = target.href;
+        }
+      } catch {}
       document.getElementById("target-url").textContent = targetUrl;
       const statusText = document.getElementById("status-text");
+      const retryButton = document.getElementById("retry-btn");
 
       function tryNavigate() {
         statusText.textContent = "Connecting…";
         window.location.replace(targetUrl);
       }
 
-      document.getElementById("retry-btn").addEventListener("click", tryNavigate);
+      retryButton.addEventListener("click", tryNavigate);
 
       async function poll() {
         try {
-          await fetch(targetUrl, { mode: "no-cors", cache: "no-store" });
+          await fetch(targetUrl, { mode: "no-cors", cache: "no-store", redirect: "manual" });
           tryNavigate();
         } catch {
           statusText.textContent = "Waiting for server…";
         }
       }
-      setInterval(poll, 2000);
+      if (params.get("reason") === "crashed") {
+        document.title = "Renderer crashed";
+        document.getElementById("heading").textContent = "Renderer crashed";
+        document.getElementById("description").textContent =
+          "Hobotnica stopped reloading after repeated crashes.";
+        document.getElementById("service-command").remove();
+        retryButton.textContent = "Reload Hobotnica";
+        statusText.textContent = "";
+      } else {
+        setInterval(poll, 2000);
+      }
     </script>
   </body>
 </html>

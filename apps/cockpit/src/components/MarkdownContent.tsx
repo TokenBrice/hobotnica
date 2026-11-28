@@ -1,7 +1,6 @@
 import { Check, Copy, Hash, WrapText } from "lucide-react";
 import {
   Suspense,
-  lazy,
   memo,
   useEffect,
   useMemo,
@@ -26,8 +25,9 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import "../styles/prose.css";
+import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 
-const MermaidDiagram = lazy(() =>
+const MermaidDiagram = retryableLazy(() =>
   import("./MermaidDiagram.tsx").then((mod) => ({ default: mod.MermaidDiagram })),
 );
 
@@ -694,9 +694,11 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
 function renderSegment(segment: MarkdownSegment, streaming = false): ReactNode {
   if (segment.kind === "code") {
     return segment.language.toLowerCase() === "mermaid" ? (
-      <Suspense key={segment.key} fallback={null}>
-        <MermaidDiagram source={segment.code} streaming={streaming} />
-      </Suspense>
+      <PanelErrorBoundary key={segment.key} panelName="Mermaid diagram" inline={true}>
+        <Suspense fallback={null}>
+          <MermaidDiagram source={segment.code} streaming={streaming} />
+        </Suspense>
+      </PanelErrorBoundary>
     ) : (
       <HighlightedCodeBlock
         key={segment.key}

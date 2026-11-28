@@ -1,4 +1,5 @@
 import type { OrchestrationV2Subagent, OrchestrationV2TurnItem } from "@hobotnica/contracts";
+import { readToolOutputImage, toolOutputImages } from "@hobotnica/shared/toolOutput";
 
 export const STORAGE_CAP_COMMAND_INPUT_BYTES = 16 * 1024;
 export const STORAGE_CAP_COMMAND_OUTPUT_BYTES = 64 * 1024;
@@ -562,6 +563,8 @@ function capJsonNode(
     return truncateStringForJsonBudget("Unserializable tool value", maxJsonBytes);
   }
   if (currentBytes <= maxJsonBytes) return value;
+  const image = withoutInlineImage(value);
+  if (image !== value) return capJsonNode(image, maxJsonBytes, preservedKeys, depth);
   if (depth >= MAX_STRUCTURED_DEPTH) {
     if (isPlainRecord(value) && preservedKeys.size > 0) {
       const preservedOnly: UnknownRecord = {};
@@ -613,8 +616,29 @@ function capDynamicValue(
   return capJsonNode(value, maxBytes, preservedKeys, 0);
 }
 
+function withoutInlineImage(value: unknown): unknown {
+  if (!isPlainRecord(value) || readToolOutputImage(value)?.data === undefined) return value;
+  const { data: _data, source, ...block } = value;
+  if (isPlainRecord(source)) {
+    const { data: _sourceData, ...metadata } = source;
+    return { ...block, source: metadata, imageUnavailable: true };
+  }
+  return { ...block, imageUnavailable: true };
+}
+
 /** Cap a dynamic_tool output while preserving htmlRender, viewedImagePath, and sentMessage intact. */
 export function capDynamicToolOutput(output: unknown, maxBytes: number): unknown {
+  if (
+    toolOutputImages(output).some((image) => image.data !== undefined) &&
+    (safeJsonBytes(output) ?? Infinity) > maxBytes
+  ) {
+    // Asset URLs address images by index; an omitted block must never expose a later image.
+    output = Array.isArray(output)
+      ? output.map(withoutInlineImage)
+      : isPlainRecord(output) && Array.isArray(output.content)
+        ? { ...output, content: output.content.map(withoutInlineImage) }
+        : withoutInlineImage(output);
+  }
   return capDynamicValue(output, maxBytes, PRESERVED_DYNAMIC_TOOL_OUTPUT_KEYS);
 }
 

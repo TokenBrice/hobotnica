@@ -4575,6 +4575,7 @@ export interface WireOrchestrationV2OlderSettledThreadsPage {
   readonly snapshotSequence: number;
   readonly threads: ReadonlyArray<WireOrchestrationV2ThreadShell>;
   readonly counts: ReadonlyArray<WireOrchestrationV2OlderSettledCount>;
+  readonly nextCursor?: WireOrchestrationV2OlderSettledCursor | null;
 }
 
 export interface WireOrchestrationV2ForceStopThreadInput {

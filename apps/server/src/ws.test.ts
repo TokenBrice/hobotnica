@@ -95,11 +95,13 @@ import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
+import { EventStoreReadEventsError } from "./orchestration-v2/EventStore.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { projectIdentitiesDigest } from "./orchestration-v2/ShellStream.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
+import { PersistenceDecodeError } from "./persistence/Errors.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
@@ -168,6 +170,235 @@ it.effect("resolves editors and reveal kind side by side", () =>
 
 const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
+);
+
+const domainStreamError = (threadId: ThreadId, cause: unknown) =>
+  new Orchestrator.OrchestratorDomainEventStreamError({
+    cause: new EventSink.EventSinkStreamError({
+      threadId,
+      cause: new EventStoreReadEventsError({ threadId, cause }),
+    }),
+  });
+
+it.effect("marks missing thread snapshots without marking transient failures", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:missing");
+    const missing = new ProjectionStore.ProjectionStoreThreadNotFoundError({ threadId });
+    const transient = new Error("database busy");
+    for (const [cause, reason] of [
+      [missing, "not_found"],
+      [transient, undefined],
+    ] as const) {
+      const error = yield* subscribeOrchestrationV2Thread({ threadId }).pipe(
+        Effect.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadSnapshot: () =>
+              Effect.fail(
+                new Orchestrator.OrchestratorProjectionError({
+                  threadId,
+                  cause: new ProjectionStore.ProjectionStoreReadError({ threadId, cause }),
+                }),
+              ),
+          }),
+        ),
+        Effect.flip,
+      );
+      assert.strictEqual(error.reason, reason);
+    }
+    const stream = yield* subscribeOrchestrationV2Thread({ threadId, afterSequence: 0 }).pipe(
+      Effect.provide(
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          streamStoredEventsFrom: () => Stream.fail(domainStreamError(threadId, transient)),
+        }),
+      ),
+    );
+    const error = yield* stream.pipe(Stream.runDrain, Effect.flip);
+    assert.isUndefined(error.reason);
+  }).pipe(Effect.provide(ReplayTestLayer)),
+);
+
+it.effect.each([
+  ["thread", "resume"],
+  ["thread", "catch-up"],
+  ["shell", "resume"],
+  ["shell", "catch-up"],
+  ["shell", "catch-up", true],
+] as const)(
+  "%s %s recovers from undecodable persisted events (HTTP fallback: %s)",
+  ([scope, stage, httpSnapshotFallback]) =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:unreadable-replay");
+      const now = yield* DateTime.now;
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const [created] = yield* store.appendAgentEvents({
+        events: [
+          {
+            id: EventId.make("event:unreadable-replay:created"),
+            type: "thread.created",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: threadId,
+              projectId: ProjectId.make("project:unreadable-replay"),
+              title: "Unreadable replay",
+              providerInstanceId,
+              modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+              forkedFrom: null,
+              activeProviderThreadId: null,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          },
+        ],
+      });
+      yield* projections.apply(created!.event);
+      const insertUnreadable = (version: number) => sql<{ sequence: number }>`
+      INSERT INTO orchestration_events (
+        event_id, aggregate_kind, stream_id, stream_version, event_type,
+        occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+      ) VALUES (
+        ${`event:unreadable-replay:bad:${version}`}, 'thread', ${threadId}, ${version},
+        ${stage === "resume" ? "turn-item.updated" : "subagent.updated"}, ${DateTime.formatIso(now)},
+        'server', ${stage === "resume" ? "{}" : "{broken"}, '{}', 2
+      ) RETURNING sequence
+    `;
+      let unreadableSequence =
+        stage === "resume" ? (yield* insertUnreadable(2))[0]!.sequence : undefined;
+      let secondUnreadableSequence: number | undefined;
+      const repeatRecovery =
+        scope === "shell" && stage === "catch-up" && httpSnapshotFallback !== true;
+      const subscription = {
+        afterSequence: created!.sequence,
+        requestCompletionMarker: true,
+      };
+      const collect = <A extends { readonly kind: string }, E, R>(stream: Stream.Stream<A, E, R>) =>
+        stream.pipe(
+          Stream.tap((item) =>
+            repeatRecovery && item.kind === "snapshot" && secondUnreadableSequence === undefined
+              ? insertUnreadable(3).pipe(
+                  Effect.tap(([row]) =>
+                    Effect.sync(() => {
+                      secondUnreadableSequence = row!.sequence;
+                    }),
+                  ),
+                )
+              : Effect.void,
+          ),
+          Stream.take(stage === "resume" ? 2 : repeatRecovery ? 5 : 3),
+          Stream.runCollect,
+        );
+      const items = yield* Effect.gen(function* () {
+        if (scope === "thread") {
+          const stream = yield* subscribeOrchestrationV2Thread({
+            threadId,
+            ...subscription,
+            acceptBoundedSnapshot: stage === "resume",
+          });
+          if (stage === "catch-up") unreadableSequence = (yield* insertUnreadable(2))[0]!.sequence;
+          return yield* collect(stream);
+        }
+        const stream = yield* subscribeOrchestrationV2Shell({
+          ...subscription,
+          ...(httpSnapshotFallback === true ? { httpSnapshotFallback } : {}),
+        });
+        if (stage === "catch-up") unreadableSequence = (yield* insertUnreadable(2))[0]!.sequence;
+        return yield* httpSnapshotFallback === true ? Stream.runCollect(stream) : collect(stream);
+      }).pipe(
+        Effect.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            listActiveSubagentThreadIds: () =>
+              projections.listActiveSubagentThreadIds().pipe(Effect.orDie),
+            readShellSnapshot: (options) =>
+              projections.readShellSnapshot(options).pipe(
+                Effect.map((decode) => decode.pipe(Effect.orDie)),
+                Effect.orDie,
+              ),
+            getThreadSnapshot: (id) =>
+              stage === "catch-up"
+                ? projections.getThreadSnapshot(id).pipe(Effect.orDie)
+                : Effect.die("Expected bounded snapshot"),
+            getThreadSnapshotWindow: (id, options) =>
+              stage === "resume"
+                ? projections.getThreadSnapshotWindow(id, options).pipe(Effect.orDie)
+                : Effect.die("Expected full snapshot"),
+            streamStoredEventsFrom: (input) =>
+              store
+                .readAgentEvents({
+                  threadId,
+                  afterSequence: input?.afterSequence ?? 0,
+                })
+                .pipe(Stream.mapError((cause) => domainStreamError(threadId, cause))),
+          }),
+        ),
+        Effect.provideService(ProjectStore.ProjectStoreV2, {
+          listShells: () => Effect.succeed([]),
+        } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+        Effect.provideService(
+          ProjectService.ProjectService,
+          {} as ProjectService.ProjectService["Service"],
+        ),
+        Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, {
+          subscribeChanges: PubSub.subscribe(yield* PubSub.unbounded()),
+        } as ProjectEnrichment.ProjectEnrichmentService["Service"]),
+      );
+      if (httpSnapshotFallback === true) {
+        assert.deepEqual(
+          items.map((item) => item.kind),
+          ["synchronized", "snapshot-required"],
+        );
+        return;
+      }
+      assert.deepEqual(
+        items.map((item) => item.kind),
+        stage === "resume"
+          ? ["snapshot", "synchronized"]
+          : repeatRecovery
+            ? ["synchronized", "snapshot", "synchronized", "snapshot", "synchronized"]
+            : ["synchronized", "snapshot", "synchronized"],
+      );
+      const snapshot = items.find((item) => item.kind === "snapshot")!;
+      assert.strictEqual(
+        "snapshotSequence" in snapshot
+          ? snapshot.snapshotSequence
+          : snapshot.snapshot.snapshotSequence,
+        unreadableSequence,
+      );
+      if (repeatRecovery) {
+        const recovered = items.filter((item) => item.kind === "snapshot").at(-1);
+        assert.isDefined(secondUnreadableSequence);
+        assert.strictEqual(
+          recovered && "snapshot" in recovered ? recovered.snapshot.snapshotSequence : undefined,
+          secondUnreadableSequence,
+        );
+      }
+      const strict = yield* store
+        .readAgentEvents({
+          threadId,
+          afterSequence: created!.sequence,
+        })
+        .pipe(Stream.runCollect, Effect.flip);
+      assert.strictEqual(strict._tag, "PersistenceDecodeError");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(ReplayTestLayer, ProjectionStore.layer.pipe(Layer.provide(ReplayTestLayer))),
+      ),
+    ),
 );
 
 const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
@@ -576,6 +807,71 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
       stringify.mock.calls.filter(([value]) => value?.kind === "event"),
       live.length,
     );
+
+    const providerInstanceId = ProviderInstanceId.make("codex");
+    const projection = ProjectionStore.emptyProjection({
+      id: EventId.make("event:shared-live:created"),
+      type: "thread.created",
+      threadId,
+      occurredAt: at,
+      payload: {
+        id: threadId,
+        projectId: ProjectId.make("project:shared-live"),
+        title: "Recovery snapshot",
+        providerInstanceId,
+        modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+        forkedFrom: null,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: at,
+        updatedAt: at,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+    });
+    const decodeError = domainStreamError(
+      threadId,
+      new PersistenceDecodeError({ operation: "catch-up", issue: "Unreadable event" }),
+    );
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const [replayed] = yield* store.appendAgentEvents({ events: [live[0]!.event] });
+    const snapshotSequence = replayed!.sequence + 1;
+    const recovered = yield* subscribeOrchestrationV2Thread({
+      threadId,
+      afterSequence: 0,
+      acceptDedupedBodies: true,
+    }).pipe(
+      Effect.provide(
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadSnapshot: () =>
+            Effect.succeed({
+              schemaVersion: ProjectionStore.ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+              snapshotSequence,
+              projection,
+            }),
+          streamStoredEventsFrom: (input) =>
+            input?.afterSequence === replayed!.sequence
+              ? Stream.fail(decodeError)
+              : Stream.make({ ...live[1]!, sequence: snapshotSequence + 1 }),
+        }),
+      ),
+      Effect.flatMap(Stream.runCollect),
+    );
+    assert.deepEqual(
+      recovered.map((item) => item.kind),
+      ["event", "snapshot", "event"],
+    );
+    const recoveredReply = recovered[2];
+    assert.deepEqual(recoveredReply?.kind === "event" && recoveredReply.event, live[1]!.event);
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 

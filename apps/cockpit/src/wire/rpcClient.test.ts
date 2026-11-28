@@ -479,6 +479,27 @@ describe("rpcClient", () => {
     client.close();
   });
 
+  it("stops reconnecting when the session check after a 1001 close fails authentication", async () => {
+    const socket = new FakeWebSocket("ws://127.0.0.1:13873/ws");
+    const checkSession = vi.fn(async () => false);
+    const webSocketFactory = vi.fn(() => socket);
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws",
+      checkSession,
+      webSocketFactory,
+    });
+
+    client.connect();
+    socket.open();
+    socket.close(1001, "Server shutting down");
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(checkSession).toHaveBeenCalledOnce();
+    expect(client.connectionState).toBe("unauthenticated");
+    expect(webSocketFactory).toHaveBeenCalledOnce();
+    client.close();
+  });
+
   it("closes orphaned CONNECTING socket when connect() is called again before open", () => {
     const sockets: FakeWebSocket[] = [];
     const client = new CockpitRpcClient({
@@ -707,6 +728,7 @@ describe("rpcClient", () => {
     ws1.receiveJson({ _tag: "Defect", defect: { message: "Protocol frame defect" } });
     expect(defects).toHaveLength(1);
     expect(streamErrors).toHaveLength(1);
+    expect(streamErrors[0]).toMatchObject({ kind: "defect", retryable: true });
     expect(ws1.closeCalls).toEqual([{ code: 1011, reason: "RPC defect" }]);
     expect(client.connectionState).toBe("reconnecting");
 

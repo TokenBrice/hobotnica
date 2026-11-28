@@ -14,11 +14,15 @@ import {
   ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
+import { toolOutputImages } from "@hobotnica/shared/toolOutput";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -771,7 +775,7 @@ it.effect(
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
       const now = yield* DateTime.now;
-      const oldSettledAt = DateTime.subtract(now, { hours: 30 });
+      const oldSettledAt = DateTime.add(DateTime.subtract(now, { hours: 24 }), { seconds: 1 });
       const recentSettledAt = DateTime.subtract(now, { hours: 12 });
 
       const parentId = ThreadId.make("thread:compact-parent");
@@ -811,6 +815,12 @@ it.effect(
         title: "Settled Chart",
         height: 400,
       };
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const imagePath = yield* path.fromFileUrl(
+        new URL("../../../desktop/icons/128x128.png", import.meta.url),
+      );
+      const image = Buffer.from(yield* fs.readFile(imagePath)).toString("base64");
 
       const makeChildEvents = (
         thread: OrchestrationV2AppThread,
@@ -879,6 +889,13 @@ it.effect(
                 htmlRender,
                 viewedImagePath: "/tmp/settled-shot.png",
                 sentMessage: "Rendered chart cleanly",
+                content: [
+                  { type: "image", mimeType: "image/png", data: image },
+                  {
+                    type: "image",
+                    source: { type: "base64", media_type: "image/png", data: image },
+                  },
+                ],
                 bigBlob: "B".repeat(24 * 1024),
               },
             },
@@ -1019,6 +1036,18 @@ it.effect(
         ],
       });
 
+      const originalTool = yield* projections.getTurnItem({
+        threadId: oldChildId,
+        itemId: TurnItemId.make("item:old:tool"),
+      });
+      assert.deepEqual(
+        toolOutputImages(originalTool?.type === "dynamic_tool" ? originalTool.output : null).map(
+          ({ data }) => data,
+        ),
+        [image, image],
+      );
+      assert.equal((yield* maintenance.pruneEventStore()).compactedRowCount, 0);
+      yield* TestClock.adjust("2 seconds");
       const firstPass = yield* maintenance.pruneEventStore();
       assert.equal(firstPass.compactedRowCount, 4); // cmd + tool + reasoning on old child + old subagent prompt
 
@@ -1038,6 +1067,16 @@ it.effect(
         assert.deepEqual(output.htmlRender, htmlRender);
         assert.equal(output.viewedImagePath, "/tmp/settled-shot.png");
         assert.equal(output.sentMessage, "Rendered chart cleanly");
+        assert.deepEqual(toolOutputImages(output), [
+          { mimeType: "image/png" },
+          { mimeType: "image/png" },
+        ]);
+        assert.lengthOf(
+          (output.content as ReadonlyArray<{ imageUnavailable?: boolean }>).filter(
+            (block) => block.imageUnavailable === true,
+          ),
+          2,
+        );
       }
       const oldReasoning = oldProjection.turnItems.find((item) => item.type === "reasoning");
       assert.isDefined(oldReasoning);
@@ -1082,7 +1121,7 @@ it.effect(
       // Second pass is idempotent.
       const secondPass = yield* maintenance.pruneEventStore();
       assert.equal(secondPass.compactedRowCount, 0);
-    }).pipe(Effect.provide(layerTest)),
+    }).pipe(Effect.provide(Layer.merge(layerTest, NodeServices.layer))),
 );
 
 it.effect(

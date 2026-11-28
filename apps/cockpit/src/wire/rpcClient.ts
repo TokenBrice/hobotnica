@@ -797,7 +797,8 @@ export class CockpitRpcClient {
       this.failAllInFlight(disconnectError);
 
       const shouldCheckSession =
-        this.checkSession !== undefined && (!opened || event.code === 1000 || event.code === 1006);
+        this.checkSession !== undefined &&
+        (!opened || event.code === 1000 || event.code === 1001 || event.code === 1006);
       if (shouldCheckSession) {
         const epoch = ++this.sessionCheckEpoch;
         void this.checkSession!().then(
@@ -966,7 +967,7 @@ export class CockpitRpcClient {
           message: extracted.message,
           tag: extracted.tag,
           rawError: frame.defect,
-          retryable: false,
+          retryable: true,
         });
         this.onDefect?.(error);
         this.failAllInFlight(error);

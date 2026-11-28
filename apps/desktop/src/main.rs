@@ -12,6 +12,8 @@ use tauri::webview::NewWindowResponse;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
+const APP_TITLE: &str = "Hobotnica";
+
 const INIT_SCRIPT: &str = r#"
 (() => {
   if (window.__hobotnicaDesktopGuardInstalled) return;
@@ -69,32 +71,163 @@ fn open_external_url(url: &Url) {
 }
 
 #[cfg(target_os = "linux")]
-fn configure_linux_webview(
-    window: &tauri::WebviewWindow,
-    webview_data_dir: std::path::PathBuf,
-    devtools_enabled: bool,
-) {
+fn reload_webview(webview: &webkit2gtk::WebView, base_url: &Url, action: config::ReloadAction) {
+    use webkit2gtk::WebViewExt;
+
+    if webview.uri().is_none_or(|uri| uri.starts_with("tauri://")) {
+        webview.load_uri(base_url.as_str());
+    } else {
+        match action {
+            config::ReloadAction::Normal => webview.reload(),
+            config::ReloadAction::BypassCache => webview.reload_bypass_cache(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_webview(window: &tauri::WebviewWindow, config: &DesktopConfig) {
     use config::{
-        load_persisted_zoom, next_zoom_in, next_zoom_out, save_persisted_zoom,
-        SmoothScrollAccumulator, DEFAULT_ZOOM_LEVEL,
+        classify_reload_shortcut, load_persisted_zoom, next_zoom_in, next_zoom_out,
+        save_persisted_zoom, CrashRecoveryAction, CrashRecoveryTracker, ReloadAction,
+        SmoothScrollAccumulator, WebviewHwAccel, DEFAULT_ZOOM_LEVEL,
     };
     use gtk::gdk::{keys, ModifierType, ScrollDirection};
-    use gtk::glib::Propagation;
-    use gtk::prelude::WidgetExt;
-    use std::cell::RefCell;
+    use gtk::glib::{self, Propagation};
+    use gtk::prelude::{GtkWindowExt, ObjectExt, WidgetExt};
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::Instant;
-    use webkit2gtk::{SettingsExt, WebViewExt};
+    use webkit2gtk::{
+        HardwareAccelerationPolicy, LoadEvent, NetworkError, PluginError, PolicyError, SettingsExt,
+        WebProcessTerminationReason, WebViewExt,
+    };
+
+    const CRASH_FALLBACK_PREFIX: &str = "tauri://localhost/index.html?reason=crashed";
 
     let toggle_window = window.clone();
+    let base_url = config.base_url.clone();
+    let allow_non_loopback = config.allow_non_loopback;
+    let webview_data_dir = config.webview_data_dir.clone();
+    let devtools_enabled = config.devtools_enabled;
+    let acceleration_policy = match config.webview_hw_accel {
+        WebviewHwAccel::Auto => HardwareAccelerationPolicy::OnDemand,
+        WebviewHwAccel::On => HardwareAccelerationPolicy::Always,
+        WebviewHwAccel::Never => HardwareAccelerationPolicy::Never,
+    };
     let initial_zoom = load_persisted_zoom(&webview_data_dir);
 
     let _ = window.with_webview(move |platform_webview| {
         let webview = platform_webview.inner();
         if let Some(settings) = WebViewExt::settings(&webview) {
             settings.set_enable_developer_extras(devtools_enabled);
+            settings.set_hardware_acceleration_policy(acceleration_policy);
         }
         webview.set_zoom_level(initial_zoom);
+
+        let crash_fallback = format!(
+            "{CRASH_FALLBACK_PREFIX}&target={}",
+            encode_uri_component(base_url.as_str())
+        );
+        let crashes = Rc::new(RefCell::new(CrashRecoveryTracker::default()));
+        let pending_recovery = Rc::new(RefCell::new(None::<glib::SourceId>));
+        let gtk_window = toggle_window.gtk_window().ok();
+        let native_window = gtk_window.as_ref().map(|window| window.downgrade());
+
+        let crash_tracker = crashes.clone();
+        let crash_pending = pending_recovery.clone();
+        let crash_base = base_url.clone();
+        let crash_data_dir = webview_data_dir.clone();
+        let crash_window = native_window.clone();
+        webview.connect_web_process_terminated(move |wv, reason| {
+            if reason == WebProcessTerminationReason::TerminatedByApi {
+                return;
+            }
+            eprintln!("hobotnica-desktop: WebKit web process terminated: {reason:?}");
+            let action = crash_tracker.borrow_mut().record(Instant::now());
+            if let Some(source) = crash_pending.borrow_mut().take() {
+                source.remove();
+            }
+            if action == CrashRecoveryAction::Stop {
+                if let Some(window) = crash_window.as_ref().and_then(glib::WeakRef::upgrade) {
+                    window.set_title("Hobotnica renderer stopped - press F5 to reload");
+                }
+                return;
+            }
+            if matches!(
+                action,
+                CrashRecoveryAction::ReloadWithoutAcceleration | CrashRecoveryAction::ShowFallback
+            ) {
+                if let Some(settings) = WebViewExt::settings(wv).filter(|settings| {
+                    settings.hardware_acceleration_policy() != HardwareAccelerationPolicy::Never
+                }) {
+                    settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+                }
+            }
+            let wv = wv.downgrade();
+            let pending = crash_pending.clone();
+            let base = crash_base.clone();
+            let data_dir = crash_data_dir.clone();
+            let fallback = crash_fallback.clone();
+            let source = glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                pending.borrow_mut().take();
+                let Some(wv) = wv.upgrade() else {
+                    return;
+                };
+                wv.set_zoom_level(load_persisted_zoom(&data_dir));
+                if action == CrashRecoveryAction::ShowFallback {
+                    wv.load_uri(&fallback);
+                } else {
+                    reload_webview(&wv, &base, ReloadAction::Normal);
+                }
+            });
+            *crash_pending.borrow_mut() = Some(source);
+        });
+
+        let failure_tracker = crashes.clone();
+        let failure_pending = pending_recovery.clone();
+        let failure_base = base_url.clone();
+        webview.connect_load_failed(move |wv, _, failing_uri, error| {
+            if failure_tracker.borrow().is_tripped()
+                || failure_pending.borrow().is_some()
+                || failing_uri.starts_with("tauri://")
+                || error.matches(NetworkError::Cancelled)
+                || error.matches(PolicyError::FrameLoadInterruptedByPolicyChange)
+                || error.matches(PolicyError::CannotShowMimeType)
+                || error.matches(PolicyError::CannotShowUri)
+                || error.matches(PluginError::WillHandleLoad)
+            {
+                return false;
+            }
+            let target = Url::parse(failing_uri).ok().filter(|url| {
+                config::is_same_server_origin(url, &failure_base, allow_non_loopback)
+            });
+            let encoded_target =
+                encode_uri_component(target.as_ref().unwrap_or(&failure_base).as_str());
+            wv.load_uri(&format!(
+                "tauri://localhost/index.html?target={encoded_target}"
+            ));
+            true
+        });
+
+        let navigation_tracker = crashes.clone();
+        let on_crash_page = Cell::new(false);
+        webview.connect_load_changed(move |wv, event| match event {
+            LoadEvent::Committed => {
+                on_crash_page.set(
+                    wv.uri()
+                        .as_deref()
+                        .is_some_and(|uri| uri.starts_with(CRASH_FALLBACK_PREFIX)),
+                );
+                if let Some(window) = native_window.as_ref().and_then(glib::WeakRef::upgrade) {
+                    window.set_title(APP_TITLE);
+                }
+            }
+            LoadEvent::Started if on_crash_page.replace(false) => {
+                // The crash page only reconnects when the user asks it to.
+                navigation_tracker.borrow_mut().reset();
+            }
+            _ => {}
+        });
 
         let scroll_data_dir = webview_data_dir.clone();
         let scroll_acc = Rc::new(RefCell::new(SmoothScrollAccumulator::default()));
@@ -131,12 +264,22 @@ fn configure_linux_webview(
             Propagation::Stop
         });
 
-        if let Ok(gtk_window) = toggle_window.gtk_window() {
+        if let Some(gtk_window) = gtk_window {
             let key_webview = webview.clone();
             let key_data_dir = webview_data_dir;
-            gtk_window.connect_key_press_event(move |_, key_event| {
+            gtk_window.connect_key_press_event(move |window, key_event| {
                 let keyval = key_event.keyval();
                 let state = key_event.state();
+
+                if let Some(action) = classify_reload_shortcut(keyval, state) {
+                    if let Some(source) = pending_recovery.borrow_mut().take() {
+                        source.remove();
+                    }
+                    crashes.borrow_mut().reset();
+                    window.set_title(APP_TITLE);
+                    reload_webview(&key_webview, &base_url, action);
+                    return Propagation::Stop;
+                }
 
                 if devtools_enabled {
                     let is_f12 = keyval == keys::constants::F12;
@@ -216,7 +359,7 @@ fn main() {
             let popup_allow_non_loopback = config.allow_non_loopback;
 
             let window = WebviewWindowBuilder::new(app, "main", initial_url)
-                .title("Хоботница")
+                .title(APP_TITLE)
                 .inner_size(1440.0, 920.0)
                 .min_inner_size(480.0, 420.0)
                 .background_color(tauri::window::Color(6, 6, 7, 255))
@@ -243,11 +386,7 @@ fn main() {
                 .build()?;
 
             #[cfg(target_os = "linux")]
-            configure_linux_webview(
-                &window,
-                config.webview_data_dir.clone(),
-                config.devtools_enabled,
-            );
+            configure_linux_webview(&window, &config);
 
             Ok(())
         })

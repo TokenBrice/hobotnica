@@ -110,7 +110,121 @@ function makeBaseProjection(
   };
 }
 
+const makeRun = (
+  id: string,
+  ordinal: number,
+  status: WireOrchestrationV2ThreadProjection["runs"][number]["status"],
+): WireOrchestrationV2ThreadProjection["runs"][number] => ({
+  id,
+  threadId: "thread-1",
+  ordinal,
+  providerInstanceId: "codex",
+  modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+  providerThreadId: "p-thread-1",
+  userMessageId: `msg-${ordinal}`,
+  rootNodeId: null,
+  activeAttemptId: null,
+  status,
+  requestedAt: T0,
+  startedAt: T0,
+  completedAt: status === "running" ? null : T1,
+  contextHandoffId: null,
+});
+
 describe("threadSync", () => {
+  it.each([
+    { nextCursor: "still-older", hasMoreHistory: true },
+    { nextCursor: null, hasMoreHistory: false },
+  ])(
+    "preserves the loaded prefix and pagination on an overlapping snapshot ($hasMoreHistory)",
+    (page) => {
+      const older = makeCmdItem("older", 1);
+      const middle = makeCmdItem("middle", 10);
+      const recent = makeCmdItem("recent", 20);
+      const newest = makeCmdItem("newest", 30);
+      const updatedRecent = { ...recent, output: "current snapshot body" };
+      const snapshot = (
+        items: ReadonlyArray<WireOrchestrationV2CommandExecutionTurnItem>,
+        sequence: number,
+      ) =>
+        applyThreadStreamItem(state, "thread-1", {
+          kind: "snapshot",
+          snapshotSequence: sequence,
+          historyCursor: "server-window",
+          hasMoreHistory: true,
+          latestLocalTurnOrdinal: items.at(-1)?.ordinal ?? null,
+          projection: makeBaseProjection({
+            turnItems: items,
+            visibleTurnItems: items.map(makeProjectedRow),
+          }),
+        });
+      let state = selectActiveThreadState(createInitialActiveThreadState(), "thread-1");
+      state = snapshot([middle, recent], 50);
+      state = mergeOlderHistoryPage(state, state.snapshotGeneration, {
+        ...page,
+        snapshotSequence: 50,
+        items: [makeProjectedRow(older)],
+      });
+
+      const next = snapshot([updatedRecent, newest], 200);
+      expect(next.projection?.visibleTurnItems).toEqual(
+        [older, middle, updatedRecent, newest].map(makeProjectedRow),
+      );
+      expect(next.projection?.turnItems).toHaveLength(4);
+      expect(next.historyCursor).toBe(page.nextCursor);
+      expect(next.hasMoreHistory).toBe(page.hasMoreHistory);
+      expect(next.snapshotGeneration).toBe(state.snapshotGeneration + 1);
+
+      const truncated = snapshot([middle], 201);
+      expect(truncated.projection?.visibleTurnItems).toEqual([middle].map(makeProjectedRow));
+      expect(truncated.historyCursor).toBe("server-window");
+      const rewind = snapshot([recent, newest], 49);
+      expect(rewind.projection?.visibleTurnItems).toEqual([recent, newest].map(makeProjectedRow));
+      expect(rewind.historyCursor).toBe("server-window");
+      const disjoint = snapshot([newest], 202);
+      expect(disjoint.projection?.visibleTurnItems).toEqual([newest].map(makeProjectedRow));
+      expect(disjoint.historyCursor).toBe("server-window");
+    },
+  );
+
+  it.each([
+    { item: "running", before: "completed", after: "completed", preserve: false },
+    { item: "pending", before: "completed", after: "completed", preserve: false },
+    { item: "completed", before: "waiting", after: "waiting", preserve: false },
+    { item: "completed", before: "completed", after: "failed", preserve: false },
+    { item: "completed", before: "completed", after: "rolled_back", preserve: false },
+    { item: "completed", before: "completed", after: "completed", preserve: true },
+  ] as const)(
+    "retains history only when the item and run are stable ($item, $before → $after)",
+    ({ item, before, after, preserve }) => {
+      const older = makeCmdItem("older", 1, { status: item });
+      const recent = makeCmdItem("recent", 10);
+      const state = selectActiveThreadState(createInitialActiveThreadState(), "thread-1");
+      const snapshot = (
+        current: typeof state,
+        sequence: number,
+        rows: ReadonlyArray<WireOrchestrationV2CommandExecutionTurnItem>,
+        status: WireOrchestrationV2ThreadProjection["runs"][number]["status"],
+      ) =>
+        applyThreadStreamItem(current, "thread-1", {
+          kind: "snapshot",
+          snapshotSequence: sequence,
+          historyCursor: `cursor-${sequence}`,
+          hasMoreHistory: true,
+          projection: makeBaseProjection({
+            runs: [makeRun("run-1", 1, status)],
+            turnItems: rows,
+            visibleTurnItems: rows.map(makeProjectedRow),
+          }),
+        });
+      const next = snapshot(snapshot(state, 10, [older, recent], before), 11, [recent], after);
+      expect(next.projection?.visibleTurnItems.map((row) => row.sourceItemId)).toEqual(
+        preserve ? ["older", "recent"] : ["recent"],
+      );
+      expect(next.historyCursor).toBe(preserve ? "cursor-10" : "cursor-11");
+    },
+  );
+
   it("guards against stale HTTP history and view=work pages via snapshotGeneration and deduplicates merges", () => {
     const anchor = makeCmdItem("item-anchor", 10, {
       deferredWork: { cursor: "work-cur-1", itemCount: 3, lastOrdinal: 12 },
@@ -575,27 +689,6 @@ describe("threadSync", () => {
   });
 
   it("handles W1 skipped/failed plan steps, parallel activeSteps, stale completed plan suppression, and incomplete earlier-turn plans", () => {
-    const makeRun = (
-      id: string,
-      ordinal: number,
-      status: WireOrchestrationV2ThreadProjection["runs"][number]["status"],
-    ): WireOrchestrationV2ThreadProjection["runs"][number] => ({
-      id,
-      threadId: "thread-1",
-      ordinal,
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-      providerThreadId: "p-thread-1",
-      userMessageId: `msg-${ordinal}`,
-      rootNodeId: null,
-      activeAttemptId: null,
-      status,
-      requestedAt: T0,
-      startedAt: T0,
-      completedAt: status === "running" ? null : T1,
-      contextHandoffId: null,
-    });
-
     // 1. Parallel running steps + skipped + failed counts.
     const parallelProj = makeBaseProjection({
       runs: [makeRun("run-1", 1, "running")],

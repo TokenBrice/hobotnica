@@ -1164,6 +1164,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       title: string,
       status: "completed" | "running" | "failed",
       exitCode?: number,
+      completedAt = status === "running" ? null : T0,
     ): WireOrchestrationV2ProjectedTurnItem => ({
       position: ordinal,
       visibility: "local",
@@ -1185,7 +1186,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         input: title,
         ...(exitCode !== undefined ? { exitCode } : {}),
         startedAt: T0,
-        completedAt: status === "completed" || status === "failed" ? T0 : null,
+        completedAt,
         updatedAt: T0,
       },
     });
@@ -1222,7 +1223,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       makeUserRow(threadId, "u1", 0, "Run checks"),
       makeCmd("c1", 1, "vp fmt", "completed", 0),
       makeCmd("c2", 2, "vp lint", "completed", 0),
-      makeCmd("c3", 3, "vp test", "completed", 0),
+      makeCmd("c3", 3, "vp test", "completed", 0, "2026-11-27T10:01:05.000Z"),
       makeCmd("c-fail", 4, "vp build", "failed", 1),
       makeSearch("s1", 5, "Timeline"),
       makeSearch("s2", 6, "CommandRow"),
@@ -1248,6 +1249,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     const groups = container.querySelectorAll('[data-work-log-group="true"]');
     expect(groups).toHaveLength(2);
     expect(groups[0]?.textContent).toContain("Ran 3 commands");
+    expect(groups[0]?.textContent).toContain("1m 05s");
     expect(groups[1]?.textContent).toContain("Ran 2 file searches");
 
     // Collapsed commands are hidden until expanded, while failed, running, and standalone tools stay visible.

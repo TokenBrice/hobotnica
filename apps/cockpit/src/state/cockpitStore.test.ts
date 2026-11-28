@@ -11,9 +11,14 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { CockpitHttpError } from "../wire/httpClient.ts";
 import { CockpitRpcClient, type WebSocketLike } from "../wire/rpcClient.ts";
 import { createCockpitStore } from "./cockpitStore.ts";
-import type { StorageLike } from "./localPersistence.ts";
+import {
+  readPersistedNavigation,
+  writePersistedNavigation,
+  type StorageLike,
+} from "./localPersistence.ts";
 
 class FakeWebSocket implements WebSocketLike {
   readyState = 0;
@@ -231,6 +236,334 @@ describe("cockpitStore", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("keeps an unavailable thread selected for recovery without persisting or resubscribing it", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const storage = makeMemoryStorage();
+    writePersistedNavigation({ activeThreadId: "missing", activeNavTab: "active" }, storage);
+    const store = createCockpitStore({
+      storage,
+      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+      fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const socket = sockets[0]!;
+    socket.open();
+    const subscription = socket.findRequests("orchestration.subscribeThread")[0]!;
+    socket.receiveJson({
+      _tag: "Chunk",
+      requestId: subscription.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 10,
+          projection: makeProjection("missing", []),
+        },
+      ],
+    });
+    const message = "Failed to load orchestration V2 thread missing";
+    socket.receiveJson({
+      _tag: "Exit",
+      requestId: subscription.id,
+      exit: {
+        _tag: "Failure",
+        cause: [
+          {
+            _tag: "Fail",
+            error: {
+              _tag: "OrchestrationV2GetThreadProjectionError",
+              threadId: "missing",
+              reason: "not_found",
+              message,
+            },
+          },
+        ],
+      },
+    });
+    expect(store.getState().activeThreadId).toBe("missing");
+    expect(store.getState().activeThread.error).toBe(message);
+    expect(store.getState().activeThread.unavailable).toBe(true);
+    expect(store.getState().activeThread.projection).toBeNull();
+    expect(readPersistedNavigation(storage).activeThreadId).toBeNull();
+
+    store.getState().setActiveNavTab("settled");
+    expect(readPersistedNavigation(storage)).toEqual({
+      activeThreadId: null,
+      activeNavTab: "settled",
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(socket.findRequests("orchestration.subscribeThread")).toHaveLength(1);
+    socket.drop();
+    await vi.advanceTimersByTimeAsync(250);
+    const reconnected = sockets[1]!;
+    reconnected.open();
+    expect(reconnected.findRequests("orchestration.subscribeThread")).toHaveLength(0);
+    expect(store.getState().activeThread.error).toBe(message);
+
+    store.getState().selectThread("missing");
+    expect(store.getState().activeThread.unavailable).toBe(false);
+    expect(reconnected.findRequests("orchestration.subscribeThread")[0]?.payload.threadId).toBe(
+      "missing",
+    );
+    store.getState().selectThread("working");
+    expect(reconnected.findRequests("orchestration.subscribeThread")[1]?.payload.threadId).toBe(
+      "working",
+    );
+    expect(readPersistedNavigation(storage).activeThreadId).toBe("working");
+    store.getState().reset();
+  });
+
+  it("resumes loaded thread projections after domain errors and socket defects", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const storage = makeMemoryStorage();
+    const store = createCockpitStore({
+      storage,
+      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const socket = new FakeWebSocket();
+            sockets.push(socket);
+            return socket;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const socket = sockets[0]!;
+    socket.open();
+    store.getState().selectThread("thread-1");
+    store.getState().inspectSubagent({
+      key: "child",
+      owningThreadId: "thread-1",
+      subagentId: "sub-a",
+      childThreadId: "child-a",
+      origin: "app_owned",
+    });
+    const subscriptions = socket.findRequests("orchestration.subscribeThread");
+    for (const { id, payload } of subscriptions) {
+      socket.receiveJson({
+        _tag: "Chunk",
+        requestId: id,
+        values: [
+          {
+            kind: "snapshot",
+            snapshotSequence: 10,
+            projection: makeProjection(String(payload.threadId), []),
+          },
+        ],
+      });
+      socket.receiveJson({
+        _tag: "Exit",
+        requestId: id,
+        exit: {
+          _tag: "Failure",
+          cause: [
+            {
+              _tag: "Fail",
+              error: {
+                _tag: "OrchestrationV2GetThreadProjectionError",
+                message: "SQLite busy",
+              },
+            },
+          ],
+        },
+      });
+    }
+
+    function expectLoadedThreads() {
+      expect(store.getState().activeThread).toMatchObject({
+        unavailable: false,
+        projection: { thread: { id: "thread-1" } },
+      });
+      expect(store.getState().inspectedChild.activeThread).toMatchObject({
+        unavailable: false,
+        projection: { thread: { id: "child-a" } },
+      });
+      expect(readPersistedNavigation(storage).activeThreadId).toBe("thread-1");
+    }
+    expectLoadedThreads();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(
+      socket
+        .findRequests("orchestration.subscribeThread")
+        .slice(2)
+        .map((req) => req.payload),
+    ).toEqual([
+      expect.objectContaining({ threadId: "thread-1", afterSequence: 10 }),
+      expect.objectContaining({ threadId: "child-a", afterSequence: 10 }),
+    ]);
+
+    socket.receiveJson({ _tag: "Defect", defect: { message: "Protocol error" } });
+    expectLoadedThreads();
+    await vi.advanceTimersByTimeAsync(250);
+    const reconnected = sockets[1]!;
+    reconnected.open();
+    const resumed = reconnected.findRequests("orchestration.subscribeThread");
+    expect(resumed.map((req) => req.payload)).toEqual([
+      expect.objectContaining({ threadId: "thread-1", afterSequence: 10 }),
+      expect.objectContaining({ threadId: "child-a", afterSequence: 10 }),
+    ]);
+
+    reconnected.receiveJson({
+      _tag: "Exit",
+      requestId: resumed[1]!.id,
+      exit: {
+        _tag: "Failure",
+        cause: [
+          {
+            _tag: "Fail",
+            error: {
+              _tag: "OrchestrationV2GetThreadProjectionError",
+              reason: "not_found",
+              message: "Child thread deleted",
+            },
+          },
+        ],
+      },
+    });
+    expect(store.getState().inspectedChild.activeThread).toMatchObject({
+      unavailable: true,
+      projection: null,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reconnected.findRequests("orchestration.subscribeThread")).toHaveLength(2);
+    reconnected.drop();
+    await vi.advanceTimersByTimeAsync(250);
+    sockets[2]!.open();
+    expect(
+      sockets[2]!.findRequests("orchestration.subscribeThread").map((req) => req.payload.threadId),
+    ).toEqual(["thread-1"]);
+    store.getState().reset();
+  });
+
+  it("refreshes a rejected history cursor with one fresh bounded snapshot", async () => {
+    const socket = new FakeWebSocket();
+    const failure = new CockpitHttpError({
+      status: 400,
+      code: "invalid_request",
+      reason: "invalid_history_cursor",
+      message: "History cursor expired",
+    });
+    const fetchThreadHistory = vi
+      .fn()
+      .mockResolvedValueOnce({
+        snapshotSequence: 10,
+        items: makeProjection("thread-1", [makeCmd("older", 1)]).visibleTurnItems,
+        nextCursor: "expired",
+        hasMoreHistory: true,
+      })
+      .mockRejectedValue(failure);
+    const store = createCockpitStore({
+      storage: makeMemoryStorage(),
+      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+      fetchThreadHistory,
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws",
+          webSocketFactory: () => socket,
+        }),
+    });
+
+    await store.getState().initialize();
+    socket.open();
+    store.getState().selectThread("thread-1");
+    const snapshot = (requestId: string, historyCursor: string) =>
+      socket.receiveJson({
+        _tag: "Chunk",
+        requestId,
+        values: [
+          {
+            kind: "snapshot",
+            snapshotSequence: 10,
+            historyCursor,
+            hasMoreHistory: true,
+            projection: makeProjection("thread-1", [makeCmd("window", 10)]),
+          },
+        ],
+      });
+    snapshot(socket.findRequests("orchestration.subscribeThread")[0]!.id, "window");
+
+    await store.getState().loadOlderHistory();
+    await store.getState().loadOlderHistory();
+    expect(store.getState().activeThread).toMatchObject({
+      historyCursor: null,
+      loadingOlderHistory: false,
+      projection: { thread: { id: "thread-1" } },
+    });
+    await store.getState().loadOlderHistory();
+    expect(fetchThreadHistory).toHaveBeenCalledTimes(2);
+    const subscriptions = socket.findRequests("orchestration.subscribeThread");
+    expect(subscriptions).toHaveLength(2);
+    expect(subscriptions[1]!.payload.acceptBoundedSnapshot).toBe(true);
+    expect(subscriptions[1]!.payload).not.toHaveProperty("afterSequence");
+
+    snapshot(subscriptions[1]!.id, "refreshed");
+    expect(store.getState().activeThread.historyCursor).toBe("refreshed");
+    expect(store.getState().activeThread.projection?.visibleTurnItems).toHaveLength(1);
+    await expect(store.getState().loadOlderHistory()).rejects.toBe(failure);
+    expect(store.getState().activeThread.historyCursor).toBeNull();
+    expect(socket.findRequests("orchestration.subscribeThread")).toHaveLength(2);
+    store.getState().reset();
+  });
+
+  it.each([401, 404])("handles HTTP %i from thread history", async (status) => {
+    const socket = new FakeWebSocket();
+    const failure = new CockpitHttpError({ status, message: "History request failed" });
+    const store = createCockpitStore({
+      storage: makeMemoryStorage(),
+      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+      fetchThreadHistory: async () => {
+        throw failure;
+      },
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws",
+          webSocketFactory: () => socket,
+        }),
+    });
+
+    await store.getState().initialize();
+    socket.open();
+    store.getState().selectThread("thread-1");
+    socket.receiveJson({
+      _tag: "Chunk",
+      requestId: socket.findRequests("orchestration.subscribeThread")[0]!.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 10,
+          historyCursor: "older",
+          hasMoreHistory: true,
+          projection: makeProjection("thread-1", []),
+        },
+      ],
+    });
+
+    await expect(store.getState().loadOlderHistory()).rejects.toBe(failure);
+    expect(store.getState().activeThread.loadingOlderHistory).toBe(false);
+    expect(store.getState().authStatus).toBe(status === 401 ? "unauthenticated" : "authenticated");
+    expect(store.getState().connectionState).toBe(status === 401 ? "unauthenticated" : "connected");
+    expect(socket.readyState).toBe(status === 401 ? 3 : 1);
+    store.getState().reset();
   });
 
   it("bootstraps auth, subscribes config/shell/thread, syncs document.title, and handles view=work + history + command output + worktree setup", async () => {
@@ -3302,13 +3635,30 @@ describe("cockpitStore", () => {
     expect(store.getState().shell.threadsById["old-a-25"]).toBeDefined();
     expect(store.getState().shell.threadsById["old-b-01"]).toBeUndefined();
 
-    // 2. One single All-projects loadOlderSettledThreads automatically skips the duplicate Project A page and delivers Project B's row!
+    // Skip the unreadable page and the duplicate Project A page in one load.
     const loadAll = store.getState().loadOlderSettledThreads(undefined, 25);
     const reqAll1 = ws.findRequests("orchestration.getOlderSettledThreads")[1]!;
     expect(reqAll1.payload).toEqual({ before: { settledAt: cut }, limit: 25 });
+    const scanCursor = {
+      settledAt: new Date(baseMs + 27 * 60_000).toISOString(),
+      threadId: "unreadable",
+    };
     ws.receiveJson({
       _tag: "Exit",
       requestId: reqAll1.id,
+      exit: {
+        _tag: "Success",
+        value: { snapshotSequence: 12, threads: [], counts: [], nextCursor: scanCursor },
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const reqDuplicate = ws.findRequests("orchestration.getOlderSettledThreads")[2]!;
+    expect(reqDuplicate.payload).toEqual({ before: scanCursor, limit: 25 });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqDuplicate.id,
       exit: {
         _tag: "Success",
         value: { snapshotSequence: 12, threads: projARows, counts: [] },
@@ -3317,7 +3667,7 @@ describe("cockpitStore", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    const reqAll2 = ws.findRequests("orchestration.getOlderSettledThreads")[2]!;
+    const reqAll2 = ws.findRequests("orchestration.getOlderSettledThreads")[3]!;
     expect(reqAll2.payload).toEqual({
       before: { settledAt: projARows.at(-1)!.settledAt!, threadId: projARows.at(-1)!.id },
       limit: 25,
@@ -3364,7 +3714,7 @@ describe("cockpitStore", () => {
     });
 
     const multi1 = store.getState().loadOlderSettledThreads(["proj-a", "proj-b"], 2);
-    const reqM1 = ws.findRequests("orchestration.getOlderSettledThreads")[3]!;
+    const reqM1 = ws.findRequests("orchestration.getOlderSettledThreads")[4]!;
     expect(reqM1.payload).toEqual({
       before: { settledAt: cut2 },
       limit: 2,
@@ -3396,7 +3746,7 @@ describe("cockpitStore", () => {
     await multi1;
 
     const multi2 = store.getState().loadOlderSettledThreads(["proj-b", "proj-a"], 2);
-    const reqM2 = ws.findRequests("orchestration.getOlderSettledThreads")[4]!;
+    const reqM2 = ws.findRequests("orchestration.getOlderSettledThreads")[5]!;
     expect(reqM2.payload).toEqual({
       before: { settledAt: "2026-11-26T09:00:00.000Z", threadId: "m-2" },
       limit: 2,

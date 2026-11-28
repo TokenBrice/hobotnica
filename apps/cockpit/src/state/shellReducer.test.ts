@@ -367,6 +367,24 @@ describe("shellReducer", () => {
     });
   });
 
+  it.each([0, 1, 2])("honors the server's older settled cursor with %i returned rows", (size) => {
+    const older = [
+      makeThread("older-1", "proj-a", { settledAt: "2026-11-25T10:00:00.000Z" }),
+      makeThread("older-2", "proj-a", { settledAt: "2026-11-24T10:00:00.000Z" }),
+    ];
+    const nextCursor = { settledAt: "2026-11-23T10:00:00.000Z", threadId: "skipped-row" };
+    const page = {
+      snapshotSequence: 10,
+      threads: older.slice(0, size),
+      counts: [],
+      nextCursor: size === 2 ? null : nextCursor,
+    };
+    for (const scope of [undefined, ["proj-a"]]) {
+      const state = applyOlderSettledThreadsPage(createInitialShellState(), page, 2, scope);
+      expect(selectOlderSettledCursorForScope(state, scope)).toEqual(page.nextCursor);
+    }
+  });
+
   it("selects non-deleted non-archived child subagent pending runtime requests for a root thread", () => {
     const state = applyShellStreamItem(createInitialShellState(), {
       kind: "snapshot",

@@ -38,6 +38,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import * as OrchestrationHttp from "./http.ts";
+import { encodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
 import { OrchestratorProjectionError } from "./Orchestrator.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -193,6 +194,34 @@ const serveOrchestrationHttp = (
     yield* Effect.addFinalizer(() => Effect.promise(dispose));
     return { services, eventSink, handler };
   });
+
+it.effect("returns HTTP 400 when a valid history cursor no longer has an anchor", () =>
+  Effect.gen(function* () {
+    const { handler } = yield* serveOrchestrationHttp(() => true);
+    const cursor = encodeThreadHistoryCursor({
+      snapshotSequence: 0,
+      sourceThreadId: thread.id,
+      sourceItemId: "removed-item",
+      position: 0,
+      inclusive: true,
+    });
+    const response = yield* Effect.promise(() =>
+      handler(
+        new Request(
+          `http://localhost/api/orchestration/threads/${thread.id}/history?cursor=${encodeURIComponent(cursor)}`,
+          {
+            headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+          },
+        ),
+      ),
+    );
+    expect(response.status).toBe(400);
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({
+      _tag: "EnvironmentRequestInvalidError",
+      reason: "invalid_history_cursor",
+    });
+  }),
+);
 
 it.effect("exports full history with size, scope, and missing-thread checks", () =>
   Effect.gen(function* () {

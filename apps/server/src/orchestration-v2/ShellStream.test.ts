@@ -567,6 +567,38 @@ describe("omitOlderSettledShells", () => {
           latestSequence: Effect.succeed(10),
         });
         expect(countOnly.counts).toEqual([{ projectId, count: 1 }]);
+        expect(countOnly.nextCursor).toBeNull();
+
+        yield* createThread("root-old-b", 31);
+        yield* createThread("root-old-c", 32);
+        const corrupt = (threadId: string) => sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.title', NULL)
+          WHERE thread_id = ${threadId}
+        `;
+        const load = (before: { settledAt: string; threadId?: ThreadId }) =>
+          loadOlderSettledThreadsPage({
+            sql,
+            listThreads: store.listOlderSettledThreads({ before, limit: 2 }),
+            readThreads: (threadIds) =>
+              store.readShellSnapshot({ location: "active", threadIds, isolateUnreadable: true }),
+            latestSequence: Effect.succeed(10),
+          });
+
+        yield* corrupt("root-old-b");
+        const partial = yield* load(before);
+        expect(partial.threads.map((thread) => thread.id)).toEqual(["root-old"]);
+        expect(partial.nextCursor).toEqual({
+          settledAt: DateTime.formatIso(DateTime.makeUnsafe(69 * DAY)),
+          threadId: "root-old-b",
+        });
+        yield* corrupt("root-old");
+        const empty = yield* load(before);
+        expect(empty.threads).toEqual([]);
+        expect(empty.nextCursor).toEqual(partial.nextCursor);
+        const next = yield* load(empty.nextCursor!);
+        expect(next.threads.map((thread) => thread.id)).toEqual(["root-old-c"]);
+        expect(next.nextCursor).toBeNull();
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

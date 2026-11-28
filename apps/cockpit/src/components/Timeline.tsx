@@ -43,7 +43,7 @@ import {
   type LightboxImage,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { formatElapsedDuration } from "../state/elapsedTimer.ts";
+import { formatDurationMs, formatElapsedDuration } from "../state/elapsedTimer.ts";
 import {
   buildDelegationWaveLookups,
   groupFleetAgentsByWave,
@@ -95,13 +95,6 @@ function formatWallTime(iso: string | null | undefined): string | undefined {
   } catch {
     return iso;
   }
-}
-
-function formatGroupDuration(ms: number): string {
-  if (ms < 60_000) {
-    return `${(ms / 1_000).toFixed(1).replace(/\.0$/u, "")}s`;
-  }
-  return formatElapsedDuration(0, ms);
 }
 
 function formatWorkedDuration(
@@ -903,7 +896,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
         ) : null}
         {summary.durationMs !== null ? (
           <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-            {formatGroupDuration(summary.durationMs)}
+            {formatDurationMs(summary.durationMs)}
           </span>
         ) : null}
         {expanded ? (
@@ -1589,14 +1582,16 @@ export function Timeline({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {shouldMountRunControlBar ? (
-        <Suspense fallback={null}>
-          <RunControlBar
-            threadId={threadId}
-            fleetAgents={fleetAgents}
-            fleetWaves={fleetWaves}
-            fleetVisible={fleetVisible}
-          />
-        </Suspense>
+        <PanelErrorBoundary panelName="Run controls" inline={true}>
+          <Suspense fallback={null}>
+            <RunControlBar
+              threadId={threadId}
+              fleetAgents={fleetAgents}
+              fleetWaves={fleetWaves}
+              fleetVisible={fleetVisible}
+            />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : null}
 
       <div
@@ -1672,18 +1667,28 @@ export function Timeline({
               }
 
               if (entry.kind === "tool_group") {
+                const updatedAt = entry.rows.reduce(
+                  (newest, { item }) => (item.updatedAt > newest ? item.updatedAt : newest),
+                  "",
+                );
                 return (
-                  <WorkLogGroupRow
+                  <PanelErrorBoundary
                     key={entry.key}
-                    threadId={threadId}
-                    rows={entry.rows}
-                    projectRoot={projectRoot}
-                    planDeltaByKey={planDeltaByKey}
-                    spacingClass={spacingClass}
-                    onJumpToPlan={handleJumpToPlan}
-                    onOpenImage={onOpenImage}
-                    onForwardedShortcut={onForwardedShortcut}
-                  />
+                    panelName="Tool group"
+                    inline={true}
+                    resetKey={updatedAt}
+                  >
+                    <WorkLogGroupRow
+                      threadId={threadId}
+                      rows={entry.rows}
+                      projectRoot={projectRoot}
+                      planDeltaByKey={planDeltaByKey}
+                      spacingClass={spacingClass}
+                      onJumpToPlan={handleJumpToPlan}
+                      onOpenImage={onOpenImage}
+                      onForwardedShortcut={onForwardedShortcut}
+                    />
+                  </PanelErrorBoundary>
                 );
               }
 
@@ -1700,23 +1705,29 @@ export function Timeline({
                   : null;
 
               return (
-                <TimelineRow
+                <PanelErrorBoundary
                   key={entry.key}
-                  threadId={threadId}
-                  row={row}
-                  projectRoot={projectRoot}
-                  providerColorVar={providerColorVar}
-                  showRawDelegationTools={showRawDelegationTools}
-                  isNarration={isNarration}
-                  workedDuration={workedDuration}
-                  planDeltaLabel={planDeltaByKey.get(entry.key)}
-                  spacingClass={spacingClass}
-                  loadingDeferred={loadingDeferred}
-                  onJumpToPlan={handleJumpToPlan}
-                  onExpandDeferredWork={handleExpandDeferredWork}
-                  onOpenImage={onOpenImage}
-                  onForwardedShortcut={onForwardedShortcut}
-                />
+                  panelName="Message"
+                  inline={true}
+                  resetKey={row.item.updatedAt}
+                >
+                  <TimelineRow
+                    threadId={threadId}
+                    row={row}
+                    projectRoot={projectRoot}
+                    providerColorVar={providerColorVar}
+                    showRawDelegationTools={showRawDelegationTools}
+                    isNarration={isNarration}
+                    workedDuration={workedDuration}
+                    planDeltaLabel={planDeltaByKey.get(entry.key)}
+                    spacingClass={spacingClass}
+                    loadingDeferred={loadingDeferred}
+                    onJumpToPlan={handleJumpToPlan}
+                    onExpandDeferredWork={handleExpandDeferredWork}
+                    onOpenImage={onOpenImage}
+                    onForwardedShortcut={onForwardedShortcut}
+                  />
+                </PanelErrorBoundary>
               );
             })
           )}

@@ -131,6 +131,17 @@ const emptyProjection: OrchestrationV2ThreadProjection = {
 };
 
 describe("applyOrchestrationV2ProjectionEvent", () => {
+  it("keeps its projection when a newer server sends an unknown event", () => {
+    const event = {
+      id: "future-event",
+      type: "thread.future-event",
+      threadId,
+      occurredAt: later,
+      payload: {},
+    } as unknown as OrchestrationV2DomainEvent;
+    expect(applyOrchestrationV2ProjectionEvent(emptyProjection, event)).toBe(emptyProjection);
+  });
+
   it("applies a compact PR sync without replacing other links or thread metadata", () => {
     const link = (number: number): ThreadPullRequestLink => ({
       host: "github.com",

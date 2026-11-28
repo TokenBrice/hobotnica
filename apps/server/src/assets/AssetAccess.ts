@@ -281,9 +281,22 @@ const readToolOutputImage = Effect.fn("AssetAccess.readToolOutputImage")(functio
   const item = yield* orchestrator.getTurnItem(input);
   const image =
     item?.type === "dynamic_tool" ? toolOutputImages(item.output)[input.index] : undefined;
-  return image?.data === undefined || image.data.length > MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH
-    ? null
-    : { mimeType: image.mimeType, bytes: Buffer.from(image.data, "base64") };
+  if (
+    image?.data === undefined ||
+    image.data.length === 0 ||
+    image.data.length > MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH
+  )
+    return null;
+  const base64 = image.data
+    .replace(/[\t\n\r ]/g, "")
+    .replaceAll("-", "+")
+    .replaceAll("_", "/");
+  const bytes = Buffer.from(base64, "base64");
+  // Older storage caps could leave the truncation marker inside the image's base64 field.
+  const encoded = bytes.toString("base64");
+  return bytes.length > 0 && (encoded === base64 || encoded.replace(/=+$/, "") === base64)
+    ? { mimeType: image.mimeType, bytes }
+    : null;
 });
 
 // Browsers cannot draw .icns; serve its embedded PNG.

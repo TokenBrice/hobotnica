@@ -54,14 +54,22 @@ export function formatElapsedDuration(
   if (!Number.isFinite(startedAtMs) || startedAtMs <= 0) return EMPTY_DURATION_PLACEHOLDER;
   const endMs = completedAtMs !== null ? completedAtMs : nowMs;
   if (!Number.isFinite(endMs)) return EMPTY_DURATION_PLACEHOLDER;
-  const diffMs = Math.max(0, endMs - startedAtMs);
+  return formatDurationMs(Math.floor((endMs - startedAtMs) / 1_000) * 1_000, format);
+}
+
+export function formatDurationMs(
+  durationMs: number,
+  format: "detailed" | "compact" = "detailed",
+): string {
   if (format === "compact") {
-    return formatCompactDuration(diffMs);
+    return formatCompactDuration(durationMs);
   }
-  const totalSeconds = Math.floor(diffMs / 1_000);
-  if (totalSeconds < 60) {
-    return `${totalSeconds}s`;
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return "0s";
+  if (durationMs < 60_000) {
+    const seconds = durationMs / 1_000;
+    return `${Number.isInteger(seconds) ? seconds : Number(seconds.toFixed(1))}s`;
   }
+  const totalSeconds = Math.floor(durationMs / 1_000);
   if (totalSeconds < 3_600) {
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;

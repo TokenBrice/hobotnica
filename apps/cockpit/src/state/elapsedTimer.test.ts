@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { ElapsedTimer } from "../components/ElapsedTimer.tsx";
 import {
   formatCompactDuration,
+  formatDurationMs,
   formatElapsedDuration,
   formatQuietDuration,
   getActiveElapsedTimerCount,
@@ -42,6 +43,16 @@ describe("elapsedTimer", () => {
     expect(formatElapsedDuration(0, null, start)).toBe("—");
     expect(formatElapsedDuration(-1_000, null, start)).toBe("—");
     expect(formatElapsedDuration(0, start, start)).toBe("—");
+  });
+
+  it("formats historical durations independently of timestamps", () => {
+    expect(formatDurationMs(0)).toBe("0s");
+    expect(formatDurationMs(-1_000)).toBe("0s");
+    expect(formatDurationMs(Number.POSITIVE_INFINITY)).toBe("0s");
+    expect(formatDurationMs(42_900)).toBe("42.9s");
+    expect(formatDurationMs(65_000)).toBe("1m 05s");
+    expect(formatDurationMs(3_720_000)).toBe("1h 02m");
+    expect(formatDurationMs(65_000, "compact")).toBe("1m");
   });
 
   it("guards non-positive startedAtMs without registering an active interval and formats quiet durations across the 90s threshold", () => {

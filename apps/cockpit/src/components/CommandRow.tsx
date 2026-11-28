@@ -23,7 +23,15 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { Suspense, memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Suspense,
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 
 import {
   extractHtmlRenderMeta,
@@ -33,20 +41,30 @@ import {
   type LightboxImage,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { formatElapsedDuration } from "../state/elapsedTimer.ts";
+import { formatDurationMs } from "../state/elapsedTimer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
-import { retryableLazy } from "./PanelErrorBoundary.tsx";
+import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
 const HtmlRenderFrame = retryableLazy(() =>
   import("./HtmlRenderFrame.tsx").then((mod) => ({ default: mod.HtmlRenderFrame })),
 );
 
-const CommandRowExpanded = retryableLazy(() =>
+const LazyCommandRowExpanded = retryableLazy(() =>
   import("./CommandRowExpanded.tsx").then((mod) => ({ default: mod.CommandRowExpanded })),
 );
+
+function CommandRowExpanded(props: ComponentProps<typeof LazyCommandRowExpanded>) {
+  return (
+    <PanelErrorBoundary panelName="Tool details" inline={true}>
+      <Suspense fallback={null}>
+        <LazyCommandRowExpanded {...props} />
+      </Suspense>
+    </PanelErrorBoundary>
+  );
+}
 
 export interface CommandRowProps {
   readonly threadId: string;
@@ -400,13 +418,6 @@ function computeItemDurationMs(item: {
   return end - start;
 }
 
-function formatDurationMeta(ms: number): string {
-  if (ms < 60_000) {
-    return `${(ms / 1_000).toFixed(1).replace(/\.0$/u, "")}s`;
-  }
-  return formatElapsedDuration(0, ms);
-}
-
 function ItemDurationMeta({
   item,
   running,
@@ -430,7 +441,7 @@ function ItemDurationMeta({
   if (durationMs === null || durationMs < 1_000) return null;
   return (
     <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-      {formatDurationMeta(durationMs)}
+      {formatDurationMs(durationMs)}
     </span>
   );
 }
@@ -745,7 +756,7 @@ function ErrorRow({ item }: { readonly item: WireOrchestrationV2ErrorTurnItem })
     item.retry?.retryDelayMs !== null &&
     item.retry?.retryDelayMs !== undefined &&
     item.retry.retryDelayMs > 0
-      ? `retrying in ${formatDurationMeta(item.retry.retryDelayMs)}`
+      ? `retrying in ${formatDurationMs(item.retry.retryDelayMs)}`
       : null;
 
   const copyPayload = [
@@ -1068,15 +1079,19 @@ export const CommandRow = memo(function CommandRow({
     return (
       <div className="space-y-1">
         {htmlMeta ? (
-          <Suspense fallback={null}>
-            <HtmlRenderFrame
-              meta={htmlMeta}
-              onOpenImage={onOpenImage}
-              onForwardedShortcut={onForwardedShortcut}
-              onInspectToolCall={hideRedundantBar ? () => setExpanded((prev) => !prev) : undefined}
-              inspectToolCallOpen={hideRedundantBar ? expanded : undefined}
-            />
-          </Suspense>
+          <PanelErrorBoundary panelName="HTML preview" inline={true}>
+            <Suspense fallback={null}>
+              <HtmlRenderFrame
+                meta={htmlMeta}
+                onOpenImage={onOpenImage}
+                onForwardedShortcut={onForwardedShortcut}
+                onInspectToolCall={
+                  hideRedundantBar ? () => setExpanded((prev) => !prev) : undefined
+                }
+                inspectToolCallOpen={hideRedundantBar ? expanded : undefined}
+              />
+            </Suspense>
+          </PanelErrorBoundary>
         ) : null}
 
         {sentMessage ? (
@@ -1114,14 +1129,12 @@ export const CommandRow = memo(function CommandRow({
         ) : null}
 
         {expanded ? (
-          <Suspense fallback={null}>
-            <CommandRowExpanded
-              kind="dynamic_tool"
-              threadId={owningThreadId}
-              item={item}
-              onOpenImage={onOpenImage}
-            />
-          </Suspense>
+          <CommandRowExpanded
+            kind="dynamic_tool"
+            threadId={owningThreadId}
+            item={item}
+            onOpenImage={onOpenImage}
+          />
         ) : null}
       </div>
     );
@@ -1188,15 +1201,13 @@ export const CommandRow = memo(function CommandRow({
           </button>
         </div>
         {expanded ? (
-          <Suspense fallback={null}>
-            <CommandRowExpanded
-              kind="subagent"
-              threadId={owningThreadId}
-              item={item}
-              projectRoot={projectRoot}
-              onOpenImage={onOpenImage}
-            />
-          </Suspense>
+          <CommandRowExpanded
+            kind="subagent"
+            threadId={owningThreadId}
+            item={item}
+            projectRoot={projectRoot}
+            onOpenImage={onOpenImage}
+          />
         ) : null}
       </div>
     );
@@ -1261,9 +1272,7 @@ export const CommandRow = memo(function CommandRow({
           <TrailingChevron expanded={expanded} />
         </button>
         {expanded ? (
-          <Suspense fallback={null}>
-            <CommandRowExpanded kind="command_execution" threadId={owningThreadId} item={item} />
-          </Suspense>
+          <CommandRowExpanded kind="command_execution" threadId={owningThreadId} item={item} />
         ) : null}
       </div>
     );
@@ -1303,7 +1312,7 @@ export const CommandRow = memo(function CommandRow({
           ) : durationMs !== null && durationMs >= 1_000 ? (
             <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
               <span className="shrink-0 text-[var(--ink-secondary)]">
-                Thought for {formatDurationMeta(durationMs)}
+                Thought for {formatDurationMs(durationMs)}
               </span>
               {headPreview ? (
                 <span className="min-w-0 truncate text-[var(--ink-muted)]">{headPreview}</span>
@@ -1360,9 +1369,7 @@ export const CommandRow = memo(function CommandRow({
           <TrailingChevron expanded={expanded} />
         </button>
         {expanded ? (
-          <Suspense fallback={null}>
-            <CommandRowExpanded kind="file_change" item={item} projectRoot={projectRoot} />
-          </Suspense>
+          <CommandRowExpanded kind="file_change" item={item} projectRoot={projectRoot} />
         ) : null}
       </div>
     );
@@ -1407,9 +1414,7 @@ export const CommandRow = memo(function CommandRow({
           <TrailingChevron expanded={expanded} />
         </button>
         {expanded ? (
-          <Suspense fallback={null}>
-            <CommandRowExpanded kind="file_search" item={item} projectRoot={projectRoot} />
-          </Suspense>
+          <CommandRowExpanded kind="file_search" item={item} projectRoot={projectRoot} />
         ) : null}
       </div>
     );
@@ -1446,11 +1451,7 @@ export const CommandRow = memo(function CommandRow({
           {failed ? <span className={FAILED_BADGE_CLASS}>failed</span> : null}
           <TrailingChevron expanded={expanded} />
         </button>
-        {expanded ? (
-          <Suspense fallback={null}>
-            <CommandRowExpanded kind="web_search" item={item} />
-          </Suspense>
-        ) : null}
+        {expanded ? <CommandRowExpanded kind="web_search" item={item} /> : null}
       </div>
     );
   }
@@ -1498,9 +1499,7 @@ export const CommandRow = memo(function CommandRow({
           <TrailingChevron expanded={expanded} />
         </button>
         {expanded ? (
-          <Suspense fallback={null}>
-            <CommandRowExpanded kind="todo_list" item={item} onJumpToPlan={jumpHandler} />
-          </Suspense>
+          <CommandRowExpanded kind="todo_list" item={item} onJumpToPlan={jumpHandler} />
         ) : null}
       </div>
     );

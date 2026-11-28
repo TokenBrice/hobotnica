@@ -4296,6 +4296,7 @@ export const OrchestrationV2OlderSettledThreadsPage = Schema.Struct({
   snapshotSequence: NonNegativeInt,
   threads: Schema.Array(OrchestrationV2ThreadShell),
   counts: Schema.Array(OrchestrationV2OlderSettledCount),
+  nextCursor: Schema.optionalKey(Schema.NullOr(OrchestrationV2OlderSettledCursor)),
 });
 export type OrchestrationV2OlderSettledThreadsPage =
   typeof OrchestrationV2OlderSettledThreadsPage.Type;
@@ -4461,6 +4462,7 @@ export class OrchestrationV2GetThreadProjectionError extends Schema.TaggedError<
   {
     threadId: ThreadId,
     message: Schema.String,
+    reason: Schema.optionalKey(Schema.Literals(["not_found"])),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}

@@ -26,9 +26,9 @@ import {
 } from "../markdown/highlightBridge.ts";
 import { resolvePreferredEditor, type LightboxImage } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { formatElapsedDuration } from "../state/elapsedTimer.ts";
+import { formatDurationMs } from "../state/elapsedTimer.ts";
 import { MarkdownContent } from "./MarkdownContent.tsx";
-import { retryableLazy } from "./PanelErrorBoundary.tsx";
+import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
 
 const UnifiedDiffView = retryableLazy(() =>
@@ -89,13 +89,6 @@ function computeItemDurationMs(item: {
   const end = Date.parse(item.completedAt);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
   return end - start;
-}
-
-function formatDurationMeta(ms: number): string {
-  if (ms < 60_000) {
-    return `${(ms / 1_000).toFixed(1).replace(/\.0$/u, "")}s`;
-  }
-  return formatElapsedDuration(0, ms);
 }
 
 function useCopyState() {
@@ -510,7 +503,7 @@ function CommandExecutionExpanded({
               <span>{item.status}</span>
             )}
             {durationMs !== null && durationMs >= 1_000 ? (
-              <span className="tabular-nums">· {formatDurationMeta(durationMs)}</span>
+              <span className="tabular-nums">· {formatDurationMs(durationMs)}</span>
             ) : null}
           </span>
         </div>
@@ -794,21 +787,23 @@ function FileChangeExpanded({
       ) : null}
 
       {hasDiffPayload ? (
-        <Suspense
-          fallback={
-            <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 font-mono text-2xs text-[var(--ink-muted)]">
-              Loading diff...
-            </div>
-          }
-        >
-          <UnifiedDiffView
-            diffStr={item.diffStr}
-            oldStr={item.oldStr}
-            newStr={item.newStr}
-            fileName={relMainPath}
-            onOpenFile={() => openPath(item.fileName)}
-          />
-        </Suspense>
+        <PanelErrorBoundary panelName="Diff View" inline={true}>
+          <Suspense
+            fallback={
+              <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 font-mono text-2xs text-[var(--ink-muted)]">
+                Loading diff...
+              </div>
+            }
+          >
+            <UnifiedDiffView
+              diffStr={item.diffStr}
+              oldStr={item.oldStr}
+              newStr={item.newStr}
+              fileName={relMainPath}
+              onOpenFile={() => openPath(item.fileName)}
+            />
+          </Suspense>
+        </PanelErrorBoundary>
       ) : null}
     </div>
   );

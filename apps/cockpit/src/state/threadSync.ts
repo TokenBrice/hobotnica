@@ -33,6 +33,7 @@ export interface ActiveThreadState {
   readonly expandedDeferredWorkAnchors: Readonly<Record<string, boolean>>;
   readonly loadingDeferredWorkCursors: Readonly<Record<string, boolean>>;
   readonly error: string | null;
+  readonly unavailable: boolean;
 }
 
 export interface StickyTodoPlan {
@@ -183,6 +184,7 @@ export function createInitialActiveThreadState(): ActiveThreadState {
     expandedDeferredWorkAnchors: {},
     loadingDeferredWorkCursors: {},
     error: null,
+    unavailable: false,
   };
 }
 
@@ -203,6 +205,7 @@ export function selectActiveThreadState(
     expandedDeferredWorkAnchors: {},
     loadingDeferredWorkCursors: {},
     error: null,
+    unavailable: false,
   };
 }
 
@@ -339,7 +342,7 @@ export function applyThreadStreamItem(
   if (item.kind === "snapshot") {
     const rawProjection = item.projection as unknown as WireOrchestrationV2ThreadProjection;
     const projection = normalizeSnapshotProjection(rawProjection, item.turnItemsOmitLocalVisible);
-    return {
+    const next = {
       ...state,
       snapshotGeneration: state.snapshotGeneration + 1,
       lastSequence: item.snapshotSequence,
@@ -351,7 +354,66 @@ export function applyThreadStreamItem(
       expandedDeferredWorkAnchors: {},
       loadingDeferredWorkCursors: {},
       error: null,
+      unavailable: false,
     };
+    const previous = state.projection;
+    const first = projection.visibleTurnItems[0];
+    if (
+      previous === null ||
+      state.lastSequence === null ||
+      previous.thread.id !== projection.thread.id ||
+      !next.hasMoreHistory ||
+      first === undefined ||
+      item.snapshotSequence < state.lastSequence ||
+      (state.latestLocalTurnOrdinal !== null &&
+        item.latestLocalTurnOrdinal !== undefined &&
+        (item.latestLocalTurnOrdinal ?? -1) < state.latestLocalTurnOrdinal)
+    ) {
+      return next;
+    }
+
+    // Positions are renumbered on the wire. A shared first row proves where the windows join.
+    const boundary = rowIdentity(first);
+    const boundaryIndex = previous.visibleTurnItems.findIndex(
+      (row) => rowIdentity(row) === boundary && row.item.ordinal === first.item.ordinal,
+    );
+    if (boundaryIndex <= 0) return next;
+    const olderRows = previous.visibleTurnItems.slice(0, boundaryIndex);
+    const previousRunStatuses = new Map(previous.runs.map((run) => [run.id, run.status]));
+    const runStatuses = new Map(projection.runs.map((run) => [run.id, run.status]));
+    if (
+      olderRows.some(({ item, visibility }) => {
+        if (
+          item.status === "idle" ||
+          item.status === "pending" ||
+          item.status === "running" ||
+          item.status === "waiting"
+        ) {
+          return true;
+        }
+        if (item.runId === null) return false;
+        const previousStatus = previousRunStatuses.get(item.runId);
+        const status = runStatuses.get(item.runId);
+        return (
+          previousStatus !== status ||
+          previousStatus === "queued" ||
+          (previousStatus !== undefined && ACTIVE_RUN_STATUSES.has(previousStatus)) ||
+          (visibility === "local" && status === "rolled_back")
+        );
+      })
+    ) {
+      return next;
+    }
+    const subagentIds = new Set(
+      olderRows.flatMap(({ item }) => (item.type === "subagent" ? [item.subagentId] : [])),
+    );
+    return mergeOlderHistoryPage(next, next.snapshotGeneration, {
+      snapshotSequence: item.snapshotSequence,
+      items: olderRows,
+      subagents: previous.subagents.filter((subagent) => subagentIds.has(subagent.id)),
+      nextCursor: state.historyCursor,
+      hasMoreHistory: state.hasMoreHistory,
+    });
   }
 
   if (item.kind === "event") {

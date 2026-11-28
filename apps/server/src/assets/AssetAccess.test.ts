@@ -104,16 +104,20 @@ const oversizedScreenshotItem = {
   },
 };
 
+const truncatedScreenshotItem = {
+  ...screenshotItem,
+  id: TurnItemId.make("tool-screenshot-truncated"),
+  output: [{ type: "image", mimeType: "image/png", data: "iVBORw0KGgo… [truncated for storage]" }],
+};
+
 const layerTest = Layer.mergeAll(
   NodeHttpPlatform.layer,
   Layer.mock(Orchestrator.OrchestratorV2)({
     getTurnItem: ({ itemId }) =>
       Effect.succeed(
-        itemId === screenshotItem.id
-          ? screenshotItem
-          : itemId === oversizedScreenshotItem.id
-            ? oversizedScreenshotItem
-            : null,
+        [screenshotItem, oversizedScreenshotItem, truncatedScreenshotItem].find(
+          (item) => item.id === itemId,
+        ) ?? null,
       ),
   }),
   layerConfig,
@@ -214,6 +218,10 @@ describe("AssetAccess", () => {
         resource: { ...resource, itemId: oversizedScreenshotItem.id },
       }).pipe(Effect.flip);
       expect(oversized._tag).toBe("AssetWorkspaceAssetNotFoundError");
+      const truncated = yield* issueAssetUrl({
+        resource: { ...resource, itemId: truncatedScreenshotItem.id },
+      }).pipe(Effect.flip);
+      expect(truncated._tag).toBe("AssetWorkspaceAssetNotFoundError");
     }).pipe(Effect.provide(layerTest)),
   );
 

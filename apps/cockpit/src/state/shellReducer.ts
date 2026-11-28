@@ -275,13 +275,13 @@ export function applyOlderSettledThreadsPage(
     };
   }
 
-  // Server returns counts only when limit === 0; gate paging on returned page size and keep counts.
   const lastThread = page.threads.at(-1);
-  const hasMore =
-    page.threads.length >= limit && lastThread !== undefined && lastThread.settledAt !== null;
-  const nextCursor: WireOrchestrationV2OlderSettledCursor | null = hasMore
-    ? { settledAt: lastThread.settledAt!, threadId: lastThread.id }
-    : null;
+  const nextCursor: WireOrchestrationV2OlderSettledCursor | null =
+    page.nextCursor !== undefined
+      ? page.nextCursor
+      : page.threads.length >= limit && lastThread?.settledAt != null
+        ? { settledAt: lastThread.settledAt, threadId: lastThread.id }
+        : null;
   const preservedCounts = hasPageCounts ? page.counts : (state.olderSettled?.counts ?? []);
 
   if (scopeKey !== null) {
