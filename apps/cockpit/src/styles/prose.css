@@ -1,0 +1,335 @@
+:root:is([data-stream-width="wide"], [data-stream-width="full"])
+  .cockpit-prose
+  > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6),
+:root:is([data-stream-width="wide"], [data-stream-width="full"])
+  .cockpit-prose
+  > div
+  > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
+  max-width: 72ch;
+}
+
+.cockpit-prose > :first-child,
+.cockpit-prose > div:first-child > :first-child {
+  margin-top: 0;
+}
+
+.cockpit-prose > :last-child,
+.cockpit-prose > div:last-child > :last-child {
+  margin-bottom: 0;
+}
+
+.cockpit-prose p {
+  margin: 0.75em 0;
+  text-wrap: pretty;
+}
+
+.cockpit-prose strong,
+.cockpit-prose b {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.cockpit-prose h1,
+.cockpit-prose h2,
+.cockpit-prose h3,
+.cockpit-prose h4,
+.cockpit-prose h5,
+.cockpit-prose h6 {
+  margin: 1.15em 0 0.45em;
+  font-weight: 600;
+  color: var(--ink-primary);
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
+.cockpit-prose h1 {
+  font-size: 1.2em;
+}
+
+.cockpit-prose h2 {
+  font-size: 1.067em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.cockpit-prose-compact h2 {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.cockpit-prose h3 {
+  font-size: 1em;
+}
+
+.cockpit-prose h4 {
+  font-size: 0.867em;
+}
+
+.cockpit-prose h5,
+.cockpit-prose h6 {
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.cockpit-prose ul,
+.cockpit-prose ol {
+  margin: 0.65em 0;
+  padding-left: 1.35rem;
+}
+
+.cockpit-prose ul {
+  list-style-type: disc;
+}
+
+.cockpit-prose ul ul {
+  list-style-type: circle;
+}
+
+.cockpit-prose ul ul ul {
+  list-style-type: square;
+}
+
+.cockpit-prose ol {
+  list-style-type: decimal;
+}
+
+.cockpit-prose li {
+  margin: 0.25em 0;
+}
+
+.cockpit-prose li::marker {
+  color: var(--ink-muted);
+}
+
+.cockpit-prose li > ul,
+.cockpit-prose li > ol,
+.cockpit-prose li > p {
+  margin: 0.25em 0;
+}
+
+.cockpit-prose li:has(> input[type="checkbox"]),
+.cockpit-prose li:has(> p:first-child > input[type="checkbox"]) {
+  list-style: none;
+  margin-left: -1.15rem;
+}
+
+.cockpit-prose input[type="checkbox"] {
+  accent-color: var(--status-success);
+  margin-right: 0.45rem;
+  vertical-align: -0.08em;
+}
+
+.cockpit-prose a {
+  color: inherit;
+  text-decoration: underline 1px var(--ink-link-underline);
+  text-underline-offset: 0.22em;
+}
+
+.cockpit-prose a:hover {
+  text-decoration-color: currentColor;
+}
+
+.cockpit-prose a[href^="file:///"],
+.cockpit-prose a[href^="/"],
+.cockpit-prose a[href^="./"],
+.cockpit-prose a[href^="../"] {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  text-decoration-style: dotted;
+}
+
+.cockpit-prose a[href^="hobotnica-thread://"] {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-chip);
+  background-color: rgba(162, 142, 232, 0.14);
+  padding: 0.05em 0.4em;
+  color: var(--accent-brand);
+  font-size: 0.875em;
+  text-decoration: none;
+}
+
+.cockpit-prose a[href^="hobotnica-thread://"]:hover {
+  background-color: rgba(162, 142, 232, 0.22);
+}
+
+.cockpit-prose :not(pre) > code {
+  border-radius: var(--radius-chip);
+  background-color: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--hairline-subtle);
+  color: var(--ink-primary);
+  padding: 0.1em 0.34em;
+  font-family: var(--font-mono);
+  font-size: 0.867em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.cockpit-prose pre {
+  margin: 0.75rem 0;
+  overflow-x: auto;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-code);
+  padding: 0.75rem 0.875rem;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.cockpit-prose pre code {
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  padding: 0;
+  font-size: inherit;
+}
+
+.cockpit-prose blockquote {
+  margin: 0.75em 0;
+  border-left: 2px solid var(--hairline-strong);
+  padding: 0.15rem 0 0.15rem 0.9rem;
+  color: var(--ink-secondary);
+}
+
+.cockpit-prose blockquote > :first-child {
+  margin-top: 0;
+}
+
+.cockpit-prose blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.cockpit-prose hr {
+  margin: 1.15rem 0;
+  border: 0;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.md-table-scroll {
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-panel);
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 0.85rem 0;
+}
+
+.cockpit-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.867em;
+  margin: 0.85rem 0;
+}
+
+.md-table-scroll table {
+  margin: 0;
+}
+
+.cockpit-prose th,
+.cockpit-prose td {
+  border: 0;
+  border-bottom: 1px solid var(--hairline-subtle);
+  padding: 0.45rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.md-table-scroll th,
+.md-table-scroll td {
+  overflow-wrap: break-word;
+}
+
+.cockpit-prose th {
+  border-bottom-color: var(--hairline-strong);
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  background-color: var(--surface-subtle);
+}
+
+.cockpit-prose tbody tr:hover {
+  background-color: var(--surface-hover);
+}
+
+.cockpit-prose tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.cockpit-prose mark {
+  background-color: var(--status-needs-you-surface);
+  color: var(--ink-primary);
+  border-radius: var(--radius-chip);
+  padding: 0.05em 0.25em;
+}
+
+.cockpit-prose del,
+.cockpit-prose s {
+  color: var(--ink-muted);
+  text-decoration-color: var(--ink-faint);
+}
+
+.cockpit-prose details {
+  margin: 0.75em 0;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-panel);
+  padding: 0.5rem 0.75rem;
+}
+
+.cockpit-prose summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.cockpit-prose details[open] > summary {
+  margin-bottom: 0.45rem;
+}
+
+.cockpit-prose dl {
+  margin: 0.75em 0;
+}
+
+.cockpit-prose dt {
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin-top: 0.5em;
+}
+
+.cockpit-prose dt:first-child {
+  margin-top: 0;
+}
+
+.cockpit-prose dd {
+  margin: 0.15em 0 0 1rem;
+  color: var(--ink-secondary);
+}
+
+.cockpit-prose img {
+  max-width: 100%;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--hairline-subtle);
+  cursor: zoom-in;
+}
+
+.cockpit-prose[data-streaming="true"]
+  > div:last-child
+  > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+.cockpit-prose[data-streaming="true"]
+  > div:last-child
+  > :is(ul, ol):last-child
+  > li:last-child::after,
+.cockpit-prose[data-streaming="true"] > :is(ul, ol):last-child > li:last-child::after,
+.cockpit-prose[data-streaming="true"] > blockquote:last-child > :is(p, div):last-child::after {
+  content: "";
+  display: inline-block;
+  width: 0.45em;
+  height: 1.02em;
+  margin-left: 0.18em;
+  vertical-align: -0.14em;
+  border-radius: 1px;
+  background-color: var(--stream-caret, var(--accent-brand));
+}

@@ -47,11 +47,7 @@ import {
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
-import {
-  QUOTA_WARNING_COLOR,
-  resolveProviderVisualMeta,
-  summarizeProviderQuota,
-} from "../state/providerOptions.ts";
+import { resolveProviderVisualMeta, summarizeProviderQuota } from "../state/providerOptions.ts";
 import {
   detectWorkingSetCollisions,
   formatCompactModelEffort,
@@ -267,7 +263,7 @@ const ThreadDetailsSection = memo(function ThreadDetailsSection({
                   <span
                     className="tabular-nums shrink-0 font-mono text-2xs"
                     style={{
-                      color: win.isWarning ? QUOTA_WARNING_COLOR : "var(--ink-muted)",
+                      color: win.isWarning ? "var(--status-needs-you)" : "var(--ink-muted)",
                     }}
                   >
                     {Math.round(win.remainingPercent)}%
@@ -279,7 +275,9 @@ const ThreadDetailsSection = memo(function ThreadDetailsSection({
                     className="h-full rounded-full"
                     style={{
                       width: `${Math.round(win.remainingPercent)}%`,
-                      backgroundColor: win.isWarning ? QUOTA_WARNING_COLOR : "var(--ink-secondary)",
+                      backgroundColor: win.isWarning
+                        ? "var(--status-needs-you)"
+                        : "var(--ink-secondary)",
                     }}
                   />
                   {win.paceTickRatio !== null ? (

@@ -138,21 +138,15 @@ describe("ProviderIcons", () => {
     expect(container.querySelector("feGaussianBlur")).toBeNull();
   });
 
-  it("contains zero base64 data:image PNGs or Effect imports in ProviderIcons and ProjectMonogram source", () => {
-    const providerIconsSrc = NodeFS.readFileSync(
-      NodePath.join(import.meta.dirname, "ProviderIcons.tsx"),
-      "utf8",
-    );
-    const monogramSrc = NodeFS.readFileSync(
-      NodePath.join(import.meta.dirname, "ProjectMonogram.tsx"),
-      "utf8",
-    );
+  it.each(["ProviderIcons.tsx", "ProjectMonogram.tsx", "GitIcons.tsx"])(
+    "keeps image data URLs and Effect imports out of %s",
+    (filename) => {
+      const source = NodeFS.readFileSync(NodePath.join(import.meta.dirname, filename), "utf8");
 
-    expect(providerIconsSrc).not.toMatch(/data:image\//i);
-    expect(monogramSrc).not.toMatch(/data:image\//i);
-    expect(providerIconsSrc).not.toMatch(/from\s+["']effect(?:\/|["'])/);
-    expect(monogramSrc).not.toMatch(/from\s+["']effect(?:\/|["'])/);
-  });
+      expect(source).not.toMatch(/data:image\//i);
+      expect(source).not.toMatch(/from\s+["']effect(?:\/|["'])/);
+    },
+  );
 });
 
 describe("ProjectMonogram", () => {

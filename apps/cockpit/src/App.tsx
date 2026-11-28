@@ -16,26 +16,24 @@ import {
 } from "react";
 
 import { AuthGate } from "./components/AuthGate.tsx";
-import { Composer, type ComposerSubmitPayload } from "./components/Composer.tsx";
+import type { ComposerSubmitPayload } from "./components/Composer.tsx";
 import { NavRail } from "./components/NavRail.tsx";
 import {
   PanelErrorBoundary,
   retryableLazy,
   type PanelErrorBoundaryProps,
 } from "./components/PanelErrorBoundary.tsx";
-import { StreamHeader } from "./components/StreamHeader.tsx";
-import { Timeline } from "./components/Timeline.tsx";
 
 export { PanelErrorBoundary, type PanelErrorBoundaryProps };
 import { resolveCompareCandidateKeys } from "./state/fleetReducer.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts";
 import { selectChildPendingOperatorActionsForRoot } from "./state/shellReducer.ts";
 import { summarizeFleet } from "./state/subagentFormat.ts";
-import {
-  selectPendingOperatorActions,
-  selectQueuedRuns,
-  selectStickyTodoPlan,
-} from "./state/threadSync.ts";
+import { selectPendingOperatorActions, selectStickyTodoPlan } from "./state/threadSync.ts";
+
+const loadStreamColumn = () =>
+  import("./components/StreamColumn.tsx").then((mod) => ({ default: mod.StreamColumn }));
+const StreamColumn = retryableLazy(loadStreamColumn);
 
 const AddProjectModal = retryableLazy(() =>
   import("./components/AddProjectModal.tsx").then((mod) => ({ default: mod.AddProjectModal })),
@@ -60,22 +58,11 @@ const LiveChildInspector = retryableLazy(() =>
     default: mod.LiveChildInspector,
   })),
 );
-const NeedsYouTray = retryableLazy(() =>
-  import("./components/NeedsYouTray.tsx").then((mod) => ({ default: mod.NeedsYouTray })),
-);
 const NewThreadDraft = retryableLazy(() =>
   import("./components/NewThreadDraft.tsx").then((mod) => ({ default: mod.NewThreadDraft })),
 );
-const QueueTray = retryableLazy(() =>
-  import("./components/QueueTray.tsx").then((mod) => ({ default: mod.QueueTray })),
-);
 const SettingsModal = retryableLazy(() =>
   import("./components/SettingsModal.tsx").then((mod) => ({ default: mod.SettingsModal })),
-);
-const WorktreeSetupStrip = retryableLazy(() =>
-  import("./components/WorktreeSetupStrip.tsx").then((mod) => ({
-    default: mod.WorktreeSetupStrip,
-  })),
 );
 import {
   matchesLetterShortcut,
@@ -143,9 +130,6 @@ function CockpitWorkspace() {
   const providers = useCockpitStore((state) => state.providers);
   const shell = useCockpitStore((state) => state.shell);
   const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
-  const worktreeSetup = useCockpitStore((state) =>
-    state.activeThreadId ? (state.worktreeSetupByThreadId[state.activeThreadId] ?? null) : null,
-  );
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsEntries = useCockpitStore((state) =>
     state.activeThreadId
@@ -190,10 +174,44 @@ function CockpitWorkspace() {
 
   const navSearchRef = useRef<HTMLInputElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingComposerFocusRef = useRef<string | null>(null);
   const fleetRailRef = useRef<HTMLElement | null>(null);
   const inspectorRef = useRef<HTMLElement | null>(null);
   const fleetOverlayDialogRef = useRef<HTMLDivElement | null>(null);
   const inspectorOverlayDialogRef = useRef<HTMLDivElement | null>(null);
+
+  const focusComposerAfterRender = useCallback((threadId: string | null) => {
+    pendingComposerFocusRef.current = threadId;
+    setTimeout(() => {
+      if (
+        pendingComposerFocusRef.current !== threadId ||
+        useCockpitStore.getState().activeThreadId !== threadId
+      ) {
+        return;
+      }
+      const textarea = composerTextareaRef.current;
+      if (textarea) {
+        pendingComposerFocusRef.current = null;
+        textarea.focus();
+      }
+    }, 0);
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prefetches the lazy stream column once authenticated with an active thread so it overlaps WS hydration
+  useEffect(() => {
+    if (activeThreadId === null) return;
+    void loadStreamColumn().catch(() => undefined);
+  }, [activeThreadId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels stale delayed composer focus requests if the user switches away to another thread
+  useEffect(() => {
+    if (
+      pendingComposerFocusRef.current !== null &&
+      pendingComposerFocusRef.current !== activeThreadId
+    ) {
+      pendingComposerFocusRef.current = null;
+    }
+  }, [activeThreadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs persisted stream width preference onto document root data attribute for CSS custom property
   useEffect(() => {
@@ -218,12 +236,6 @@ function CockpitWorkspace() {
   const activeRun = selectActiveRun(projection);
   const project = thread ? (shell.projectsById[thread.projectId] ?? null) : null;
   const cwd = thread?.worktreePath ?? project?.workspaceRoot ?? null;
-  const retryableRun =
-    projection?.runs.find(
-      (run) =>
-        run.workspacePreparation !== undefined &&
-        (run.status === "failed" || run.status === "cancelled" || run.status === "preparing"),
-    ) ?? null;
 
   const fleetAgents = useMemo(() => {
     if (!activeThreadId) return [];
@@ -404,6 +416,7 @@ function CockpitWorkspace() {
         }
 
         if (shortcut.code === "Digit1") {
+          pendingComposerFocusRef.current = null;
           if (viewportWidthNow < SIDEBAR_OVERLAY_BREAKPOINT_PX) {
             const nextOpen = !currentState.navOverlayOpen;
             currentState.setNavOverlayOpen(nextOpen);
@@ -451,11 +464,12 @@ function CockpitWorkspace() {
             currentState.inspectSubagent(null);
           }
           composerTextareaRef.current?.focus();
-          setTimeout(() => composerTextareaRef.current?.focus(), 0);
+          focusComposerAfterRender(currentThreadId);
           return true;
         }
 
         if (shortcut.code === "Digit3") {
+          pendingComposerFocusRef.current = null;
           if (currentThreadId) {
             const currentAgents = resolveCurrentAgents();
             const currentlyVisible = resolveEffectiveFleetOpen(
@@ -491,6 +505,7 @@ function CockpitWorkspace() {
         }
 
         if (shortcut.code === "Digit4") {
+          pendingComposerFocusRef.current = null;
           if (currentState.inspectedChild.target !== null) {
             const activeEl = globalThis.document?.activeElement ?? null;
             const inspectorHasFocus = Boolean(
@@ -626,7 +641,7 @@ function CockpitWorkspace() {
       }
       return false;
     },
-    [lightbox, selectThread],
+    [focusComposerAfterRender, lightbox, selectThread],
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers global keyboard shortcuts (event.code for digits, event.key for letters/punctuation) and Escape cascade on window
@@ -758,9 +773,9 @@ function CockpitWorkspace() {
         return { ...current, text: nextText };
       });
       setCompareOpen(false);
-      setTimeout(() => composerTextareaRef.current?.focus(), 0);
+      focusComposerAfterRender(activeThreadId);
     },
-    [activeThreadId, setCompareOpen, updateThreadDraft],
+    [activeThreadId, focusComposerAfterRender, setCompareOpen, updateThreadDraft],
   );
 
   const handleActiveThreadSubmit = async (payload: ComposerSubmitPayload) => {
@@ -980,69 +995,49 @@ function CockpitWorkspace() {
         {layout.showStream ? (
           <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
             {activeThreadId && thread ? (
-              <>
-                <StreamHeader
-                  isHalfTile={layout.isHalfTile}
-                  fleetVisible={layout.showFleet}
-                  inspectorVisible={layout.showInspector}
-                  showNavToggle={!layout.showNavInline}
-                  isSidebarCollapsed={isDesktopSidebarCollapsed}
-                  onOpenNav={handleOpenNav}
-                />
-                {errorBanner}
-                {worktreeSetup ? (
-                  <PanelErrorBoundary panelName="Worktree Setup" inline={true}>
-                    <Suspense fallback={null}>
-                      <WorktreeSetupStrip
-                        threadId={activeThreadId}
-                        snapshot={worktreeSetup}
-                        retryableRun={retryableRun}
-                      />
-                    </Suspense>
-                  </PanelErrorBoundary>
-                ) : null}
-                <Timeline
-                  key={activeThreadId}
-                  threadId={activeThreadId}
-                  fleetVisible={layout.showFleet}
-                  rightColumnVisible={layout.showRightColumn}
-                  onOpenImage={handleOpenImage}
-                  onForwardedShortcut={handleForwardedShortcut}
-                />
-                {hasNeedsYou ? (
-                  <PanelErrorBoundary panelName="Needs You" inline={true}>
-                    <Suspense fallback={null}>
-                      <NeedsYouTray threadId={activeThreadId} />
-                    </Suspense>
-                  </PanelErrorBoundary>
-                ) : null}
-                {selectQueuedRuns(projection).length > 0 ? (
-                  <PanelErrorBoundary panelName="Queued Messages" inline={true}>
-                    <Suspense fallback={null}>
-                      <QueueTray threadId={activeThreadId} />
-                    </Suspense>
-                  </PanelErrorBoundary>
-                ) : null}
-                <Composer
-                  draftKey={activeThreadId}
-                  threadId={activeThreadId}
-                  providers={providers}
-                  modelSelection={thread.modelSelection}
-                  interactionMode={thread.interactionMode}
-                  runtimeMode={thread.runtimeMode}
-                  cwd={cwd}
-                  hasActiveRun={activeRun !== null}
-                  textareaRef={composerTextareaRef}
-                  modelPickerOpenNonce={modelPickerOpenNonce}
-                  onChangeModelSelection={handleModelSelectionChange}
-                  onChangeInteractionMode={handleInteractionModeChange}
-                  onChangeRuntimeMode={handleRuntimeModeChange}
-                  onSubmitMessage={handleActiveThreadSubmit}
-                  onStopActiveRun={handleStopActiveRun}
-                  onForkThread={handleForkThread}
-                  onSettleThread={handleSettleThread}
-                />
-              </>
+              <PanelErrorBoundary panelName="Stream" placement="main" resetKey={activeThreadId}>
+                <Suspense
+                  fallback={
+                    <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--surface-canvas)]" />
+                  }
+                >
+                  <StreamColumn
+                    threadId={activeThreadId}
+                    projection={projection}
+                    errorBanner={errorBanner}
+                    hasNeedsYou={hasNeedsYou}
+                    fleetVisible={layout.showFleet}
+                    pendingComposerFocusRef={pendingComposerFocusRef}
+                    header={{
+                      isHalfTile: layout.isHalfTile,
+                      inspectorVisible: layout.showInspector,
+                      showNavToggle: !layout.showNavInline,
+                      isSidebarCollapsed: isDesktopSidebarCollapsed,
+                      onOpenNav: handleOpenNav,
+                    }}
+                    rightColumnVisible={layout.showRightColumn}
+                    onOpenImage={handleOpenImage}
+                    onForwardedShortcut={handleForwardedShortcut}
+                    composer={{
+                      providers,
+                      modelSelection: thread.modelSelection,
+                      interactionMode: thread.interactionMode,
+                      runtimeMode: thread.runtimeMode,
+                      cwd,
+                      hasActiveRun: activeRun !== null,
+                      textareaRef: composerTextareaRef,
+                      modelPickerOpenNonce,
+                      onChangeModelSelection: handleModelSelectionChange,
+                      onChangeInteractionMode: handleInteractionModeChange,
+                      onChangeRuntimeMode: handleRuntimeModeChange,
+                      onSubmitMessage: handleActiveThreadSubmit,
+                      onStopActiveRun: handleStopActiveRun,
+                      onForkThread: handleForkThread,
+                      onSettleThread: handleSettleThread,
+                    }}
+                  />
+                </Suspense>
+              </PanelErrorBoundary>
             ) : (
               <>
                 {errorBanner}

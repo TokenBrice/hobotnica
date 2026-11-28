@@ -1,0 +1,33 @@
+.cockpit-diff {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.cockpit-diff-line {
+  display: flex;
+  min-width: 100%;
+  width: max-content;
+  border-left: 2px solid transparent;
+}
+
+.cockpit-diff-add {
+  background-color: var(--surface-diff-add);
+  border-left-color: var(--status-success);
+  color: #c3e9d4;
+}
+
+.cockpit-diff-del {
+  background-color: var(--surface-diff-del);
+  border-left-color: var(--status-failed);
+  color: #f2c6c5;
+}
+
+.cockpit-diff-hunk {
+  background-color: var(--surface-diff-hunk);
+  color: var(--ink-muted);
+}
+
+.cockpit-diff-meta {
+  color: var(--ink-muted);
+}

@@ -14,7 +14,6 @@ export type CanonicalProviderKey = "codex" | "claude" | "gemini" | "glm";
 export interface ProviderVisualMeta {
   readonly key: CanonicalProviderKey | "custom";
   readonly label: string;
-  readonly color: string;
   readonly colorVar: string;
   readonly glyph: string;
   readonly loginCommand: string;
@@ -25,7 +24,6 @@ export const CANONICAL_PROVIDER_META: Readonly<Record<CanonicalProviderKey, Prov
   codex: {
     key: "codex",
     label: "Codex",
-    color: "#34D399",
     colorVar: "var(--provider-codex)",
     glyph: "◆",
     loginCommand: "codex login",
@@ -34,7 +32,6 @@ export const CANONICAL_PROVIDER_META: Readonly<Record<CanonicalProviderKey, Prov
   claude: {
     key: "claude",
     label: "Claude",
-    color: "#E0835A",
     colorVar: "var(--provider-claude)",
     glyph: "▲",
     loginCommand: "claude /login",
@@ -43,7 +40,6 @@ export const CANONICAL_PROVIDER_META: Readonly<Record<CanonicalProviderKey, Prov
   gemini: {
     key: "gemini",
     label: "Gemini",
-    color: "#A78BFA",
     colorVar: "var(--provider-gemini)",
     glyph: "●",
     loginCommand: "",
@@ -52,7 +48,6 @@ export const CANONICAL_PROVIDER_META: Readonly<Record<CanonicalProviderKey, Prov
   glm: {
     key: "glm",
     label: "GLM",
-    color: "#38BDF8",
     colorVar: "var(--provider-glm)",
     glyph: "■",
     loginCommand: "",
@@ -70,7 +65,6 @@ export const CANONICAL_PROVIDER_LIST: ReadonlyArray<ProviderVisualMeta> = [
 const FALLBACK_PROVIDER_META: ProviderVisualMeta = {
   key: "custom",
   label: "Provider",
-  color: "#94A3B8",
   colorVar: "var(--ink-secondary)",
   glyph: "◇",
   loginCommand: "",
@@ -122,7 +116,6 @@ export const INTERACTION_MODE_OPTIONS: ReadonlyArray<{
   { id: "plan", label: "Plan" },
 ];
 
-export const QUOTA_WARNING_COLOR = "#ffb900";
 const QUOTA_LOW_REMAINING_THRESHOLD_PERCENT = 20;
 
 const EFFORT_OPTION_IDS: ReadonlySet<string> = new Set([
@@ -489,7 +482,6 @@ export interface QuotaWindowEvaluation {
   readonly isBehindPace: boolean;
   readonly isLowRemaining: boolean;
   readonly isWarning: boolean;
-  readonly warningColor: string | null;
 }
 
 export function formatResetCountdown(
@@ -553,7 +545,6 @@ export function evaluateQuotaWindow(
     isBehindPace,
     isLowRemaining,
     isWarning,
-    warningColor: isWarning ? QUOTA_WARNING_COLOR : null,
   };
 }
 

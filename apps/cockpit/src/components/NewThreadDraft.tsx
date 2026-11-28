@@ -2,9 +2,7 @@ import type {
   WireModelSelection,
   WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
   WireProviderInteractionMode,
-  WireProviderStatus,
   WireRuntimeMode,
-  WireServerSettings,
   WireVcsRef,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { FolderGit2, GitBranch, PanelLeft, PanelLeftOpen } from "lucide-react";
@@ -16,6 +14,7 @@ import {
   selectNextNeedsYouThreadId,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { pickDefaultModelSelection } from "../state/modelSelection.ts";
 import {
   DEFAULT_INTERACTION_MODE,
   resolveEffectiveDefaultRuntimeMode,
@@ -29,42 +28,6 @@ import {
 import { useViewportClampX } from "../state/useViewportClampX.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { ProjectSwitcher, shortenHomePath } from "./ProjectSwitcher.tsx";
-
-function isEnabledModelSelection(
-  providers: ReadonlyArray<WireProviderStatus>,
-  selection: WireModelSelection | null | undefined,
-): selection is WireModelSelection {
-  if (!selection) return false;
-  const configuredProvider = providers.find(
-    (provider) => provider.instanceId === selection.instanceId,
-  );
-  return configuredProvider === undefined || configuredProvider.enabled !== false;
-}
-
-export function pickDefaultModelSelection(
-  providers: ReadonlyArray<WireProviderStatus>,
-  settings: WireServerSettings | null,
-  projectDefaultModelSelection?: WireModelSelection | null,
-): WireModelSelection | null {
-  if (isEnabledModelSelection(providers, projectDefaultModelSelection)) {
-    return projectDefaultModelSelection;
-  }
-  if (isEnabledModelSelection(providers, settings?.defaultModelSelection)) {
-    return settings.defaultModelSelection;
-  }
-  const readyProvider =
-    providers.find(
-      (provider) => provider.enabled && provider.status === "ready" && provider.models.length > 0,
-    ) ?? providers.find((provider) => provider.enabled && provider.models.length > 0);
-  if (!readyProvider) return null;
-  const defaultModel =
-    readyProvider.models.find((model) => model.isDefault) ?? readyProvider.models[0];
-  if (!defaultModel) return null;
-  return {
-    instanceId: readyProvider.instanceId,
-    model: defaultModel.slug,
-  };
-}
 import { WorktreeSetupStrip } from "./WorktreeSetupStrip.tsx";
 
 export interface NewThreadDraftProps {

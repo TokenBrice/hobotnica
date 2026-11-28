@@ -87,6 +87,22 @@ describe("cockpit CSS and rendering discipline audit", () => {
     expect(violations).toEqual([]);
   });
 
+  it("audits every cockpit stylesheet, including lazy ones, and keeps tokens.css the only Tailwind entry", () => {
+    const cssFiles = collectSourceFiles(SRC_ROOT)
+      .filter((filePath) => filePath.endsWith(".css"))
+      .map((filePath) => NodePath.relative(SRC_ROOT, filePath).replaceAll("\\", "/"));
+    expect(cssFiles).toEqual(
+      expect.arrayContaining(["styles/tokens.css", "styles/prose.css", "styles/diff.css"]),
+    );
+
+    const tailwindEntries = cssFiles.filter((relative) =>
+      /@import\s+["']tailwindcss["']/u.test(
+        NodeFS.readFileSync(NodePath.join(SRC_ROOT, relative), "utf8"),
+      ),
+    );
+    expect(tailwindEntries).toEqual(["styles/tokens.css"]);
+  });
+
   it("excludes test files from Tailwind CSS scanning so audit patterns never leak into production CSS", () => {
     const tokensCss = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "styles/tokens.css"), "utf8");
     expect(tokensCss).toContain('@source not "../**/*.test.*";');

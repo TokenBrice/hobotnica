@@ -47,14 +47,12 @@ import {
   applyUltrathinkOption,
   clearNonStickyOptionsAfterSend,
   filterSlashCommands,
-  getOptionValue,
   isUltrathinkActive,
   resolveEffectiveDefaultRuntimeMode,
   resolveModelOptionDescriptors,
   resolveProviderVisualMeta,
   RUNTIME_MODE_OPTIONS,
   selectPrimaryWarningQuotaWindow,
-  setOptionValue,
   type CockpitSlashCommandDefinition,
 } from "../state/providerOptions.ts";
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
@@ -84,7 +82,7 @@ export interface ComposerSubmitPayload {
 export interface ComposerProps {
   readonly draftKey: string;
   readonly threadId: string | null;
-  readonly providers?: ReadonlyArray<WireProviderStatus> | undefined;
+  readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly modelSelection: WireModelSelection | null;
   readonly runtimeMode?: WireRuntimeMode | undefined;
   readonly interactionMode: WireProviderInteractionMode;
@@ -96,7 +94,7 @@ export interface ComposerProps {
   readonly modelPickerOpenNonce?: number | undefined;
   readonly showPermissionsPill?: boolean | undefined;
   readonly compactBottomSpacing?: boolean | undefined;
-  readonly onChangeModelSelection?: ((selection: WireModelSelection) => void) | undefined;
+  readonly onChangeModelSelection: (selection: WireModelSelection) => void;
   readonly onChangeRuntimeMode?: ((mode: WireRuntimeMode) => void) | undefined;
   readonly onChangeInteractionMode?: ((mode: WireProviderInteractionMode) => void) | undefined;
   readonly onSubmitMessage: (payload: ComposerSubmitPayload) => Promise<void>;
@@ -373,7 +371,7 @@ function PermissionsPill({
 export function Composer({
   draftKey,
   threadId,
-  providers: providersProp,
+  providers,
   modelSelection,
   runtimeMode,
   interactionMode,
@@ -393,7 +391,6 @@ export function Composer({
   onForkThread,
   onSettleThread,
 }: ComposerProps) {
-  const storeProviders = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const activeThreadProjection = useCockpitStore((state) =>
@@ -417,11 +414,6 @@ export function Composer({
   const removeDraftImageUpload = useCockpitStore((state) => state.removeDraftImageUpload);
   const setFleetRailOpen = useCockpitStore((state) => state.setFleetRailOpen);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
-
-  const providers = providersProp ?? storeProviders;
-  const hasDockedModelPicker = Boolean(
-    providersProp !== undefined && onChangeModelSelection !== undefined,
-  );
 
   const [freshContext, setFreshContext] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -604,7 +596,7 @@ export function Composer({
   const handleToggleUltrathink = () => {
     const nextEnabled = !ultrathinkEnabled;
     updateDraft({ ultrathink: nextEnabled });
-    if (modelSelection && onChangeModelSelection) {
+    if (modelSelection) {
       onChangeModelSelection({
         ...modelSelection,
         options: applyUltrathinkOption(modelSelection.options, nextEnabled, optionDescriptors),
@@ -625,7 +617,7 @@ export function Composer({
         updateDraft({ ultrathink: false });
       }
     }
-    onChangeModelSelection?.(next);
+    onChangeModelSelection(next);
   };
 
   const executeBuiltinSlash = (command: string, remainder: string): boolean => {
@@ -803,7 +795,7 @@ export function Composer({
             }
           : null;
       if (cleanedNextSelection !== null) {
-        onChangeModelSelection?.(cleanedNextSelection);
+        onChangeModelSelection(cleanedNextSelection);
       }
       setFreshContext(false);
       useCockpitStore.getState().clearSubmittedDraft(draftKey, {
@@ -1174,109 +1166,6 @@ export function Composer({
               >
                 <ImagePlus className="h-4 w-4" aria-hidden="true" />
               </button>
-
-              {!hasDockedModelPicker ? (
-                <div className="flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeInteractionMode?.(interactionMode === "plan" ? "default" : "plan")
-                    }
-                    aria-pressed={interactionMode === "plan"}
-                    className={`h-7 cursor-pointer rounded-[var(--radius-control)] px-2 text-xs font-medium transition-colors ${
-                      interactionMode === "plan"
-                        ? "bg-[var(--status-working-surface)] text-[var(--status-working)]"
-                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    {interactionMode === "plan" ? "Plan" : "Default"}
-                  </button>
-
-                  {optionDescriptors.map((descriptor) => {
-                    if (!modelSelection || !onChangeModelSelection) return null;
-                    if (descriptor.type === "boolean") {
-                      const rawVal = getOptionValue(modelSelection.options, descriptor.id);
-                      const active =
-                        typeof rawVal === "boolean" ? rawVal : Boolean(descriptor.currentValue);
-                      return (
-                        <button
-                          key={descriptor.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() =>
-                            onChangeModelSelection({
-                              ...modelSelection,
-                              options: setOptionValue(
-                                modelSelection.options,
-                                descriptor.id,
-                                !active,
-                              ),
-                            })
-                          }
-                          className={`h-7 cursor-pointer rounded-[var(--radius-control)] px-2 text-xs transition-colors ${
-                            active
-                              ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
-                              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          {descriptor.label}
-                        </button>
-                      );
-                    }
-
-                    const visibleChoices = descriptor.options.filter(
-                      (opt) => opt.id !== "ultrathink",
-                    );
-                    if (visibleChoices.length === 0) return null;
-                    const rawVal = getOptionValue(modelSelection.options, descriptor.id);
-                    const currentId =
-                      typeof rawVal === "string" && rawVal !== "ultrathink"
-                        ? rawVal
-                        : (descriptor.currentValue ?? visibleChoices[0]?.id ?? "");
-
-                    return (
-                      <select
-                        key={descriptor.id}
-                        aria-label={descriptor.label}
-                        value={currentId}
-                        onChange={(event) =>
-                          onChangeModelSelection({
-                            ...modelSelection,
-                            options: setOptionValue(
-                              modelSelection.options,
-                              descriptor.id,
-                              event.target.value,
-                            ),
-                          })
-                        }
-                        className="h-7 cursor-pointer rounded-[var(--radius-control)] border border-transparent bg-transparent px-1.5 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus:outline-none"
-                      >
-                        {visibleChoices.map((choice) => (
-                          <option key={choice.id} value={choice.id}>
-                            {descriptor.label}: {choice.label}
-                          </option>
-                        ))}
-                      </select>
-                    );
-                  })}
-
-                  {supportsUltrathink ? (
-                    <button
-                      type="button"
-                      aria-pressed={ultrathinkEnabled}
-                      onClick={handleToggleUltrathink}
-                      className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-xs font-medium transition-colors ${
-                        ultrathinkEnabled
-                          ? "bg-[var(--provider-claude)]/15 text-[var(--provider-claude)]"
-                          : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      <Sparkles className="h-3 w-3" aria-hidden="true" />
-                      Ultrathink
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
             </div>
 
             <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
@@ -1301,60 +1190,56 @@ export function Composer({
                 </span>
               ) : null}
 
-              {hasDockedModelPicker ? (
-                <>
-                  {interactionMode === "plan" ? (
-                    <button
-                      type="button"
-                      disabled={!onChangeInteractionMode}
-                      onClick={() => onChangeInteractionMode?.("default")}
-                      aria-pressed={true}
-                      aria-label="Plan mode active, click to switch to Default"
-                      className="h-7 shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
-                    >
-                      Plan
-                    </button>
-                  ) : null}
-
-                  {ultrathinkEnabled ? (
-                    <button
-                      type="button"
-                      aria-pressed={true}
-                      onClick={handleToggleUltrathink}
-                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--provider-claude)]/15 px-2 text-xs font-medium text-[var(--provider-claude)] transition-colors hover:bg-[var(--provider-claude)]/25"
-                    >
-                      <Sparkles className="h-3 w-3" aria-hidden="true" />
-                      Ultrathink
-                    </button>
-                  ) : null}
-
-                  {shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon ? (
-                    <PermissionsPill
-                      runtimeMode={runtimeMode}
-                      align="right"
-                      compact={shouldRenderCompactPermissionsIcon}
-                      onChangeRuntimeMode={onChangeRuntimeMode}
-                    />
-                  ) : null}
-
-                  <ModelPicker
-                    providers={providers}
-                    modelSelection={modelSelection}
-                    interactionMode={interactionMode}
-                    runtimeMode={runtimeMode}
-                    cwd={cwd}
-                    align="right"
-                    compact
-                    placement="top"
-                    openTriggerNonce={modelPickerOpenNonce}
-                    ultrathinkEnabled={ultrathinkEnabled}
-                    onToggleUltrathink={supportsUltrathink ? handleToggleUltrathink : undefined}
-                    onChangeModelSelection={handleModelPickerSelectionChange}
-                    onChangeInteractionMode={onChangeInteractionMode}
-                    onChangeRuntimeMode={onChangeRuntimeMode}
-                  />
-                </>
+              {interactionMode === "plan" ? (
+                <button
+                  type="button"
+                  disabled={!onChangeInteractionMode}
+                  onClick={() => onChangeInteractionMode?.("default")}
+                  aria-pressed={true}
+                  aria-label="Plan mode active, click to switch to Default"
+                  className="h-7 shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
+                >
+                  Plan
+                </button>
               ) : null}
+
+              {ultrathinkEnabled ? (
+                <button
+                  type="button"
+                  aria-pressed={true}
+                  onClick={handleToggleUltrathink}
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--provider-claude)]/15 px-2 text-xs font-medium text-[var(--provider-claude)] transition-colors hover:bg-[var(--provider-claude)]/25"
+                >
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  Ultrathink
+                </button>
+              ) : null}
+
+              {shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon ? (
+                <PermissionsPill
+                  runtimeMode={runtimeMode}
+                  align="right"
+                  compact={shouldRenderCompactPermissionsIcon}
+                  onChangeRuntimeMode={onChangeRuntimeMode}
+                />
+              ) : null}
+
+              <ModelPicker
+                providers={providers}
+                modelSelection={modelSelection}
+                interactionMode={interactionMode}
+                runtimeMode={runtimeMode}
+                cwd={cwd}
+                align="right"
+                compact
+                placement="top"
+                openTriggerNonce={modelPickerOpenNonce}
+                ultrathinkEnabled={ultrathinkEnabled}
+                onToggleUltrathink={supportsUltrathink ? handleToggleUltrathink : undefined}
+                onChangeModelSelection={handleModelPickerSelectionChange}
+                onChangeInteractionMode={onChangeInteractionMode}
+                onChangeRuntimeMode={onChangeRuntimeMode}
+              />
 
               {hasActiveRun ? (
                 showCircularStopCta ? (

@@ -25,6 +25,7 @@ import {
   type LightboxImage,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import "../styles/prose.css";
 
 const MermaidDiagram = lazy(() =>
   import("./MermaidDiagram.tsx").then((mod) => ({ default: mod.MermaidDiagram })),

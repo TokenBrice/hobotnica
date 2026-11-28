@@ -814,7 +814,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
 
     await act(async () => {
       root.render(<App />);
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     const getWorkspaceRoot = () => container.querySelector<HTMLDivElement>("[data-spatial-preset]");
@@ -1256,7 +1256,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     setWindowWidth(900);
     await act(async () => {
       root.render(<App />);
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     // event.repeat: true on Ctrl+KeyK is ignored.
@@ -1628,8 +1628,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     setWindowWidth(900);
     await act(async () => {
       root.render(<App />);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     // Alt+C does NOT open Compare when fewer than 2 candidates exist.
@@ -1787,8 +1786,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
 
     await act(async () => {
       root.render(<App />);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     const getWorkspaceRoot = () => container.querySelector<HTMLDivElement>("[data-spatial-preset]");
@@ -1955,8 +1953,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     setWindowWidth(750);
     await act(async () => {
       root.render(<App />);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     expect(useCockpitStore.getState().halfTileMode).toBe("inspect");
@@ -2102,8 +2099,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
 
     await act(async () => {
       root.render(<App />);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     expect(
@@ -2197,8 +2193,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
 
     await act(async () => {
       root.render(<App />);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     // 1. Focus first approval via requestFocusNeedsYou.
@@ -2512,8 +2507,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     setWindowWidth(750);
     await act(async () => {
       root.render(<App />);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     await act(async () => {
@@ -2612,8 +2606,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
 
     await act(async () => {
       root.render(<App />);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     const imgBtn = container

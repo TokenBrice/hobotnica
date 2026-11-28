@@ -9,8 +9,6 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
-import { pickDefaultModelSelection } from "../components/NewThreadDraft.tsx";
-import { deriveSettingsPath } from "../components/SettingsModal.tsx";
 import {
   extractHtmlRenderMeta,
   parseBuiltinSlashCommand,
@@ -38,7 +36,9 @@ import {
   type StorageLike,
 } from "./localPersistence.ts";
 import { handleModalFocusTrap } from "./modalFocusTrap.ts";
+import { pickDefaultModelSelection } from "./modelSelection.ts";
 import { resolveEffectiveDefaultRuntimeMode } from "./providerOptions.ts";
+import { deriveSettingsPath } from "./settingsPath.ts";
 import { createInitialShellState, type ShellState } from "./shellReducer.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";

@@ -7,7 +7,6 @@ import {
   DEFAULT_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   INTERACTION_MODE_OPTIONS,
-  QUOTA_WARNING_COLOR,
   RUNTIME_MODE_OPTIONS,
   applyUltrathinkOption,
   clearNonStickyOptionsAfterSend,
@@ -27,22 +26,18 @@ import {
 describe("providerOptions", () => {
   it("defines canonical visual metadata and login commands for Codex, Claude, Gemini, and GLM", () => {
     expect(CANONICAL_PROVIDER_META.codex).toMatchObject({
-      color: "#34D399",
       glyph: "◆",
       loginCommand: "codex login",
     });
     expect(CANONICAL_PROVIDER_META.claude).toMatchObject({
-      color: "#E0835A",
       glyph: "▲",
       loginCommand: "claude /login",
     });
     expect(CANONICAL_PROVIDER_META.gemini).toMatchObject({
-      color: "#A78BFA",
       glyph: "●",
       loginCommand: "",
     });
     expect(CANONICAL_PROVIDER_META.glm).toMatchObject({
-      color: "#38BDF8",
       glyph: "■",
       loginCommand: "",
     });
@@ -138,7 +133,6 @@ describe("providerOptions", () => {
     expect(healthy.isBehindPace).toBe(false);
     expect(healthy.isLowRemaining).toBe(false);
     expect(healthy.isWarning).toBe(false);
-    expect(healthy.warningColor).toBeNull();
 
     // Behind pace: only 25% of 7d window elapsed, 45% already used => amber warning!
     const behindPace = evaluateQuotaWindow(
@@ -155,7 +149,6 @@ describe("providerOptions", () => {
     expect(behindPace.resetCountdown).toBe("5d 6h");
     expect(behindPace.isBehindPace).toBe(true);
     expect(behindPace.isWarning).toBe(true);
-    expect(behindPace.warningColor).toBe(QUOTA_WARNING_COLOR);
 
     // Low remaining (<20%) even if near end of window => amber warning!
     const lowRemaining = evaluateQuotaWindow(
@@ -172,7 +165,6 @@ describe("providerOptions", () => {
     expect(lowRemaining.remainingPercent).toBe(15);
     expect(lowRemaining.isLowRemaining).toBe(true);
     expect(lowRemaining.isWarning).toBe(true);
-    expect(lowRemaining.warningColor).toBe("#ffb900");
 
     expect(formatResetCountdown("2026-11-27T12:00:20.000Z", nowMs)).toBe("<1m");
     expect(formatResetCountdown("2026-11-27T11:59:00.000Z", nowMs)).toBe("now");

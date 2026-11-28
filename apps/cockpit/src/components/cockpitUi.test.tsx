@@ -951,6 +951,7 @@ describe("cockpit core MVP components", () => {
     useCockpitStore.setState({
       providers: [makeClaudeProvider()],
       uploadAttachment,
+      draftsByThreadId: { "thread-1": { text: "", attachments: [], ultrathink: true } },
     });
 
     act(() => {
@@ -958,6 +959,7 @@ describe("cockpit core MVP components", () => {
         <Composer
           draftKey="thread-1"
           threadId="thread-1"
+          providers={[makeClaudeProvider()]}
           modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
           interactionMode="default"
           hasActiveRun={true}
@@ -973,12 +975,21 @@ describe("cockpit core MVP components", () => {
       btn.textContent?.includes("Ultrathink"),
     );
     expect(ultrathinkBtn).toBeDefined();
-
-    // Toggle Ultrathink on, then send with Ctrl+Enter (steer).
+    expect(ultrathinkBtn?.getAttribute("aria-pressed")).toBe("true");
     act(() => {
       ultrathinkBtn!.click();
     });
-    expect(ultrathinkBtn!.getAttribute("aria-pressed")).toBe("true");
+    expect(useCockpitStore.getState().draftsByThreadId["thread-1"]?.ultrathink).toBe(false);
+    act(() => {
+      useCockpitStore
+        .getState()
+        .updateThreadDraft("thread-1", (prev) => ({ ...prev, ultrathink: true }));
+    });
+    expect(
+      Array.from(container.querySelectorAll("button"))
+        .find((btn) => btn.textContent?.includes("Ultrathink"))
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
 
     const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
     act(() => {
@@ -1327,10 +1338,12 @@ describe("cockpit core MVP components", () => {
           <FallbackComposer
             draftKey="thread-resize"
             threadId="thread-resize"
+            providers={[]}
             modelSelection={null}
             interactionMode="default"
             hasActiveRun={false}
             textareaRef={textareaRef}
+            onChangeModelSelection={vi.fn()}
             onSubmitMessage={vi.fn().mockResolvedValue(undefined)}
           />,
         );

@@ -1,6 +1,8 @@
 import { Check, Copy, WrapText } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
+import "../styles/diff.css";
+
 export type DiffLineKind = "add" | "del" | "context" | "hunk" | "meta";
 
 export interface ParsedDiffLine {

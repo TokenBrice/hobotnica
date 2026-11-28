@@ -19,7 +19,7 @@ const EFFECT_JS_REFERENCE_PATTERN = /["']@?effect\//i;
 const ENTRY_JS_GZIP_BUDGET_BYTES = 175_000;
 const ENTRY_CSS_GZIP_BUDGET_BYTES = 15_000;
 const PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES = 95_000;
-const PIERRE_WORDS_SOURCE_PATTERN = /(?:@pierre[+/]words|pierre-words)/i;
+const PIERRE_WORDS_SOURCE_PATTERN = /(?:^|[/\\])(?:@pierre[+/\\]words|pierre-words)(?=[@/\\]|$)/i;
 const FORBIDDEN_BAKED_ORIGIN_PATTERN = /\bVITE_(?:HTTP|WS)_URL\b/;
 const FORBIDDEN_LOOPBACK_ORIGIN_PATTERN =
   /(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+/i;
@@ -87,10 +87,7 @@ function verifyZeroEffectInClientMaps(assetsDir: string): number {
 
   for (const mapFile of mapFiles) {
     const mapPath = NodePath.join(assetsDir, mapFile);
-    const parsed = JSON.parse(NodeFS.readFileSync(mapPath, "utf8")) as {
-      readonly sources?: ReadonlyArray<unknown>;
-    };
-    const sources = Array.isArray(parsed.sources) ? parsed.sources : [];
+    const { sources } = readClientSourceMap(mapPath);
     const offending = sources.filter(
       (entry): entry is string => typeof entry === "string" && EFFECT_SOURCE_PATTERN.test(entry),
     );
@@ -176,6 +173,44 @@ function gzipSizeOfFile(filePath: string): number {
   return NodeZlib.gzipSync(NodeFS.readFileSync(filePath)).byteLength;
 }
 
+function readClientSourceMap(mapPath: string) {
+  const parsed = JSON.parse(NodeFS.readFileSync(mapPath, "utf8")) as {
+    readonly sources?: ReadonlyArray<unknown>;
+    readonly sourcesContent?: ReadonlyArray<unknown>;
+  };
+  return {
+    sources: Array.isArray(parsed.sources) ? parsed.sources : [],
+    sourcesContent: Array.isArray(parsed.sourcesContent) ? parsed.sourcesContent : [],
+  };
+}
+
+function warnOnBudgetHeadroom(metric: string, bytes: number, budget: number): void {
+  if (bytes > budget * 0.9) {
+    console.warn(
+      `smoke:artifact warning: ${metric} is ${bytes}B, above 90% of its ${budget}B budget`,
+    );
+  }
+}
+
+function printLargestEntrySources(assetsDir: string, entryJsFiles: ReadonlyArray<string>): void {
+  const modules: Array<{ source: string; bytes: number }> = [];
+  for (const jsFile of entryJsFiles) {
+    const mapPath = NodePath.join(assetsDir, `${jsFile}.map`);
+    if (!NodeFS.existsSync(mapPath)) continue;
+    const { sources, sourcesContent } = readClientSourceMap(mapPath);
+    for (const [index, source] of sources.entries()) {
+      const content = sourcesContent[index];
+      if (typeof source === "string" && typeof content === "string") {
+        modules.push({ source, bytes: Buffer.byteLength(content) });
+      }
+    }
+  }
+  console.warn("Largest entry JS modules by original source bytes:");
+  for (const { source, bytes } of modules.sort((a, b) => b.bytes - a.bytes).slice(0, 5)) {
+    console.warn(`  ${bytes}B ${source}`);
+  }
+}
+
 function verifyClientBundleBudgets(
   assetsDir: string,
   stagedIndexHtml: string,
@@ -201,6 +236,10 @@ function verifyClientBundleBudgets(
     assertCondition(NodeFS.existsSync(fullPath), `Missing entry JS asset ${jsFile}`);
     entryJsGzipBytes += gzipSizeOfFile(fullPath);
   }
+  warnOnBudgetHeadroom("entryJsGz", entryJsGzipBytes, ENTRY_JS_GZIP_BUDGET_BYTES);
+  if (entryJsGzipBytes > ENTRY_JS_GZIP_BUDGET_BYTES) {
+    printLargestEntrySources(assetsDir, entryJsFiles);
+  }
   assertCondition(
     entryJsGzipBytes <= ENTRY_JS_GZIP_BUDGET_BYTES,
     `Entry JS gzip size ${entryJsGzipBytes}B exceeds budget ${ENTRY_JS_GZIP_BUDGET_BYTES}B (${entryJsFiles.join(", ")})`,
@@ -212,13 +251,14 @@ function verifyClientBundleBudgets(
     assertCondition(NodeFS.existsSync(fullPath), `Missing entry CSS asset ${cssFile}`);
     entryCssGzipBytes += gzipSizeOfFile(fullPath);
   }
+  warnOnBudgetHeadroom("entryCssGz", entryCssGzipBytes, ENTRY_CSS_GZIP_BUDGET_BYTES);
   assertCondition(
     entryCssGzipBytes <= ENTRY_CSS_GZIP_BUDGET_BYTES,
     `Entry CSS gzip size ${entryCssGzipBytes}B exceeds budget ${ENTRY_CSS_GZIP_BUDGET_BYTES}B (${entryCssFiles.join(", ")})`,
   );
 
   const jsFiles = NodeFS.readdirSync(assetsDir)
-    .filter((name) => name.endsWith(".js"))
+    .filter((name) => /\.m?js$/.test(name))
     .sort();
   assertCondition(jsFiles.length > 0, `No emitted .js assets in ${assetsDir}`);
 
@@ -238,21 +278,18 @@ function verifyClientBundleBudgets(
     );
 
     const mapPath = `${jsPath}.map`;
-    let isPierreWords = false;
-    if (NodeFS.existsSync(mapPath)) {
-      const parsed = JSON.parse(NodeFS.readFileSync(mapPath, "utf8")) as {
-        readonly sources?: ReadonlyArray<unknown>;
-      };
-      const sources = Array.isArray(parsed.sources) ? parsed.sources : [];
-      isPierreWords = sources.some(
-        (entry): entry is string =>
-          typeof entry === "string" && PIERRE_WORDS_SOURCE_PATTERN.test(entry),
-      );
+    if (!NodeFS.existsSync(mapPath)) {
+      if (PIERRE_WORDS_SOURCE_PATTERN.test(jsContent)) {
+        pierreWordsChunks.push(jsFile);
+      }
+      continue;
     }
-    if (!isPierreWords && /markdown/i.test(jsFile)) {
-      isPierreWords = true;
-    }
-    if (isPierreWords) {
+    const { sources } = readClientSourceMap(mapPath);
+    if (
+      sources.some(
+        (source) => typeof source === "string" && PIERRE_WORDS_SOURCE_PATTERN.test(source),
+      )
+    ) {
       pierreWordsChunks.push(jsFile);
     }
   }
@@ -273,6 +310,7 @@ function verifyClientBundleBudgets(
     (sum, chunk) => sum + gzipSizeOfFile(NodePath.join(assetsDir, chunk)),
     0,
   );
+  warnOnBudgetHeadroom("pierreWordsGz", pierreWordsGzipBytes, PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES);
   assertCondition(
     pierreWordsGzipBytes <= PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES,
     `Lazy @pierre/words chunk gzip size ${pierreWordsGzipBytes}B exceeds budget ${PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES}B (${pierreWordsChunks.join(", ")})`,
@@ -558,10 +596,10 @@ async function main(): Promise<void> {
     await waitForHttpReady(`${baseUrl}/`, serverChild, () => serverLogs);
 
     const emittedAssets = NodeFS.readdirSync(stagedAssetsDir)
-      .filter((name) => name.endsWith(".js") || name.endsWith(".css"))
+      .filter((name) => /\.(?:m?js|css)$/.test(name))
       .sort();
     assertCondition(
-      emittedAssets.some((name) => name.endsWith(".js")),
+      emittedAssets.some((name) => /\.m?js$/.test(name)),
       `No emitted .js assets in ${stagedAssetsDir}`,
     );
     assertCondition(

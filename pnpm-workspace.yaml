@@ -26,13 +26,11 @@ catalog:
   "@types/react-dom": ~19.3.0
   "@types/ws": 8.18.2
   effect: 4.1.5
-  jose: 6.2.18
   lightningcss: 1.33.0
   pele: ^1.13.0
   react: 19.3.1
   react-dom: 19.3.1
   tailwindcss: 4.3.5
-  tldts: 7.6.0
   undici: 8.13.1
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0
@@ -110,31 +108,3 @@ peerDependencyRules:
     - vite
   allowedVersions:
     vite: "*"
-
-minimumReleaseAgeExclude:
-  - "@effect/tsgo-darwin-arm64@0.67.1"
-  - "@effect/tsgo-darwin-x64@0.67.1"
-  - "@effect/tsgo-linux-arm64@0.67.1"
-  - "@effect/tsgo-linux-arm@0.67.1"
-  - "@effect/tsgo-linux-x64@0.67.1"
-  - "@effect/tsgo-win32-arm64@0.67.1"
-  - "@effect/tsgo-win32-x64@0.67.1"
-  - "@effect/tsgo@0.67.1"
-  - "@anthropic-ai/claude-agent-sdk@0.3.321"
-  - "@pierre/highlights@0.5.1"
-  - "@effect/graphql-generator@4.1.5"
-  - "@effect/openapi-generator@4.1.5"
-  - "@effect/platform-node-shared@4.1.5"
-  - "@effect/platform-node@4.1.5"
-  - "@effect/vitest@4.1.5"
-  - effect@4.1.5
-  - "@voidzero-dev/vite-plus-core@8.3.8001"
-  - "@voidzero-dev/vite-plus-darwin-arm64@1.8.0"
-  - "@voidzero-dev/vite-plus-darwin-x64@1.8.0"
-  - "@voidzero-dev/vite-plus-linux-arm64-gnu@1.8.0"
-  - "@voidzero-dev/vite-plus-linux-arm64-musl@1.8.0"
-  - "@voidzero-dev/vite-plus-linux-x64-gnu@1.8.0"
-  - "@voidzero-dev/vite-plus-linux-x64-musl@1.8.0"
-  - "@voidzero-dev/vite-plus-win32-arm64-msvc@1.8.0"
-  - "@voidzero-dev/vite-plus-win32-x64-msvc@1.8.0"
-  - vite-plus@1.8.0

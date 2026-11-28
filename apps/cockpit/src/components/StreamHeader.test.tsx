@@ -561,7 +561,9 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
 
     await act(async () => {
       root.render(<App />);
-      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.dynamicImportSettled();
     });
 
     // Stream width preference syncs onto document root dataset.

@@ -1219,10 +1219,12 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
           <Composer
             draftKey="thread-failed-upload"
             threadId="thread-failed-upload"
+            providers={[]}
             modelSelection={null}
             interactionMode="default"
             hasActiveRun={false}
             textareaRef={textareaRef}
+            onChangeModelSelection={vi.fn()}
             onSubmitMessage={onSubmitMessage}
           />,
         );
@@ -1246,10 +1248,12 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
           <Composer
             draftKey="thread-failed-upload"
             threadId="thread-failed-upload"
+            providers={[]}
             modelSelection={null}
             interactionMode="default"
             hasActiveRun={false}
             textareaRef={textareaRef}
+            onChangeModelSelection={vi.fn()}
             onSubmitMessage={onSubmitMessage}
           />,
         );

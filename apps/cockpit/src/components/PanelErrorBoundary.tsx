@@ -111,19 +111,37 @@ export interface PanelErrorBoundaryProps {
   readonly overlay?: boolean;
   readonly inline?: boolean;
   readonly placement?: "rail" | "main" | undefined;
+  readonly resetKey?: string | number | null | undefined;
   readonly onDismiss?: (() => void) | undefined;
 }
 
 interface PanelErrorBoundaryState {
   readonly error: Error | null;
   readonly retryNonce: number;
+  readonly prevResetKey: string | number | null | undefined;
 }
 
 export class PanelErrorBoundary extends Component<
   PanelErrorBoundaryProps,
   PanelErrorBoundaryState
 > {
-  override state: PanelErrorBoundaryState = { error: null, retryNonce: nextRetryGeneration++ };
+  override state: PanelErrorBoundaryState = {
+    error: null,
+    retryNonce: nextRetryGeneration++,
+    prevResetKey: this.props.resetKey,
+  };
+
+  static getDerivedStateFromProps(
+    props: PanelErrorBoundaryProps,
+    state: PanelErrorBoundaryState,
+  ): Partial<PanelErrorBoundaryState> | null {
+    if (Object.is(props.resetKey, state.prevResetKey)) {
+      return null;
+    }
+    return state.error !== null
+      ? { error: null, prevResetKey: props.resetKey }
+      : { prevResetKey: props.resetKey };
+  }
 
   static getDerivedStateFromError(error: unknown): Partial<PanelErrorBoundaryState> {
     return {

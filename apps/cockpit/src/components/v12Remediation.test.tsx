@@ -190,7 +190,11 @@ describe("v1.2 Council remediation — overlays, shared Fleet visibility, and la
   });
 
   it("at 900px with Fleet overlay open and pending approvals, Alt+U and Fleet Review both close Fleet overlay and focus the visible Approve button", async () => {
-    await Promise.all([import("./FleetRail.tsx"), import("./NeedsYouTray.tsx")]);
+    await Promise.all([
+      import("./FleetRail.tsx"),
+      import("./NeedsYouTray.tsx"),
+      import("./StreamColumn.tsx"),
+    ]);
 
     const threadId = "thread-overlay-needs-you";
     const childThreadId = "child-approval-1";
@@ -577,6 +581,135 @@ describe("v1.2 Council remediation — overlays, shared Fleet visibility, and la
     } finally {
       consoleErrorSpy.mockRestore();
       vi.doUnmock("./NewThreadDraft.tsx");
+      vi.resetModules();
+    }
+  });
+
+  it("focuses the composer when the stream loads after Alt+2", async () => {
+    vi.resetModules();
+    const streamReady = Promise.withResolvers<void>();
+    vi.doMock("./StreamColumn.tsx", async (importOriginal) => {
+      await streamReady.promise;
+      return importOriginal();
+    });
+
+    try {
+      const [{ App: IsolatedApp }, { useCockpitStore: isolatedStore }] = await Promise.all([
+        import("../App.tsx"),
+        import("../state/cockpitStore.ts"),
+      ]);
+      const threadId = "thread-cold-stream";
+      isolatedStore.setState({
+        authStatus: "authenticated",
+        connectionState: "connected",
+        initialize: vi.fn().mockResolvedValue({ authenticated: true }),
+        activeThreadId: threadId,
+        shell: {
+          ...createInitialShellState(),
+          synchronized: true,
+          projectsById: { "proj-1": makeProject() },
+          threadsById: { [threadId]: makeThreadShell(threadId) },
+        },
+      });
+
+      await act(async () => root.render(<IsolatedApp />));
+      expect(container.querySelector('[aria-label="Workspace navigation"]')).not.toBeNull();
+      expect(container.querySelector("main textarea")).toBeNull();
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            code: "Digit2",
+            key: "2",
+            altKey: true,
+            cancelable: true,
+          }),
+        );
+        vi.runOnlyPendingTimers();
+      });
+      vi.useRealTimers();
+
+      await act(async () => {
+        streamReady.resolve();
+        await vi.dynamicImportSettled();
+      });
+      const textarea = container.querySelector("main textarea");
+      expect(textarea).not.toBeNull();
+      expect(document.activeElement).toBe(textarea);
+    } finally {
+      streamReady.resolve();
+      vi.useRealTimers();
+      vi.doUnmock("./StreamColumn.tsx");
+      vi.resetModules();
+    }
+  });
+
+  it("cancels pending composer focus if Alt+1 moves focus before StreamColumn resolves", async () => {
+    vi.resetModules();
+    const streamReady = Promise.withResolvers<void>();
+    vi.doMock("./StreamColumn.tsx", async (importOriginal) => {
+      await streamReady.promise;
+      return importOriginal();
+    });
+
+    try {
+      const [{ App: IsolatedApp }, { useCockpitStore: isolatedStore }] = await Promise.all([
+        import("../App.tsx"),
+        import("../state/cockpitStore.ts"),
+      ]);
+      const threadId = "thread-focus-cancel";
+      isolatedStore.setState({
+        authStatus: "authenticated",
+        connectionState: "connected",
+        initialize: vi.fn().mockResolvedValue({ authenticated: true }),
+        activeThreadId: threadId,
+        shell: {
+          ...createInitialShellState(),
+          synchronized: true,
+          projectsById: { "proj-1": makeProject() },
+          threadsById: { [threadId]: makeThreadShell(threadId) },
+        },
+      });
+
+      await act(async () => root.render(<IsolatedApp />));
+      const navSearch = container.querySelector<HTMLInputElement>(
+        '[aria-label="Workspace navigation"] input',
+      );
+      expect(navSearch).not.toBeNull();
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            code: "Digit2",
+            key: "2",
+            altKey: true,
+            cancelable: true,
+          }),
+        );
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            code: "Digit1",
+            key: "1",
+            altKey: true,
+            cancelable: true,
+          }),
+        );
+        vi.runOnlyPendingTimers();
+      });
+      vi.useRealTimers();
+
+      await act(async () => {
+        streamReady.resolve();
+        await vi.dynamicImportSettled();
+      });
+      expect(container.querySelector("main textarea")).not.toBeNull();
+      expect(document.activeElement).toBe(navSearch);
+    } finally {
+      streamReady.resolve();
+      vi.useRealTimers();
+      vi.doUnmock("./StreamColumn.tsx");
       vi.resetModules();
     }
   });
