@@ -69,45 +69,115 @@ fn open_external_url(url: &Url) {
 }
 
 #[cfg(target_os = "linux")]
-fn configure_linux_webview(window: &tauri::WebviewWindow, devtools_enabled: bool) {
-    use gtk::gdk::ModifierType;
+fn configure_linux_webview(
+    window: &tauri::WebviewWindow,
+    webview_data_dir: std::path::PathBuf,
+    devtools_enabled: bool,
+) {
+    use config::{
+        load_persisted_zoom, next_zoom_in, next_zoom_out, save_persisted_zoom,
+        SmoothScrollAccumulator, DEFAULT_ZOOM_LEVEL,
+    };
+    use gtk::gdk::{keys, ModifierType, ScrollDirection};
     use gtk::glib::Propagation;
     use gtk::prelude::WidgetExt;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Instant;
     use webkit2gtk::{SettingsExt, WebViewExt};
+
+    let toggle_window = window.clone();
+    let initial_zoom = load_persisted_zoom(&webview_data_dir);
 
     let _ = window.with_webview(move |platform_webview| {
         let webview = platform_webview.inner();
         if let Some(settings) = WebViewExt::settings(&webview) {
             settings.set_enable_developer_extras(devtools_enabled);
         }
-    });
+        webview.set_zoom_level(initial_zoom);
 
-    if devtools_enabled {
-        if let Ok(gtk_window) = window.gtk_window() {
-            let toggle_window = window.clone();
+        let scroll_data_dir = webview_data_dir.clone();
+        let scroll_acc = Rc::new(RefCell::new(SmoothScrollAccumulator::default()));
+        webview.connect_scroll_event(move |wv, scroll_event| {
+            let state = scroll_event.state();
+            let disallowed =
+                ModifierType::MOD1_MASK | ModifierType::SUPER_MASK | ModifierType::META_MASK;
+            if !state.contains(ModifierType::CONTROL_MASK) || state.intersects(disallowed) {
+                return Propagation::Proceed;
+            }
+
+            let step = match scroll_event.direction() {
+                ScrollDirection::Up => 1,
+                ScrollDirection::Down => -1,
+                ScrollDirection::Smooth => {
+                    let (_, dy) = scroll_event.delta();
+                    if dy == 0.0 {
+                        return Propagation::Proceed;
+                    }
+                    scroll_acc.borrow_mut().push(dy, Instant::now())
+                }
+                _ => return Propagation::Proceed,
+            };
+
+            if step != 0 {
+                let next = if step > 0 {
+                    next_zoom_in(wv.zoom_level())
+                } else {
+                    next_zoom_out(wv.zoom_level())
+                };
+                wv.set_zoom_level(next);
+                save_persisted_zoom(&scroll_data_dir, next);
+            }
+            Propagation::Stop
+        });
+
+        if let Ok(gtk_window) = toggle_window.gtk_window() {
+            let key_webview = webview.clone();
+            let key_data_dir = webview_data_dir;
             gtk_window.connect_key_press_event(move |_, key_event| {
                 let keyval = key_event.keyval();
                 let state = key_event.state();
-                let is_f12 = keyval == gtk::gdk::keys::constants::F12;
-                let is_ctrl_shift_i =
-                    state.contains(ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
-                        && matches!(
-                            keyval,
-                            gtk::gdk::keys::constants::I | gtk::gdk::keys::constants::i
-                        );
 
-                if is_f12 || is_ctrl_shift_i {
-                    if toggle_window.is_devtools_open() {
-                        toggle_window.close_devtools();
-                    } else {
-                        toggle_window.open_devtools();
+                if devtools_enabled {
+                    let is_f12 = keyval == keys::constants::F12;
+                    let is_ctrl_shift_i =
+                        state.contains(ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
+                            && matches!(keyval, keys::constants::I | keys::constants::i);
+
+                    if is_f12 || is_ctrl_shift_i {
+                        if toggle_window.is_devtools_open() {
+                            toggle_window.close_devtools();
+                        } else {
+                            toggle_window.open_devtools();
+                        }
+                        return Propagation::Stop;
                     }
-                    return Propagation::Stop;
                 }
+
+                let disallowed =
+                    ModifierType::MOD1_MASK | ModifierType::SUPER_MASK | ModifierType::META_MASK;
+                if state.contains(ModifierType::CONTROL_MASK) && !state.intersects(disallowed) {
+                    let target_zoom = match keyval {
+                        keys::constants::plus
+                        | keys::constants::equal
+                        | keys::constants::KP_Add => Some(next_zoom_in(key_webview.zoom_level())),
+                        keys::constants::minus | keys::constants::KP_Subtract => {
+                            Some(next_zoom_out(key_webview.zoom_level()))
+                        }
+                        keys::constants::_0 | keys::constants::KP_0 => Some(DEFAULT_ZOOM_LEVEL),
+                        _ => None,
+                    };
+                    if let Some(next) = target_zoom {
+                        key_webview.set_zoom_level(next);
+                        save_persisted_zoom(&key_data_dir, next);
+                        return Propagation::Stop;
+                    }
+                }
+
                 Propagation::Proceed
             });
         }
-    }
+    });
 }
 
 fn main() {
@@ -173,7 +243,7 @@ fn main() {
                 .build()?;
 
             #[cfg(target_os = "linux")]
-            configure_linux_webview(&window, config.devtools_enabled);
+            configure_linux_webview(&window, config.webview_data_dir.clone(), config.devtools_enabled);
 
             Ok(())
         })

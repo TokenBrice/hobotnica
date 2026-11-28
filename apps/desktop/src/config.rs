@@ -7,6 +7,94 @@ use url::{Host, Url};
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 3873;
+pub const DEFAULT_ZOOM_LEVEL: f64 = 1.0;
+pub const ZOOM_STEPS: &[f64] = &[
+    0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+];
+const ZOOM_EPSILON: f64 = 0.005;
+const ZOOM_STATE_FILE: &str = "zoom.txt";
+const SMOOTH_SCROLL_STEP_THRESHOLD: f64 = 0.8;
+const SMOOTH_SCROLL_RESET_GAP: Duration = Duration::from_millis(300);
+
+pub fn clamp_zoom_level(level: f64) -> f64 {
+    if !level.is_finite() {
+        return DEFAULT_ZOOM_LEVEL;
+    }
+    let min = ZOOM_STEPS[0];
+    let max = ZOOM_STEPS[ZOOM_STEPS.len() - 1];
+    level.clamp(min, max)
+}
+
+pub fn next_zoom_in(current: f64) -> f64 {
+    let clamped = clamp_zoom_level(current);
+    ZOOM_STEPS
+        .iter()
+        .copied()
+        .find(|step| *step > clamped + ZOOM_EPSILON)
+        .unwrap_or(ZOOM_STEPS[ZOOM_STEPS.len() - 1])
+}
+
+pub fn next_zoom_out(current: f64) -> f64 {
+    let clamped = clamp_zoom_level(current);
+    ZOOM_STEPS
+        .iter()
+        .rev()
+        .copied()
+        .find(|step| *step < clamped - ZOOM_EPSILON)
+        .unwrap_or(ZOOM_STEPS[0])
+}
+
+pub fn load_persisted_zoom(webview_data_dir: &Path) -> f64 {
+    let path = webview_data_dir.join(ZOOM_STATE_FILE);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<f64>().ok())
+        .map(clamp_zoom_level)
+        .unwrap_or(DEFAULT_ZOOM_LEVEL)
+}
+
+pub fn save_persisted_zoom(webview_data_dir: &Path, level: f64) {
+    let path = webview_data_dir.join(ZOOM_STATE_FILE);
+    let tmp = webview_data_dir.join(format!("{ZOOM_STATE_FILE}.tmp"));
+    let body = format!("{:.2}\n", clamp_zoom_level(level));
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct SmoothScrollAccumulator {
+    accumulated: f64,
+    last_at: Option<Instant>,
+}
+
+impl SmoothScrollAccumulator {
+    pub fn push(&mut self, delta_y: f64, now: Instant) -> i32 {
+        if !delta_y.is_finite() || delta_y == 0.0 {
+            return 0;
+        }
+        let stale = self
+            .last_at
+            .map(|prev| now.saturating_duration_since(prev) > SMOOTH_SCROLL_RESET_GAP)
+            .unwrap_or(true);
+        let reversed = self.accumulated != 0.0 && self.accumulated.signum() != delta_y.signum();
+        if stale || reversed {
+            self.accumulated = 0.0;
+        }
+        self.last_at = Some(now);
+        self.accumulated += delta_y;
+
+        if self.accumulated <= -SMOOTH_SCROLL_STEP_THRESHOLD {
+            self.accumulated = 0.0;
+            1
+        } else if self.accumulated >= SMOOTH_SCROLL_STEP_THRESHOLD {
+            self.accumulated = 0.0;
+            -1
+        } else {
+            0
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopConfig {
@@ -639,5 +727,66 @@ mod tests {
         assert!(!is_allowed_external_url(
             &Url::parse("javascript:alert(1)").unwrap()
         ));
+    }
+
+    #[test]
+    fn steps_zoom_levels_cleanly_and_clamps_bounds() {
+        assert_eq!(clamp_zoom_level(f64::NAN), DEFAULT_ZOOM_LEVEL);
+        assert_eq!(clamp_zoom_level(f64::INFINITY), DEFAULT_ZOOM_LEVEL);
+        assert_eq!(clamp_zoom_level(0.1), 0.5);
+        assert_eq!(clamp_zoom_level(9.0), 3.0);
+
+        let mut zoom = DEFAULT_ZOOM_LEVEL;
+        zoom = next_zoom_in(zoom);
+        assert_eq!(zoom, 1.1);
+        zoom = next_zoom_in(zoom);
+        assert_eq!(zoom, 1.25);
+        assert_eq!(next_zoom_in(3.0), 3.0);
+
+        zoom = next_zoom_out(DEFAULT_ZOOM_LEVEL);
+        assert_eq!(zoom, 0.9);
+        zoom = next_zoom_out(zoom);
+        assert_eq!(zoom, 0.8);
+        assert_eq!(next_zoom_out(0.5), 0.5);
+    }
+
+    #[test]
+    fn persists_and_restores_zoom_level() {
+        let dir = temp_test_dir("zoom");
+        assert_eq!(load_persisted_zoom(&dir), DEFAULT_ZOOM_LEVEL);
+
+        save_persisted_zoom(&dir, 1.25);
+        assert_eq!(load_persisted_zoom(&dir), 1.25);
+
+        fs::write(dir.join(ZOOM_STATE_FILE), "99.0\n").expect("write extreme zoom");
+        assert_eq!(load_persisted_zoom(&dir), 3.0);
+
+        fs::write(dir.join(ZOOM_STATE_FILE), "not-a-number\n").expect("write corrupt zoom");
+        assert_eq!(load_persisted_zoom(&dir), DEFAULT_ZOOM_LEVEL);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smooth_scroll_accumulator_handles_discrete_and_fractional_events() {
+        let mut acc = SmoothScrollAccumulator::default();
+        let t0 = Instant::now();
+
+        // Standard discrete Wayland wheel click (dy = -1.0 -> zoom in, +1.0 -> zoom out).
+        assert_eq!(acc.push(-1.0, t0), 1);
+        assert_eq!(acc.push(1.0, t0 + Duration::from_millis(20)), -1);
+
+        // Fractional high-res/touchpad deltas accumulate until threshold.
+        assert_eq!(acc.push(-0.25, t0 + Duration::from_millis(40)), 0);
+        assert_eq!(acc.push(-0.25, t0 + Duration::from_millis(60)), 0);
+        assert_eq!(acc.push(-0.25, t0 + Duration::from_millis(80)), 0);
+        assert_eq!(acc.push(-0.25, t0 + Duration::from_millis(100)), 1);
+
+        // Direction reversal or stale gap clears partial accumulation.
+        assert_eq!(acc.push(-0.5, t0 + Duration::from_millis(120)), 0);
+        assert_eq!(acc.push(0.5, t0 + Duration::from_millis(140)), 0);
+        assert_eq!(acc.push(0.5, t0 + Duration::from_millis(160)), -1);
+        assert_eq!(acc.push(-0.6, t0 + Duration::from_millis(200)), 0);
+        assert_eq!(acc.push(-0.5, t0 + Duration::from_millis(600)), 0);
     }
 }
