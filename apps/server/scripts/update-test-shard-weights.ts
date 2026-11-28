@@ -18,18 +18,33 @@ interface VitestJsonReport {
 
 const serverDir = NodeURL.fileURLToPath(new URL("..", import.meta.url));
 const weightsPath = NodePath.join(serverDir, "src/testUtils/shardWeights.json");
-const reportDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-server-test-report-"));
+const reportDir = NodeFS.mkdtempSync(
+  NodePath.join(NodeOS.tmpdir(), "hobotnica-server-test-report-"),
+);
 const reportPath = NodePath.join(reportDir, "report.json");
 
-// `node --run` finds the package's vp; failed tests still report durations, so ignore exit status.
-NodeChildProcess.spawnSync(
-  process.execPath,
-  ["--run", "test", "--", "--reporter=json", `--outputFile=${reportPath}`],
-  { cwd: serverDir, stdio: "inherit" },
-);
-
-const report: VitestJsonReport = JSON.parse(NodeFS.readFileSync(reportPath, "utf8"));
-NodeFS.rmSync(reportDir, { recursive: true, force: true });
+let report: VitestJsonReport;
+try {
+  // Failed tests still report durations.
+  const result = NodeChildProcess.spawnSync(
+    process.execPath,
+    [
+      NodeURL.fileURLToPath(import.meta.resolve("vite-plus/bin")),
+      "test",
+      "run",
+      "--maxWorkers=4",
+      "--exclude",
+      "src/preview/ServerBrowser*.test.ts",
+      "--reporter=json",
+      `--outputFile=${reportPath}`,
+    ],
+    { cwd: serverDir, stdio: "inherit" },
+  );
+  if (result.error) throw result.error;
+  report = JSON.parse(NodeFS.readFileSync(reportPath, "utf8"));
+} finally {
+  NodeFS.rmSync(reportDir, { recursive: true, force: true });
+}
 
 const weights = Object.fromEntries(
   report.testResults
@@ -37,11 +52,12 @@ const weights = Object.fromEntries(
       (file) =>
         [
           NodePath.relative(serverDir, file.name).replaceAll("\\", "/"),
-          Math.round((file.endTime - file.startTime) / 100) / 10,
+          (file.endTime - file.startTime) / 1000,
         ] as const,
     )
-    .filter(([, seconds]) => seconds >= MIN_RECORDED_SECONDS)
-    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    .filter(([, seconds]) => Number.isFinite(seconds) && seconds >= MIN_RECORDED_SECONDS)
+    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([file, seconds]) => [file, Math.round(seconds * 10) / 10]),
 );
 
 NodeFS.writeFileSync(weightsPath, `${JSON.stringify(weights, null, 2)}\n`);

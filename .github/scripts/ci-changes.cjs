@@ -32,15 +32,9 @@ const TEST_ONLY_DEPS = {
 // The server bundles the cockpit build without importing it.
 const BUILD_ONLY_DEPS = { hobotnica: ["@hobotnica/cockpit"] };
 
-const DESKTOP_LAUNCH = [
-  /^apps\/cockpit\/src\/main\.tsx$/,
-  /^apps\/server\/src\/(bin|binMain|server|serverRuntimeStartup)\.ts$/,
-  /^apps\/server\/src\/persistence\/Migrations/,
-  /^apps\/server\/src\/orchestration-v2\/((ThreadSettlementService|ProjectionStore)\.ts$|legacy\/)/,
-  /^packages\/contracts\/src\/settings\.ts$/,
-];
-
 const OWN_TEST_JOB = new Set(["hobotnica", "@hobotnica/cockpit", "@hobotnica/monorepo"]);
+const DESKTOP = /^apps\/desktop\//;
+const SERVER_BROWSER = /^apps\/server\/src\/(preview|htmlRender)\//;
 
 function readWorkspace() {
   const patterns = [];
@@ -86,7 +80,7 @@ function readWorkspace() {
 // [] means inert; null means unknown and requires every job.
 function ownersOf(file, packages) {
   const extra = EXTRA_OWNERS.flatMap(([pattern, names]) => (pattern.test(file) ? names : []));
-  if (INERT.some((pattern) => pattern.test(file))) return extra;
+  if (DESKTOP.test(file) || INERT.some((pattern) => pattern.test(file))) return extra;
   // A manifest can change dependencies or versions other packages read.
   if (path.posix.basename(file) === "package.json") return null;
   if (RUNS_EVERYTHING.some((pattern) => pattern.test(file))) return null;
@@ -135,23 +129,18 @@ function decide(files, packages, full) {
     (pkg) => pkg.hasTest && !OWN_TEST_JOB.has(pkg.name) && affected.has(pkg.name),
   );
   const has = (name) => affected.has(name);
-  const desktopLaunch =
-    everything ||
-    files.some(
-      (file) => !/\.test\.tsx?$/.test(file) && DESKTOP_LAUNCH.some((pattern) => pattern.test(file)),
-    );
-
   return {
     affected: [...affected].sort(),
     outputs: {
       typecheck: affected.size > 0,
-      build: has("hobotnica") || has("@hobotnica/cockpit") || desktopLaunch,
-      desktop_launch: desktopLaunch,
+      build: has("hobotnica") || has("@hobotnica/cockpit"),
       test: tested.length > 0,
-      // Empty means every package the Test job covers.
+      // Empty means every package when test is true.
       test_packages: everything ? "" : tested.map((pkg) => pkg.name).join(" "),
-      test_web: has("@hobotnica/cockpit"),
+      test_cockpit: has("@hobotnica/cockpit"),
       test_server: has("hobotnica"),
+      test_server_browser: everything || files.some((file) => SERVER_BROWSER.test(file)),
+      test_desktop: everything || files.some((file) => DESKTOP.test(file)),
     },
   };
 }

@@ -21,11 +21,12 @@ jobs:
     outputs:
       typecheck: ${{ steps.detect.outputs.typecheck }}
       build: ${{ steps.detect.outputs.build }}
-      desktop_launch: ${{ steps.detect.outputs.desktop_launch }}
       test: ${{ steps.detect.outputs.test }}
       test_packages: ${{ steps.detect.outputs.test_packages }}
-      test_web: ${{ steps.detect.outputs.test_web }}
+      test_cockpit: ${{ steps.detect.outputs.test_cockpit }}
       test_server: ${{ steps.detect.outputs.test_server }}
+      test_server_browser: ${{ steps.detect.outputs.test_server_browser }}
+      test_desktop: ${{ steps.detect.outputs.test_desktop }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -44,10 +45,12 @@ jobs:
         id: detect
         uses: ./.github/actions/ci-changes
 
-  lint:
-    name: Lint & Knip
+  static:
+    name: Static Checks
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.typecheck != 'false' || needs.changes.outputs.test_desktop != 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -69,31 +72,14 @@ jobs:
       - name: Check unused files & dependencies
         run: vp run knip:check:files
 
-  typecheck:
-    name: Typecheck
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.typecheck != 'false' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
-
-      - name: Setup Vite+
-        uses: ./.github/actions/setup-ci-deps
-
       - name: Typecheck
+        if: needs.changes.outputs.typecheck != 'false'
         run: vp run typecheck
 
-  test:
-    name: Test Packages
+  test_fast:
+    name: Test Cockpit & Packages
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
+    if: ${{ !cancelled() && (needs.changes.outputs.test_cockpit != 'false' || needs.changes.outputs.test != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -107,8 +93,15 @@ jobs:
 
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Test cockpit
+        if: needs.changes.outputs.test_cockpit != 'false'
+        run: vp run --filter @hobotnica/cockpit test --maxWorkers=4
 
       - name: Test packages
+        if: needs.changes.outputs.test != 'false'
         env:
           TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
         run: |
@@ -117,14 +110,14 @@ jobs:
             filters=()
             for package in $TEST_PACKAGES; do filters+=(--filter "$package"); done
           fi
-          vp run --parallel --concurrency-limit 4 "${filters[@]}" test
+          vp run --parallel --concurrency-limit 4 "${filters[@]}" test --maxWorkers=4
 
-  test_cockpit:
-    name: Test Cockpit
+  build:
+    name: Build & Smoke Artifact
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -136,9 +129,14 @@ jobs:
 
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
 
-      - name: Test cockpit
-        run: vp run --filter @hobotnica/cockpit test
+      - name: Build apps
+        run: vp run build
+
+      - name: Smoke installed artifact out-of-repo
+        run: node scripts/smoke-installed-artifact.ts
 
   test_server:
     name: Test Server ${{ matrix.shard }}
@@ -161,6 +159,32 @@ jobs:
 
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Test server
+        working-directory: apps/server
+        run: vp test run --maxWorkers=4 --shard ${{ matrix.shard }}/${{ strategy.job-total }} --exclude 'src/preview/ServerBrowser*.test.ts'
+
+  test_server_browser:
+    name: Test Server Browser
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.test_server_browser != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
 
       - name: Resolve Playwright version
         id: playwright_version
@@ -185,37 +209,43 @@ jobs:
             node apps/server/node_modules/playwright-core/cli.js install-deps chromium
           fi
 
-      - name: Test server
-        run: vp run --filter hobotnica test -- --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+      - name: Test server browser
+        working-directory: apps/server
+        run: vp test run --maxWorkers=4 src/preview/ServerBrowser*.test.ts
 
-  build:
-    name: Build & Smoke Artifact
+  test_desktop:
+    name: Test Desktop
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.test_desktop != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
+          sparse-checkout: apps/desktop
 
-      - name: Setup Vite+
-        uses: ./.github/actions/setup-ci-deps
+      - name: Install desktop system dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev
 
-      - name: Build apps
-        run: vp run build
+      - name: Cache Cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo
+            apps/desktop/target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/Cargo.lock') }}
 
-      - name: Smoke installed artifact out-of-repo
-        run: node scripts/smoke-installed-artifact.ts
+      - name: Test desktop
+        run: cargo test --manifest-path apps/desktop/Cargo.toml
+
+      - name: Clippy
+        run: cargo clippy --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
 
   check:
     name: Check
     if: ${{ always() }}
-    needs: [changes, lint, typecheck, test, test_cockpit, test_server, build]
+    needs: [changes, static, test_fast, build, test_server, test_server_browser, test_desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -225,8 +255,14 @@ jobs:
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$RESULTS" | jq -e '.changes.outputs as $gates
-            | {test_cockpit: ["test_web"], build: ["build", "desktop_launch"]} as $renamed
+            | {
+                static: ($gates.typecheck == "false" and $gates.test_desktop == "true"),
+                test_fast: ($gates.test_cockpit == "false" and $gates.test == "false"),
+                build: ($gates.build == "false"),
+                test_server: ($gates.test_server == "false"),
+                test_server_browser: ($gates.test_server_browser == "false"),
+                test_desktop: ($gates.test_desktop == "false")
+              } as $can_skip
             | all(to_entries[];
                 .value.result == "success"
-                or (.value.result == "skipped"
-                  and (($renamed[.key] // [.key]) | all(.[]; $gates[.] == "false"))))' > /dev/null
+                or (.value.result == "skipped" and $can_skip[.key]))' > /dev/null

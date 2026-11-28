@@ -18,11 +18,9 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   comparisonBase,
   defaultConcurrency,
-  docReaderTests,
   gitLines,
   ignoredCheckInputs,
   runSteps,
-  splitTests,
   type Step,
 } from "./check-changed.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
@@ -38,9 +36,8 @@ describe("check:changed", () => {
     assert.strictEqual(defaultConcurrency(1, 64 * GiB), 1);
   });
 
-  it("leaves docs inert when no doc-reader tests are registered", () => {
+  it("leaves docs out of affected packages", () => {
     const packages = readWorkspace();
-    assert.deepStrictEqual(docReaderTests(["docs/user/hobotnica-json.md"]), []);
     assert.deepStrictEqual(decide(["docs/user/install.md"], packages, false).affected, []);
   });
 
@@ -139,24 +136,6 @@ describe("check:changed", () => {
     }),
   );
 
-  it("runs the .github/scripts node:test files with node --test, not vitest", () => {
-    assert.deepStrictEqual(
-      splitTests([
-        "apps/server/src/ws.test.ts",
-        ".github/scripts/ci-changes.test.cjs",
-        ".github\\scripts\\thread-transfer-report.test.cjs",
-        "scripts/check-changed.test.ts",
-      ]),
-      {
-        vitestTests: ["apps/server/src/ws.test.ts", "scripts/check-changed.test.ts"],
-        nodeTests: [
-          ".github/scripts/ci-changes.test.cjs",
-          ".github\\scripts\\thread-transfer-report.test.cjs",
-        ],
-      },
-    );
-  });
-
   it.effect("fails instead of returning an empty file list when git exits nonzero", () => {
     const spawner = (exitCode: number) =>
       ChildProcessSpawner.make(() =>
@@ -194,23 +173,48 @@ describe("check:changed", () => {
     });
   });
 
-  it("marks launch-critical server and cockpit startup paths", () => {
+  it("selects only desktop tests for desktop changes", () => {
+    assert.deepStrictEqual(decide(["apps/desktop/src/main.rs"], readWorkspace(), false), {
+      affected: [],
+      outputs: {
+        typecheck: false,
+        build: false,
+        test: false,
+        test_packages: "",
+        test_cockpit: false,
+        test_server: false,
+        test_server_browser: false,
+        test_desktop: true,
+      },
+    });
+  });
+
+  it.each([
+    ["apps/server/src/preview/PreviewBrowser.ts", true],
+    ["apps/server/src/htmlRender/HtmlRender.ts", true],
+    ["apps/server/package.json", true],
+    ["pnpm-lock.yaml", true],
+    ["apps/server/src/server.ts", false],
+    ["apps/cockpit/src/main.tsx", false],
+  ])("selects browser tests for %s only when needed", (file, expected) => {
+    assert.strictEqual(
+      decide([file], readWorkspace(), false).outputs.test_server_browser,
+      expected,
+    );
+  });
+
+  it("runs the lint plugin tests only as an affected package", () => {
     const packages = readWorkspace();
-    const launches = (file: string) => decide([file], packages, false).outputs.desktop_launch;
-    for (const file of [
-      "apps/server/src/orchestration-v2/ThreadSettlementService.ts",
-      "apps/server/src/persistence/Migrations/001_HobotnicaInitial.ts",
-      "apps/cockpit/src/main.tsx",
-      "packages/contracts/src/settings.ts",
-    ]) {
-      assert.isTrue(launches(file), file);
-    }
-    for (const file of [
-      "apps/server/src/orchestration-v2/ThreadSettlementService.test.ts",
-      "packages/contracts/src/orchestration.ts",
-    ]) {
-      assert.isFalse(launches(file), file);
-    }
+    assert.strictEqual(
+      decide(["oxlint-plugin-t3code/index.ts"], packages, false).outputs.test_packages,
+      "@hobotnica/oxlint-plugin-t3code",
+    );
+    const contracts = decide(["packages/contracts/src/settings.ts"], packages, false);
+    assert.isTrue(contracts.outputs.test);
+    assert.notInclude(
+      contracts.outputs.test_packages.split(" "),
+      "@hobotnica/oxlint-plugin-t3code",
+    );
   });
 
   it.each([
@@ -230,7 +234,7 @@ describe("check:changed", () => {
       false,
     );
     assert.includeMembers(cockpitChange.affected, ["@hobotnica/cockpit", "hobotnica"]);
-    assert.isTrue(cockpitChange.outputs.test_web);
+    assert.isTrue(cockpitChange.outputs.test_cockpit);
     assert.isTrue(cockpitChange.outputs.test_server);
     assert.isTrue(cockpitChange.outputs.build);
 
@@ -240,7 +244,7 @@ describe("check:changed", () => {
       false,
     );
     assert.includeMembers(fixtureChange.affected, ["@hobotnica/contracts", "@hobotnica/cockpit"]);
-    assert.isTrue(fixtureChange.outputs.test_web);
+    assert.isTrue(fixtureChange.outputs.test_cockpit);
     assert.isTrue(fixtureChange.outputs.test);
   });
 });
@@ -249,7 +253,7 @@ describe("check:changed", () => {
 // ~/.config/git/ignore can ignore or sign fixture files.
 // Git for Windows rejects the null device as a config path, so use an empty file.
 const emptyConfigDir = NodeFS.mkdtempSync(
-  NodePath.join(NodeOS.tmpdir(), "t3-check-changed-config-"),
+  NodePath.join(NodeOS.tmpdir(), "hobotnica-check-changed-config-"),
 );
 const emptyConfig = NodePath.join(emptyConfigDir, "empty.gitconfig");
 NodeFS.writeFileSync(emptyConfig, "");
@@ -275,7 +279,7 @@ const env = {
 // History A -> B -> C, with HEAD at C. Each remote's main points at A or B.
 function fixture(remotes: Record<string, "A" | "B">) {
   const root = NodeFS.realpathSync(
-    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-check-changed-")),
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-check-changed-")),
   );
   const commits: Record<string, string> = {};
   try {
@@ -339,7 +343,7 @@ it("compares against an explicit ref instead of the closest remote main", async 
   assert.strictEqual(result.ref, "origin/main");
 });
 
-it("lists the ignored inputs that main's pathspecs list, without entering node_modules", async () => {
+it("lists ignored check inputs without entering node_modules", async () => {
   using project = fixture({});
   const git = (...args: Array<string>) =>
     NodeChildProcess.execFileSync("git", args, { cwd: project.root, encoding: "utf8", env });
@@ -368,7 +372,7 @@ it("lists the ignored inputs that main's pathspecs list, without entering node_m
   ])
     write(file);
   const command =
-    "ls-files -o -i --exclude-standard -- :(glob)**/.generated/** :(glob)**/.astro/** :(glob)**/*.d.ts :(glob)**/.env* :(exclude,glob)**/node_modules/**";
+    "ls-files -o -i --exclude-standard -- :(glob)**/.generated/** :(glob)**/*.d.ts :(glob)**/.env* :(exclude,glob)**/node_modules/**";
   const old = git(...command.split(" "))
     .split("\n")
     .filter(Boolean)
@@ -379,7 +383,7 @@ it("lists the ignored inputs that main's pathspecs list, without entering node_m
 
 function launcherFixture() {
   const root = NodeFS.realpathSync(
-    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3 checks & (fixture) ")),
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica checks & (fixture) ")),
   );
   const write = (file: string, content: string) => {
     const path = NodePath.join(root, file);
@@ -395,16 +399,7 @@ function launcherFixture() {
   }
   write(".gitignore", "node_modules/\nrecords/\n");
   write("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
-  write(
-    "package.json",
-    JSON.stringify({
-      type: "module",
-      scripts: {
-        "knip:check:files": "knip --include files",
-        "knip:check:exports": "knip --exports",
-      },
-    }),
-  );
+  write("package.json", JSON.stringify({ type: "module" }));
   write("packages/example/package.json", JSON.stringify({ name: "example" }));
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");
@@ -493,26 +488,29 @@ it("checks changed source paths through the Windows launcher", () => {
   });
   expect(calls.some(({ args }) => args[0] === "fmt" && args.includes(project.source))).toBe(true);
   expect(calls.some(({ args }) => args[0] === "run" && args.includes("typecheck"))).toBe(true);
+  expect(
+    calls.map(({ args }) => args).filter((args) => args.some((arg) => arg.includes("knip"))),
+  ).toEqual([["run", "knip:check:files"]]);
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: lint");
   expect(result.stdout).toContain("fixture stderr: lint");
 });
 
-it("lints an Astro component and runs knip when only it changed", () => {
+it("runs the desktop test script without package checks for a Rust-only change", () => {
   using project = launcherFixture();
-  const page = "packages/example/Page.astro";
-  project.write(page, "---\nconst title = 1;\n---\n<h1>{title}</h1>\n");
+  const source = "apps/desktop/src/main.rs";
+  project.write(source, "fn main() {}\n");
   const result = project.run();
   expect(result.status, result.stdout + result.stderr).toBe(0);
-  const calls = project.calls();
-  expect(calls.find(({ args }) => args[0] === "lint")?.args).toEqual([
-    "lint",
-    "--no-error-on-unmatched-pattern",
-    page,
+  expect(
+    project
+      .calls()
+      .map(({ args }) => args)
+      .sort(),
+  ).toEqual([
+    ["fmt", "--check", "--no-error-on-unmatched-pattern", source],
+    ["run", "desktop:test"],
   ]);
-  const commands = calls.map(({ args }) => args);
-  expect(commands).toContainEqual(["exec", "knip", "--include", "files"]);
-  expect(commands).toContainEqual(["exec", "knip", "--exports"]);
 });
 
 it.each(["install", "lint"])("reports a failing %s step with its output", (step) => {
