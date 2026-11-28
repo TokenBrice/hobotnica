@@ -11,7 +11,8 @@ usage() {
 Usage: install-user-service.sh [OPTIONS]
 
 Render and install the Hobotnica systemd --user service, XDG desktop entry,
-and isolated Chrome app launcher without touching ~/.t3.
+and launcher (native Tauri v2 desktop shell hobotnica-desktop with isolated
+Chrome --app fallback) without touching ~/.t3.
 
 Options:
   --dry-run       Print rendered unit, desktop entry, and target paths without writing files
@@ -108,7 +109,8 @@ is_forbidden_stock_path() {
 
   if [[ "$candidate" == "$raw_stock" || "$candidate" == "$raw_stock/"* \
      || "$canonical_candidate" == "$canonical_stock" || "$canonical_candidate" == "$canonical_stock/"* \
-     || "$candidate" == *"/.t3"* || "$canonical_candidate" == *"/.t3"* ]]; then
+     || "$candidate" == *"/.t3" || "$candidate" == *"/.t3/"* \
+     || "$canonical_candidate" == *"/.t3" || "$canonical_candidate" == *"/.t3/"* ]]; then
     return 0
   fi
   local lower_candidate
@@ -117,6 +119,16 @@ is_forbidden_stock_path() {
     return 0
   fi
   return 1
+}
+
+reject_t3_path() {
+  local name="$1"
+  local value="$2"
+  if is_forbidden_stock_path "$value"; then
+    printf 'Error: refusing %s=%s because it resolves inside a forbidden ~/.t3 path.\n' \
+      "$name" "$value" >&2
+    exit 1
+  fi
 }
 
 if is_forbidden_stock_path "$HOBOTNICA_HOME"; then
@@ -148,6 +160,32 @@ if is_forbidden_stock_path "$NODE_BIN"; then
   printf 'Error: resolved node binary lies inside a forbidden path: %s\n' "$NODE_BIN" >&2
   exit 1
 fi
+
+validate_node_version() {
+  local node_bin="$1"
+  local raw_ver
+  raw_ver="$("$node_bin" -v 2>/dev/null || true)"
+  if [[ "$raw_ver" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)? ]]; then
+    local major="${BASH_REMATCH[1]}"
+    local minor="${BASH_REMATCH[2]}"
+    if (( (10#$major == 22 && 10#$minor >= 16) \
+       || (10#$major == 23 && 10#$minor >= 11) \
+       || (10#$major == 24 && 10#$minor >= 10) \
+       || (10#$major >= 25) )); then
+      return 0
+    fi
+    printf 'Error: unsupported Node.js version %s at %s (requires ^22.16 || ^23.11 || >=24.10).\n' \
+      "$raw_ver" "$node_bin" >&2
+    return 1
+  fi
+  if ((DRY_RUN == 1)); then
+    return 0
+  fi
+  printf 'Error: could not determine Node.js version from %s.\n' "$node_bin" >&2
+  return 1
+}
+
+validate_node_version "$NODE_BIN"
 
 find_xdg_glm_acp_binary() {
   local data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
@@ -337,10 +375,21 @@ escape_sh_single_quoted() {
 
 EXTRA_PATH="$(collect_extra_path)"
 
-TARGET_SERVICE="${HOME}/.config/systemd/user/hobotnica.service"
-TARGET_DESKTOP="${HOME}/.local/share/applications/hobotnica.desktop"
+XDG_CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}"
+XDG_DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}"
+reject_control_chars "XDG_CONFIG_HOME" "$XDG_CONFIG_DIR"
+reject_control_chars "XDG_DATA_HOME" "$XDG_DATA_DIR"
+reject_t3_path "XDG_CONFIG_HOME" "$XDG_CONFIG_DIR"
+reject_t3_path "XDG_DATA_HOME" "$XDG_DATA_DIR"
+
+TARGET_SERVICE="${XDG_CONFIG_DIR%/}/systemd/user/hobotnica.service"
+TARGET_DESKTOP="${XDG_DATA_DIR%/}/applications/hobotnica.desktop"
 TARGET_OPEN_BIN="${HOME}/.local/bin/hobotnica-open"
 TARGET_DESKTOP_BIN="${HOME}/.local/bin/hobotnica-desktop"
+reject_t3_path "TARGET_SERVICE" "$TARGET_SERVICE"
+reject_t3_path "TARGET_DESKTOP" "$TARGET_DESKTOP"
+reject_t3_path "TARGET_OPEN_BIN" "$TARGET_OPEN_BIN"
+reject_t3_path "TARGET_DESKTOP_BIN" "$TARGET_DESKTOP_BIN"
 
 HAS_DESKTOP_BIN=0
 if [[ -f "$HOBOTNICA_DESKTOP_BIN" && -x "$HOBOTNICA_DESKTOP_BIN" ]]; then
@@ -351,6 +400,7 @@ if ((HAS_DESKTOP_BIN == 1)); then
   DESKTOP_WM_CLASS="hobotnica-desktop"
   OPEN_DESKTOP_BIN="$TARGET_DESKTOP_BIN"
 else
+  # Chromium derives URL app StartupWMClass from host + path without port.
   DESKTOP_WM_CLASS="chrome-127.0.0.1__-Hobotnica"
   OPEN_DESKTOP_BIN=""
 fi

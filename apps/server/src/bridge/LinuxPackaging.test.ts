@@ -110,6 +110,7 @@ describe("Linux production cutover packaging", () => {
         const rendered = dryRun.stdout;
         expect(rendered).toContain("127.0.0.1");
         expect(rendered).toContain("3873");
+        expect(rendered).toContain('Environment="HOBOTNICA_SERVICE_MANAGED=1"');
         expect(rendered).toContain('Environment="HOBOTNICA_CLAUDEVILLE_BRIDGE=0"');
         expect(rendered).toContain('Environment="HOBOTNICA_CLAUDEVILLE_URL=http://127.0.0.1:4000"');
         expect(rendered).toContain('Environment="HOBOTNICA_HYPRLAND_FOCUS=1"');
@@ -698,6 +699,27 @@ describe("Linux production cutover packaging", () => {
         });
         expect(forbiddenDesktopBinAttempt.status).not.toBe(0);
         expect(forbiddenDesktopBinAttempt.stderr).toMatch(/refusing HOBOTNICA_DESKTOP_BIN/i);
+
+        for (const [envName, forbiddenTarget] of [
+          ["XDG_CONFIG_HOME", NodePath.join(syntheticT3, "config")],
+          ["XDG_CONFIG_HOME", symlinkToT3],
+          ["XDG_DATA_HOME", NodePath.join(syntheticT3, "share")],
+          ["XDG_DATA_HOME", symlinkToT3],
+        ] as const) {
+          const xdgAttempt = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+            ...sharedEnv,
+            [envName]: forbiddenTarget,
+          });
+          expect(xdgAttempt.status).not.toBe(0);
+          expect(xdgAttempt.stderr).toMatch(new RegExp(`refusing ${envName}`, "i"));
+        }
+
+        const customPortChrome = runScript(INSTALL_SCRIPT, ["--dry-run", "--port", "4873"], {
+          ...sharedEnv,
+          HOBOTNICA_DESKTOP_BIN: NodePath.join(tempHome, "missing-desktop-bin"),
+        });
+        expect(customPortChrome.status, customPortChrome.stderr).toBe(0);
+        expect(customPortChrome.stdout).toContain("StartupWMClass=chrome-127.0.0.1__-Hobotnica");
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -13,6 +13,7 @@ Type=simple
 WorkingDirectory=@HOBOTNICA_WORKDIR@
 ExecStart="@NODE_BIN@" "@HOBOTNICA_BIN@" serve --host 127.0.0.1 --port 3873 --no-browser
 Environment="HOBOTNICA_HOME=%h/.local/share/hobotnica"
+Environment="HOBOTNICA_SERVICE_MANAGED=1"
 Environment="HOBOTNICA_CLAUDEVILLE_BRIDGE=0"
 Environment="HOBOTNICA_CLAUDEVILLE_URL=http://127.0.0.1:4000"
 Environment="HOBOTNICA_HYPRLAND_FOCUS=1"

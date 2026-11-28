@@ -106,6 +106,6 @@ ls -la ~/.local/share/hobotnica/userdata/secrets/claudeville-bridge-token
 
 ## 7. Isolation from stock `~/.t3`
 
-- State, SQLite DB, logs, secrets, and Chrome profile all live under `HOBOTNICA_HOME=~/.local/share/hobotnica` with `UMask=0077` and `NoNewPrivileges=yes`.
-- Both `install-user-service.sh` and `hobotnica-open` (plus the server runtime) reject any `HOBOTNICA_HOME` resolving into `~/.t3`.
+- State, SQLite DB, logs, secrets, WebKitGTK desktop profile (`desktop-webview`), and Chrome fallback profile all live under `HOBOTNICA_HOME=~/.local/share/hobotnica` with `UMask=0077` and `NoNewPrivileges=yes`.
+- `install-user-service.sh`, `hobotnica-open`, `hobotnica-desktop`, and the server runtime all reject any `HOBOTNICA_HOME` (or installer XDG target) resolving into `~/.t3`.
 - Provider CLI directories from `~/.t3` are excluded from the rendered service `PATH`.

@@ -145,8 +145,13 @@ mint_launch_url() {
     minted="$(hobotnica open --print --base-dir "$HOBOTNICA_HOME" 2>/dev/null | tail -n 1 || true)"
   fi
 
-  if [[ "$minted" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]+([/?#].*)?$ ]]; then
-    printf '%s\n' "$minted"
+  if [[ "$minted" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):([0-9]+)([/?#].*)?$ ]]; then
+    if [[ "${BASH_REMATCH[2]}" == "$HOBOTNICA_PORT" ]]; then
+      printf '%s\n' "$minted"
+    else
+      printf 'Warning: ignoring minted launch URL on port %s (expected HOBOTNICA_PORT=%s); falling back to %s.\n' \
+        "${BASH_REMATCH[2]}" "$HOBOTNICA_PORT" "$BASE_URL" >&2
+    fi
   fi
 }
 
