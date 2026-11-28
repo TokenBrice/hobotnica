@@ -1,0 +1,362 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  EventId,
+  type OrchestrationV2AppThread,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+} from "@hobotnica/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { TestClock } from "effect/testing";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as ServerConfig from "../config.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectSettingsOverrideSweep from "../provider/ProjectSettingsOverrideSweep.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
+import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
+import * as ProjectService from "./ProjectService.ts";
+import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
+
+const layerEventPersistence = EventSink.layer.pipe(
+  Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+);
+const layerServices = Layer.mergeAll(
+  layerEventPersistence,
+  ProjectStore.layer,
+  IdAllocator.layer,
+  ThreadCommandExecutor.layer,
+  Layer.succeed(WorkspacePaths.WorkspacePaths, {
+    normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
+    resolveRelativePathWithinRoot: ({ workspaceRoot, relativePath }) =>
+      Effect.succeed({ absolutePath: `${workspaceRoot}/${relativePath}`, relativePath }),
+  }),
+).pipe(
+  Layer.provideMerge(
+    ProjectEnrichmentService.layer.pipe(
+      Layer.provide(
+        Layer.merge(
+          Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+            resolve: () => Effect.succeed(null),
+          }),
+          Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+            invalidate: () => Effect.void,
+            resolvePath: () => Effect.succeed(null),
+          }),
+        ),
+      ),
+    ),
+  ),
+  Layer.provideMerge(ServerSettings.layerTest()),
+);
+const layerDatabase = SqlitePersistence.layerMemory.pipe(
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "project-deletion-test-" })),
+  Layer.provideMerge(NodeServices.layer),
+);
+
+const seedProject = Effect.fn("ProjectDeletionTest.seedProject")(function* (projectId: ProjectId) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO projection_projects (
+      project_id, title, workspace_root, default_model_selection_json,
+      scripts_json, created_at, updated_at, deleted_at
+    ) VALUES (
+      ${projectId}, 'Deletion test', ${`/work/${projectId}`}, NULL,
+      '[]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL
+    )
+  `;
+});
+
+function nativeThreadCreated(projectId: ProjectId, threadId: ThreadId) {
+  const createdAt = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+  const providerInstanceId = ProviderInstanceId.make("codex");
+  const payload: OrchestrationV2AppThread = {
+    createdBy: "user",
+    creationSource: "web",
+    id: threadId,
+    projectId,
+    title: threadId,
+    providerInstanceId,
+    modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+    forkedFrom: null,
+    createdAt,
+    updatedAt: createdAt,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: null,
+    deletedAt: null,
+  };
+  return {
+    id: EventId.make(`created:${threadId}`),
+    type: "thread.created" as const,
+    threadId,
+    providerInstanceId,
+    occurredAt: createdAt,
+    payload,
+  };
+}
+
+it.effect("retries a partial project deletion without repeating child events or cleanup", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:partial-deletion");
+    const threadIds = [ThreadId.make("thread:delete-a"), ThreadId.make("thread:delete-b")] as const;
+    const commandId = CommandId.make("command:partial-project-delete");
+    yield* seedProject(projectId);
+    yield* TestClock.setTime(Date.parse("2026-09-04T12:00:00.000Z"));
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      yield* eventSink.write({
+        events: threadIds.map((threadId) => nativeThreadCreated(projectId, threadId)),
+      });
+      const attempts: ThreadId[] = [];
+      const failingEventSink = EventSink.EventSinkV2.of({
+        ...eventSink,
+        commitCommand: Effect.fn("ProjectDeletionTest.failSecondChild")(function* (
+          input: Parameters<EventSink.EventSinkV2Shape["commitCommand"]>[0],
+        ) {
+          attempts.push(input.threadId);
+          if (attempts.length === 2) {
+            return yield* new EventSink.EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: input.events.length,
+              cause: new Error("Injected failure for the second child"),
+            });
+          }
+          return yield* eventSink.commitCommand(input);
+        }),
+      });
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(EventSink.EventSinkV2, failingEventSink),
+      );
+      const input = { commandId, projectId, force: true };
+      const failure = yield* service.delete(input).pipe(Effect.flip);
+      assert.instanceOf(failure, ProjectService.ProjectOperationError);
+      if (failure._tag !== "ProjectOperationError") return assert.fail("Expected a child failure");
+      assert.equal(failure.operation, "delete-thread");
+      assert.lengthOf(attempts, 2);
+      const firstThreadId = attempts[0] ?? assert.fail("The first child was not attempted");
+      const failedThreadId = attempts[1] ?? assert.fail("The second child was not attempted");
+      assert.notEqual(firstThreadId, failedThreadId);
+      assert.isTrue(Option.isSome(yield* service.getById(projectId)));
+      assert.isNotNull((yield* projections.getThreadProjection(firstThreadId)).thread.deletedAt);
+      assert.isNull((yield* projections.getThreadProjection(failedThreadId)).thread.deletedAt);
+
+      const readDeletions = sql<{
+        readonly sequence: number;
+        readonly stream_id: string;
+        readonly command_id: string;
+        readonly event_type: string;
+      }>`
+        SELECT sequence, stream_id, command_id, event_type
+        FROM orchestration_events
+        WHERE event_type IN ('thread.deleted', 'project.deleted')
+          AND stream_id IN (${threadIds[0]}, ${threadIds[1]}, ${projectId})
+        ORDER BY sequence ASC
+      `;
+      const readCleanup = sql<{
+        readonly effect_id: string;
+        readonly thread_id: string;
+        readonly command_id: string;
+        readonly effect_type: string;
+      }>`
+        SELECT effect_id, thread_id, command_id, effect_type
+        FROM orchestration_v2_effect_outbox
+        WHERE thread_id IN (${threadIds[0]}, ${threadIds[1]})
+        ORDER BY effect_id ASC
+      `;
+      const partialEvents = yield* readDeletions;
+      const partialCleanup = yield* readCleanup;
+      assert.lengthOf(partialEvents, 1);
+      assert.equal(partialEvents[0]?.stream_id, firstThreadId);
+      assert.equal(partialEvents[0]?.event_type, "thread.deleted");
+      assert.deepEqual(
+        partialCleanup.map((effect) => [effect.thread_id, effect.effect_type]),
+        [
+          [firstThreadId, "preview.cleanup"],
+          [firstThreadId, "thread-content.purge"],
+        ],
+      );
+
+      const deletedProject = yield* service.delete(input);
+      assert.isNotNull(deletedProject.deletedAt);
+      assert.isTrue(Option.isNone(yield* service.getById(projectId)));
+      assert.deepEqual(attempts, [firstThreadId, failedThreadId, failedThreadId]);
+      for (const threadId of threadIds) {
+        assert.isNotNull((yield* projections.getThreadProjection(threadId)).thread.deletedAt);
+      }
+      const finalEvents = yield* readDeletions;
+      assert.deepEqual(
+        finalEvents.map((event) => [event.stream_id, event.event_type]),
+        [
+          [firstThreadId, "thread.deleted"],
+          [failedThreadId, "thread.deleted"],
+          [projectId, "project.deleted"],
+        ],
+      );
+      assert.deepEqual(finalEvents[0], partialEvents[0]);
+      assert.equal(finalEvents[2]?.command_id, commandId);
+      const finalCleanup = yield* readCleanup;
+      assert.lengthOf(finalCleanup, 4);
+      assert.deepEqual(
+        finalCleanup.filter((effect) => effect.thread_id === firstThreadId),
+        partialCleanup,
+      );
+      for (const threadId of threadIds) {
+        const expectedCommandId = `${commandId}:delete-thread:${threadId}`;
+        assert.deepEqual(
+          finalCleanup.filter((effect) => effect.thread_id === threadId),
+          [
+            {
+              effect_id: `effect:${expectedCommandId}:preview.cleanup`,
+              thread_id: threadId,
+              command_id: expectedCommandId,
+              effect_type: "preview.cleanup",
+            },
+            {
+              effect_id: `effect:${expectedCommandId}:thread-content.purge`,
+              thread_id: threadId,
+              command_id: expectedCommandId,
+              effect_type: "thread-content.purge",
+            },
+          ],
+        );
+      }
+    }).pipe(Effect.provide(layerServices));
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("rejects a child deletion command ID already accepted for an unrelated thread", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:receipt-collision");
+    const otherProjectId = ProjectId.make("project:unrelated-receipt");
+    const threadId = ThreadId.make("thread:receipt-collision");
+    const otherThreadId = ThreadId.make("thread:unrelated-receipt");
+    const commandId = CommandId.make("command:collision-project-delete");
+    yield* seedProject(projectId);
+    yield* seedProject(otherProjectId);
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* ProjectService.make;
+      yield* eventSink.write({ events: [nativeThreadCreated(projectId, threadId)] });
+      const accepted = yield* eventSink.commitCommand({
+        commandId: CommandId.make(`${commandId}:delete-thread:${threadId}`),
+        commandType: "thread.create",
+        threadId: otherThreadId,
+        acceptedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+        events: [nativeThreadCreated(otherProjectId, otherThreadId)],
+        effects: [],
+      });
+      assert.equal(accepted.receipt.status, "accepted");
+
+      const failure = yield* service
+        .delete({ commandId, projectId, force: true })
+        .pipe(Effect.flip);
+      assert.instanceOf(failure, ProjectService.ProjectOperationError);
+      if (failure._tag !== "ProjectOperationError") return assert.fail("Expected a child failure");
+      assert.equal(failure.operation, "delete-thread");
+      assert.isTrue(Option.isSome(yield* service.getById(projectId)));
+      assert.isNull((yield* projections.getThreadProjection(threadId)).thread.deletedAt);
+      assert.isNull((yield* projections.getThreadProjection(otherThreadId)).thread.deletedAt);
+      const deletions = yield* sql`
+        SELECT sequence FROM orchestration_events
+        WHERE event_type IN ('thread.deleted', 'project.deleted')
+          AND stream_id IN (${threadId}, ${otherThreadId}, ${projectId})
+      `;
+      assert.deepEqual(deletions, []);
+      const cleanup = yield* sql`
+        SELECT effect_id FROM orchestration_v2_effect_outbox
+        WHERE thread_id = ${threadId}
+      `;
+      assert.deepEqual(cleanup, []);
+    }).pipe(Effect.provide(layerServices));
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect.each([
+  { policy: "no", worktreeCleanup: undefined },
+  { policy: "its off", worktreeCleanup: { mode: "off" } as const },
+  { policy: "its legacy", worktreeCleanup: null },
+])(
+  "clears a deleted project's settings overrides, keeping $policy worktree cleanup policy, so a machine-disabled instance cannot stay alive",
+  ({ worktreeCleanup }) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:overrides-cleanup");
+      const instanceId = ProviderInstanceId.make("codex_work");
+      yield* seedProject(projectId);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ProjectService.make;
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        yield* serverSettings.updateSettings({
+          projectSettingsOverrides: {
+            [projectId]: {
+              providerInstances: { [instanceId]: { enabled: true } },
+              defaultAutoPull: true,
+              ...(worktreeCleanup === undefined ? {} : { worktreeCleanup }),
+            },
+          },
+        });
+
+        yield* service.delete({
+          commandId: CommandId.make("command:overrides-cleanup:project-delete"),
+          projectId,
+        });
+
+        const entry = (yield* serverSettings.getSettings).projectSettingsOverrides[projectId];
+        if (worktreeCleanup === undefined) {
+          assert.isUndefined(entry);
+        } else {
+          assert.deepStrictEqual(entry, { worktreeCleanup, providerInstances: {} });
+        }
+
+        const liveProjectId = ProjectId.make("project:still-live");
+        const missingProjectId = ProjectId.make("project:missing");
+        yield* seedProject(liveProjectId);
+        // Older deletions or interrupted best-effort cleanup can leave the original overrides on restart.
+        yield* serverSettings.updateSettings({
+          projectSettingsOverrides: {
+            [projectId]: {
+              providerInstances: { [instanceId]: { enabled: true } },
+              defaultAutoPull: true,
+              ...(worktreeCleanup === undefined ? {} : { worktreeCleanup }),
+            },
+            [liveProjectId]: { defaultAutoPull: true },
+            [missingProjectId]: { worktreeCleanup: { mode: "off" } },
+          },
+        });
+        yield* ProjectSettingsOverrideSweep.sweep;
+        assert.deepStrictEqual((yield* serverSettings.getSettings).projectSettingsOverrides, {
+          [liveProjectId]: { defaultAutoPull: true },
+          ...(worktreeCleanup === undefined
+            ? {}
+            : { [projectId]: { worktreeCleanup, providerInstances: {} } }),
+        });
+      }).pipe(Effect.provide(layerServices));
+    }).pipe(Effect.provide(layerDatabase)),
+);

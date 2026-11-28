@@ -1,0 +1,177 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Binds a local HTTP test server on 127.0.0.1:0.
+import * as NodeHttp from "node:http";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import { EnvironmentHttpApi, EnvironmentId } from "@hobotnica/contracts";
+import * as NetService from "@hobotnica/shared/Net";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as TestConsole from "effect/testing/TestConsole";
+import { Command } from "effect/cli";
+import { FetchHttpClient, HttpBody, HttpClient, HttpRouter, HttpServer } from "effect/http";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as NetAddress from "effect/net/NetAddress";
+
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ExternalLauncher from "../process/externalLauncher.ts";
+import * as LocalAuth from "../security/LocalAuth.ts";
+import * as LocalAuthHttp from "../security/localAuthHttp.ts";
+import * as LoopbackGuard from "../security/LoopbackGuard.ts";
+import * as ServerSecretStore from "../security/ServerSecretStore.ts";
+import {
+  makePersistedServerRuntimeState,
+  persistServerRuntimeState,
+} from "../serverRuntimeState.ts";
+import { openCommand } from "./open.ts";
+
+class OpenTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.auth) {}
+
+describe("hobotnica open", () => {
+  it.live(
+    "reads the 0600 owner token, mints a fresh launch URL via POST /api/auth/launch-nonce, and prints or launches it",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-cli-open-" });
+          const layerHttpServer = NodeHttpServer.layer(NodeHttp.createServer, {
+            host: "127.0.0.1",
+            port: 0,
+          });
+          const layerConfig = ServerConfig.layerTest(process.cwd(), baseDir).pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          );
+          const layerEnv = Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("env-open-test")),
+          });
+          const layerAuth = LocalAuth.layer.pipe(
+            Layer.provideMerge(ServerSecretStore.layer.pipe(Layer.provideMerge(layerConfig))),
+            Layer.provideMerge(layerEnv),
+            Layer.provideMerge(layerHttpServer),
+          );
+          const layerRoutes = HttpApiBuilder.layer(OpenTestApi).pipe(
+            Layer.provide(LocalAuthHttp.layer),
+            Layer.provide(LocalAuthHttp.layerAuthenticatedAuth),
+            Layer.provide(LoopbackGuard.layer),
+          );
+          const context = yield* Layer.build(
+            HttpRouter.serve(layerRoutes, { disableListenLog: true, disableLogger: true }).pipe(
+              Layer.provideMerge(layerAuth),
+            ),
+          );
+          const server = Context.get(context, HttpServer.HttpServer);
+          if (!NetAddress.isInetAddress(server.address)) {
+            throw new Error("Expected TCP server address");
+          }
+          const port = server.address.port;
+          const origin = `http://127.0.0.1:${port}`;
+          yield* persistServerRuntimeState({
+            path: path.join(baseDir, "userdata", "server-runtime.json"),
+            state: yield* makePersistedServerRuntimeState({
+              config: { host: "127.0.0.1", devUrl: undefined },
+              port,
+            }),
+          });
+
+          // 1. `--print` prints only the fresh `#nonce=...` launch URL without launching a browser.
+          const launchedUrls: Array<string> = [];
+          const mockLauncher = Layer.mock(ExternalLauncher.ExternalLauncher)({
+            launchBrowser: (target) => Effect.sync(() => void launchedUrls.push(target)),
+          });
+
+          yield* Command.runWith(openCommand, { version: "0.0.0" })([
+            "--print",
+            "--base-dir",
+            baseDir,
+          ]).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                NetService.layer,
+                mockLauncher,
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              ),
+            ),
+          );
+          const printedLines = yield* TestConsole.logLines;
+          const printedUrl = String(printedLines.at(-1));
+          expect(printedUrl).toMatch(
+            new RegExp(`^http://127\\.0\\.0\\.1:${port}/#nonce=[A-Za-z0-9_-]+$`),
+          );
+          expect(launchedUrls).toEqual([]);
+
+          // Verify the minted nonce exchanges cleanly for a browser session cookie.
+          const nonce = new URLSearchParams(new URL(printedUrl).hash.slice(1)).get("nonce");
+          expect(nonce).toBeTruthy();
+          const httpClient = yield* HttpClient.HttpClient.pipe(
+            Effect.provide(FetchHttpClient.layer),
+          );
+          const exchangeRes = yield* httpClient.post(`${origin}/api/auth/session`, {
+            headers: { origin },
+            body: HttpBody.jsonUnsafe({ nonce }),
+          });
+          expect(exchangeRes.status).toBe(200);
+
+          // 2. Without `--print`, `hobotnica open` launches the browser with a fresh launch URL.
+          yield* Command.runWith(openCommand, { version: "0.0.0" })(["--base-dir", baseDir]).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                NetService.layer,
+                mockLauncher,
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              ),
+            ),
+          );
+          expect(launchedUrls).toHaveLength(1);
+          expect(launchedUrls[0]).toMatch(
+            new RegExp(`^http://127\\.0\\.0\\.1:${port}/#nonce=[A-Za-z0-9_-]+$`),
+          );
+          expect(launchedUrls[0]).not.toBe(printedUrl);
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Layer.fresh(TestConsole.layer)),
+        ),
+      ),
+  );
+
+  it.effect("fails cleanly when no Hobotnica server is running for the target baseDir", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "hobotnica-cli-open-missing-",
+        });
+        const error = yield* Command.runWith(openCommand, { version: "0.0.0" })([
+          "--print",
+          "--base-dir",
+          baseDir,
+        ]).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              NetService.layer,
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            ),
+          ),
+          Effect.flip,
+        );
+        expect(String(error)).toContain("No running Hobotnica server");
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+});

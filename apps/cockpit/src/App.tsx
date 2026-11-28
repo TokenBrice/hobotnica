@@ -1,0 +1,1100 @@
+import type {
+  WireModelSelection,
+  WireOrchestrationV2SubagentSummary,
+  WireProviderInteractionMode,
+  WireRuntimeMode,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { X } from "lucide-react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { AuthGate } from "./components/AuthGate.tsx";
+import { Composer, type ComposerSubmitPayload } from "./components/Composer.tsx";
+import { NavRail } from "./components/NavRail.tsx";
+import {
+  PanelErrorBoundary,
+  retryableLazy,
+  type PanelErrorBoundaryProps,
+} from "./components/PanelErrorBoundary.tsx";
+import { StreamHeader } from "./components/StreamHeader.tsx";
+import { Timeline } from "./components/Timeline.tsx";
+
+export { PanelErrorBoundary, type PanelErrorBoundaryProps };
+import { resolveCompareCandidateKeys } from "./state/fleetReducer.ts";
+import { selectChildPendingRuntimeRequestsForRoot } from "./state/shellReducer.ts";
+import { selectPendingOperatorActions, selectQueuedRuns } from "./state/threadSync.ts";
+
+const AddProjectModal = retryableLazy(() =>
+  import("./components/AddProjectModal.tsx").then((mod) => ({ default: mod.AddProjectModal })),
+);
+const CommandPalette = retryableLazy(() =>
+  import("./components/CommandPalette.tsx").then((mod) => ({ default: mod.CommandPalette })),
+);
+const CouncilCompare = retryableLazy(() =>
+  import("./components/CouncilCompare.tsx").then((mod) => ({ default: mod.CouncilCompare })),
+);
+const FleetRail = retryableLazy(() =>
+  import("./components/FleetRail.tsx").then((mod) => ({ default: mod.FleetRail })),
+);
+const ImageLightbox = retryableLazy(() =>
+  import("./components/ImageLightbox.tsx").then((mod) => ({ default: mod.ImageLightbox })),
+);
+const LiveChildInspector = retryableLazy(() =>
+  import("./components/LiveChildInspector.tsx").then((mod) => ({
+    default: mod.LiveChildInspector,
+  })),
+);
+const NeedsYouTray = retryableLazy(() =>
+  import("./components/NeedsYouTray.tsx").then((mod) => ({ default: mod.NeedsYouTray })),
+);
+const NewThreadDraft = retryableLazy(() =>
+  import("./components/NewThreadDraft.tsx").then((mod) => ({ default: mod.NewThreadDraft })),
+);
+const QueueTray = retryableLazy(() =>
+  import("./components/QueueTray.tsx").then((mod) => ({ default: mod.QueueTray })),
+);
+const SettingsModal = retryableLazy(() =>
+  import("./components/SettingsModal.tsx").then((mod) => ({ default: mod.SettingsModal })),
+);
+const WorktreeSetupStrip = retryableLazy(() =>
+  import("./components/WorktreeSetupStrip.tsx").then((mod) => ({
+    default: mod.WorktreeSetupStrip,
+  })),
+);
+import {
+  matchesLetterShortcut,
+  newClientId,
+  resolvePreferredEditor,
+  selectNextNeedsYouThreadId,
+  type ForwardedShortcutEvent,
+  type LightboxImage,
+} from "./state/cockpitHelpers.ts";
+import { useCockpitStore, type InspectedChildTarget } from "./state/cockpitStore.ts";
+import { selectFleetAgentsForThread, type FleetAgentEntry } from "./state/fleetReducer.ts";
+import { selectActiveRun } from "./state/threadSync.ts";
+import {
+  HALF_TILE_BREAKPOINT_PX,
+  RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
+  SIDEBAR_OVERLAY_BREAKPOINT_PX,
+  readViewportWidth,
+  resolveEffectiveFleetOpen,
+  resolveSpatialGridPreset,
+} from "./state/workspaceLayout.ts";
+
+const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
+
+interface LightboxState {
+  readonly images: ReadonlyArray<LightboxImage>;
+  readonly index: number;
+}
+
+function pickDefaultInspectTarget(
+  threadId: string,
+  agents: ReadonlyArray<FleetAgentEntry>,
+): InspectedChildTarget | null {
+  if (agents.length === 0) return null;
+  const active = agents.find((agent) => agent.isActive);
+  const chosen =
+    active ??
+    agents.reduce((newest, candidate) =>
+      candidate.updatedAtMs >= newest.updatedAtMs ? candidate : newest,
+    );
+  return {
+    key: chosen.key,
+    owningThreadId: threadId,
+    subagentId: chosen.subagentId,
+    childThreadId: chosen.childThreadId,
+    origin: chosen.origin,
+  };
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
+}
+
+function CockpitWorkspace() {
+  const activeThreadId = useCockpitStore((state) => state.activeThreadId);
+  const activeThread = useCockpitStore((state) => state.activeThread);
+  const providers = useCockpitStore((state) => state.providers);
+  const shell = useCockpitStore((state) => state.shell);
+  const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
+  const worktreeSetup = useCockpitStore((state) =>
+    state.activeThreadId ? (state.worktreeSetupByThreadId[state.activeThreadId] ?? null) : null,
+  );
+  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const threadSubagentsEntries = useCockpitStore((state) =>
+    state.activeThreadId
+      ? (state.threadSubagentsByThreadId[state.activeThreadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES)
+      : EMPTY_SUBAGENT_SUMMARIES,
+  );
+  const inspectedChild = useCockpitStore((state) => state.inspectedChild);
+  const fleetOpenByThreadId = useCockpitStore((state) => state.fleetOpenByThreadId);
+  const compareOpen = useCockpitStore((state) => state.compareOpen);
+  const halfTileMode = useCockpitStore((state) => state.halfTileMode);
+  const navOverlayOpen = useCockpitStore((state) => state.navOverlayOpen);
+  const streamWidth = useCockpitStore((state) => state.uiPrefs.streamWidth);
+  const sidebarCollapsed = useCockpitStore((state) => state.uiPrefs.sidebarCollapsed ?? false);
+  const commandPaletteOpen = useCockpitStore((state) => state.commandPaletteOpen);
+  const addProjectModalOpen = useCockpitStore((state) => state.addProjectModalOpen);
+  const settingsModalOpen = useCockpitStore((state) => state.settingsModalOpen);
+  const settingsModalTab = useCockpitStore((state) => state.settingsModalTab);
+  const lastError = useCockpitStore((state) => state.lastError);
+  const setLastError = useCockpitStore((state) => state.setLastError);
+  const selectThread = useCockpitStore((state) => state.selectThread);
+  const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
+  const openInEditor = useCockpitStore((state) => state.openInEditor);
+  const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
+  const setSidebarCollapsed = useCockpitStore((state) => state.setSidebarCollapsed);
+  const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
+  const setSelectedProjectFilterId = useCockpitStore((state) => state.setSelectedProjectFilterId);
+  const closeAddProjectModal = useCockpitStore((state) => state.closeAddProjectModal);
+  const closeSettingsModal = useCockpitStore((state) => state.closeSettingsModal);
+  const setSettingsModalTab = useCockpitStore((state) => state.setSettingsModalTab);
+  const updateThreadDraft = useCockpitStore((state) => state.updateThreadDraft);
+  const focusNeedsYouNonce = useCockpitStore((state) => state.focusNeedsYouNonce);
+  const consumedFocusNeedsYouNonce = useCockpitStore((state) => state.consumedFocusNeedsYouNonce);
+  const clearFocusNeedsYou = useCockpitStore((state) => state.clearFocusNeedsYou);
+
+  const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
+  const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
+  const [draftSelectionNonce, setDraftSelectionNonce] = useState(0);
+  const [modelPickerOpenNonce, setModelPickerOpenNonce] = useState(0);
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+
+  const navSearchRef = useRef<HTMLInputElement | null>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fleetRailRef = useRef<HTMLElement | null>(null);
+  const inspectorRef = useRef<HTMLElement | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs persisted stream width preference onto document root data attribute for CSS custom property
+  useEffect(() => {
+    if (typeof globalThis.document === "undefined") return;
+    globalThis.document.documentElement.dataset.streamWidth = streamWidth;
+  }, [streamWidth]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks browser viewport width for responsive spatial grid presets
+  useEffect(() => {
+    const handleResize = () => {
+      setViewportWidth(readViewportWidth());
+    };
+    globalThis.window?.addEventListener("resize", handleResize);
+    return () => {
+      globalThis.window?.removeEventListener("resize", handleResize);
+    };
+  }, []);
+
+  const projection = activeThread.projection;
+  const shellThread = activeThreadId ? (shell.threadsById[activeThreadId] ?? null) : null;
+  const thread = projection?.thread ?? shellThread;
+  const activeRun = selectActiveRun(projection);
+  const project = thread ? (shell.projectsById[thread.projectId] ?? null) : null;
+  const cwd = thread?.worktreePath ?? project?.workspaceRoot ?? null;
+  const retryableRun =
+    projection?.runs.find(
+      (run) =>
+        run.workspacePreparation !== undefined &&
+        (run.status === "failed" || run.status === "cancelled" || run.status === "preparing"),
+    ) ?? null;
+
+  const fleetAgents = useMemo(() => {
+    if (!activeThreadId) return [];
+    return selectFleetAgentsForThread({
+      threadId: activeThreadId,
+      telemetryByKey: subagentTelemetryByKey,
+      summaries: threadSubagentsEntries,
+      projection,
+    });
+  }, [activeThreadId, projection, subagentTelemetryByKey, threadSubagentsEntries]);
+
+  const hasActiveThread = Boolean(activeThreadId && thread);
+  const hasBlockingModalOpen = settingsModalOpen || addProjectModalOpen || commandPaletteOpen;
+  const isWorkspaceInert = hasBlockingModalOpen || lightbox !== null;
+  const hasNeedsYou = Boolean(
+    activeThreadId &&
+    (selectPendingOperatorActions(projection).length > 0 ||
+      selectChildPendingRuntimeRequestsForRoot(shell, activeThreadId).length > 0),
+  );
+  const projectionMatchesActiveThread =
+    activeThreadId !== null && projection?.thread.id === activeThreadId;
+  const hasPendingInUnloadedActiveThread = Boolean(
+    activeThreadId &&
+    !projectionMatchesActiveThread &&
+    (!activeThread.synchronized ||
+      shellThread?.pendingRuntimeRequest != null ||
+      (shellThread?.pendingOperatorActionCount ?? 0) > 0),
+  );
+  const fleetVisible = Boolean(
+    activeThreadId &&
+    resolveEffectiveFleetOpen(
+      viewportWidth,
+      fleetAgents.length,
+      fleetOpenByThreadId[activeThreadId],
+    ),
+  );
+
+  const layout = resolveSpatialGridPreset({
+    viewportWidth,
+    hasActiveThread,
+    fleetVisible,
+    hasInspectedChild: inspectedChild.target !== null,
+    compareOpen,
+    halfTileMode,
+    navOverlayOpen,
+    sidebarCollapsed,
+  });
+  const isDesktopSidebarCollapsed =
+    viewportWidth >= SIDEBAR_OVERLAY_BREAKPOINT_PX && sidebarCollapsed;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expires stale Needs You focus target when no pending requests remain
+  useEffect(() => {
+    if (
+      !hasNeedsYou &&
+      !hasPendingInUnloadedActiveThread &&
+      focusNeedsYouNonce > consumedFocusNeedsYouNonce
+    ) {
+      clearFocusNeedsYou();
+    }
+  }, [
+    clearFocusNeedsYou,
+    consumedFocusNeedsYouNonce,
+    focusNeedsYouNonce,
+    hasNeedsYou,
+    hasPendingInUnloadedActiveThread,
+  ]);
+
+  const triggerShortcut = useCallback(
+    (shortcut: ForwardedShortcutEvent) => {
+      const currentState = useCockpitStore.getState();
+      if (lightbox !== null) {
+        return false;
+      }
+      const modalOpen =
+        currentState.settingsModalOpen ||
+        currentState.addProjectModalOpen ||
+        currentState.commandPaletteOpen;
+
+      if (
+        (shortcut.ctrlKey || shortcut.metaKey) &&
+        !shortcut.altKey &&
+        !shortcut.shiftKey &&
+        matchesLetterShortcut(shortcut, "k", "KeyK")
+      ) {
+        if (currentState.settingsModalOpen || currentState.addProjectModalOpen) {
+          return false;
+        }
+        currentState.setCommandPaletteOpen(!currentState.commandPaletteOpen);
+        return true;
+      }
+
+      if (
+        (shortcut.ctrlKey || shortcut.metaKey) &&
+        !shortcut.altKey &&
+        !shortcut.shiftKey &&
+        matchesLetterShortcut(shortcut, ",", "Comma")
+      ) {
+        if (currentState.addProjectModalOpen || currentState.commandPaletteOpen) {
+          return false;
+        }
+        if (currentState.settingsModalOpen) {
+          currentState.closeSettingsModal();
+        } else {
+          currentState.openSettingsModal();
+        }
+        return true;
+      }
+
+      if (modalOpen) {
+        return false;
+      }
+
+      if (
+        (shortcut.ctrlKey || shortcut.metaKey) &&
+        !shortcut.altKey &&
+        !shortcut.shiftKey &&
+        matchesLetterShortcut(shortcut, "b", "KeyB")
+      ) {
+        if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
+          if (currentState.uiPrefs.sidebarCollapsed && currentState.navOverlayOpen) {
+            currentState.setNavOverlayOpen(false);
+          }
+          currentState.toggleSidebarCollapsed();
+        } else {
+          currentState.setNavOverlayOpen(!currentState.navOverlayOpen);
+        }
+        return true;
+      }
+
+      if (shortcut.altKey && !shortcut.ctrlKey && !shortcut.metaKey && !shortcut.shiftKey) {
+        const viewportWidthNow = readViewportWidth();
+        const isHalfTileNow = viewportWidthNow <= HALF_TILE_BREAKPOINT_PX;
+        const currentThreadId = currentState.activeThreadId;
+        const resolveCurrentAgents = () => {
+          if (!currentThreadId) return [];
+          return selectFleetAgentsForThread({
+            threadId: currentThreadId,
+            telemetryByKey: currentState.subagentTelemetryByKey,
+            summaries: currentState.threadSubagentsByThreadId[currentThreadId]?.entries ?? [],
+            projection: currentState.activeThread.projection,
+          });
+        };
+
+        if (matchesLetterShortcut(shortcut, "m", "KeyM")) {
+          if (currentState.compareOpen) {
+            currentState.setCompareOpen(false);
+          }
+          if (currentState.navOverlayOpen) {
+            currentState.setNavOverlayOpen(false);
+          }
+          if (isHalfTileNow) {
+            if (currentState.halfTileMode === "inspect") {
+              currentState.setHalfTileMode("orchestrate");
+            }
+            if (currentThreadId) {
+              currentState.setFleetRailOpen(currentThreadId, false);
+            }
+          }
+          setModelPickerOpenNonce((prev) => prev + 1);
+          return true;
+        }
+
+        if (shortcut.code === "Digit1") {
+          if (viewportWidthNow < SIDEBAR_OVERLAY_BREAKPOINT_PX) {
+            const nextOpen = !currentState.navOverlayOpen;
+            currentState.setNavOverlayOpen(nextOpen);
+            if (nextOpen) {
+              setTimeout(() => {
+                navSearchRef.current?.focus();
+                navSearchRef.current?.select();
+              }, 0);
+            }
+          } else if (currentState.uiPrefs.sidebarCollapsed) {
+            currentState.setSidebarCollapsed(false);
+            if (currentState.navOverlayOpen) {
+              currentState.setNavOverlayOpen(false);
+            }
+            setTimeout(() => {
+              navSearchRef.current?.focus();
+              navSearchRef.current?.select();
+            }, 0);
+          } else {
+            navSearchRef.current?.focus();
+            navSearchRef.current?.select();
+          }
+          return true;
+        }
+
+        if (shortcut.code === "Digit2") {
+          if (currentState.compareOpen) {
+            currentState.setCompareOpen(false);
+          }
+          if (currentState.navOverlayOpen) {
+            currentState.setNavOverlayOpen(false);
+          }
+          if (isHalfTileNow) {
+            if (currentState.halfTileMode === "inspect") {
+              currentState.setHalfTileMode("orchestrate");
+            }
+            if (currentThreadId) {
+              currentState.setFleetRailOpen(currentThreadId, false);
+            }
+          }
+          composerTextareaRef.current?.focus();
+          setTimeout(() => composerTextareaRef.current?.focus(), 0);
+          return true;
+        }
+
+        if (shortcut.code === "Digit3") {
+          if (currentThreadId) {
+            const currentAgents = resolveCurrentAgents();
+            const currentlyVisible = resolveEffectiveFleetOpen(
+              viewportWidthNow,
+              currentAgents.length,
+              currentState.fleetOpenByThreadId[currentThreadId],
+            );
+            currentState.setFleetRailOpen(currentThreadId, !currentlyVisible);
+            if (!currentlyVisible) {
+              setTimeout(() => fleetRailRef.current?.focus(), 0);
+            }
+          }
+          return true;
+        }
+
+        if (shortcut.code === "Digit4") {
+          if (currentState.inspectedChild.target !== null) {
+            const activeEl = globalThis.document?.activeElement ?? null;
+            const inspectorHasFocus = Boolean(
+              inspectorRef.current && activeEl && inspectorRef.current.contains(activeEl),
+            );
+            if (isHalfTileNow) {
+              if (currentState.halfTileMode !== "inspect") {
+                currentState.setHalfTileMode("inspect");
+                setTimeout(() => inspectorRef.current?.focus(), 0);
+              } else if (inspectorHasFocus) {
+                currentState.setHalfTileMode("orchestrate");
+              } else {
+                inspectorRef.current?.focus();
+              }
+            } else if (inspectorHasFocus) {
+              currentState.inspectSubagent(null);
+            } else {
+              inspectorRef.current?.focus();
+            }
+          } else if (currentThreadId) {
+            const target = pickDefaultInspectTarget(currentThreadId, resolveCurrentAgents());
+            if (target !== null) {
+              currentState.inspectSubagent(target);
+              if (isHalfTileNow) {
+                currentState.setHalfTileMode("inspect");
+              }
+              setTimeout(() => inspectorRef.current?.focus(), 0);
+            }
+          }
+          return true;
+        }
+
+        if (shortcut.code === "BracketRight" || shortcut.key === "]") {
+          const nextMode = currentState.halfTileMode === "inspect" ? "orchestrate" : "inspect";
+          if (
+            nextMode === "inspect" &&
+            currentState.inspectedChild.target === null &&
+            currentThreadId
+          ) {
+            const target = pickDefaultInspectTarget(currentThreadId, resolveCurrentAgents());
+            if (target !== null) {
+              currentState.inspectSubagent(target);
+            }
+          }
+          currentState.setHalfTileMode(nextMode);
+          return true;
+        }
+
+        if (matchesLetterShortcut(shortcut, "c", "KeyC")) {
+          if (currentThreadId) {
+            if (currentState.compareOpen) {
+              currentState.setCompareOpen(false);
+            } else {
+              const pinnedKeys = currentState.pinnedCompareKeysByThreadId[currentThreadId] ?? [];
+              const candidateKeys = resolveCompareCandidateKeys(resolveCurrentAgents(), pinnedKeys);
+              if (candidateKeys.length >= 2) {
+                currentState.setCompareOpen(true);
+              }
+            }
+          }
+          return true;
+        }
+
+        if (matchesLetterShortcut(shortcut, "p", "KeyP")) {
+          if (currentThreadId && currentState.inspectedChild.target !== null) {
+            currentState.togglePinForCompare(
+              currentThreadId,
+              currentState.inspectedChild.target.key,
+            );
+          }
+          return true;
+        }
+
+        if (matchesLetterShortcut(shortcut, "u", "KeyU")) {
+          const nextId = selectNextNeedsYouThreadId(
+            currentState.shell,
+            currentState.activeThreadId,
+          );
+          if (currentState.compareOpen) {
+            currentState.setCompareOpen(false);
+          }
+          if (currentState.navOverlayOpen) {
+            currentState.setNavOverlayOpen(false);
+          }
+          if (nextId !== null && nextId !== currentState.activeThreadId) {
+            selectThread(nextId);
+          }
+          const targetThreadId = nextId ?? currentState.activeThreadId;
+          if (viewportWidthNow <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX) {
+            if (currentState.halfTileMode === "inspect") {
+              currentState.setHalfTileMode("orchestrate");
+            }
+            if (useCockpitStore.getState().inspectedChild.target !== null) {
+              currentState.inspectSubagent(null);
+            }
+            if (
+              targetThreadId !== null &&
+              useCockpitStore.getState().fleetOpenByThreadId[targetThreadId] === true
+            ) {
+              currentState.setFleetRailOpen(targetThreadId, false);
+            }
+          }
+          currentState.requestFocusNeedsYou();
+          return true;
+        }
+      }
+      return false;
+    },
+    [lightbox, selectThread],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers global keyboard shortcuts (event.code for digits, event.key for letters/punctuation) and Escape cascade on window
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.repeat) return;
+      if (
+        triggerShortcut({
+          key: event.key,
+          code: event.code,
+          altKey: event.altKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+        })
+      ) {
+        event.preventDefault();
+        return;
+      }
+
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey
+      ) {
+        const currentState = useCockpitStore.getState();
+        if (currentState.settingsModalOpen) {
+          currentState.closeSettingsModal();
+          event.preventDefault();
+          return;
+        }
+        if (currentState.addProjectModalOpen) {
+          currentState.closeAddProjectModal();
+          event.preventDefault();
+          return;
+        }
+        if (currentState.commandPaletteOpen) {
+          currentState.setCommandPaletteOpen(false);
+          event.preventDefault();
+          return;
+        }
+        if (currentState.navOverlayOpen) {
+          currentState.setNavOverlayOpen(false);
+          event.preventDefault();
+          return;
+        }
+        if (isEditableKeyboardTarget(event.target)) return;
+        if (currentState.compareOpen) {
+          currentState.setCompareOpen(false);
+          event.preventDefault();
+          return;
+        }
+        if (currentState.inspectedChild.target !== null) {
+          currentState.inspectSubagent(null);
+          event.preventDefault();
+          return;
+        }
+        const viewportWidthNow = readViewportWidth();
+        if (viewportWidthNow <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX && currentState.activeThreadId) {
+          const currentThreadId = currentState.activeThreadId;
+          const currentAgents = selectFleetAgentsForThread({
+            threadId: currentThreadId,
+            telemetryByKey: currentState.subagentTelemetryByKey,
+            summaries: currentState.threadSubagentsByThreadId[currentThreadId]?.entries ?? [],
+            projection: currentState.activeThread.projection,
+          });
+          if (
+            resolveEffectiveFleetOpen(
+              viewportWidthNow,
+              currentAgents.length,
+              currentState.fleetOpenByThreadId[currentThreadId],
+            )
+          ) {
+            currentState.setFleetRailOpen(currentThreadId, false);
+            event.preventDefault();
+          }
+        }
+      }
+    };
+    globalThis.window?.addEventListener("keydown", handleKeyDown);
+    return () => {
+      globalThis.window?.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [triggerShortcut]);
+
+  const handleOpenImage = useCallback((images: ReadonlyArray<LightboxImage>, index: number) => {
+    setLightbox({ images, index });
+  }, []);
+
+  const handleForwardedShortcut = useCallback(
+    (shortcut: ForwardedShortcutEvent) => {
+      triggerShortcut(shortcut);
+    },
+    [triggerShortcut],
+  );
+
+  const handleStartDraft = useCallback(
+    (projectId?: string | null) => {
+      setDraftProjectId(projectId ?? null);
+      setDraftSelectionNonce((n) => n + 1);
+      selectThread(null);
+      setTimeout(() => composerTextareaRef.current?.focus(), 0);
+    },
+    [selectThread],
+  );
+
+  const handleInsertCompareDigest = useCallback(
+    (digestMarkdown: string) => {
+      if (!activeThreadId) return;
+      updateThreadDraft(activeThreadId, (current) => {
+        const existing = current.text.trimEnd();
+        const nextText = existing.length > 0 ? `${existing}\n\n${digestMarkdown}` : digestMarkdown;
+        return { ...current, text: nextText };
+      });
+      setCompareOpen(false);
+      setTimeout(() => composerTextareaRef.current?.focus(), 0);
+    },
+    [activeThreadId, setCompareOpen, updateThreadDraft],
+  );
+
+  const handleActiveThreadSubmit = async (payload: ComposerSubmitPayload) => {
+    if (!activeThreadId) return;
+    const messageId = newClientId("msg");
+    const commandId = newClientId("cmd");
+
+    if (payload.intent === "steer" && activeRun) {
+      await dispatchCommand({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId,
+        threadId: activeThreadId,
+        messageId,
+        text: payload.text,
+        attachments: payload.attachments,
+        ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
+        ...(payload.freshContext ? { freshContext: true } : {}),
+        deliveryIntent: "steer",
+        dispatchMode: { type: "steer_active", targetRunId: activeRun.id },
+      });
+      return;
+    }
+
+    if (payload.intent === "queue" && activeRun) {
+      await dispatchCommand({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId,
+        threadId: activeThreadId,
+        messageId,
+        text: payload.text,
+        attachments: payload.attachments,
+        ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
+        ...(payload.freshContext ? { freshContext: true } : {}),
+        explicitQueue: true,
+        dispatchMode: { type: "queue_after_active" },
+      });
+      return;
+    }
+
+    await dispatchCommand({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId,
+      threadId: activeThreadId,
+      messageId,
+      text: payload.text,
+      attachments: payload.attachments,
+      ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
+      ...(payload.freshContext ? { freshContext: true } : {}),
+      dispatchMode: { type: "start_immediately" },
+    });
+  };
+
+  const handleModelSelectionChange = (next: WireModelSelection) => {
+    if (!activeThreadId || !thread) return;
+    const switchingProvider = next.instanceId !== thread.modelSelection.instanceId;
+    void dispatchCommand({
+      type: switchingProvider ? "provider.switch" : "thread.model-selection.set",
+      commandId: newClientId("cmd"),
+      threadId: activeThreadId,
+      modelSelection: next,
+    }).catch(() => undefined);
+  };
+
+  const handleInteractionModeChange = (mode: WireProviderInteractionMode) => {
+    if (!activeThreadId) return;
+    void dispatchCommand({
+      type: "thread.interaction-mode.set",
+      commandId: newClientId("cmd"),
+      threadId: activeThreadId,
+      interactionMode: mode,
+    }).catch(() => undefined);
+  };
+
+  const handleRuntimeModeChange = (mode: WireRuntimeMode) => {
+    if (!activeThreadId) return;
+    void dispatchCommand({
+      type: "thread.runtime-mode.set",
+      commandId: newClientId("cmd"),
+      threadId: activeThreadId,
+      runtimeMode: mode,
+    }).catch(() => undefined);
+  };
+
+  const handleOpenNav = useCallback(() => {
+    if (
+      readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX &&
+      useCockpitStore.getState().uiPrefs.sidebarCollapsed
+    ) {
+      setSidebarCollapsed(false);
+      setNavOverlayOpen(false);
+      return;
+    }
+    setNavOverlayOpen(true);
+  }, [setNavOverlayOpen, setSidebarCollapsed]);
+
+  const handleStopActiveRun = () => {
+    if (!activeThreadId || !activeRun) return;
+    void dispatchCommand({
+      type: "run.interrupt",
+      commandId: newClientId("cmd"),
+      threadId: activeThreadId,
+      runId: activeRun.id,
+    }).catch(() => undefined);
+  };
+
+  const handleForkThread = () => {
+    if (!activeThreadId) return;
+    const targetThreadId = newClientId("thread");
+    void dispatchCommand({
+      type: "thread.fork",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: newClientId("cmd"),
+      sourceThreadId: activeThreadId,
+      targetThreadId,
+      sourcePoint: { type: "latest_stable" },
+    })
+      .then(() => selectThread(targetThreadId))
+      .catch(() => undefined);
+  };
+
+  const handleSettleThread = () => {
+    if (!activeThreadId) return;
+    void dispatchCommand({
+      type: "thread.settle",
+      commandId: newClientId("cmd"),
+      threadId: activeThreadId,
+    }).catch(() => undefined);
+  };
+
+  return (
+    <>
+      <div
+        data-spatial-preset={layout.preset}
+        data-half-tile={layout.isHalfTile ? "true" : "false"}
+        inert={isWorkspaceInert}
+        aria-hidden={isWorkspaceInert || undefined}
+        style={{ gridTemplateColumns: layout.gridTemplateColumns }}
+        className="relative grid h-full overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
+      >
+        {layout.showNavInline ? (
+          <NavRail searchInputRef={navSearchRef} onStartDraft={handleStartDraft} />
+        ) : null}
+
+        {layout.showNavOverlay ? (
+          <NavRail
+            searchInputRef={navSearchRef}
+            onStartDraft={handleStartDraft}
+            isOverlay={true}
+            onCloseOverlay={() => setNavOverlayOpen(false)}
+          />
+        ) : null}
+
+        {layout.showCompare && activeThreadId ? (
+          <PanelErrorBoundary panelName="Council Compare" onDismiss={() => setCompareOpen(false)}>
+            <Suspense fallback={null}>
+              <CouncilCompare
+                threadId={activeThreadId}
+                showNavToggle={!layout.showNavInline}
+                onOpenNav={handleOpenNav}
+                onInsertIntoComposer={handleInsertCompareDigest}
+                onOpenImage={handleOpenImage}
+                onForwardedShortcut={handleForwardedShortcut}
+              />
+            </Suspense>
+          </PanelErrorBoundary>
+        ) : null}
+
+        {layout.showStream ? (
+          <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
+            {lastError ? (
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--status-failed)]/40 bg-[var(--surface-panel)] px-4 py-1.5 text-xs text-[var(--status-failed)]">
+                <span className="truncate">{lastError}</span>
+                <button
+                  type="button"
+                  onClick={() => setLastError(null)}
+                  aria-label="Dismiss error banner"
+                  className="cursor-pointer p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : null}
+
+            {activeThreadId && thread ? (
+              <>
+                <StreamHeader
+                  isHalfTile={layout.isHalfTile}
+                  fleetVisible={layout.showFleet}
+                  showNavToggle={!layout.showNavInline}
+                  isSidebarCollapsed={isDesktopSidebarCollapsed}
+                  onOpenNav={handleOpenNav}
+                />
+                {worktreeSetup ? (
+                  <PanelErrorBoundary panelName="Worktree Setup" inline={true}>
+                    <Suspense fallback={null}>
+                      <WorktreeSetupStrip
+                        threadId={activeThreadId}
+                        snapshot={worktreeSetup}
+                        retryableRun={retryableRun}
+                      />
+                    </Suspense>
+                  </PanelErrorBoundary>
+                ) : null}
+                <Timeline
+                  key={activeThreadId}
+                  threadId={activeThreadId}
+                  fleetVisible={layout.showFleet}
+                  onOpenImage={handleOpenImage}
+                  onForwardedShortcut={handleForwardedShortcut}
+                />
+                {hasNeedsYou ? (
+                  <PanelErrorBoundary panelName="Needs You" inline={true}>
+                    <Suspense fallback={null}>
+                      <NeedsYouTray threadId={activeThreadId} />
+                    </Suspense>
+                  </PanelErrorBoundary>
+                ) : null}
+                {selectQueuedRuns(projection).length > 0 ? (
+                  <PanelErrorBoundary panelName="Queued Messages" inline={true}>
+                    <Suspense fallback={null}>
+                      <QueueTray threadId={activeThreadId} />
+                    </Suspense>
+                  </PanelErrorBoundary>
+                ) : null}
+                <Composer
+                  draftKey={activeThreadId}
+                  threadId={activeThreadId}
+                  providers={providers}
+                  modelSelection={thread.modelSelection}
+                  interactionMode={thread.interactionMode}
+                  runtimeMode={thread.runtimeMode}
+                  cwd={cwd}
+                  hasActiveRun={activeRun !== null}
+                  textareaRef={composerTextareaRef}
+                  modelPickerOpenNonce={modelPickerOpenNonce}
+                  onChangeModelSelection={handleModelSelectionChange}
+                  onChangeInteractionMode={handleInteractionModeChange}
+                  onChangeRuntimeMode={handleRuntimeModeChange}
+                  onSubmitMessage={handleActiveThreadSubmit}
+                  onStopActiveRun={handleStopActiveRun}
+                  onForkThread={handleForkThread}
+                  onSettleThread={handleSettleThread}
+                />
+              </>
+            ) : (
+              <PanelErrorBoundary panelName="New Thread" inline={true}>
+                <Suspense fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}>
+                  <NewThreadDraft
+                    preferredProjectId={draftProjectId}
+                    preferredProjectNonce={draftSelectionNonce}
+                    composerTextareaRef={composerTextareaRef}
+                    showNavToggle={!layout.showNavInline}
+                    onOpenNav={handleOpenNav}
+                    modelPickerOpenNonce={modelPickerOpenNonce}
+                  />
+                </Suspense>
+              </PanelErrorBoundary>
+            )}
+          </main>
+        ) : null}
+
+        {layout.showFleet && activeThreadId ? (
+          layout.rightPanelAsOverlay ? (
+            <div
+              data-right-panel-overlay="fleet"
+              className="fixed inset-0 z-30 bg-black/60"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) {
+                  useCockpitStore.getState().setFleetRailOpen(activeThreadId, false);
+                }
+              }}
+            >
+              <div className="fixed inset-y-0 right-0 z-30 flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)]">
+                <PanelErrorBoundary
+                  panelName="Fleet Rail"
+                  onDismiss={() =>
+                    useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)
+                  }
+                >
+                  <Suspense fallback={null}>
+                    <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
+                  </Suspense>
+                </PanelErrorBoundary>
+              </div>
+            </div>
+          ) : (
+            <PanelErrorBoundary
+              panelName="Fleet Rail"
+              onDismiss={() => useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)}
+            >
+              <Suspense fallback={null}>
+                <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
+              </Suspense>
+            </PanelErrorBoundary>
+          )
+        ) : null}
+
+        {layout.showInspector ? (
+          layout.rightPanelAsOverlay ? (
+            <div
+              data-right-panel-overlay="inspector"
+              className="fixed inset-0 z-30 bg-black/60"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) {
+                  const state = useCockpitStore.getState();
+                  state.inspectSubagent(null);
+                  if (state.halfTileMode === "inspect") {
+                    state.setHalfTileMode("orchestrate");
+                  }
+                  if (activeThreadId) {
+                    state.setFleetRailOpen(activeThreadId, false);
+                  }
+                }
+              }}
+            >
+              <div className="fixed inset-y-0 right-0 z-30 flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)]">
+                <PanelErrorBoundary
+                  panelName="Live Child Inspector"
+                  onDismiss={() => useCockpitStore.getState().inspectSubagent(null)}
+                >
+                  <Suspense fallback={null}>
+                    <LiveChildInspector
+                      inspectorRef={inspectorRef}
+                      showNavToggle={false}
+                      onOpenNav={handleOpenNav}
+                      onBack={() => {
+                        const state = useCockpitStore.getState();
+                        state.inspectSubagent(null);
+                        if (state.halfTileMode === "inspect") {
+                          state.setHalfTileMode("orchestrate");
+                        }
+                      }}
+                      onOpenImage={handleOpenImage}
+                      onForwardedShortcut={handleForwardedShortcut}
+                    />
+                  </Suspense>
+                </PanelErrorBoundary>
+              </div>
+            </div>
+          ) : (
+            <PanelErrorBoundary
+              panelName="Live Child Inspector"
+              onDismiss={() => useCockpitStore.getState().inspectSubagent(null)}
+            >
+              <Suspense fallback={null}>
+                <LiveChildInspector
+                  inspectorRef={inspectorRef}
+                  showNavToggle={false}
+                  onOpenNav={handleOpenNav}
+                  onBack={
+                    !layout.showFleet && fleetVisible
+                      ? () => useCockpitStore.getState().inspectSubagent(null)
+                      : undefined
+                  }
+                  onOpenImage={handleOpenImage}
+                  onForwardedShortcut={handleForwardedShortcut}
+                />
+              </Suspense>
+            </PanelErrorBoundary>
+          )
+        ) : null}
+      </div>
+
+      {addProjectModalOpen ? (
+        <PanelErrorBoundary panelName="Add Project" overlay={true} onDismiss={closeAddProjectModal}>
+          <Suspense fallback={null}>
+            <AddProjectModal
+              open={addProjectModalOpen}
+              onClose={closeAddProjectModal}
+              onProjectCreated={(projectId) => {
+                setSelectedProjectFilterId(projectId);
+                setDraftProjectId(projectId);
+                setDraftSelectionNonce((n) => n + 1);
+                selectThread(null);
+                setTimeout(() => composerTextareaRef.current?.focus(), 0);
+              }}
+            />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : null}
+
+      {settingsModalOpen ? (
+        <PanelErrorBoundary panelName="Settings" overlay={true} onDismiss={closeSettingsModal}>
+          <Suspense fallback={null}>
+            <SettingsModal
+              open={settingsModalOpen}
+              tab={settingsModalTab}
+              onTabChange={setSettingsModalTab}
+              onClose={closeSettingsModal}
+            />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : null}
+
+      {commandPaletteOpen ? (
+        <PanelErrorBoundary
+          panelName="Command Palette"
+          overlay={true}
+          onDismiss={() => useCockpitStore.getState().setCommandPaletteOpen(false)}
+        >
+          <Suspense fallback={null}>
+            <CommandPalette onStartDraft={handleStartDraft} />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : null}
+
+      {lightbox ? (
+        <PanelErrorBoundary
+          panelName="Image Lightbox"
+          overlay={true}
+          onDismiss={() => setLightbox(null)}
+        >
+          <Suspense fallback={null}>
+            <ImageLightbox
+              images={lightbox.images}
+              initialIndex={lightbox.index}
+              onClose={() => setLightbox(null)}
+              onOpenInEditor={(sourcePath) => {
+                const editor = resolvePreferredEditor(availableEditors);
+                void openInEditor({
+                  editor,
+                  cwd: sourcePath,
+                  ...(cwd ? { projectRoot: cwd } : {}),
+                }).catch(() => undefined);
+              }}
+            />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : null}
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <AuthGate>
+      <CockpitWorkspace />
+    </AuthGate>
+  );
+}

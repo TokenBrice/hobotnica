@@ -1,0 +1,65 @@
+// Dev container for Hobotnica. Mirrors CI (ubuntu-24.04, Node 26)
+// and the setup in docs/operations/00_development.md: global `vp`, `vp i`.
+{
+  "name": "Hobotnica",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    // nodeGypDependencies (default true) brings python3/make/g++, which Linux
+    // needs for node-pty's node-gyp fallback.
+    "ghcr.io/devcontainers/features/node:2": {
+      "version": "26"
+    },
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "8gb",
+    "storage": "32gb"
+  },
+  "containerEnv": {
+    // Keep all runtime state inside the (gitignored) workspace .hobotnica directory.
+    // An explicit --base-dir / --home-dir still wins.
+    "HOBOTNICA_HOME": "${containerWorkspaceFolder}/.hobotnica"
+  },
+  "mounts": [
+    // vp keeps the pnpm content-addressable store and metadata cache under
+    // ~/.cache/pnpm; mounting a volume lets installs survive container rebuilds.
+    "source=hobotnica-pnpm-store,target=/home/vscode/.cache/pnpm,type=volume",
+    // Root node_modules holds the pnpm virtual store (.pnpm), keeping the heavy
+    // tree off slow host bind mounts. Scoped by devcontainerId per checkout.
+    "source=hobotnica-node-modules-${devcontainerId},target=${containerWorkspaceFolder}/node_modules,type=volume"
+  ],
+  "onCreateCommand": "bash .devcontainer/on-create.sh",
+  "updateContentCommand": "bash .devcontainer/update-content.sh",
+  "forwardPorts": [5833, 13873],
+  "portsAttributes": {
+    "5833": {
+      "label": "Hobotnica cockpit (open via the launch URL, not the bare origin)",
+      "onAutoForward": "notify"
+    },
+    "13873": {
+      "label": "Hobotnica server",
+      "onAutoForward": "silent"
+    }
+  },
+  "customizations": {
+    "codespaces": {
+      "openFiles": ["docs/operations/00_development.md"]
+    },
+    "vscode": {
+      "extensions": ["oxc.oxc-vscode"],
+      "settings": {
+        // .repos is a large vendored read-only reference tree; watching it
+        // burns CPU and file handles.
+        "files.watcherExclude": {
+          "**/.repos/**": true,
+          "**/.hobotnica/**": true
+        },
+        "search.exclude": {
+          "**/.repos": true
+        }
+      }
+    }
+  },
+  "remoteUser": "vscode"
+}

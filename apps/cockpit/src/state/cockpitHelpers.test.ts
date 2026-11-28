@@ -1,0 +1,632 @@
+// @effect-diagnostics nodeBuiltinImport:off - reads cockpit tokens.css for WCAG contrast verification.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import type {
+  WireOrchestrationV2ThreadShell,
+  WireOrchestrationV2UserInputQuestion,
+  WireProviderStatus,
+  WireServerSettings,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  buildCockpitHtmlRenderShortcutsMessage,
+  buildSecretRequestAnswerPayload,
+  buildUserInputAnswersPayload,
+  createInitialQuestionDrafts,
+  deriveSettingsPath,
+  extractHtmlRenderMeta,
+  isForwardedCockpitShortcut,
+  parseBuiltinSlashCommand,
+  parseHtmlRenderBridgeMessage,
+  parseMarkdownLinkTarget,
+  pickDefaultModelSelection,
+  resolveComposerSendIntent,
+  selectNextNeedsYouThreadId,
+  validateQuestionDrafts,
+} from "./cockpitHelpers.ts";
+import {
+  PERSISTENCE_KEYS,
+  readCockpitUiPrefs,
+  writeCockpitUiPrefs,
+  type StorageLike,
+} from "./localPersistence.ts";
+import { resolveEffectiveDefaultRuntimeMode } from "./providerOptions.ts";
+import { createInitialShellState, type ShellState } from "./shellReducer.ts";
+
+const T0 = "2026-11-27T10:00:00.000Z";
+
+function makeThread(
+  id: string,
+  pendingOperatorActionCount: number,
+  updatedAt: string,
+): WireOrchestrationV2ThreadShell {
+  return {
+    createdBy: "user",
+    creationSource: "web",
+    id,
+    projectId: "proj-1",
+    title: `Thread ${id}`,
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: "main",
+    worktreePath: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+    forkedFrom: null,
+    activeProviderThreadId: null,
+    latestRunId: null,
+    activeRunId: null,
+    status: "idle",
+    pendingRuntimeRequest: null,
+    pendingOperatorActionCount,
+    latestVisibleMessage: null,
+    latestUserMessageAt: null,
+    hasActionableProposedPlan: false,
+    itemCount: 0,
+    visibleItemCount: 0,
+    createdAt: T0,
+    updatedAt,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    deletedAt: null,
+  };
+}
+
+describe("cockpitHelpers", () => {
+  it("hydrates initial answers, validates required questions, and builds answers payloads", () => {
+    const questions: ReadonlyArray<WireOrchestrationV2UserInputQuestion> = [
+      {
+        id: "q-scope",
+        header: "Scope",
+        question: "Pick target",
+        initialAnswer: "cockpit",
+        options: [
+          { label: "Cockpit", value: "cockpit", description: "UI app" },
+          { label: "Server", value: "server", description: "Backend" },
+        ],
+      },
+      {
+        id: "q-checks",
+        header: "Checks",
+        question: "Select checks",
+        multiSelect: true,
+        required: true,
+        options: [
+          { label: "Typecheck", value: "tc", description: "tsgo" },
+          { label: "Lint", value: "lint", description: "oxlint" },
+        ],
+      },
+      {
+        id: "q-notes",
+        header: "Notes",
+        question: "Optional notes",
+        required: false,
+        options: [],
+      },
+    ];
+
+    const initial = createInitialQuestionDrafts(questions);
+    expect(initial["q-scope"]).toEqual({ selected: ["cockpit"], customText: "" });
+    expect(validateQuestionDrafts(questions, initial)).toEqual(["q-checks"]);
+
+    const completed = {
+      ...initial,
+      "q-checks": { selected: ["tc", "lint"], customText: "smoke" },
+    };
+    expect(validateQuestionDrafts(questions, completed)).toEqual([]);
+    expect(buildUserInputAnswersPayload(questions, completed)).toEqual({
+      "q-scope": "cockpit",
+      "q-checks": ["tc", "lint", "smoke"],
+    });
+
+    // Optional or message-mode multi-select questions emit [] when none selected so server records "None selected".
+    const multiQuestions: ReadonlyArray<WireOrchestrationV2UserInputQuestion> = [
+      {
+        id: "q-opt-multi",
+        header: "Optional Multi",
+        question: "Pick optional extras",
+        multiSelect: true,
+        required: false,
+        options: [{ label: "A", value: "a", description: "Option A" }],
+      },
+      {
+        id: "q-msg-multi",
+        header: "Message Multi",
+        question: "Pick message-mode options",
+        multiSelect: true,
+        options: [{ label: "B", value: "b", description: "Option B" }],
+      },
+    ];
+    const emptyDrafts = createInitialQuestionDrafts(multiQuestions);
+    expect(buildUserInputAnswersPayload(multiQuestions, emptyDrafts)).toEqual({
+      "q-opt-multi": [],
+    });
+    expect(
+      buildUserInputAnswersPayload(multiQuestions, emptyDrafts, { responseMode: "message" }),
+    ).toEqual({
+      "q-opt-multi": [],
+      "q-msg-multi": [],
+    });
+  });
+
+  it("builds single-secret and multi-field secret payloads without dropping non-secret fields", () => {
+    expect(buildSecretRequestAnswerPayload({}, "  ", {})).toBeNull();
+    expect(buildSecretRequestAnswerPayload({}, "tok-123", {})).toEqual({
+      type: "save",
+      secret: "tok-123",
+    });
+
+    const multi = {
+      fields: [
+        { name: "email", label: "Email", secret: false },
+        { name: "password", label: "Password", secret: true },
+      ],
+    };
+    expect(buildSecretRequestAnswerPayload(multi, "", { email: "dev@example.com" })).toBeNull();
+    expect(
+      buildSecretRequestAnswerPayload(multi, "", {
+        email: "dev@example.com",
+        password: "s3cr3t",
+      }),
+    ).toEqual({
+      type: "save",
+      values: { email: "dev@example.com", password: "s3cr3t" },
+    });
+  });
+
+  it("validates HtmlRenderFrame bridge messages and rejects unsafe URLs or shortcuts", () => {
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        id: "req-1",
+        method: "ui/open-link",
+        params: { url: "https://hobotnica.dev/docs" },
+      }),
+    ).toEqual({
+      kind: "open-link",
+      url: "https://hobotnica.dev/docs",
+      rpcId: "req-1",
+    });
+
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        id: "req-bad",
+        method: "ui/open-link",
+        params: { url: "javascript:alert(1)" },
+      }),
+    ).toBeNull();
+
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "ui/notifications/size-changed",
+        params: { height: 99999 },
+      }),
+    ).toEqual({ kind: "size-changed", height: 4000 });
+
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "t3/notifications/open-image",
+        params: {
+          src: "/api/assets/tok/chart.png",
+          name: "Chart",
+          images: [{ src: "/api/assets/tok/chart.png", name: "Chart" }],
+          index: 0,
+        },
+      }),
+    ).toEqual({
+      kind: "open-image",
+      images: [{ src: "/api/assets/tok/chart.png", name: "Chart" }],
+      index: 0,
+    });
+
+    // External http(s) URLs must be rejected by lightbox image sanitization to prevent untrusted GETs.
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "t3/notifications/open-image",
+        params: {
+          src: "https://evil.example/tracker.png",
+          name: "Tracker",
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseHtmlRenderBridgeMessage({
+        type: "open-image",
+        src: "http://127.0.0.1:9999/internal.png",
+        name: "Internal",
+      }),
+    ).toBeNull();
+    expect(
+      parseHtmlRenderBridgeMessage({
+        type: "open-image",
+        src: "data:image/png;base64,iVBORw0KGgo=",
+        name: "Inline",
+      }),
+    ).toEqual({
+      kind: "open-image",
+      images: [{ src: "data:image/png;base64,iVBORw0KGgo=", name: "Inline" }],
+      index: 0,
+    });
+
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "t3/notifications/keydown",
+        params: {
+          key: "u",
+          code: "KeyU",
+          altKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          shiftKey: false,
+        },
+      }),
+    ).toEqual({
+      kind: "keydown",
+      shortcut: {
+        key: "u",
+        code: "KeyU",
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+      },
+    });
+
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "t3/notifications/keydown",
+        params: {
+          key: "a",
+          code: "KeyA",
+          altKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          shiftKey: false,
+        },
+      }),
+    ).toBeNull();
+
+    // All Stage 3 cockpit shortcuts must be forwarded from html_render iframes.
+    const forwardedStage3Codes = [
+      { key: "1", code: "Digit1", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      { key: "2", code: "Digit2", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      { key: "3", code: "Digit3", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      { key: "4", code: "Digit4", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      {
+        key: "]",
+        code: "BracketRight",
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+      },
+      { key: "c", code: "KeyC", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      { key: "p", code: "KeyP", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      { key: "u", code: "KeyU", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      { key: "b", code: "KeyB", altKey: false, ctrlKey: true, metaKey: false, shiftKey: false },
+      { key: "b", code: "KeyB", altKey: false, ctrlKey: false, metaKey: true, shiftKey: false },
+      { key: "и", code: "KeyB", altKey: false, ctrlKey: true, metaKey: false, shiftKey: false },
+      { key: "и", code: "KeyB", altKey: false, ctrlKey: false, metaKey: true, shiftKey: false },
+      { key: "k", code: "KeyK", altKey: false, ctrlKey: true, metaKey: false, shiftKey: false },
+      { key: "k", code: "KeyK", altKey: false, ctrlKey: false, metaKey: true, shiftKey: false },
+    ] as const;
+
+    for (const shortcut of forwardedStage3Codes) {
+      expect(isForwardedCockpitShortcut(shortcut)).toBe(true);
+      expect(
+        parseHtmlRenderBridgeMessage({
+          jsonrpc: "2.0",
+          method: "t3/notifications/keydown",
+          params: shortcut,
+        }),
+      ).toEqual({ kind: "keydown", shortcut });
+    }
+
+    const bootstrapShortcuts = buildCockpitHtmlRenderShortcutsMessage().params.shortcuts;
+    expect(bootstrapShortcuts.map((s) => s.key)).toEqual(
+      expect.arrayContaining(["1", "2", "3", "4", "]", "c", "p", "u", "b", "k"]),
+    );
+    expect(bootstrapShortcuts).toEqual(
+      expect.arrayContaining([
+        { key: "b", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false },
+        { key: "b", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
+      ]),
+    );
+  });
+
+  it("extracts htmlRender metadata, resolves send/steer/queue intents, and parses slash commands", () => {
+    expect(
+      extractHtmlRenderMeta({
+        htmlRender: { attachmentId: "att-1", title: "Latency", height: 420 },
+      }),
+    ).toEqual({ attachmentId: "att-1", title: "Latency", height: 420 });
+
+    expect(resolveComposerSendIntent({ hasActiveRun: false, ctrlOrMeta: false })).toBe("send");
+    expect(resolveComposerSendIntent({ hasActiveRun: true, ctrlOrMeta: false })).toBe("queue");
+    expect(resolveComposerSendIntent({ hasActiveRun: true, ctrlOrMeta: true })).toBe("steer");
+
+    expect(parseBuiltinSlashCommand("/ultrathink")).toEqual({
+      command: "ultrathink",
+      remainder: "",
+    });
+    expect(parseBuiltinSlashCommand("/plan build cockpit")).toEqual({
+      command: "plan",
+      remainder: "build cockpit",
+    });
+    expect(parseBuiltinSlashCommand("/custom-provider-cmd")).toBeNull();
+  });
+
+  it("parses markdown link targets, derives settings.json path, and cycles Needs You threads", () => {
+    expect(parseMarkdownLinkTarget("hobotnica-thread://thread-9")).toEqual({
+      kind: "thread",
+      threadId: "thread-9",
+    });
+    expect(parseMarkdownLinkTarget("hobotnica-thread://thread%2D9")).toEqual({
+      kind: "thread",
+      threadId: "thread-9",
+    });
+    expect(parseMarkdownLinkTarget("hobotnica-thread://%E0%A4%A")).toEqual({ kind: "ignore" });
+    expect(parseMarkdownLinkTarget("hobotnica-thread://bad%ZZid")).toEqual({ kind: "ignore" });
+    expect(parseMarkdownLinkTarget("file:///repo/src/App.tsx#L42-L50")).toEqual({
+      kind: "editor",
+      path: "/repo/src/App.tsx",
+      line: 42,
+    });
+    expect(parseMarkdownLinkTarget("./src/main.tsx:12:4", "/repo")).toEqual({
+      kind: "editor",
+      path: "/repo/src/main.tsx",
+      line: 12,
+      column: 4,
+    });
+    expect(parseMarkdownLinkTarget("https://example.com")).toEqual({
+      kind: "external",
+      url: "https://example.com",
+    });
+    expect(deriveSettingsPath("/home/user/.hobotnica/userdata/keybindings.json")).toBe(
+      "/home/user/.hobotnica/userdata/settings.json",
+    );
+
+    const shell: ShellState = {
+      ...createInitialShellState(),
+      projectsById: {
+        "proj-1": {
+          id: "proj-1",
+          title: "Repo",
+          workspaceRoot: "/repo",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: T0,
+          updatedAt: T0,
+        },
+      },
+      threadsById: {
+        "t-1": makeThread("t-1", 1, "2026-11-27T10:02:00.000Z"),
+        "t-2": makeThread("t-2", 0, "2026-11-27T10:03:00.000Z"),
+        "t-3": makeThread("t-3", 2, "2026-11-27T10:01:00.000Z"),
+      },
+    };
+    expect(selectNextNeedsYouThreadId(shell, null)).toBe("t-1");
+    expect(selectNextNeedsYouThreadId(shell, "t-1")).toBe("t-3");
+    expect(selectNextNeedsYouThreadId(shell, "t-3")).toBe("t-1");
+  });
+
+  it("skips disabled providers during default model fallback even when they have cached models", () => {
+    const makeProvider = (
+      overrides: Partial<WireProviderStatus> & {
+        readonly instanceId: string;
+        readonly driver: string;
+      },
+    ): WireProviderStatus => ({
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: T0,
+      models: [],
+      slashCommands: [],
+      skills: [],
+      ...overrides,
+    });
+
+    const disabledWithCachedModels = makeProvider({
+      instanceId: "antigravity",
+      driver: "antigravity",
+      enabled: false,
+      status: "disabled",
+      models: [
+        {
+          slug: "gemini-3.5-pro",
+          name: "Gemini 3.5 Pro",
+          isDefault: true,
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+    });
+    const enabledReady = makeProvider({
+      instanceId: "codex",
+      driver: "codex",
+      enabled: true,
+      status: "ready",
+      models: [
+        {
+          slug: "gpt-6.1-sol",
+          name: "GPT-6.1 Sol",
+          isDefault: true,
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+    });
+
+    // Disabled provider never wins fallback when an enabled provider is available.
+    expect(pickDefaultModelSelection([disabledWithCachedModels, enabledReady], null)).toEqual({
+      instanceId: "codex",
+      model: "gpt-6.1-sol",
+    });
+
+    // Disabled provider with cached models NEVER wins even when it is the only provider with models.
+    expect(pickDefaultModelSelection([disabledWithCachedModels], null)).toBeNull();
+
+    // Settings default pointing to an explicitly disabled provider falls back to an enabled provider.
+    const disabledDefaultSettings = {
+      defaultModelSelection: { instanceId: "antigravity", model: "gemini-3.5-pro" },
+    } as unknown as WireServerSettings;
+    expect(
+      pickDefaultModelSelection([disabledWithCachedModels, enabledReady], disabledDefaultSettings),
+    ).toEqual({
+      instanceId: "codex",
+      model: "gpt-6.1-sol",
+    });
+    expect(
+      pickDefaultModelSelection([disabledWithCachedModels], disabledDefaultSettings),
+    ).toBeNull();
+
+    // Project defaultModelSelection pointing to a disabled provider falls back to an enabled provider (Astra M2).
+    const disabledProjectDefault = { instanceId: "antigravity", model: "gemini-3.5-pro" };
+    const enabledProjectDefault = { instanceId: "codex", model: "gpt-6.1-sol" };
+    expect(
+      pickDefaultModelSelection(
+        [disabledWithCachedModels, enabledReady],
+        null,
+        disabledProjectDefault,
+      ),
+    ).toEqual({
+      instanceId: "codex",
+      model: "gpt-6.1-sol",
+    });
+    expect(
+      pickDefaultModelSelection([disabledWithCachedModels], null, disabledProjectDefault),
+    ).toBeNull();
+    expect(
+      pickDefaultModelSelection(
+        [disabledWithCachedModels, enabledReady],
+        disabledDefaultSettings,
+        enabledProjectDefault,
+      ),
+    ).toEqual(enabledProjectDefault);
+  });
+
+  it("resolves effective default runtimeMode from project override -> server settings -> auto (never full-access by default)", () => {
+    expect(resolveEffectiveDefaultRuntimeMode({})).toBe("auto");
+    expect(
+      resolveEffectiveDefaultRuntimeMode({
+        projectDefaultRuntimeMode: null,
+        settingsDefaultRuntimeMode: null,
+      }),
+    ).toBe("auto");
+    expect(
+      resolveEffectiveDefaultRuntimeMode({ settingsDefaultRuntimeMode: "approval-required" }),
+    ).toBe("approval-required");
+    expect(resolveEffectiveDefaultRuntimeMode({ settingsDefaultRuntimeMode: "auto" })).toBe("auto");
+    expect(resolveEffectiveDefaultRuntimeMode({ settingsDefaultRuntimeMode: "full-access" })).toBe(
+      "full-access",
+    );
+    expect(
+      resolveEffectiveDefaultRuntimeMode({
+        projectDefaultRuntimeMode: "approval-required",
+        settingsDefaultRuntimeMode: "full-access",
+      }),
+    ).toBe("approval-required");
+  });
+
+  it("persists CockpitUiPrefs under hobotnica.cockpit.v1.prefs and degrades safely on storage failure", () => {
+    const map = new Map<string, string>();
+    const storage: StorageLike = {
+      getItem: (key) => map.get(key) ?? null,
+      setItem: (key, value) => {
+        map.set(key, value);
+      },
+      removeItem: (key) => {
+        map.delete(key);
+      },
+    };
+
+    expect(PERSISTENCE_KEYS.prefs).toBe("hobotnica.cockpit.v1.prefs");
+    expect(readCockpitUiPrefs(storage)).toEqual({ showRawDelegationTools: false });
+    expect(writeCockpitUiPrefs({ showRawDelegationTools: true }, storage)).toBe(true);
+    expect(readCockpitUiPrefs(storage)).toEqual({ showRawDelegationTools: true });
+
+    map.set(PERSISTENCE_KEYS.prefs, "{invalid-json");
+    expect(readCockpitUiPrefs(storage)).toEqual({ showRawDelegationTools: false });
+
+    const throwingStorage: StorageLike = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: () => {
+        throw new Error("SecurityError");
+      },
+    };
+    expect(readCockpitUiPrefs(throwingStorage)).toEqual({ showRawDelegationTools: false });
+    expect(writeCockpitUiPrefs({ showRawDelegationTools: true }, throwingStorage)).toBe(false);
+    expect(readCockpitUiPrefs(null)).toEqual({ showRawDelegationTools: false });
+  });
+
+  it("guarantees WCAG AA (>= 4.5:1) relative luminance contrast for --ink-muted against all dark surface tokens", () => {
+    const tokensPath = NodePath.resolve(import.meta.dirname, "../styles/tokens.css");
+    const tokensCss = NodeFS.readFileSync(tokensPath, "utf8");
+
+    const readHexToken = (name: string): string => {
+      const match = new RegExp(`${name}\\s*:\\s*(#[0-9a-f]{6})\\s*;`, "i").exec(tokensCss);
+      expect(match?.[1], `Expected CSS token ${name} in tokens.css`).toBeDefined();
+      return match![1]!;
+    };
+
+    const relativeLuminance = (hex: string): number => {
+      const n = Number.parseInt(hex.slice(1), 16);
+      const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+        const s = c / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
+    };
+
+    const contrastRatio = (fgHex: string, bgHex: string): number => {
+      const l1 = relativeLuminance(fgHex);
+      const l2 = relativeLuminance(bgHex);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const inkMuted = readHexToken("--ink-muted");
+    const inkSecondary = readHexToken("--ink-secondary");
+    const inkPrimary = readHexToken("--ink-primary");
+
+    const surfaces = [
+      "--surface-rail",
+      "--surface-canvas",
+      "--surface-panel",
+      "--surface-popover",
+      "--surface-elevated",
+    ] as const;
+
+    for (const surfaceToken of surfaces) {
+      const surfaceHex = readHexToken(surfaceToken);
+      expect(
+        contrastRatio(inkMuted, surfaceHex),
+        `--ink-muted (${inkMuted}) vs ${surfaceToken} (${surfaceHex})`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(inkSecondary, surfaceHex),
+        `--ink-secondary (${inkSecondary}) vs ${surfaceToken} (${surfaceHex})`,
+      ).toBeGreaterThanOrEqual(7.5);
+      expect(
+        contrastRatio(inkPrimary, surfaceHex),
+        `--ink-primary (${inkPrimary}) vs ${surfaceToken} (${surfaceHex})`,
+      ).toBeGreaterThanOrEqual(12);
+    }
+  });
+});

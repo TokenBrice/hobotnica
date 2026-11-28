@@ -1,0 +1,57 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // Exported types are part of our contracts even before they have consumers.
+  "rules": { "types": "off", "nsTypes": "off" },
+  // These executables are supplied by the OS or installed separately from npm.
+  "ignoreBinaries": ["file", "mkfifo", "pkill", "pkg-config"],
+  "workspaces": {
+    ".": {
+      // Keep vendored reference repositories outside the root project.
+      "project": ["*.{js,mjs,cjs,ts,mts,cts}", ".github/**/*.cjs"],
+      "vite": { "entry": [".github/**/*.test.cjs"] },
+      "vitest": { "entry": [".github/**/*.test.cjs"] },
+    },
+    "scripts": {
+      "entry": [
+        "knip-schemas.ts",
+        "setup-worktree.ts",
+        "smoke-headless-ws.ts",
+        "smoke-installed-artifact.ts",
+      ],
+      "ignore": [".knip-test-*/**"],
+    },
+    "apps/cockpit": {
+      "entry": ["src/main.tsx!"],
+    },
+    "apps/server": {
+      "entry": [
+        "src/bin.ts!",
+        "src/claude-history-worker.ts!",
+        "src/process-launcher.ts!",
+        "scripts/cli.ts",
+        "scripts/probe-claude-fork-local-rollback-replay.ts",
+        "scripts/update-test-shard-weights.ts",
+        "scripts/verify-background-live.ts",
+        "src/provider/testFixtures/*.mjs",
+      ],
+      "ignoreDependencies": ["@effect/platform-node-shared", "@hobotnica/cockpit"],
+    },
+    "packages/*": {
+      "includeEntryExports": true,
+    },
+    "packages/effect-acp": {
+      "includeEntryExports": true,
+      "entry": ["test/fixtures/*.ts"],
+      "ignoreIssues": { "src/_generated/**": ["exports", "types"] },
+    },
+    "packages/effect-codex-app-server": {
+      "includeEntryExports": true,
+      "entry": ["test/fixtures/*.ts"],
+      "ignoreIssues": { "src/_generated/**": ["exports", "types"] },
+    },
+    "packages/source-control-github": {
+      "entry": ["graphql.config.ts", "scripts/measure-pr-preview.ts"],
+      "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
+    },
+  },
+}

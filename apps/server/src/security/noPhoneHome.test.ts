@@ -1,0 +1,212 @@
+// @effect-diagnostics nodeBuiltinImport:off -- CI gate scans production files directly on disk.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
+import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import { HttpClient } from "effect/http";
+
+import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
+import * as ModelManifest from "../provider/ModelManifest.ts";
+
+const FORBIDDEN_UPSTREAM_PATTERNS: ReadonlyArray<{
+  readonly label: string;
+  readonly regex: RegExp;
+}> = [
+  {
+    label: "raw.githubusercontent.com/pingdotgg",
+    regex: /raw\.githubusercontent\.com\/pingdotgg/i,
+  },
+  {
+    label: "api.github.com/repos/pingdotgg",
+    regex: /api\.github\.com\/repos\/pingdotgg/i,
+  },
+  {
+    label: "raw.githubusercontent.com/.../model-manifest.json",
+    regex: /raw\.githubusercontent\.com\/[^\s"'`]*model-manifest\.json/i,
+  },
+  {
+    label: "storage.googleapis.com/antigravity-public",
+    regex: /storage\.googleapis\.com\/antigravity-public/i,
+  },
+  {
+    label: "antigravity-cli-auto-updater",
+    regex: /antigravity-cli-auto-updater/i,
+  },
+  {
+    label: "storage.googleapis.com/chrome-for-testing-public",
+    regex: /storage\.googleapis\.com\/chrome-for-testing-public/i,
+  },
+  {
+    label: "releases.openai.com/codex/channels",
+    regex: /releases\.openai\.com\/codex\/channels/i,
+  },
+  {
+    label: "downloads.claude.ai/claude-code-releases",
+    regex: /downloads\.claude\.ai\/claude-code-releases/i,
+  },
+  { label: "registry.npmjs.org", regex: /registry\.npmjs\.org/i },
+  { label: "cdn.agentclientprotocol.com", regex: /cdn\.agentclientprotocol\.com/i },
+  { label: "t3.codes", regex: /\bt3\.codes\b/i },
+];
+
+const EXCLUDED_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "dist-exe",
+  "testkit",
+  "testUtils",
+  "testFixtures",
+  "oxlint-plugin-t3code",
+]);
+
+function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
+  const results: Array<string> = [];
+  for (const parent of ["apps", "packages"]) {
+    const parentDir = NodePath.join(repoRoot, parent);
+    if (!NodeFS.existsSync(parentDir)) continue;
+    for (const entry of NodeFS.readdirSync(parentDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || EXCLUDED_DIRS.has(entry.name)) continue;
+      const srcDir = NodePath.join(parentDir, entry.name, "src");
+      if (!NodeFS.existsSync(srcDir)) continue;
+      const walk = (dir: string): void => {
+        for (const item of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+          if (item.isDirectory()) {
+            if (!EXCLUDED_DIRS.has(item.name)) walk(NodePath.join(dir, item.name));
+            continue;
+          }
+          if (!item.name.endsWith(".ts") && !item.name.endsWith(".tsx")) continue;
+          if (
+            item.name.endsWith(".test.ts") ||
+            item.name.endsWith(".test.tsx") ||
+            item.name.endsWith(".testkit.ts")
+          ) {
+            continue;
+          }
+          results.push(NodePath.join(dir, item.name));
+        }
+      };
+      walk(srcDir);
+    }
+  }
+  return results;
+}
+
+describe("Stage 1c-4 zero-phone-home audit", () => {
+  it("contains zero forbidden upstream/updater URLs across all production source files", () => {
+    const repoRoot = NodePath.resolve(import.meta.dirname, "../../../..");
+    const files = collectProductionSourceFiles(repoRoot);
+    expect(files.length).toBeGreaterThan(200);
+
+    const violations: Array<string> = [];
+    for (const absolutePath of files) {
+      const relativePath = NodePath.relative(repoRoot, absolutePath).replaceAll("\\", "/");
+      const lines = NodeFS.readFileSync(absolutePath, "utf8").split(/\r?\n/u);
+      lines.forEach((line, index) => {
+        for (const { label, regex } of FORBIDDEN_UPSTREAM_PATTERNS) {
+          if (regex.test(line)) {
+            violations.push(`${relativePath}:${index + 1} [${label}]: ${line.trim()}`);
+          }
+        }
+      });
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it.effect(
+    "PreviewBrowser resolves system Chrome or HOBOTNICA_BROWSER_EXECUTABLE locally and never downloads on missing paths",
+    () => {
+      let httpCalls = 0;
+      const trapHttp = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make(() => {
+          httpCalls += 1;
+          return Effect.die("PreviewBrowser must never make HTTP calls");
+        }),
+      );
+
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-no-phone-home-" });
+
+        if (NodeFS.existsSync("/usr/bin/google-chrome-stable")) {
+          const systemBrowser = yield* PreviewBrowser.makePreviewBrowser({
+            baseDir,
+            env: {},
+          }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+          const resolved = yield* systemBrowser.executable;
+          expect(
+            PreviewBrowser.SYSTEM_BROWSER_CANDIDATES.includes(resolved),
+            `expected system candidate, got ${resolved}`,
+          ).toBe(true);
+        }
+
+        const customBinary = NodePath.join(baseDir, "custom-chromium");
+        yield* fs.writeFileString(customBinary, "#!/bin/sh\necho 'Chromium 140.0.0.0'\n", {
+          mode: 0o755,
+        });
+        const overrideBrowser = yield* PreviewBrowser.makePreviewBrowser({
+          baseDir,
+          env: { HOBOTNICA_BROWSER_EXECUTABLE: customBinary },
+        }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+        expect(yield* overrideBrowser.executable).toBe(customBinary);
+
+        const missingPath = NodePath.join(baseDir, "nonexistent-browser-binary");
+        const missingBrowser = yield* PreviewBrowser.makePreviewBrowser({
+          baseDir,
+          env: { HOBOTNICA_BROWSER_EXECUTABLE: missingPath },
+        }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+        const error = yield* missingBrowser.executable.pipe(Effect.flip);
+        expect(error._tag).toBe("PreviewBrowserInstallError");
+        expect(error.message).toContain(missingPath);
+        expect(httpCalls).toBe(0);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, trapHttp)));
+    },
+  );
+
+  it.effect(
+    "ModelManifest.layerBundledOnly and ProviderLatestVersions make zero HTTP calls",
+    () => {
+      let httpCalls = 0;
+      const trapHttp = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make(() => {
+          httpCalls += 1;
+          return Effect.die("Offline layers must never make HTTP calls");
+        }),
+      );
+
+      return Effect.gen(function* () {
+        const manifest = yield* ModelManifest.ModelManifest;
+        expect(yield* manifest.current).toEqual(ModelManifest.BUNDLED_MODEL_MANIFEST);
+        expect(yield* manifest.refresh).toEqual(ModelManifest.BUNDLED_MODEL_MANIFEST);
+        expect(yield* manifest.forceRefresh).toEqual(ModelManifest.BUNDLED_MODEL_MANIFEST);
+        expect(yield* manifest.refreshOnDemand).toEqual(ModelManifest.BUNDLED_MODEL_MANIFEST);
+        yield* manifest.refreshInBackground;
+
+        const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
+        let lookupExecuted = false;
+        const version = yield* latestVersions.cached(
+          "@openai/codex",
+          Effect.sync(() => {
+            lookupExecuted = true;
+            return "9.9.9";
+          }),
+        );
+        expect(version).toBeNull();
+        expect(lookupExecuted).toBe(false);
+        expect(httpCalls).toBe(0);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(ModelManifest.layerBundledOnly, ProviderLatestVersions.layer, trapHttp),
+        ),
+      );
+    },
+  );
+});

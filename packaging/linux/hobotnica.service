@@ -1,0 +1,28 @@
+# Hobotnica systemd --user service template.
+# Rendered by packaging/linux/install-user-service.sh with absolute paths
+# for node, apps/server/dist/bin.mjs, working directory, and provider CLI PATH.
+
+[Unit]
+Description=Hobotnica Multi-Provider Coding Agent Cockpit
+After=network-online.target graphical-session.target
+Wants=network-online.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=@HOBOTNICA_WORKDIR@
+ExecStart="@NODE_BIN@" "@HOBOTNICA_BIN@" serve --host 127.0.0.1 --port 3873 --no-browser
+Environment="HOBOTNICA_HOME=%h/.local/share/hobotnica"
+Environment="HOBOTNICA_CLAUDEVILLE_BRIDGE=0"
+Environment="HOBOTNICA_CLAUDEVILLE_URL=http://127.0.0.1:4000"
+Environment="HOBOTNICA_HYPRLAND_FOCUS=1"
+Environment="PATH=@EXTRA_PATH@:/usr/local/bin:/usr/bin:/bin"
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical-session.target

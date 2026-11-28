@@ -1,0 +1,17 @@
+{
+  "iconPath": "apps/cockpit/public/favicon.svg",
+  "scripts": [
+    {
+      "name": "Dev",
+      "command": "vp run dev",
+      "icon": "play",
+      "stopOnSettle": true
+    },
+    {
+      "name": "Setup Worktree",
+      "command": "node scripts/setup-worktree.ts",
+      "icon": "configure",
+      "runOnWorktreeCreate": true
+    }
+  ]
+}

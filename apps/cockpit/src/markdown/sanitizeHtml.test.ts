@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  escapeHtmlText,
+  isSafeCockpitHref,
+  isSafeCockpitImageSrc,
+  sanitizeMarkdownHtml,
+} from "./sanitizeHtml.ts";
+
+describe("sanitizeHtml", () => {
+  it("strips scripts, event handlers, iframes, and dangerous href schemes", () => {
+    const dirty = [
+      "<p>Hello <strong>world</strong></p>",
+      '<script>alert("xss")</script>',
+      '<img src="x" onerror="alert(1)">',
+      '<a href="javascript:alert(1)">bad js</a>',
+      '<a href="JaVa\tScRiPt:alert(1)">obfuscated js</a>',
+      '<a href="data:text/html,<script>alert(1)</script>">bad data</a>',
+      '<a href="//evil.example/phish">protocol relative</a>',
+      '<iframe src="https://evil.example"></iframe>',
+    ].join("");
+
+    const clean = sanitizeMarkdownHtml(dirty);
+
+    expect(clean).toContain("<p>Hello <strong>world</strong></p>");
+    expect(clean).not.toContain("<script");
+    expect(clean).not.toContain("alert(");
+    expect(clean).not.toContain("onerror");
+    expect(clean).not.toContain("javascript:");
+    expect(clean).not.toContain("data:text/html");
+    expect(clean).not.toContain("//evil.example");
+    expect(clean).not.toContain("<iframe");
+  });
+
+  it("allows hobotnica-thread:// links in-app and hardens external https links", () => {
+    const input = [
+      '<a href="hobotnica-thread://thread-main-1">Jump to thread</a>',
+      '<a href="https://example.com/docs" target="_self">External docs</a>',
+      '<a href="mailto:dev@example.com">Mail</a>',
+      '<a href="/threads/thread-main-1">Relative</a>',
+    ].join("");
+
+    const clean = sanitizeMarkdownHtml(input);
+
+    expect(clean).toContain('href="hobotnica-thread://thread-main-1"');
+    expect(clean).not.toMatch(/hobotnica-thread:\/\/thread-main-1"[^>]*target="_blank"/);
+    expect(clean).toContain('href="https://example.com/docs"');
+    expect(clean).toContain('target="_blank"');
+    expect(clean).toContain('rel="noopener noreferrer"');
+    expect(clean).toContain('href="mailto:dev@example.com"');
+    expect(clean).toContain('href="/threads/thread-main-1"');
+  });
+
+  it("preserves safe syntax-highlighting styles while stripping unsafe CSS expressions", () => {
+    const input =
+      '<pre class="highlights"><span style="color:#34d399; font-weight:600; background-image:url(https://evil.example/track)">const</span></pre>';
+
+    const clean = sanitizeMarkdownHtml(input);
+
+    expect(clean).toContain('class="highlights"');
+    expect(clean).toContain("color:#34d399");
+    expect(clean).toContain("font-weight:600");
+    expect(clean).not.toContain("background-image");
+    expect(clean).not.toContain("evil.example");
+  });
+
+  it("restricts class attributes to safe highlighter tokens and drops id attributes", () => {
+    const input = [
+      '<div class="fixed inset-0 z-50 bg-red-500" id="evil">hi</div>',
+      '<pre class="shiki-dark fixed"><code class="language-ts hljs-keyword z-50" id="code-1">const x = 1;</code></pre>',
+    ].join("");
+
+    const clean = sanitizeMarkdownHtml(input);
+
+    expect(clean).not.toContain("fixed");
+    expect(clean).not.toContain("inset-0");
+    expect(clean).not.toContain("z-50");
+    expect(clean).not.toContain('id="evil"');
+    expect(clean).not.toContain('id="code-1"');
+    expect(clean).toContain("<div>hi</div>");
+    expect(clean).toContain('class="shiki-dark"');
+    expect(clean).toContain('class="language-ts hljs-keyword"');
+  });
+
+  it("blocks external http(s) image auto-loads while allowing minted /api/assets/ and raster base64 data images", () => {
+    const input = [
+      '<img src="https://evil.example/pixel.png" alt="tracker">',
+      '<img src="http://127.0.0.1:8080/internal.png">',
+      '<img src="/api/assets/tok-123/screenshot.png" alt="local">',
+      '<img src="data:image/png;base64,iVBORw0KGgo=" alt="inline">',
+    ].join("");
+
+    const clean = sanitizeMarkdownHtml(input);
+
+    expect(clean).not.toContain("evil.example");
+    expect(clean).not.toContain("127.0.0.1");
+    expect(clean).not.toMatch(/<img[^>]+src="https?:/i);
+    expect(clean).toContain("<span>tracker</span>");
+    expect(clean).toContain('src="/api/assets/tok-123/screenshot.png"');
+    expect(clean).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+  });
+
+  it("validates href and image src allowlists directly", () => {
+    expect(isSafeCockpitHref("hobotnica-thread://thread-42")).toBe(true);
+    expect(isSafeCockpitHref("https://github.com/TokenBrice/hobotnica")).toBe(true);
+    expect(isSafeCockpitHref("/api/assets/tok/img.png")).toBe(true);
+    expect(isSafeCockpitHref("file:///workspace/hobotnica/src/App.tsx#L10")).toBe(true);
+    expect(isSafeCockpitHref("file://evil-host/share/secret.txt")).toBe(false);
+    expect(isSafeCockpitHref("javascript:void(0)")).toBe(false);
+    expect(isSafeCockpitHref("hobotnica-thread://")).toBe(false);
+    expect(isSafeCockpitHref("//evil.example")).toBe(false);
+    expect(isSafeCockpitHref("/\\evil.example")).toBe(false);
+    expect(isSafeCockpitHref("\\/evil.example")).toBe(false);
+    expect(isSafeCockpitHref("\\\\evil.example")).toBe(false);
+
+    const backslashLinks = sanitizeMarkdownHtml(
+      '<a href="/\\evil.example/a">slash-back</a><a href="\\/evil.example/b">back-slash</a>',
+    );
+    expect(backslashLinks).not.toContain("evil.example");
+    expect(backslashLinks).not.toContain("href=");
+
+    expect(isSafeCockpitImageSrc("/api/assets/tok/preview.png")).toBe(true);
+    expect(isSafeCockpitImageSrc("/api/assets/../secrets/key")).toBe(false);
+    expect(isSafeCockpitImageSrc("data:image/png;base64,iVBORw0KGgo=")).toBe(true);
+    expect(isSafeCockpitImageSrc("https://avatars.githubusercontent.com/u/1")).toBe(false);
+    expect(isSafeCockpitImageSrc("http://127.0.0.1/pixel.png")).toBe(false);
+    expect(isSafeCockpitImageSrc("hobotnica-thread://thread-42")).toBe(false);
+    expect(isSafeCockpitImageSrc("data:image/svg+xml,<svg/>")).toBe(false);
+    expect(escapeHtmlText("<img src=\"x\" onerror='1'>&")).toBe(
+      "&lt;img src=&quot;x&quot; onerror=&#39;1&#39;&gt;&amp;",
+    );
+  });
+});

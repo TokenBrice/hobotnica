@@ -1,0 +1,1102 @@
+import type {
+  WireChatAttachment,
+  WireModelSelection,
+  WireOrchestrationV2Run,
+  WireOrchestrationV2ThreadProjection,
+  WireProviderInteractionMode,
+  WireProviderStatus,
+  WireRuntimeMode,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import {
+  ArrowUp,
+  Check,
+  CircleDashed,
+  CornerDownRight,
+  ImagePlus,
+  ListPlus,
+  RotateCw,
+  Shield,
+  Sparkles,
+  Square,
+  X,
+} from "lucide-react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type CSSProperties,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
+
+import {
+  parseBuiltinSlashCommand,
+  resolveComposerSendIntent,
+  type ComposerSendIntent,
+} from "../state/cockpitHelpers.ts";
+import { useCockpitStore, type PendingDraftUpload } from "../state/cockpitStore.ts";
+import type { ComposerDraft } from "../state/localPersistence.ts";
+import {
+  applyUltrathinkOption,
+  clearNonStickyOptionsAfterSend,
+  filterSlashCommands,
+  getOptionValue,
+  isUltrathinkActive,
+  resolveEffectiveDefaultRuntimeMode,
+  resolveModelOptionDescriptors,
+  resolveProviderVisualMeta,
+  RUNTIME_MODE_OPTIONS,
+  setOptionValue,
+  type CockpitSlashCommandDefinition,
+} from "../state/providerOptions.ts";
+import { selectActiveRun } from "../state/threadSync.ts";
+import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { ModelPicker } from "./ModelPicker.tsx";
+import { selectPrimaryWarningQuotaWindow } from "./QuotaMicroBars.tsx";
+
+export interface ComposerSubmitPayload {
+  readonly text: string;
+  readonly attachments: ReadonlyArray<WireChatAttachment>;
+  readonly intent: ComposerSendIntent;
+  readonly modelSelection: WireModelSelection | null;
+  readonly freshContext: boolean;
+}
+
+export interface ComposerProps {
+  readonly draftKey: string;
+  readonly threadId: string | null;
+  readonly providers?: ReadonlyArray<WireProviderStatus> | undefined;
+  readonly modelSelection: WireModelSelection | null;
+  readonly runtimeMode?: WireRuntimeMode | undefined;
+  readonly interactionMode: WireProviderInteractionMode;
+  readonly cwd?: string | null | undefined;
+  readonly hasActiveRun: boolean;
+  readonly canSubmit?: boolean | undefined;
+  readonly placeholder?: string | undefined;
+  readonly textareaRef: RefObject<HTMLTextAreaElement | null>;
+  readonly modelPickerOpenNonce?: number | undefined;
+  readonly showPermissionsPill?: boolean | undefined;
+  readonly compactBottomSpacing?: boolean | undefined;
+  readonly onChangeModelSelection?: ((selection: WireModelSelection) => void) | undefined;
+  readonly onChangeRuntimeMode?: ((mode: WireRuntimeMode) => void) | undefined;
+  readonly onChangeInteractionMode?: ((mode: WireProviderInteractionMode) => void) | undefined;
+  readonly onSubmitMessage: (payload: ComposerSubmitPayload) => Promise<void>;
+  readonly onStopActiveRun?: (() => void) | undefined;
+  readonly onForkThread?: (() => void) | undefined;
+  readonly onSettleThread?: (() => void) | undefined;
+}
+
+export interface PermissionsPillProps {
+  readonly runtimeMode: WireRuntimeMode;
+  readonly align?: "left" | "right" | undefined;
+  readonly onChangeRuntimeMode?: ((mode: WireRuntimeMode) => void) | undefined;
+}
+
+const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [] };
+const EMPTY_PENDING_UPLOADS: ReadonlyArray<PendingDraftUpload> = [];
+
+function hasStoreBlockingAttachments(draftKey: string): boolean {
+  return (
+    useCockpitStore
+      .getState()
+      .pendingUploadsByDraftKey[draftKey]?.some(
+        (entry) => entry.status === "uploading" || entry.status === "failed",
+      ) ?? false
+  );
+}
+
+function resolveActiveRunActivity(
+  projection: WireOrchestrationV2ThreadProjection | null,
+  activeRun: WireOrchestrationV2Run | null,
+): string {
+  if (activeRun?.status === "preparing") return "Preparing workspace...";
+  if (activeRun?.status === "waiting") return "Waiting for input...";
+  if (projection !== null) {
+    const rows = projection.visibleTurnItems;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const item = rows[i]!.item;
+      if (activeRun !== null && item.runId !== activeRun.id) continue;
+      if (item.status === "running" || item.status === "pending" || item.status === "waiting") {
+        if (item.type === "reasoning") return "Thinking...";
+        if (item.type === "assistant_message") return "Responding...";
+        if (item.title && item.title.trim().length > 0) return item.title.trim();
+        switch (item.type) {
+          case "command_execution":
+            return "Running command...";
+          case "file_change":
+            return "Editing files...";
+          case "file_search":
+            return "Searching files...";
+          case "web_search":
+            return "Searching web...";
+          case "subagent":
+            return "Running subagent...";
+          case "dynamic_tool":
+            return "Running tool...";
+          default:
+            break;
+        }
+      }
+    }
+  }
+  if (activeRun?.status === "starting") return "Starting...";
+  return "Working...";
+}
+
+export function PermissionsPill({
+  runtimeMode,
+  align = "left",
+  onChangeRuntimeMode,
+}: PermissionsPillProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const activeOption = RUNTIME_MODE_OPTIONS.find((option) => option.id === runtimeMode) ?? null;
+  const label = activeOption?.label ?? runtimeMode;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes permissions popover on outside click or Escape
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMenuOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    globalThis.document?.addEventListener("mousedown", handleMouseDown);
+    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      globalThis.document?.removeEventListener("mousedown", handleMouseDown);
+      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [menuOpen]);
+
+  if (!onChangeRuntimeMode) {
+    return (
+      <span
+        data-runtime-mode={runtimeMode}
+        className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-[var(--ink-muted)]"
+      >
+        <Shield className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  return (
+    <div ref={containerRef} className="relative inline-flex items-center">
+      <button
+        ref={triggerRef}
+        type="button"
+        data-runtime-mode={runtimeMode}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        aria-label={`Permissions: ${label}`}
+        onClick={() => setMenuOpen((prev) => !prev)}
+        className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 text-xs font-medium transition-colors ${
+          menuOpen
+            ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+            : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        }`}
+      >
+        <Shield className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>{label}</span>
+      </button>
+
+      {menuOpen ? (
+        <div
+          role="menu"
+          aria-label="Permissions mode"
+          className={`absolute bottom-full z-40 mb-1.5 w-[264px] max-w-[calc(100vw-32px)] rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)] ${
+            align === "right" ? "right-0" : "left-0"
+          }`}
+        >
+          {RUNTIME_MODE_OPTIONS.map((option) => {
+            const selected = option.id === runtimeMode;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                onClick={() => {
+                  onChangeRuntimeMode(option.id);
+                  setMenuOpen(false);
+                  triggerRef.current?.focus();
+                }}
+                className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                  selected
+                    ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                    : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <span className="min-w-0">
+                  <span className="block text-xs font-medium text-[var(--ink-primary)]">
+                    {option.label}
+                  </span>
+                  <span className="block text-[11px] leading-snug text-[var(--ink-muted)]">
+                    {option.description}
+                  </span>
+                </span>
+                {selected ? (
+                  <Check
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ink-primary)]"
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function Composer({
+  draftKey,
+  threadId,
+  providers: providersProp,
+  modelSelection,
+  runtimeMode,
+  interactionMode,
+  cwd,
+  hasActiveRun,
+  canSubmit = true,
+  placeholder,
+  textareaRef,
+  modelPickerOpenNonce,
+  showPermissionsPill,
+  compactBottomSpacing = false,
+  onChangeModelSelection,
+  onChangeRuntimeMode,
+  onChangeInteractionMode,
+  onSubmitMessage,
+  onStopActiveRun,
+  onForkThread,
+  onSettleThread,
+}: ComposerProps) {
+  const storeProviders = useCockpitStore((state) => state.providers);
+  const settings = useCockpitStore((state) => state.settings);
+  const activeThreadProjection = useCockpitStore((state) =>
+    threadId !== null ? state.activeThread.projection : null,
+  );
+  const shellThread = useCockpitStore((state) =>
+    threadId !== null ? (state.shell.threadsById[threadId] ?? null) : null,
+  );
+  const storedDraft = useCockpitStore((state) => state.draftsByThreadId[draftKey] ?? EMPTY_DRAFT);
+  const pendingUploads = useCockpitStore(
+    (state) => state.pendingUploadsByDraftKey[draftKey] ?? EMPTY_PENDING_UPLOADS,
+  );
+  const startDraftImageUploads = useCockpitStore((state) => state.startDraftImageUploads);
+  const retryDraftImageUpload = useCockpitStore((state) => state.retryDraftImageUpload);
+  const removeDraftImageUpload = useCockpitStore((state) => state.removeDraftImageUpload);
+
+  const providers = providersProp ?? storeProviders;
+  const hasDockedModelPicker = Boolean(
+    providersProp !== undefined && onChangeModelSelection !== undefined,
+  );
+
+  const [freshContext, setFreshContext] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [dismissedSlash, setDismissedSlash] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const uploadingItems = useMemo(
+    () => pendingUploads.filter((entry) => entry.status === "uploading"),
+    [pendingUploads],
+  );
+  const hasUploadingAttachments = uploadingItems.length > 0;
+  const hasFailedAttachments = pendingUploads.some((entry) => entry.status === "failed");
+  const hasBlockingAttachments = hasUploadingAttachments || hasFailedAttachments;
+
+  const activeProvider = useMemo(
+    () =>
+      providers.find((entry) => entry.instanceId === modelSelection?.instanceId) ??
+      providers.find((entry) => entry.enabled) ??
+      null,
+    [modelSelection?.instanceId, providers],
+  );
+  const providerMeta = resolveProviderVisualMeta(
+    activeProvider?.driver || modelSelection?.instanceId,
+  );
+  const optionDescriptors = useMemo(
+    () => resolveModelOptionDescriptors(activeProvider, modelSelection?.model, cwd ?? undefined),
+    [activeProvider, cwd, modelSelection?.model],
+  );
+
+  const warningQuotaWindow = useMemo(
+    () => selectPrimaryWarningQuotaWindow(activeProvider),
+    [activeProvider],
+  );
+
+  const threadProjection =
+    threadId !== null && activeThreadProjection?.thread.id === threadId
+      ? activeThreadProjection
+      : null;
+  const activeRun = useMemo(() => selectActiveRun(threadProjection), [threadProjection]);
+  const activeActivityLabel = useMemo(
+    () => (hasActiveRun ? resolveActiveRunActivity(threadProjection, activeRun) : ""),
+    [activeRun, hasActiveRun, threadProjection],
+  );
+  const activeRunStartedAtMs = useMemo(() => {
+    const raw = activeRun?.startedAt ?? activeRun?.requestedAt ?? null;
+    if (raw === null) return null;
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }, [activeRun?.requestedAt, activeRun?.startedAt]);
+
+  const activeThreadProjectId =
+    threadProjection?.thread.projectId ?? shellThread?.projectId ?? null;
+  const defaultRuntimeMode = useMemo(
+    () =>
+      resolveEffectiveDefaultRuntimeMode({
+        projectDefaultRuntimeMode:
+          activeThreadProjectId !== null
+            ? settings?.projectSettingsOverrides?.[activeThreadProjectId]?.defaultRuntimeMode
+            : undefined,
+        settingsDefaultRuntimeMode: settings?.defaultRuntimeMode,
+      }),
+    [activeThreadProjectId, settings?.defaultRuntimeMode, settings?.projectSettingsOverrides],
+  );
+
+  const providerSlashCommands = useMemo(() => {
+    if (!activeProvider) return [];
+    const ws = cwd
+      ? activeProvider.workspaceSnapshots?.find((entry) => entry.cwd === cwd)
+      : undefined;
+    return ws?.slashCommands.length ? ws.slashCommands : activeProvider.slashCommands;
+  }, [activeProvider, cwd]);
+
+  const slashMatch = /^\/([^\s]*)$/u.exec(storedDraft.text);
+  const slashQuery = slashMatch ? (slashMatch[1] ?? "") : null;
+  const slashCommands = useMemo(
+    () =>
+      slashQuery !== null && !dismissedSlash
+        ? filterSlashCommands(slashQuery, providerSlashCommands)
+        : [],
+    [dismissedSlash, providerSlashCommands, slashQuery],
+  );
+  const showSlashMenu = slashQuery !== null && !dismissedSlash && slashCommands.length > 0;
+  const clampedSlashIndex = Math.min(slashIndex, Math.max(0, slashCommands.length - 1));
+
+  const ultrathinkEnabled =
+    Boolean(storedDraft.ultrathink) ||
+    isUltrathinkActive(modelSelection?.options, optionDescriptors);
+  const supportsUltrathink =
+    providerMeta.key === "claude" ||
+    optionDescriptors.some(
+      (descriptor) =>
+        descriptor.type === "select" &&
+        (descriptor.promptInjectedValues?.includes("ultrathink") ||
+          descriptor.options.some((opt) => opt.id === "ultrathink")),
+    );
+
+  const updateDraft = (patch: Partial<ComposerDraft>) => {
+    useCockpitStore.getState().updateThreadDraft(draftKey, (current) => ({
+      ...current,
+      ...patch,
+      updatedAtMs: Date.now(),
+    }));
+  };
+
+  const handleToggleUltrathink = () => {
+    const nextEnabled = !ultrathinkEnabled;
+    updateDraft({ ultrathink: nextEnabled });
+    if (modelSelection && onChangeModelSelection) {
+      onChangeModelSelection({
+        ...modelSelection,
+        options: applyUltrathinkOption(modelSelection.options, nextEnabled, optionDescriptors),
+      });
+    }
+  };
+
+  const handleModelPickerSelectionChange = (next: WireModelSelection) => {
+    if (storedDraft.ultrathink) {
+      const nextProvider =
+        providers.find((entry) => entry.instanceId === next.instanceId) ?? activeProvider;
+      const nextDescriptors = resolveModelOptionDescriptors(
+        nextProvider,
+        next.model,
+        cwd ?? undefined,
+      );
+      if (!isUltrathinkActive(next.options, nextDescriptors)) {
+        updateDraft({ ultrathink: false });
+      }
+    }
+    onChangeModelSelection?.(next);
+  };
+
+  const executeBuiltinSlash = (command: string, remainder: string): boolean => {
+    switch (command) {
+      case "clear":
+        setFreshContext(true);
+        updateDraft({ text: remainder });
+        return true;
+      case "plan":
+        onChangeInteractionMode?.("plan");
+        updateDraft({ text: remainder });
+        return true;
+      case "default":
+        onChangeInteractionMode?.("default");
+        updateDraft({ text: remainder });
+        return true;
+      case "stop":
+        onStopActiveRun?.();
+        updateDraft({ text: "" });
+        return true;
+      case "fork":
+        onForkThread?.();
+        updateDraft({ text: "" });
+        return true;
+      case "settle":
+        onSettleThread?.();
+        updateDraft({ text: "" });
+        return true;
+      case "ultrathink":
+        if (!ultrathinkEnabled) handleToggleUltrathink();
+        updateDraft({ text: remainder });
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  const applySlashCommandSelection = (cmd: CockpitSlashCommandDefinition) => {
+    setDismissedSlash(false);
+    if (cmd.source === "builtin") {
+      executeBuiltinSlash(cmd.name, "");
+      return;
+    }
+    updateDraft({ text: `/${cmd.name} ` });
+    textareaRef.current?.focus();
+  };
+
+  const uploadFiles = (files: ReadonlyArray<File>) => {
+    if (files.length === 0) return;
+    setComposerError(null);
+    startDraftImageUploads(draftKey, threadId ?? draftKey, files);
+  };
+
+  const handleRetryUpload = (uploadId: string) => {
+    setComposerError(null);
+    retryDraftImageUpload(draftKey, threadId ?? draftKey, uploadId);
+  };
+
+  const handleRemovePendingUpload = (uploadId: string) => {
+    removeDraftImageUpload(draftKey, uploadId);
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      uploadFiles(files);
+    }
+  };
+
+  const triggerSubmit = async (intent: ComposerSendIntent) => {
+    if (
+      submitting ||
+      !canSubmit ||
+      hasBlockingAttachments ||
+      hasStoreBlockingAttachments(draftKey)
+    ) {
+      return;
+    }
+    const submittedText = storedDraft.text;
+    const submittedAttachments = storedDraft.attachments;
+    const submittedAttachmentIds = submittedAttachments.map((entry) => entry.id);
+    const trimmed = submittedText.trim();
+    if (trimmed.length === 0 && submittedAttachments.length === 0) return;
+
+    const builtin = parseBuiltinSlashCommand(trimmed);
+    if (builtin !== null && builtin.remainder.length === 0 && submittedAttachments.length === 0) {
+      if (executeBuiltinSlash(builtin.command, "")) return;
+    }
+
+    setSubmitting(true);
+    setComposerError(null);
+    try {
+      const effectiveSelection =
+        modelSelection && ultrathinkEnabled
+          ? {
+              ...modelSelection,
+              options: applyUltrathinkOption(modelSelection.options, true, optionDescriptors),
+            }
+          : modelSelection;
+
+      await onSubmitMessage({
+        text: trimmed,
+        attachments: submittedAttachments,
+        intent,
+        modelSelection: effectiveSelection,
+        freshContext,
+      });
+
+      const cleanedOptions = effectiveSelection?.options
+        ? clearNonStickyOptionsAfterSend(effectiveSelection.options, optionDescriptors)
+        : undefined;
+      const cleanedNextSelection: WireModelSelection | null =
+        ultrathinkEnabled && effectiveSelection && cleanedOptions !== undefined
+          ? {
+              ...effectiveSelection,
+              options: cleanedOptions,
+            }
+          : null;
+      if (cleanedNextSelection !== null) {
+        onChangeModelSelection?.(cleanedNextSelection);
+      }
+      setFreshContext(false);
+      useCockpitStore.getState().clearSubmittedDraft(draftKey, {
+        text: submittedText,
+        attachmentIds: submittedAttachmentIds,
+        nextModelSelection: cleanedNextSelection,
+      });
+    } catch (error) {
+      setComposerError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (showSlashMenu) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSlashIndex((prev) => (prev + 1) % slashCommands.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSlashIndex((prev) => (prev - 1 + slashCommands.length) % slashCommands.length);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDismissedSlash(true);
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        const picked = slashCommands[clampedSlashIndex];
+        if (picked) {
+          event.preventDefault();
+          applySlashCommandSelection(picked);
+          return;
+        }
+      }
+    }
+
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      if (hasBlockingAttachments || hasStoreBlockingAttachments(draftKey)) return;
+      const intent = resolveComposerSendIntent({
+        hasActiveRun,
+        ctrlOrMeta: event.ctrlKey || event.metaKey,
+      });
+      void triggerSubmit(intent);
+    }
+  };
+
+  const hasContent = storedDraft.text.trim().length > 0 || storedDraft.attachments.length > 0;
+  const submitDisabled = !hasContent || submitting || !canSubmit || hasBlockingAttachments;
+  const textareaStyle = { fieldSizing: "content" } as CSSProperties;
+  const showAttachmentStrip =
+    freshContext || storedDraft.attachments.length > 0 || pendingUploads.length > 0;
+
+  const shouldRenderPermissionsPill =
+    runtimeMode !== undefined &&
+    (showPermissionsPill === true ||
+      (showPermissionsPill === undefined && runtimeMode !== defaultRuntimeMode));
+
+  const showCircularStopCta =
+    hasActiveRun && !hasContent && !hasBlockingAttachments && onStopActiveRun !== undefined;
+
+  return (
+    <div
+      className={`shrink-0 bg-[var(--surface-canvas)] px-4 pt-1 ${
+        compactBottomSpacing ? "pb-1" : "pb-3.5"
+      }`}
+    >
+      <div className="relative mx-auto w-full max-w-[var(--stream-measure)]">
+        {showSlashMenu ? (
+          <div
+            role="listbox"
+            aria-label="Slash commands"
+            className="absolute right-0 bottom-full left-0 z-30 mb-2 max-h-56 overflow-y-auto rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
+          >
+            {slashCommands.map((cmd, idx) => (
+              <button
+                key={`${cmd.source}:${cmd.name}`}
+                type="button"
+                role="option"
+                aria-selected={idx === clampedSlashIndex}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  applySlashCommandSelection(cmd);
+                }}
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                  idx === clampedSlashIndex
+                    ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                    : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="font-mono font-semibold text-[var(--ink-primary)]">
+                    /{cmd.name}
+                  </span>
+                  <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                    {cmd.description}
+                  </span>
+                </span>
+                <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9px] text-[var(--ink-muted)] uppercase">
+                  {cmd.source}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {hasActiveRun && threadId !== null ? (
+          <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs text-[var(--ink-muted)]">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <CircleDashed
+                className="h-3.5 w-3.5 shrink-0 text-[var(--status-working)]"
+                aria-hidden="true"
+              />
+              <span className="truncate">{activeActivityLabel}</span>
+              {activeRunStartedAtMs !== null ? (
+                <ElapsedTimer
+                  startedAtMs={activeRunStartedAtMs}
+                  completedAtMs={null}
+                  format="compact"
+                  className="shrink-0 font-mono text-[11px] text-[var(--ink-muted)]"
+                />
+              ) : null}
+            </div>
+            {onStopActiveRun && !showCircularStopCta ? (
+              <button
+                type="button"
+                onClick={onStopActiveRun}
+                aria-label="Stop active run"
+                className="shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--status-failed)]"
+              >
+                Stop
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {composerError ? (
+          <div
+            role="alert"
+            className="mx-5 flex items-center justify-between gap-2 rounded-t-xl border border-b-0 border-[var(--status-failed)]/35 bg-[var(--surface-panel)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
+          >
+            <span className="min-w-0 truncate">{composerError}</span>
+            <button
+              type="button"
+              onClick={() => setComposerError(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 cursor-pointer rounded-md p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        ) : null}
+
+        <div
+          className={`rounded-2xl border bg-[var(--surface-panel)] shadow-[var(--shadow-composer)] transition-colors ${
+            ultrathinkEnabled
+              ? "border-[var(--provider-claude)]/40 focus-within:border-[var(--provider-claude)]/65"
+              : "border-[var(--hairline-composer)] focus-within:border-[var(--hairline-focus)]"
+          }`}
+        >
+          {showAttachmentStrip ? (
+            <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 pb-0.5">
+              {freshContext ? (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-primary)]">
+                  <span>/clear · fresh context</span>
+                  <button
+                    type="button"
+                    onClick={() => setFreshContext(false)}
+                    aria-label="Cancel fresh context"
+                    className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ) : null}
+
+              {storedDraft.attachments.map((attachment) => (
+                <span
+                  key={attachment.id}
+                  data-attachment-status="ready"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
+                >
+                  <span className="max-w-[160px] truncate font-mono">{attachment.name}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      useCockpitStore.getState().updateThreadDraft(draftKey, (current) => ({
+                        ...current,
+                        attachments: current.attachments.filter(
+                          (entry) => entry.id !== attachment.id,
+                        ),
+                        updatedAtMs: Date.now(),
+                      }))
+                    }
+                    aria-label={`Remove attachment ${attachment.name}`}
+                    className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+
+              {pendingUploads.map((entry) =>
+                entry.status === "uploading" ? (
+                  <span
+                    key={entry.id}
+                    data-attachment-status="uploading"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)]"
+                  >
+                    <span className="max-w-[140px] truncate font-mono">{entry.name}</span>
+                    <span className="text-[10px]">Uploading...</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemovePendingUpload(entry.id)}
+                      aria-label={`Cancel upload ${entry.name}`}
+                      className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ) : (
+                  <span
+                    key={entry.id}
+                    data-attachment-status="failed"
+                    aria-label={
+                      entry.error ? `${entry.name}: ${entry.error}` : `${entry.name}: Upload failed`
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-2 py-0.5 text-[11px] text-[var(--status-failed)]"
+                  >
+                    <span className="max-w-[140px] truncate font-mono">{entry.name}</span>
+                    <span className="text-[10px]">Failed</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRetryUpload(entry.id)}
+                      aria-label={`Retry upload ${entry.name}`}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded-md bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-primary)] hover:bg-white/[0.14]"
+                    >
+                      <RotateCw className="h-2.5 w-2.5" aria-hidden="true" />
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemovePendingUpload(entry.id)}
+                      aria-label={`Remove failed upload ${entry.name}`}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1 py-0.5 text-[10px] text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
+                    >
+                      Remove
+                    </button>
+                  </span>
+                ),
+              )}
+            </div>
+          ) : null}
+
+          <textarea
+            ref={textareaRef}
+            value={storedDraft.text}
+            onChange={(event) => {
+              setDismissedSlash(false);
+              setSlashIndex(0);
+              updateDraft({ text: event.target.value });
+            }}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            style={textareaStyle}
+            placeholder={
+              placeholder ??
+              (hasActiveRun
+                ? "Queue follow-up (Enter) · Steer (Ctrl+Enter)"
+                : "Ask anything · / commands · paste image")
+            }
+            aria-label="Prompt composer"
+            className="block max-h-[220px] min-h-[48px] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+          />
+
+          <div className="flex flex-nowrap items-center justify-between gap-2 px-2.5 pt-0.5 pb-2">
+            <div className="flex min-w-0 items-center gap-1">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                  const files = event.target.files ? Array.from(event.target.files) : [];
+                  event.target.value = "";
+                  uploadFiles(files);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Attach image"
+                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <ImagePlus className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              {!hasDockedModelPicker ? (
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeInteractionMode?.(interactionMode === "plan" ? "default" : "plan")
+                    }
+                    aria-pressed={interactionMode === "plan"}
+                    className={`h-7 cursor-pointer rounded-lg px-2 text-xs font-medium transition-colors ${
+                      interactionMode === "plan"
+                        ? "bg-[var(--status-working-surface)] text-[var(--status-working)]"
+                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {interactionMode === "plan" ? "Plan" : "Default"}
+                  </button>
+
+                  {optionDescriptors.map((descriptor) => {
+                    if (!modelSelection || !onChangeModelSelection) return null;
+                    if (descriptor.type === "boolean") {
+                      const rawVal = getOptionValue(modelSelection.options, descriptor.id);
+                      const active =
+                        typeof rawVal === "boolean" ? rawVal : Boolean(descriptor.currentValue);
+                      return (
+                        <button
+                          key={descriptor.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            onChangeModelSelection({
+                              ...modelSelection,
+                              options: setOptionValue(
+                                modelSelection.options,
+                                descriptor.id,
+                                !active,
+                              ),
+                            })
+                          }
+                          className={`h-7 cursor-pointer rounded-lg px-2 text-xs transition-colors ${
+                            active
+                              ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
+                              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {descriptor.label}
+                        </button>
+                      );
+                    }
+
+                    const visibleChoices = descriptor.options.filter(
+                      (opt) => opt.id !== "ultrathink",
+                    );
+                    if (visibleChoices.length === 0) return null;
+                    const rawVal = getOptionValue(modelSelection.options, descriptor.id);
+                    const currentId =
+                      typeof rawVal === "string" && rawVal !== "ultrathink"
+                        ? rawVal
+                        : (descriptor.currentValue ?? visibleChoices[0]?.id ?? "");
+
+                    return (
+                      <select
+                        key={descriptor.id}
+                        aria-label={descriptor.label}
+                        value={currentId}
+                        onChange={(event) =>
+                          onChangeModelSelection({
+                            ...modelSelection,
+                            options: setOptionValue(
+                              modelSelection.options,
+                              descriptor.id,
+                              event.target.value,
+                            ),
+                          })
+                        }
+                        className="h-7 cursor-pointer rounded-lg border border-transparent bg-transparent px-1.5 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus:outline-none"
+                      >
+                        {visibleChoices.map((choice) => (
+                          <option key={choice.id} value={choice.id}>
+                            {descriptor.label}: {choice.label}
+                          </option>
+                        ))}
+                      </select>
+                    );
+                  })}
+
+                  {supportsUltrathink ? (
+                    <button
+                      type="button"
+                      aria-pressed={ultrathinkEnabled}
+                      onClick={handleToggleUltrathink}
+                      className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${
+                        ultrathinkEnabled
+                          ? "bg-[var(--provider-claude)]/15 text-[var(--provider-claude)]"
+                          : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      Ultrathink
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex min-w-0 items-center gap-1.5">
+              {hasUploadingAttachments ? (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className="shrink-0 text-[11px] text-[var(--ink-muted)]"
+                >
+                  {uploadingItems.length === 1
+                    ? "Uploading image..."
+                    : `Uploading ${uploadingItems.length} images...`}
+                </span>
+              ) : null}
+
+              {warningQuotaWindow !== null ? (
+                <span
+                  aria-label={`${warningQuotaWindow.label}: ${Math.round(warningQuotaWindow.remainingPercent)}% remaining`}
+                  className="tabular-nums shrink-0 font-mono text-[11px] text-[var(--status-needs-you)]/85"
+                >
+                  {warningQuotaWindow.shortLabel} {Math.round(warningQuotaWindow.remainingPercent)}%
+                </span>
+              ) : null}
+
+              {hasDockedModelPicker ? (
+                <>
+                  {interactionMode === "plan" ? (
+                    <button
+                      type="button"
+                      disabled={!onChangeInteractionMode}
+                      onClick={() => onChangeInteractionMode?.("default")}
+                      aria-pressed={true}
+                      aria-label="Plan mode active, click to switch to Default"
+                      className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
+                    >
+                      Plan
+                    </button>
+                  ) : null}
+
+                  {ultrathinkEnabled ? (
+                    <button
+                      type="button"
+                      aria-pressed={true}
+                      onClick={handleToggleUltrathink}
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[var(--provider-claude)]/15 px-2 text-xs font-medium text-[var(--provider-claude)] transition-colors hover:bg-[var(--provider-claude)]/25"
+                    >
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      Ultrathink
+                    </button>
+                  ) : null}
+
+                  {shouldRenderPermissionsPill ? (
+                    <PermissionsPill
+                      runtimeMode={runtimeMode}
+                      align="right"
+                      onChangeRuntimeMode={onChangeRuntimeMode}
+                    />
+                  ) : null}
+
+                  <ModelPicker
+                    providers={providers}
+                    modelSelection={modelSelection}
+                    interactionMode={interactionMode}
+                    runtimeMode={runtimeMode}
+                    cwd={cwd}
+                    align="right"
+                    compact
+                    placement="top"
+                    openTriggerNonce={modelPickerOpenNonce}
+                    ultrathinkEnabled={ultrathinkEnabled}
+                    onToggleUltrathink={supportsUltrathink ? handleToggleUltrathink : undefined}
+                    onChangeModelSelection={handleModelPickerSelectionChange}
+                    onChangeInteractionMode={onChangeInteractionMode}
+                    onChangeRuntimeMode={onChangeRuntimeMode}
+                  />
+                </>
+              ) : null}
+
+              {hasActiveRun ? (
+                showCircularStopCta ? (
+                  <button
+                    type="button"
+                    onClick={onStopActiveRun}
+                    aria-label="Stop active run"
+                    className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--status-failed-solid)] text-white shadow-[var(--shadow-cta)] transition-opacity hover:opacity-90"
+                  >
+                    <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={submitDisabled}
+                      onClick={() => void triggerSubmit("steer")}
+                      aria-label="Steer active run (Ctrl+Enter)"
+                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Steer</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitDisabled}
+                      onClick={() => void triggerSubmit("queue")}
+                      aria-label="Queue message (Enter)"
+                      className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-[var(--ink-muted)] disabled:shadow-none"
+                    >
+                      <ListPlus className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                )
+              ) : (
+                <button
+                  type="button"
+                  disabled={submitDisabled}
+                  onClick={() => void triggerSubmit("send")}
+                  aria-label="Send message (Enter)"
+                  className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-[var(--ink-muted)] disabled:shadow-none"
+                >
+                  <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

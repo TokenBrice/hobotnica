@@ -1,0 +1,607 @@
+import type {
+  WirePullRequestChecks,
+  WirePullRequestChecksState,
+  WirePullRequestCheckStatus,
+  WirePullRequestMergeMethod,
+  WirePullRequestRef,
+  WirePullRequestState,
+  WirePullRequestSummary,
+  WireThreadPullRequestLink,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import {
+  CheckCircle2,
+  CircleDot,
+  Clock,
+  ExternalLink,
+  GitMerge,
+  MinusCircle,
+  RefreshCw,
+  X,
+  XCircle,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import {
+  buildPullRequestRef,
+  deriveChecksStateFromList,
+  stateLabel,
+  stateTextColor,
+} from "./PullRequestPill.tsx";
+
+export interface PullRequestPrimarySnapshotUpdate {
+  readonly prKey: string;
+  readonly state: WirePullRequestState;
+  readonly isDraft: boolean;
+  readonly checksState: WirePullRequestChecksState | null;
+}
+
+export interface PullRequestPopoverProps {
+  readonly projectId: string;
+  readonly links: ReadonlyArray<WireThreadPullRequestLink>;
+  readonly onClose: (options?: { readonly restoreFocus?: boolean }) => void;
+  readonly onPrimarySnapshot?: (snapshot: PullRequestPrimarySnapshotUpdate) => void;
+}
+
+function CheckStatusIcon({ status }: { readonly status: WirePullRequestCheckStatus }) {
+  switch (status) {
+    case "success":
+      return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />;
+    case "failure":
+    case "cancelled":
+      return <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-failed)]" />;
+    case "pending":
+    case "action-required":
+      return <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--status-working)]" />;
+    case "skipped":
+    case "neutral":
+      return <MinusCircle className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />;
+  }
+}
+
+function mergeMethodLabel(method: WirePullRequestMergeMethod): string {
+  switch (method) {
+    case "squash":
+      return "Squash";
+    case "merge":
+      return "Merge";
+    case "rebase":
+      return "Rebase";
+    case "fast-forward":
+      return "Fast-forward";
+  }
+}
+
+interface PendingMergeConfirmation {
+  readonly prKey: string;
+  readonly mergeMethod: WirePullRequestMergeMethod;
+  readonly expectedHeadSha: string;
+}
+
+interface LoadedPullRequestSummary {
+  readonly prKey: string;
+  readonly summary: WirePullRequestSummary;
+}
+
+export function PullRequestPopover({
+  projectId,
+  links,
+  onClose,
+  onPrimarySnapshot,
+}: PullRequestPopoverProps) {
+  const getPullRequestSummary = useCockpitStore((state) => state.getPullRequestSummary);
+  const getPullRequestChecks = useCockpitStore((state) => state.getPullRequestChecks);
+  const runPullRequestAction = useCockpitStore((state) => state.runPullRequestAction);
+  const openExternal = useCockpitStore((state) => state.openExternal);
+  const prRefreshGeneration = useCockpitStore((state) => state.prRefreshGeneration);
+
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [loadedSummary, setLoadedSummary] = useState<LoadedPullRequestSummary | null>(null);
+  const [checks, setChecks] = useState<WirePullRequestChecks | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [mergeMethod, setMergeMethod] = useState<WirePullRequestMergeMethod>("squash");
+  const [confirmingMerge, setConfirmingMerge] = useState<PendingMergeConfirmation | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const fetchIdRef = useRef(0);
+  const actionSeqRef = useRef(0);
+  const activePrKeyRef = useRef<string | null>(null);
+  const primaryLink = links[0] ?? null;
+  const primaryPrKey =
+    primaryLink !== null
+      ? `${projectId}:${primaryLink.host}:${primaryLink.repository}:${primaryLink.number}`
+      : null;
+
+  const safeIndex = Math.min(selectedIndex, Math.max(0, links.length - 1));
+  const selectedLink = links[safeIndex] ?? null;
+  const selectedHost = selectedLink?.host ?? null;
+  const selectedRepository = selectedLink?.repository ?? null;
+  const selectedNumber = selectedLink?.number ?? null;
+  const activePrKey =
+    selectedLink !== null
+      ? `${projectId}:${selectedLink.host}:${selectedLink.repository}:${selectedLink.number}`
+      : null;
+
+  const verifiedSummary =
+    loadedSummary !== null &&
+    selectedLink !== null &&
+    loadedSummary.prKey === activePrKey &&
+    loadedSummary.summary.projectId === projectId &&
+    loadedSummary.summary.repository === selectedLink.repository &&
+    loadedSummary.summary.number === selectedLink.number
+      ? loadedSummary.summary
+      : null;
+  const headSha = verifiedSummary?.headSha?.trim() || null;
+
+  const loadPullRequestData = useCallback(
+    async (ref: WirePullRequestRef, targetPrKey: string, _refreshGeneration?: number) => {
+      const requestId = ++fetchIdRef.current;
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const [nextSummary, nextChecks] = await Promise.all([
+          getPullRequestSummary(ref),
+          getPullRequestChecks(ref),
+        ]);
+        if (fetchIdRef.current !== requestId) return;
+        setConfirmingMerge(null);
+        setLoadedSummary({ prKey: targetPrKey, summary: nextSummary });
+        setChecks(nextChecks);
+        if (
+          onPrimarySnapshot &&
+          primaryPrKey === targetPrKey &&
+          nextSummary.projectId === ref.projectId &&
+          nextSummary.repository === ref.repository &&
+          nextSummary.number === ref.number
+        ) {
+          onPrimarySnapshot({
+            prKey: targetPrKey,
+            state: nextSummary.state,
+            isDraft: Boolean(nextSummary.isDraft),
+            checksState: nextSummary.checksState ?? deriveChecksStateFromList(nextChecks),
+          });
+        }
+      } catch (error: unknown) {
+        if (fetchIdRef.current !== requestId) return;
+        setLoadError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (fetchIdRef.current === requestId) {
+          setLoading(false);
+        }
+      }
+    },
+    [getPullRequestChecks, getPullRequestSummary, onPrimarySnapshot, primaryPrKey],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches live PR summary and checks when popover opens, PR identity changes, or refresh signal fires
+  useEffect(() => {
+    activePrKeyRef.current = activePrKey;
+    if (activePrKey === null || selectedRepository === null || selectedNumber === null) {
+      return;
+    }
+    const ref: WirePullRequestRef = {
+      projectId,
+      ...(selectedHost && selectedHost !== "unknown" ? { host: selectedHost } : {}),
+      repository: selectedRepository,
+      number: selectedNumber,
+    };
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        setConfirmingMerge(null);
+        void loadPullRequestData(ref, activePrKey, prRefreshGeneration);
+      }
+    });
+    return () => {
+      cancelled = true;
+      fetchIdRef.current += 1;
+      if (activePrKeyRef.current === activePrKey) {
+        activePrKeyRef.current = null;
+      }
+    };
+  }, [
+    activePrKey,
+    loadPullRequestData,
+    prRefreshGeneration,
+    projectId,
+    selectedHost,
+    selectedNumber,
+    selectedRepository,
+  ]);
+
+  if (!selectedLink || activePrKey === null) return null;
+
+  const activeSummary = verifiedSummary;
+  const activeChecks = verifiedSummary !== null ? checks : null;
+
+  const isConfirmingCurrentPr =
+    confirmingMerge !== null &&
+    headSha !== null &&
+    confirmingMerge.prKey === activePrKey &&
+    confirmingMerge.mergeMethod === mergeMethod &&
+    confirmingMerge.expectedHeadSha === headSha;
+
+  const detailState: WirePullRequestState =
+    activeSummary?.state ?? selectedLink.snapshot?.state ?? "open";
+  const detailIsDraft = Boolean(activeSummary?.isDraft ?? selectedLink.snapshot?.isDraft);
+  const detailTitle =
+    activeSummary?.title ?? selectedLink.snapshot?.title ?? `Pull Request #${selectedLink.number}`;
+  const detailUrl = activeSummary?.url ?? selectedLink.url;
+  const detailHeadBranch = activeSummary?.headBranch ?? selectedLink.snapshot?.headBranch ?? null;
+  const detailBaseBranch = activeSummary?.baseBranch ?? selectedLink.snapshot?.baseBranch ?? null;
+  const detailAdditions = activeSummary?.additions ?? selectedLink.snapshot?.additions;
+  const detailDeletions = activeSummary?.deletions ?? selectedLink.snapshot?.deletions;
+  const detailChangedFiles = activeSummary?.changedFiles ?? selectedLink.snapshot?.changedFiles;
+  const detailReviewDecision =
+    activeSummary?.reviewDecision ?? selectedLink.snapshot?.reviewDecision ?? null;
+  const detailMergeability =
+    activeSummary?.mergeability ?? selectedLink.snapshot?.mergeability ?? null;
+  const detailRebaseRequired =
+    activeSummary?.rebaseRequired ?? selectedLink.snapshot?.rebaseRequired ?? false;
+
+  const runAction = async (
+    action: "merge" | "ready" | "update-branch",
+    extra?: {
+      readonly mergeMethod?: WirePullRequestMergeMethod;
+      readonly expectedHeadSha?: string;
+    },
+  ) => {
+    if (busyAction !== null) return;
+    if (action === "merge" && !extra?.expectedHeadSha) return;
+    const targetPrKey = activePrKey;
+    const actionFetchId = ++fetchIdRef.current;
+    const actionSeq = ++actionSeqRef.current;
+    const isStale = () =>
+      fetchIdRef.current !== actionFetchId || activePrKeyRef.current !== targetPrKey;
+    setBusyAction(action);
+    setActionError(null);
+    try {
+      const ref = buildPullRequestRef(projectId, selectedLink);
+      const updated = await runPullRequestAction({
+        ...ref,
+        action,
+        ...(extra?.mergeMethod ? { mergeMethod: extra.mergeMethod } : {}),
+        ...(extra?.expectedHeadSha ? { expectedHeadSha: extra.expectedHeadSha } : {}),
+        replyWithSummary: true,
+      });
+      if (
+        updated !== null &&
+        onPrimarySnapshot &&
+        primaryPrKey === targetPrKey &&
+        updated.projectId === ref.projectId &&
+        updated.repository === ref.repository &&
+        updated.number === ref.number
+      ) {
+        onPrimarySnapshot({
+          prKey: targetPrKey,
+          state: updated.state,
+          isDraft: Boolean(updated.isDraft),
+          checksState:
+            updated.checksState ?? (!isStale() ? deriveChecksStateFromList(checks) : null),
+        });
+      }
+      if (isStale()) return;
+      setConfirmingMerge(null);
+      if (updated !== null) {
+        setLoadedSummary({ prKey: targetPrKey, summary: updated });
+      }
+      await loadPullRequestData(ref, targetPrKey);
+    } catch (error: unknown) {
+      if (activePrKeyRef.current !== targetPrKey) return;
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (actionSeqRef.current === actionSeq) {
+        setBusyAction(null);
+      }
+    }
+  };
+
+  const handleRequestConfirmMerge = () => {
+    if (busyAction !== null || headSha === null) return;
+    setConfirmingMerge({
+      prKey: activePrKey,
+      mergeMethod,
+      expectedHeadSha: headSha,
+    });
+  };
+
+  const handleConfirmMerge = () => {
+    if (
+      confirmingMerge === null ||
+      headSha === null ||
+      confirmingMerge.prKey !== activePrKey ||
+      confirmingMerge.mergeMethod !== mergeMethod ||
+      confirmingMerge.expectedHeadSha !== headSha
+    ) {
+      setConfirmingMerge(null);
+      return;
+    }
+    void runAction("merge", {
+      mergeMethod: confirmingMerge.mergeMethod,
+      expectedHeadSha: confirmingMerge.expectedHeadSha,
+    });
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-label={`Pull request #${selectedLink.number} details`}
+      className="absolute top-full left-0 z-40 mt-1.5 w-[380px] max-w-[92vw] overflow-hidden rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-popover)]"
+    >
+      <div className="flex items-start justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/60 px-3.5 py-2.5">
+        <div className="min-w-0 flex-1 space-y-1">
+          {links.length > 1 ? (
+            <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-[var(--surface-subtle)] p-0.5">
+              {links.map((link, index) => (
+                <button
+                  key={`${link.host}:${link.repository}:${link.number}`}
+                  type="button"
+                  onClick={() => {
+                    fetchIdRef.current += 1;
+                    activePrKeyRef.current = `${projectId}:${link.host}:${link.repository}:${link.number}`;
+                    setConfirmingMerge(null);
+                    setActionError(null);
+                    setSelectedIndex(index);
+                  }}
+                  className={`tabular-nums cursor-pointer rounded-md px-2 py-0.5 font-mono text-[10.5px] ${
+                    index === safeIndex
+                      ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
+                      : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  #{link.number}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <div className="flex items-center gap-1.5">
+            <span
+              className="tabular-nums shrink-0 font-mono text-[11px] font-semibold"
+              style={{ color: stateTextColor(detailState, detailIsDraft) }}
+            >
+              #{selectedLink.number} · {stateLabel(detailState, detailIsDraft)}
+            </span>
+            <span className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
+              {selectedLink.repository}
+            </span>
+          </div>
+          <p className="text-xs font-medium text-[var(--ink-primary)]">{detailTitle}</p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() =>
+              void loadPullRequestData(buildPullRequestRef(projectId, selectedLink), activePrKey)
+            }
+            aria-label="Refresh pull request"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmingMerge(null);
+              onClose({ restoreFocus: true });
+            }}
+            aria-label="Close pull request popover"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="space-y-3 p-3.5 text-xs">
+        {detailHeadBranch || detailBaseBranch ? (
+          <div className="truncate font-mono text-[11px] text-[var(--ink-muted)]">
+            {detailHeadBranch ?? "?"} -&gt; {detailBaseBranch ?? "?"}
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+          {detailAdditions !== undefined || detailDeletions !== undefined ? (
+            <span className="tabular-nums rounded-md bg-[var(--surface-subtle)] px-2 py-0.5">
+              <span className="text-[var(--status-success)]">+{detailAdditions ?? 0}</span>
+              {" / "}
+              <span className="text-[var(--status-failed)]">-{detailDeletions ?? 0}</span>
+              {detailChangedFiles !== undefined
+                ? ` · ${detailChangedFiles} ${detailChangedFiles === 1 ? "file" : "files"}`
+                : ""}
+            </span>
+          ) : null}
+
+          {detailReviewDecision ? (
+            <span
+              className={`rounded-md px-2 py-0.5 ${
+                detailReviewDecision === "approved"
+                  ? "bg-[var(--status-success-surface)] text-[var(--status-success)]"
+                  : detailReviewDecision === "changes-requested"
+                    ? "bg-[var(--status-failed-surface)] text-[var(--status-failed)]"
+                    : "bg-[var(--surface-subtle)] text-[var(--ink-secondary)]"
+              }`}
+            >
+              {detailReviewDecision}
+            </span>
+          ) : null}
+
+          {detailMergeability && detailMergeability !== "unknown" ? (
+            <span
+              className={`rounded-md px-2 py-0.5 ${
+                detailMergeability === "conflicting"
+                  ? "bg-[var(--status-failed-surface)] text-[var(--status-failed)]"
+                  : "bg-[var(--surface-subtle)] text-[var(--ink-secondary)]"
+              }`}
+            >
+              {detailMergeability}
+            </span>
+          ) : null}
+        </div>
+
+        {loadError ? (
+          <p role="alert" className="text-[11px] text-[var(--status-failed)]">
+            {loadError}
+          </p>
+        ) : null}
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+            <span className="font-medium text-[var(--ink-secondary)]">Checks</span>
+            <span className="tabular-nums font-mono">
+              {loading ? "Loading..." : activeChecks ? `${activeChecks.checks.length}` : "0"}
+            </span>
+          </div>
+          {activeChecks && activeChecks.checks.length > 0 ? (
+            <ul className="max-h-44 space-y-0.5 overflow-y-auto rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]/70 p-1">
+              {activeChecks.checks.map((check) => (
+                <li
+                  key={`${check.name}:${check.url ?? ""}`}
+                  className="flex items-start justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-[var(--surface-hover)]"
+                >
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <CheckStatusIcon status={check.status} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[11px] font-medium text-[var(--ink-primary)]">
+                          {check.name}
+                        </span>
+                        {check.required ? (
+                          <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1 text-[9.5px] text-[var(--ink-muted)]">
+                            required
+                          </span>
+                        ) : null}
+                      </div>
+                      {check.description ? (
+                        <p className="truncate text-[10px] text-[var(--ink-muted)]">
+                          {check.description}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                  {check.url ? (
+                    <button
+                      type="button"
+                      onClick={() => void openExternal(check.url!).catch(() => undefined)}
+                      aria-label={`Open check ${check.name}`}
+                      className="shrink-0 cursor-pointer rounded-md p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : !loading ? (
+            <div className="flex items-center gap-1.5 rounded-lg bg-[var(--surface-subtle)] px-2.5 py-2 text-[11px] text-[var(--ink-muted)]">
+              <CircleDot className="h-3 w-3 shrink-0" />
+              <span>No checks reported.</span>
+            </div>
+          ) : null}
+        </div>
+
+        {actionError ? (
+          <p role="alert" className="text-[11px] text-[var(--status-failed)]">
+            {actionError}
+          </p>
+        ) : null}
+
+        <div className="space-y-2 border-t border-[var(--hairline-subtle)] pt-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <button
+              type="button"
+              onClick={() => void openExternal(detailUrl).catch(() => undefined)}
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Open on GitHub
+            </button>
+
+            {detailState === "open" && detailIsDraft ? (
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void runAction("ready")}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-[var(--ink-primary)] px-2.5 text-[11px] font-medium text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:opacity-40"
+              >
+                {busyAction === "ready" ? "Marking ready..." : "Mark ready"}
+              </button>
+            ) : null}
+
+            {detailState === "open" &&
+            !detailIsDraft &&
+            (detailMergeability === "conflicting" || detailRebaseRequired) ? (
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void runAction("update-branch")}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-[var(--surface-elevated)] px-2.5 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-active)] disabled:opacity-40"
+              >
+                {busyAction === "update-branch" ? "Updating..." : "Update branch"}
+              </button>
+            ) : null}
+          </div>
+
+          {detailState === "open" && !detailIsDraft ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-subtle)] p-2">
+              <select
+                aria-label="Merge method"
+                value={mergeMethod}
+                disabled={busyAction !== null}
+                onChange={(event) => {
+                  setMergeMethod(event.target.value as WirePullRequestMergeMethod);
+                  setConfirmingMerge(null);
+                }}
+                className="rounded-md border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-2 py-1 font-mono text-[11px] text-[var(--ink-primary)] focus:border-[var(--hairline-focus)] focus:outline-none"
+              >
+                <option value="squash">squash</option>
+                <option value="merge">merge</option>
+                <option value="rebase">rebase</option>
+              </select>
+
+              {isConfirmingCurrentPr ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => setConfirmingMerge(null)}
+                    className="h-7 cursor-pointer rounded-lg px-2 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null || headSha === null}
+                    onClick={handleConfirmMerge}
+                    className="h-7 cursor-pointer rounded-lg bg-[var(--status-success)] px-2.5 text-[11px] font-semibold text-[var(--surface-rail)] hover:opacity-90 disabled:opacity-40"
+                  >
+                    {busyAction === "merge"
+                      ? "Merging..."
+                      : `Confirm ${mergeMethodLabel(mergeMethod)}`}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyAction !== null || headSha === null}
+                  onClick={handleRequestConfirmMerge}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-2.5 text-[11px] font-medium text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <GitMerge className="h-3 w-3" />
+                  {headSha === null
+                    ? loading
+                      ? "Loading head SHA..."
+                      : "Head SHA unavailable"
+                    : `Merge (${mergeMethodLabel(mergeMethod)})`}
+                </button>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

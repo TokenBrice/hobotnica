@@ -1,0 +1,561 @@
+// @effect-diagnostics nodeBuiltinImport:off -- validates Linux shell scripts with bash -n and dry-run execution in an isolated temp HOME.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+
+const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../../../..");
+const PACKAGING_DIR = NodePath.join(REPO_ROOT, "packaging", "linux");
+const INSTALL_SCRIPT = NodePath.join(PACKAGING_DIR, "install-user-service.sh");
+const OPEN_SCRIPT = NodePath.join(PACKAGING_DIR, "hobotnica-open.sh");
+const SERVICE_TEMPLATE = NodePath.join(PACKAGING_DIR, "hobotnica.service");
+const DESKTOP_TEMPLATE = NodePath.join(PACKAGING_DIR, "hobotnica.desktop");
+const HYPRLAND_RULES = NodePath.join(PACKAGING_DIR, "hyprland-rules.lua");
+const LEGACY_HYPRLAND_RULES = NodePath.join(PACKAGING_DIR, "hyprland-windowrules.conf");
+const PACKAGING_README = NodePath.join(PACKAGING_DIR, "README.md");
+
+function runScript(
+  script: string,
+  args: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv,
+): { readonly status: number | null; readonly stdout: string; readonly stderr: string } {
+  const result = NodeChildProcess.spawnSync("bash", [script, ...args], {
+    cwd: REPO_ROOT,
+    env,
+    encoding: "utf8",
+  });
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+describe("Linux production cutover packaging", () => {
+  it("passes bash -n syntax validation and ships required executable scripts and templates", () => {
+    for (const file of [
+      INSTALL_SCRIPT,
+      OPEN_SCRIPT,
+      SERVICE_TEMPLATE,
+      DESKTOP_TEMPLATE,
+      HYPRLAND_RULES,
+      PACKAGING_README,
+    ]) {
+      expect(NodeFS.existsSync(file), `expected ${file} to exist`).toBe(true);
+    }
+    expect(NodeFS.existsSync(LEGACY_HYPRLAND_RULES)).toBe(false);
+
+    const desktopTemplateText = NodeFS.readFileSync(DESKTOP_TEMPLATE, "utf8");
+    expect(desktopTemplateText).toContain("StartupWMClass=chrome-127.0.0.1__-Hobotnica");
+
+    const readmeText = NodeFS.readFileSync(PACKAGING_README, "utf8");
+    expect(readmeText).not.toContain("chrome-127.0.0.1__3873-Default");
+    expect(readmeText).not.toContain("hyprland-windowrules.conf");
+    expect(readmeText).not.toContain("exec-once = systemctl");
+    expect(readmeText).toContain("hyprland-rules.lua");
+    expect(readmeText).toContain("dofile(");
+    expect(readmeText).toContain("chrome-127.0.0.1__-Hobotnica");
+    expect(readmeText).toContain("HOBOTNICA_OZONE_PLATFORM");
+    expect(readmeText).toContain(
+      "systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY",
+    );
+
+    for (const script of [OPEN_SCRIPT, INSTALL_SCRIPT]) {
+      const mode = NodeFS.statSync(script).mode;
+      expect(mode & 0o111, `expected ${script} to be executable`).toBeGreaterThan(0);
+
+      const check = NodeChildProcess.spawnSync("bash", ["-n", script], { encoding: "utf8" });
+      expect(check.status, check.stderr).toBe(0);
+    }
+  });
+
+  it.effect(
+    "renders hardened hobotnica.service in --dry-run without touching temp HOME or synthetic ~/.t3",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempHome = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-pkg-home-" });
+        const syntheticT3Dir = NodePath.join(tempHome, ".t3", "userdata");
+        const syntheticT3Bin = NodePath.join(tempHome, ".t3", "bin");
+        NodeFS.mkdirSync(syntheticT3Dir, { recursive: true });
+        NodeFS.mkdirSync(syntheticT3Bin, { recursive: true });
+        const sentinelPath = NodePath.join(syntheticT3Dir, "statev2.sqlite");
+        const sentinelBody = "stock-t3-sentinel-untouched";
+        NodeFS.writeFileSync(sentinelPath, sentinelBody, "utf8");
+        const sentinelMtimeBefore = NodeFS.statSync(sentinelPath).mtimeMs;
+
+        const distBin = NodePath.join(REPO_ROOT, "apps", "server", "dist", "bin.mjs");
+        const stubBin = NodePath.join(tempHome, "stub-bin.mjs");
+        if (!NodeFS.existsSync(distBin)) {
+          NodeFS.writeFileSync(stubBin, "#!/usr/bin/env node\n", "utf8");
+        }
+
+        const hostEnv = yield* HostProcess.Environment;
+        const baseEnv: NodeJS.ProcessEnv = {
+          HOME: tempHome,
+          PATH: `${syntheticT3Bin}:${hostEnv.PATH ?? "/usr/bin:/bin"}`,
+          ...(NodeFS.existsSync(distBin) ? {} : { HOBOTNICA_BIN: stubBin }),
+        };
+
+        const dryRun = runScript(INSTALL_SCRIPT, ["--dry-run"], baseEnv);
+        expect(dryRun.status, dryRun.stderr).toBe(0);
+
+        const rendered = dryRun.stdout;
+        expect(rendered).toContain("127.0.0.1");
+        expect(rendered).toContain("3873");
+        expect(rendered).toContain('Environment="HOBOTNICA_CLAUDEVILLE_BRIDGE=0"');
+        expect(rendered).toContain('Environment="HOBOTNICA_CLAUDEVILLE_URL=http://127.0.0.1:4000"');
+        expect(rendered).toContain('Environment="HOBOTNICA_HYPRLAND_FOCUS=1"');
+        expect(rendered).toContain("UMask=0077");
+        expect(rendered).toContain("NoNewPrivileges=yes");
+        expect(rendered).toContain("PartOf=graphical-session.target");
+        expect(rendered).toContain("WantedBy=graphical-session.target");
+        expect(rendered).not.toContain("WantedBy=default.target");
+        expect(rendered).not.toMatch(/t3code/i);
+        expect(rendered).not.toContain(".t3");
+        expect(rendered).not.toMatch(/@[A-Z_]+@/);
+
+        // --dry-run must not write any files or disturb the synthetic ~/.t3 sentinel
+        expect(NodeFS.existsSync(NodePath.join(tempHome, ".config"))).toBe(false);
+        expect(NodeFS.existsSync(NodePath.join(tempHome, ".local"))).toBe(false);
+        expect(NodeFS.readFileSync(sentinelPath, "utf8")).toBe(sentinelBody);
+        expect(NodeFS.statSync(sentinelPath).mtimeMs).toBe(sentinelMtimeBefore);
+
+        // --port overrides the listen port cleanly
+        const customPort = runScript(INSTALL_SCRIPT, ["--dry-run", "--port", "3910"], baseEnv);
+        expect(customPort.status, customPort.stderr).toBe(0);
+        expect(customPort.stdout).toContain("--port 3910");
+        expect(customPort.stdout).not.toContain(".t3");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "installs a working hobotnica-open with native Wayland flags, unique WMClass, and modified unit backups",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-pkg-install-" });
+        const tempHome = NodePath.join(tempRoot, "user home");
+        const customDataHome = NodePath.join(tempRoot, "custom data", "hobotnica");
+        const spacedBinDir = NodePath.join(tempRoot, "node bin");
+        const spacedNodeBin = NodePath.join(spacedBinDir, "node");
+        NodeFS.mkdirSync(tempHome, { recursive: true });
+        NodeFS.mkdirSync(customDataHome, { recursive: true });
+        NodeFS.mkdirSync(spacedBinDir, { recursive: true });
+        NodeFS.symlinkSync(process.execPath, spacedNodeBin);
+
+        // Mock bin.mjs verifies `open --print --base-dir <customDataHome>` and emits a minted #nonce URL.
+        const mockBin = NodePath.join(tempRoot, "mock bin.mjs");
+        NodeFS.writeFileSync(
+          mockBin,
+          [
+            "const args = process.argv.slice(2);",
+            "const idx = args.indexOf('--base-dir');",
+            "const baseDir = idx >= 0 ? args[idx + 1] : '';",
+            `if (args[0] === 'open' && args.includes('--print') && baseDir === ${JSON.stringify(customDataHome)}) {`,
+            "  console.log('http://127.0.0.1:3873/#nonce=TESTNONCE');",
+            "} else {",
+            "  process.exit(2);",
+            "}",
+          ].join("\n"),
+          "utf8",
+        );
+
+        // Stub browser records all arguments it receives.
+        const browserArgsLog = NodePath.join(tempRoot, "browser-args.txt");
+        const stubBrowser = NodePath.join(tempRoot, "stub-browser.sh");
+        NodeFS.writeFileSync(
+          stubBrowser,
+          `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > ${JSON.stringify(browserArgsLog)}\n`,
+          { encoding: "utf8", mode: 0o755 },
+        );
+
+        const hostEnv = yield* HostProcess.Environment;
+        const installEnv: NodeJS.ProcessEnv = {
+          HOME: tempHome,
+          PATH: `${spacedBinDir}:${hostEnv.PATH ?? "/usr/bin:/bin"}`,
+          HOBOTNICA_BIN: mockBin,
+          HOBOTNICA_HOME: customDataHome,
+        };
+
+        const installed = runScript(INSTALL_SCRIPT, ["--no-enable"], installEnv);
+        expect(installed.status, installed.stderr).toBe(0);
+
+        const servicePath = NodePath.join(
+          tempHome,
+          ".config",
+          "systemd",
+          "user",
+          "hobotnica.service",
+        );
+        const desktopPath = NodePath.join(
+          tempHome,
+          ".local",
+          "share",
+          "applications",
+          "hobotnica.desktop",
+        );
+        const openBinPath = NodePath.join(tempHome, ".local", "bin", "hobotnica-open");
+
+        const serviceText = NodeFS.readFileSync(servicePath, "utf8");
+        const desktopText = NodeFS.readFileSync(desktopPath, "utf8");
+        const openText = NodeFS.readFileSync(openBinPath, "utf8");
+
+        // Spaces in paths produce properly quoted ExecStart=, Environment=, and Exec= lines.
+        expect(serviceText).toContain(
+          `ExecStart="${spacedNodeBin}" "${mockBin}" serve --host 127.0.0.1 --port 3873 --no-browser`,
+        );
+        expect(serviceText).toContain(`Environment="HOBOTNICA_HOME=${customDataHome}"`);
+        expect(serviceText).toContain('Environment="PATH=');
+        expect(desktopText).toContain(`Exec="${openBinPath}"`);
+        expect(desktopText).toContain("StartupWMClass=chrome-127.0.0.1__-Hobotnica");
+        expect(serviceText).not.toMatch(/@[A-Z_]+@/);
+        expect(desktopText).not.toMatch(/@[A-Z_]+@/);
+        expect(openText).not.toContain("@HOBOTNICA_BIN@");
+        expect(openText).not.toContain("@NODE_BIN@");
+        expect(openText).not.toContain("@HOBOTNICA_HOME@");
+
+        // Validate rendered systemd unit and desktop entry if system tools are available.
+        const sdCheck = NodeChildProcess.spawnSync(
+          "systemd-analyze",
+          ["--user", "verify", servicePath],
+          {
+            encoding: "utf8",
+          },
+        );
+        if (sdCheck.error === undefined) {
+          expect(sdCheck.status, sdCheck.stderr).toBe(0);
+        }
+        const desktopCheck = NodeChildProcess.spawnSync("desktop-file-validate", [desktopPath], {
+          encoding: "utf8",
+        });
+        if (desktopCheck.error === undefined) {
+          expect(desktopCheck.status, desktopCheck.stderr).toBe(0);
+        }
+
+        // 1. auto + no WAYLAND_DISPLAY -> unique profile/class flags, no forced ozone flag.
+        const launchNoWayland = NodeChildProcess.spawnSync(openBinPath, [], {
+          cwd: tempHome,
+          env: {
+            HOME: tempHome,
+            PATH: "/usr/bin:/bin",
+            HOBOTNICA_BROWSER_EXECUTABLE: stubBrowser,
+          },
+          encoding: "utf8",
+        });
+        expect(launchNoWayland.status, launchNoWayland.stderr).toBe(0);
+
+        const noWaylandArgs = NodeFS.readFileSync(browserArgsLog, "utf8").trim().split("\n");
+        expect(noWaylandArgs).toContain("--app=http://127.0.0.1:3873/#nonce=TESTNONCE");
+        expect(noWaylandArgs).toContain(`--user-data-dir=${customDataHome}/chrome-profile`);
+        expect(noWaylandArgs).toContain("--profile-directory=Hobotnica");
+        expect(noWaylandArgs).toContain("--class=Hobotnica");
+        expect(noWaylandArgs).toContain("--no-first-run");
+        expect(noWaylandArgs).toContain("--no-default-browser-check");
+        expect(noWaylandArgs).toContain("--new-window");
+        expect(noWaylandArgs).not.toContain("--ozone-platform=wayland");
+        expect(noWaylandArgs).not.toContain("--ozone-platform=x11");
+
+        // 2. auto + WAYLAND_DISPLAY -> appends native Wayland flags AFTER wrapper flags.
+        const launchAutoWayland = NodeChildProcess.spawnSync(openBinPath, ["--extra-flag"], {
+          cwd: tempHome,
+          env: {
+            HOME: tempHome,
+            PATH: "/usr/bin:/bin",
+            WAYLAND_DISPLAY: "wayland-1",
+            HOBOTNICA_BROWSER_EXECUTABLE: stubBrowser,
+          },
+          encoding: "utf8",
+        });
+        expect(launchAutoWayland.status, launchAutoWayland.stderr).toBe(0);
+
+        const autoWaylandArgs = NodeFS.readFileSync(browserArgsLog, "utf8").trim().split("\n");
+        const newWindowIdx = autoWaylandArgs.indexOf("--new-window");
+        const ozoneWaylandIdx = autoWaylandArgs.indexOf("--ozone-platform=wayland");
+        const disableVulkanIdx = autoWaylandArgs.indexOf("--disable-features=Vulkan");
+        expect(newWindowIdx).toBeGreaterThan(-1);
+        expect(ozoneWaylandIdx).toBeGreaterThan(newWindowIdx);
+        expect(disableVulkanIdx).toBeGreaterThan(newWindowIdx);
+        expect(autoWaylandArgs.at(-1)).toBe("--extra-flag");
+
+        // 3. Explicit wayland (even without WAYLAND_DISPLAY) appends Wayland flags.
+        const launchForcedWayland = NodeChildProcess.spawnSync(openBinPath, [], {
+          cwd: tempHome,
+          env: {
+            HOME: tempHome,
+            PATH: "/usr/bin:/bin",
+            HOBOTNICA_OZONE_PLATFORM: "wayland",
+            HOBOTNICA_BROWSER_EXECUTABLE: stubBrowser,
+          },
+          encoding: "utf8",
+        });
+        expect(launchForcedWayland.status, launchForcedWayland.stderr).toBe(0);
+        const forcedWaylandArgs = NodeFS.readFileSync(browserArgsLog, "utf8").trim().split("\n");
+        expect(forcedWaylandArgs).toContain("--ozone-platform=wayland");
+        expect(forcedWaylandArgs).toContain("--disable-features=Vulkan");
+
+        // 4. Explicit x11 overrides WAYLAND_DISPLAY cleanly.
+        const launchForcedX11 = NodeChildProcess.spawnSync(openBinPath, [], {
+          cwd: tempHome,
+          env: {
+            HOME: tempHome,
+            PATH: "/usr/bin:/bin",
+            WAYLAND_DISPLAY: "wayland-1",
+            HOBOTNICA_OZONE_PLATFORM: "x11",
+            HOBOTNICA_BROWSER_EXECUTABLE: stubBrowser,
+          },
+          encoding: "utf8",
+        });
+        expect(launchForcedX11.status, launchForcedX11.stderr).toBe(0);
+        const forcedX11Args = NodeFS.readFileSync(browserArgsLog, "utf8").trim().split("\n");
+        expect(forcedX11Args).toContain("--ozone-platform=x11");
+        expect(forcedX11Args).not.toContain("--ozone-platform=wayland");
+        expect(forcedX11Args).not.toContain("--disable-features=Vulkan");
+
+        // 5. Invalid HOBOTNICA_OZONE_PLATFORM fails non-zero.
+        const launchInvalidOzone = NodeChildProcess.spawnSync(openBinPath, [], {
+          cwd: tempHome,
+          env: {
+            HOME: tempHome,
+            PATH: "/usr/bin:/bin",
+            HOBOTNICA_OZONE_PLATFORM: "bogus",
+            HOBOTNICA_BROWSER_EXECUTABLE: stubBrowser,
+          },
+          encoding: "utf8",
+        });
+        expect(launchInvalidOzone.status).not.toBe(0);
+
+        // Overwriting a modified hobotnica.service writes a .bak backup and logs a note.
+        NodeFS.appendFileSync(servicePath, "# local override\n", "utf8");
+        const reinstall = runScript(INSTALL_SCRIPT, ["--no-enable"], installEnv);
+        expect(reinstall.status, reinstall.stderr).toBe(0);
+        expect(reinstall.stdout).toContain(".bak");
+        expect(NodeFS.existsSync(`${servicePath}.bak`)).toBe(true);
+        expect(NodeFS.readFileSync(`${servicePath}.bak`, "utf8")).toContain("# local override");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "discovers agy, avoids pinning XDG glm-acp-agent hash dirs into unit PATH, reports newest-mtime GLM diagnostic, warns on missing Z_AI_API_KEY, and prints Lua dofile hint for Hyprland >= 0.57",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-pkg-diag-" });
+        const tempHome = NodePath.join(tempRoot, "home");
+        const agyDir = NodePath.join(tempRoot, "agy-bin");
+        const legacyAntigravityDir = NodePath.join(tempRoot, "legacy-antigravity-bin");
+        const stubToolDir = NodePath.join(tempRoot, "stub-tools");
+        const xdgDataHome = NodePath.join(tempRoot, "xdg-data");
+        // Lexically-later commit hash with older mtime vs lexically-earlier commit hash with newer mtime.
+        const glmOlderHashDir = NodePath.join(xdgDataHome, "glm-acp-agent", "zzzz999");
+        const glmNewerHashDir = NodePath.join(xdgDataHome, "glm-acp-agent", "0000111");
+        const glmOlderBin = NodePath.join(glmOlderHashDir, "glm-acp-agent");
+        const glmNewerBin = NodePath.join(glmNewerHashDir, "glm-acp-agent");
+        const stubBin = NodePath.join(tempRoot, "stub-bin.mjs");
+
+        NodeFS.mkdirSync(tempHome, { recursive: true });
+        NodeFS.mkdirSync(agyDir, { recursive: true });
+        NodeFS.mkdirSync(legacyAntigravityDir, { recursive: true });
+        NodeFS.mkdirSync(stubToolDir, { recursive: true });
+        NodeFS.mkdirSync(glmOlderHashDir, { recursive: true });
+        NodeFS.mkdirSync(glmNewerHashDir, { recursive: true });
+        NodeFS.writeFileSync(stubBin, "#!/usr/bin/env node\n", "utf8");
+        NodeFS.symlinkSync(process.execPath, NodePath.join(stubToolDir, "node"));
+
+        const writeStub = (filePath: string, body: string) => {
+          NodeFS.writeFileSync(filePath, `#!/usr/bin/env bash\n${body}\n`, {
+            encoding: "utf8",
+            mode: 0o755,
+          });
+        };
+
+        writeStub(NodePath.join(agyDir, "agy"), "exit 0");
+        writeStub(NodePath.join(legacyAntigravityDir, "antigravity"), "exit 0");
+        writeStub(glmOlderBin, "exit 0");
+        writeStub(glmNewerBin, "exit 0");
+        NodeFS.utimesSync(glmOlderBin, 1_700_000_000, 1_700_000_000);
+        NodeFS.utimesSync(glmNewerBin, 1_760_000_000, 1_760_000_000);
+
+        const stubSystemctl = NodePath.join(stubToolDir, "systemctl");
+        const stubHyprctl = NodePath.join(stubToolDir, "hyprctl");
+        writeStub(
+          stubSystemctl,
+          'if [[ "$1" == "--user" && "$2" == "show-environment" ]]; then printf "%s\\n" "${TEST_SD_ENV:-PATH=/usr/bin}"; exit 0; fi\nexit 0',
+        );
+        writeStub(
+          stubHyprctl,
+          'if [[ "$1" == "version" ]]; then printf "%s\\n" "${TEST_HYPR_VER:-Hyprland 0.57.2 built from branch v0.57.2}"; exit 0; fi\nexit 0',
+        );
+
+        const baseEnv: NodeJS.ProcessEnv = {
+          HOME: tempHome,
+          XDG_DATA_HOME: xdgDataHome,
+          HOBOTNICA_BIN: stubBin,
+          // Include glmOlderHashDir in caller PATH to prove the installer still refuses to pin XDG hash dirs into unit PATH.
+          PATH: `${stubToolDir}:${agyDir}:${legacyAntigravityDir}:${glmOlderHashDir}:/usr/bin:/bin`,
+        };
+
+        // 1. agy in unit PATH; XDG glm-acp-agent hash dirs NOT pinned into unit PATH; diagnostic reports newest mtime; missing Z_AI_API_KEY warns without failing; Hyprland 0.57 prints dofile hint.
+        const resLua = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+          ...baseEnv,
+          TEST_SD_ENV: "PATH=/usr/bin",
+          TEST_HYPR_VER: "Hyprland 0.57.2 built from branch v0.57.2",
+        });
+        expect(resLua.status, resLua.stderr).toBe(0);
+        const unitPathLine = resLua.stdout
+          .split("\n")
+          .find((line) => line.startsWith('Environment="PATH='));
+        expect(unitPathLine).toBeDefined();
+        expect(unitPathLine).toContain(agyDir);
+        expect(unitPathLine).not.toContain(legacyAntigravityDir);
+        expect(unitPathLine).not.toContain(glmOlderHashDir);
+        expect(unitPathLine).not.toContain(glmNewerHashDir);
+        expect(unitPathLine).not.toContain("glm-acp-agent");
+        expect(resLua.stdout).toContain(glmNewerBin);
+        expect(resLua.stdout).not.toContain(glmOlderBin);
+        expect(resLua.stderr).toMatch(/Z_AI_API_KEY|ZAI_API_KEY/);
+        expect(resLua.stdout).toContain(`dofile("${HYPRLAND_RULES}")`);
+
+        // 2. Z_AI_API_KEY set -> no warning; Hyprland 0.56 without hyprland.lua -> no dofile hint.
+        const resLegacy = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+          ...baseEnv,
+          TEST_SD_ENV: "Z_AI_API_KEY=test-key-value",
+          TEST_HYPR_VER: "Hyprland 0.56.9 built from branch v0.56.9",
+        });
+        expect(resLegacy.status, resLegacy.stderr).toBe(0);
+        expect(resLegacy.stderr).not.toMatch(/Z_AI_API_KEY|ZAI_API_KEY/);
+        expect(resLegacy.stdout).not.toContain("dofile(");
+
+        // 3. ZAI_API_KEY alias also suppresses warning; existing hyprland.lua triggers dofile hint without modifying file.
+        const hyprDir = NodePath.join(tempHome, ".config", "hypr");
+        const hyprLuaPath = NodePath.join(hyprDir, "hyprland.lua");
+        NodeFS.mkdirSync(hyprDir, { recursive: true });
+        NodeFS.writeFileSync(hyprLuaPath, "-- user hyprland config\n", "utf8");
+        const resLuaFile = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+          ...baseEnv,
+          TEST_SD_ENV: "ZAI_API_KEY=alias-key",
+          TEST_HYPR_VER: "Hyprland 0.56.0 built from branch v0.56.0",
+        });
+        expect(resLuaFile.status, resLuaFile.stderr).toBe(0);
+        expect(resLuaFile.stderr).not.toMatch(/Z_AI_API_KEY|ZAI_API_KEY/);
+        expect(resLuaFile.stdout).toContain(`dofile("${HYPRLAND_RULES}")`);
+        expect(NodeFS.readFileSync(hyprLuaPath, "utf8")).toBe("-- user hyprland config\n");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "leaves zero placeholders with minimal PATH=/usr/bin:/bin and validates Lua Hyprland rules and port/newline guards",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempHome = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-pkg-edge-" });
+        const stubBin = NodePath.join(tempHome, "stub-bin.mjs");
+        NodeFS.writeFileSync(stubBin, "#!/usr/bin/env node\n", "utf8");
+
+        const hostEnv = yield* HostProcess.Environment;
+        const hasUsrBinNode = NodeFS.existsSync("/usr/bin/node");
+        if (hasUsrBinNode) {
+          const minimalPathDryRun = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+            HOME: tempHome,
+            PATH: "/usr/bin:/bin",
+            HOBOTNICA_BIN: stubBin,
+          });
+          expect(minimalPathDryRun.status, minimalPathDryRun.stderr).toBe(0);
+          expect(minimalPathDryRun.stdout).toContain(
+            'Environment="PATH=/usr/local/bin:/usr/bin:/bin"',
+          );
+          expect(minimalPathDryRun.stdout).not.toMatch(/@[A-Z_]+@/);
+        }
+
+        const baseEnv: NodeJS.ProcessEnv = {
+          HOME: tempHome,
+          PATH: hostEnv.PATH ?? "/usr/bin:/bin",
+          HOBOTNICA_BIN: stubBin,
+        };
+
+        // Leading-zero octal-like port "08", zero, and out-of-range ports must fail non-zero.
+        for (const badPort of ["08", "0", "65536", "abc"]) {
+          const res = runScript(INSTALL_SCRIPT, ["--dry-run", "--port", badPort], baseEnv);
+          expect(res.status, `expected --port ${badPort} to fail`).not.toBe(0);
+        }
+
+        // Newline-containing HOBOTNICA_HOME must be rejected non-zero.
+        const newlineHome = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+          ...baseEnv,
+          HOBOTNICA_HOME: `${tempHome}/good\nExecStart=/bin/evil`,
+        });
+        expect(newlineHome.status).not.toBe(0);
+        expect(newlineHome.stderr).toMatch(/newlines|control characters/i);
+
+        // Hyprland >= 0.57 Lua window rules use hl.window_rule without minsize or windowrulev2.
+        const rulesText = NodeFS.readFileSync(HYPRLAND_RULES, "utf8");
+        expect(rulesText).not.toContain("windowrulev2");
+        expect(rulesText).not.toContain("minsize");
+        const luaClassPatterns = Array.from(
+          rulesText.matchAll(
+            /^hl\.window_rule\(\{\s*match\s*=\s*\{\s*class\s*=\s*"([^"]+)"\s*\},\s*float\s*=\s*false\s*\}\)$/gm,
+          ),
+        ).map((m) => new RegExp(`^(?:${m[1]!.replace(/\\\\/g, "\\")})$`));
+        expect(luaClassPatterns.length).toBe(2);
+
+        const hobotnicaRule = luaClassPatterns[0]!;
+        const localhostRule = luaClassPatterns[1]!;
+        expect(hobotnicaRule.test("chrome-127.0.0.1__-Hobotnica")).toBe(true);
+        expect(hobotnicaRule.test("Hobotnica")).toBe(true);
+        expect(hobotnicaRule.test("chrome-127X0X0X1__-Hobotnica")).toBe(false);
+        expect(hobotnicaRule.test("chrome-127.0.0.1__-Default")).toBe(false);
+        expect(localhostRule.test("chrome-localhost__-Default")).toBe(true);
+        expect(localhostRule.test("chrome-127.0.0.1__-Hobotnica")).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "refuses HOBOTNICA_HOME inside ~/.t3 (direct, nested, or symlink) in both installer and launcher",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempHome = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-pkg-reject-" });
+        const syntheticT3 = NodePath.join(tempHome, ".t3");
+        NodeFS.mkdirSync(syntheticT3, { recursive: true });
+        const symlinkToT3 = NodePath.join(tempHome, "sneaky-home");
+        NodeFS.symlinkSync(syntheticT3, symlinkToT3);
+
+        const distBin = NodePath.join(REPO_ROOT, "apps", "server", "dist", "bin.mjs");
+        const stubBin = NodePath.join(tempHome, "stub-bin.mjs");
+        if (!NodeFS.existsSync(distBin)) {
+          NodeFS.writeFileSync(stubBin, "#!/usr/bin/env node\n", "utf8");
+        }
+        const hostEnv = yield* HostProcess.Environment;
+        const sharedEnv: NodeJS.ProcessEnv = {
+          HOME: tempHome,
+          PATH: hostEnv.PATH ?? "/usr/bin:/bin",
+          ...(NodeFS.existsSync(distBin) ? {} : { HOBOTNICA_BIN: stubBin }),
+        };
+
+        for (const forbiddenHome of [
+          syntheticT3,
+          NodePath.join(syntheticT3, "userdata"),
+          symlinkToT3,
+        ]) {
+          const installAttempt = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+            ...sharedEnv,
+            HOBOTNICA_HOME: forbiddenHome,
+          });
+          expect(installAttempt.status).not.toBe(0);
+          expect(installAttempt.stderr).toMatch(/refusing HOBOTNICA_HOME/i);
+
+          const openAttempt = runScript(OPEN_SCRIPT, [], {
+            ...sharedEnv,
+            HOBOTNICA_HOME: forbiddenHome,
+          });
+          expect(openAttempt.status).not.toBe(0);
+          expect(openAttempt.stderr).toMatch(/refusing HOBOTNICA_HOME/i);
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});

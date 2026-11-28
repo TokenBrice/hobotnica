@@ -1,0 +1,3500 @@
+import type {
+  WireChatAttachment,
+  WireOrchestrationV2CommandExecutionTurnItem,
+  WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2ThreadShell,
+  WireProjectCloneSnapshot,
+  WireProviderAuthState,
+  WireProviderStatus,
+  WireServerConfig,
+  WireServerSettings,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { CockpitRpcClient, type WebSocketLike } from "../wire/rpcClient.ts";
+import { createCockpitStore } from "./cockpitStore.ts";
+import type { StorageLike } from "./localPersistence.ts";
+
+class FakeWebSocket implements WebSocketLike {
+  readyState = 0;
+  readonly sentFrames: Array<Record<string, unknown>> = [];
+  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+
+  addEventListener(type: string, listener: (event: never) => void): void {
+    let set = this.listeners.get(type);
+    if (set === undefined) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener as (event: unknown) => void);
+  }
+
+  send(data: string): void {
+    this.sentFrames.push(JSON.parse(data) as Record<string, unknown>);
+  }
+
+  close(code = 1000, reason = ""): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.emit("close", { code, reason, wasClean: code === 1000 });
+  }
+
+  open(): void {
+    this.readyState = 1;
+    this.emit("open", undefined);
+  }
+
+  receiveJson(payload: unknown): void {
+    this.emit("message", { data: JSON.stringify(payload) });
+  }
+
+  drop(): void {
+    this.readyState = 3;
+    this.emit("close", { code: 1006, reason: "Dropped", wasClean: false });
+  }
+
+  findRequests(
+    tag: string,
+  ): Array<{ readonly id: string; readonly payload: Record<string, unknown> }> {
+    return this.sentFrames
+      .filter((frame) => frame._tag === "Request" && frame.tag === tag)
+      .map((frame) => ({
+        id: String(frame.id),
+        payload: (frame.payload ?? {}) as Record<string, unknown>,
+      }));
+  }
+
+  private emit(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(event);
+    }
+  }
+}
+
+function makeMemoryStorage(): StorageLike {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+  };
+}
+
+const T0 = "2026-11-27T10:00:00.000Z";
+
+function makeProvider(instanceId = "codex", driver = "codex"): WireProviderStatus {
+  return {
+    instanceId,
+    driver,
+    displayName: instanceId,
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: T0,
+    models: [{ slug: "gpt-6.1-sol", name: "GPT-6.1 Sol", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  };
+}
+
+function makeThreadShell(
+  id: string,
+  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
+): WireOrchestrationV2ThreadShell {
+  return {
+    createdBy: "user",
+    creationSource: "web",
+    id,
+    projectId: "proj-1",
+    title: `Thread ${id}`,
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: "main",
+    worktreePath: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+    forkedFrom: null,
+    activeProviderThreadId: null,
+    latestRunId: null,
+    activeRunId: null,
+    status: "idle",
+    pendingRuntimeRequest: null,
+    activeSubagentCount: 0,
+    pendingOperatorActionCount: 0,
+    latestVisibleMessage: null,
+    latestUserMessageAt: null,
+    hasActionableProposedPlan: false,
+    itemCount: 0,
+    visibleItemCount: 0,
+    createdAt: T0,
+    updatedAt: T0,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+function makeProjection(
+  threadId: string,
+  items: ReadonlyArray<WireOrchestrationV2CommandExecutionTurnItem> = [],
+): WireOrchestrationV2ThreadProjection {
+  return {
+    thread: {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId: "proj-1",
+      title: `Thread ${threadId}`,
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: "main",
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      createdAt: T0,
+      updatedAt: T0,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    },
+    runs: [],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    plans: [],
+    turnItems: items,
+    checkpointScopes: [],
+    contextHandoffs: [],
+    contextTransfers: [],
+    visibleTurnItems: items.map((item, position) => ({
+      position,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: item.id,
+      item,
+    })),
+    updatedAt: T0,
+  };
+}
+
+function makeCmd(
+  id: string,
+  ordinal: number,
+  overrides: Partial<WireOrchestrationV2CommandExecutionTurnItem> = {},
+): WireOrchestrationV2CommandExecutionTurnItem {
+  return {
+    type: "command_execution",
+    id,
+    threadId: "thread-1",
+    runId: "run-1",
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal,
+    status: "completed",
+    title: id,
+    startedAt: T0,
+    completedAt: T0,
+    updatedAt: T0,
+    input: "ls",
+    output: "ok",
+    exitCode: 0,
+    ...overrides,
+  };
+}
+
+describe("cockpitStore", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("bootstraps auth, subscribes config/shell/thread, syncs document.title, and handles view=work + history + command output + worktree setup", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const titles: string[] = [];
+    const storage = makeMemoryStorage();
+
+    const fetchThreadHistory = vi.fn(
+      async (_threadId: string, params: { readonly view?: string }) => {
+        if (params.view === "work") {
+          return {
+            snapshotSequence: 10,
+            items: [
+              {
+                position: 0,
+                visibility: "local" as const,
+                sourceThreadId: "thread-1",
+                sourceItemId: "cmd-work-2",
+                item: makeCmd("cmd-work-2", 11),
+              },
+            ],
+            nextCursor: null,
+            hasMoreHistory: false,
+          };
+        }
+        return {
+          snapshotSequence: 10,
+          items: [
+            {
+              position: 0,
+              visibility: "local" as const,
+              sourceThreadId: "thread-1",
+              sourceItemId: "cmd-older",
+              item: makeCmd("cmd-older", 1),
+            },
+          ],
+          nextCursor: null,
+          hasMoreHistory: false,
+        };
+      },
+    );
+
+    const uploadAttachmentFile = vi.fn(async () => undefined);
+
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({
+        authenticated: true,
+        mode: "local" as const,
+        environmentId: "env-local",
+      })),
+      signOutSession: vi.fn(async () => ({
+        authenticated: false as const,
+        mode: "local" as const,
+        environmentId: "env-local",
+      })),
+      fetchThreadHistory,
+      uploadAttachmentFile,
+      storage,
+      setDocumentTitle: (title) => titles.push(title),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    expect(store.getState().authStatus).toBe("authenticated");
+    expect(sockets).toHaveLength(1);
+
+    const ws = sockets[0]!;
+    ws.open();
+    expect(store.getState().connectionState).toBe("connected");
+
+    // Server config snapshot + delta stream.
+    const cfgReq = ws.findRequests("subscribeServerConfig")[0]!;
+    expect(cfgReq.payload).toEqual({ providerStatusDeltas: true });
+    const config: WireServerConfig = {
+      environment: {
+        environmentId: "env-local",
+        label: "Local",
+        platform: { os: "linux", arch: "x64" },
+        serverVersion: "0.1.0",
+        capabilities: { repositoryIdentity: true },
+      },
+      auth: {
+        policy: "loopback-browser",
+        bootstrapMethods: ["one-time-token"],
+        sessionMethods: ["browser-session-cookie"],
+        sessionCookieName: "hobotnica_session_13873",
+      },
+      cwd: "/repo",
+      keybindingsConfigPath: "/repo/kb.json",
+      keybindings: [],
+      issues: [],
+      providers: [makeProvider("codex", "codex"), makeProvider("claudeAgent", "claudeAgent")],
+      availableEditors: ["vscode"],
+      observability: {
+        logsDirectoryPath: "/tmp",
+        localTracingEnabled: true,
+        otlpTracesEnabled: false,
+        otlpMetricsEnabled: false,
+        otlpLogsEnabled: false,
+      },
+      settings: { defaultRuntimeMode: "full-access" } as unknown as WireServerSettings,
+    };
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: cfgReq.id,
+      values: [{ version: 1, type: "snapshot", config }],
+    });
+    expect(store.getState().providers).toHaveLength(2);
+
+    // Shell snapshot with pendingOperatorActionCount updates global badge + document.title.
+    const shellReq = ws.findRequests("orchestration.subscribeShell")[0]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 20,
+            projects: [],
+            threads: [makeThreadShell("thread-1", { pendingOperatorActionCount: 3 })],
+            archivedThreads: [],
+          },
+        },
+      ],
+    });
+    expect(store.getState().globalNeedsYouCount).toBe(3);
+    expect(titles.at(-1)).toBe("(3) Хоботница");
+
+    // selectThread subscribes with acceptBoundedSnapshot + acceptDeferredWork.
+    store.getState().selectThread("thread-1");
+    const threadReq = ws.findRequests("orchestration.subscribeThread")[0]!;
+    expect(threadReq.payload).toEqual({
+      threadId: "thread-1",
+      requestCompletionMarker: true,
+      acceptBoundedSnapshot: true,
+      acceptDeferredWork: true,
+    });
+
+    const anchor = makeCmd("cmd-anchor", 10, {
+      deferredWork: { cursor: "work-cursor-1", itemCount: 2, lastOrdinal: 11 },
+    });
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: threadReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 10,
+          historyCursor: "hist-cur-1",
+          hasMoreHistory: true,
+          latestLocalTurnOrdinal: 10,
+          projection: makeProjection("thread-1", [anchor]),
+        },
+      ],
+    });
+
+    await store.getState().loadOlderHistory();
+    await store.getState().expandDeferredWork("work-cursor-1");
+    expect(
+      store.getState().activeThread.projection?.visibleTurnItems.map((row) => row.sourceItemId),
+    ).toEqual(["cmd-older", "cmd-anchor", "cmd-work-2"]);
+    expect(fetchThreadHistory).toHaveBeenCalledWith("thread-1", {
+      cursor: "work-cursor-1",
+      throughEntryId: "cmd-anchor",
+      view: "work",
+    });
+
+    // Live command output subscription replaces + appends and clears on thread switch.
+    store.getState().subscribeCommandOutput("thread-1", "cmd-anchor");
+    const cmdOutReq = ws.findRequests("orchestration.subscribeCommandOutput")[0]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: cmdOutReq.id,
+      values: [
+        { kind: "replace", text: "line 1\n", truncated: false, running: true },
+        { kind: "append", text: "line 2\n", truncated: false, running: false },
+      ],
+    });
+    expect(store.getState().commandOutputsByItemId["cmd-anchor"]).toEqual({
+      itemId: "cmd-anchor",
+      threadId: "thread-1",
+      text: "line 1\nline 2\n",
+      truncated: false,
+      running: false,
+    });
+
+    // Attachment upload uses createUploadUrl -> uploadAttachmentFile (204).
+    const file = new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
+    const uploadPromise = store.getState().uploadAttachment("thread-1", file);
+    const uploadReq = ws.findRequests("attachments.createUploadUrl")[0]!;
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: uploadReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          attachmentId: "att-99",
+          relativeUrl: "/api/attachments/upload/tok-99",
+          expiresAt: 1_900_000_000_000,
+        },
+      },
+    });
+    await expect(uploadPromise).resolves.toEqual({
+      type: "image",
+      id: "att-99",
+      name: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 3,
+    });
+    expect(uploadAttachmentFile).toHaveBeenCalledWith("/api/attachments/upload/tok-99", file, {
+      contentType: "image/png",
+    });
+
+    // launchThread with worktree auto-subscribes orchestration.subscribeWorktreeSetup.
+    const launchPromise = store.getState().launchThread({
+      commandId: "cmd-launch-1",
+      projectId: "proj-1",
+      title: "Worktree thread",
+      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      workspaceStrategy: { type: "worktree", baseRef: "origin/main" },
+    });
+    const launchReq = ws.findRequests("orchestration.launchThread")[0]!;
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: launchReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          threadId: "thread-wt-2",
+          projection: makeProjection("thread-wt-2"),
+          resumed: false,
+        },
+      },
+    });
+    await launchPromise;
+    expect(store.getState().activeThreadId).toBe("thread-wt-2");
+    expect(store.getState().commandOutputsByItemId).toEqual({});
+    const wtReq = ws.findRequests("orchestration.subscribeWorktreeSetup")[0]!;
+    expect(wtReq.payload).toEqual({ threadId: "thread-wt-2" });
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: wtReq.id,
+      values: [
+        {
+          threadId: "thread-wt-2",
+          phase: "running",
+          startedAt: T0,
+          endedAt: null,
+          branch: "wt-branch",
+          baseRef: "origin/main",
+          worktreePath: "/tmp/wt-2",
+          setupScript: null,
+          stages: [],
+          error: null,
+          sequence: 1,
+        },
+      ],
+    });
+    expect(store.getState().worktreeSetupByThreadId["thread-wt-2"]?.phase).toBe("running");
+
+    // Sign out tears down connection and resets state.
+    await store.getState().signOut();
+    expect(store.getState().authStatus).toBe("unauthenticated");
+    expect(store.getState().connectionState).toBe("closed");
+    expect(titles.at(-1)).toBe("Хоботница");
+  });
+
+  it("dispatches commands idempotently across reconnect, clears submitted draft without clobbering concurrent edits, and wires auxiliary RPC actions", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const storage = makeMemoryStorage();
+    const setItemSpy = vi.spyOn(storage, "setItem");
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      storage,
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    sockets[0]!.open();
+
+    // Seed draft with Claude ultrathink enabled and two attachments; typing is debounced.
+    store.getState().setThreadDraft("thread-1", {
+      text: "Think deeply",
+      attachments: [
+        {
+          type: "file",
+          id: "att-submitted",
+          name: "a.txt",
+          mimeType: "text/plain",
+          sizeBytes: 10,
+        },
+      ],
+      ultrathink: true,
+      modelSelection: {
+        instanceId: "claudeAgent",
+        model: "claude-opus-5-5",
+        options: [{ id: "effort", value: "ultrathink" }],
+      },
+    });
+    expect(setItemSpy).not.toHaveBeenCalled();
+
+    const dispatchPromise = store.getState().dispatchCommand({
+      type: "message.dispatch",
+      commandId: "cmd-msg-77",
+      createdBy: "user",
+      creationSource: "web",
+      threadId: "thread-1",
+      messageId: "msg-77",
+      text: "Think deeply",
+      attachments: [],
+      modelSelection: {
+        instanceId: "claudeAgent",
+        model: "claude-opus-5-5",
+        options: [{ id: "effort", value: "ultrathink" }],
+      },
+      dispatchMode: { type: "start_immediately" },
+    });
+
+    // Drop socket mid-dispatch -> checkSession returns true -> reconnect -> exact same commandId retried!
+    sockets[0]!.drop();
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(250);
+    const ws2 = sockets[1]!;
+    ws2.open();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const retried = ws2.findRequests("orchestration.dispatchCommand")[0]!;
+    expect(retried.payload.commandId).toBe("cmd-msg-77");
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: retried.id,
+      exit: { _tag: "Success", value: { sequence: 12 } },
+    });
+    await expect(dispatchPromise).resolves.toEqual({ sequence: 12 });
+
+    // dispatchCommand does NOT blindly wipe the draft; Composer calls clearSubmittedDraft atomically.
+    expect(store.getState().draftsByThreadId["thread-1"]?.text).toBe("Think deeply");
+
+    // Simulate user typing a follow-up + uploading a new attachment before clearSubmittedDraft runs.
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    store.getState().updateThreadDraft("thread-1", (current) => ({
+      ...current,
+      text: "Follow-up typed while sending",
+      attachments: [
+        ...current.attachments,
+        {
+          type: "file",
+          id: "att-new",
+          name: "b.txt",
+          mimeType: "text/plain",
+          sizeBytes: 20,
+        },
+      ],
+    }));
+    // updateThreadDraft is debounced so localStorage.setItem is not called synchronously.
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    store.getState().clearSubmittedDraft("thread-1", {
+      text: "Think deeply",
+      attachmentIds: ["att-submitted"],
+      nextModelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5", options: [] },
+    });
+    const afterClear = store.getState().draftsByThreadId["thread-1"]!;
+    expect(afterClear.text).toBe("Follow-up typed while sending");
+    expect(afterClear.attachments.map((a) => a.id)).toEqual(["att-new"]);
+    expect(afterClear.ultrathink).toBe(false);
+    expect(afterClear.modelSelection?.options).toEqual([]);
+    // clearSubmittedDraft flushes persistence immediately.
+    expect(setItemSpy).toHaveBeenCalledTimes(2);
+
+    // When text matches submitted text, clearSubmittedDraft clears it cleanly.
+    store.getState().clearSubmittedDraft("thread-1", {
+      text: "Follow-up typed while sending",
+      attachmentIds: ["att-new"],
+    });
+    expect(store.getState().draftsByThreadId["thread-1"]?.text).toBe("");
+    expect(store.getState().draftsByThreadId["thread-1"]?.attachments).toEqual([]);
+
+    // Auxiliary unary RPC actions dispatch exact RPC tags.
+    const forceStopPromise = store.getState().forceStopThread("thread-1");
+    const forceStopReq = ws2.findRequests("orchestration.forceStopThread")[0]!;
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: forceStopReq.id,
+      exit: { _tag: "Success", value: { outcome: "killed", sharedWithThreadIds: [] } },
+    });
+    await expect(forceStopPromise).resolves.toEqual({
+      outcome: "killed",
+      sharedWithThreadIds: [],
+    });
+
+    const scratchPromise = store.getState().ensureScratchProject();
+    const scratchReq = ws2.findRequests("projects.ensureScratch")[0]!;
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: scratchReq.id,
+      exit: { _tag: "Success", value: { projectId: "scratch-1" } },
+    });
+    await expect(scratchPromise).resolves.toEqual({ projectId: "scratch-1" });
+
+    store.getState().reset();
+  });
+
+  it("folds bounded 64KiB terminal output with carriage-return redraws, restores command & worktree streams on reconnect, ignores initial null/stale terminal worktree snapshots, and guards fork getTurnItem hydration", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws1 = sockets[0]!;
+    ws1.open();
+
+    // 1. Terminal output carriage-return folding + 64 KiB bound.
+    store.getState().subscribeCommandOutput("thread-1", "cmd-live");
+    const cmdReq1 = ws1.findRequests("orchestration.subscribeCommandOutput")[0]!;
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: cmdReq1.id,
+      values: [
+        { kind: "replace", text: "progress 10%\r", truncated: false, running: true },
+        { kind: "append", text: "progress 50%\r", truncated: false, running: true },
+        { kind: "append", text: "progress 100%", truncated: false, running: true },
+      ],
+    });
+    expect(store.getState().commandOutputsByItemId["cmd-live"]?.text).toBe("progress 100%");
+
+    const hugeChunk = `${"x".repeat(1024)}\n`.repeat(80);
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: cmdReq1.id,
+      values: [{ kind: "append", text: hugeChunk, truncated: false, running: true }],
+    });
+    const bounded = store.getState().commandOutputsByItemId["cmd-live"]!;
+    expect(bounded.text.length).toBeLessThanOrEqual(64 * 1024);
+    expect(bounded.truncated).toBe(true);
+
+    // 2. Worktree setup ignores initial null AND ignores stale terminal snapshot <= ignoreTerminalBefore.
+    store.getState().subscribeWorktreeSetup("thread-wt", {
+      ignoreTerminalBefore: "2026-11-27T10:00:00.000Z",
+    });
+    const wtReq1 = ws1.findRequests("orchestration.subscribeWorktreeSetup")[0]!;
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: wtReq1.id,
+      values: [
+        null,
+        {
+          threadId: "thread-wt",
+          phase: "failed",
+          startedAt: "2026-11-27T09:59:00.000Z",
+          endedAt: "2026-11-27T10:00:00.000Z",
+          branch: "old",
+          baseRef: "main",
+          worktreePath: null,
+          setupScript: null,
+          stages: [],
+          error: "Old failure",
+          sequence: 1,
+        },
+      ],
+    });
+    // Must STILL be subscribed (no Interrupt sent) and stale failure not applied.
+    expect(ws1.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === wtReq1.id)).toBe(
+      false,
+    );
+    expect(store.getState().worktreeSetupByThreadId["thread-wt"]).toBeUndefined();
+
+    // 3. Reconnect restores both desiredCommandOutputs and desiredWorktreeSetups and clears lastError.
+    store.getState().setLastError("Transient disconnect");
+    ws1.drop();
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(250);
+    const ws2 = sockets[1]!;
+    ws2.open();
+
+    expect(store.getState().lastError).toBeNull();
+    expect(ws2.findRequests("orchestration.subscribeCommandOutput")).toHaveLength(1);
+    expect(ws2.findRequests("orchestration.subscribeWorktreeSetup")).toHaveLength(1);
+
+    // Real new running worktree snapshot followed by done unsubscribes cleanly.
+    const wtReq2 = ws2.findRequests("orchestration.subscribeWorktreeSetup")[0]!;
+    ws2.receiveJson({
+      _tag: "Chunk",
+      requestId: wtReq2.id,
+      values: [
+        {
+          threadId: "thread-wt",
+          phase: "running",
+          startedAt: "2026-11-27T10:05:00.000Z",
+          endedAt: null,
+          branch: "new",
+          baseRef: "main",
+          worktreePath: "/tmp/wt",
+          setupScript: null,
+          stages: [],
+          error: null,
+          sequence: 2,
+        },
+        {
+          threadId: "thread-wt",
+          phase: "done",
+          startedAt: "2026-11-27T10:05:00.000Z",
+          endedAt: "2026-11-27T10:05:10.000Z",
+          branch: "new",
+          baseRef: "main",
+          worktreePath: "/tmp/wt",
+          setupScript: null,
+          stages: [],
+          error: null,
+          sequence: 3,
+        },
+      ],
+    });
+    expect(store.getState().worktreeSetupByThreadId["thread-wt"]?.phase).toBe("done");
+    expect(ws2.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === wtReq2.id)).toBe(
+      true,
+    );
+
+    // 4. Forked thread getTurnItem hydrates inherited parent items by sourceThreadId.
+    store.getState().selectThread("thread-fork");
+    const forkSub = ws2.findRequests("orchestration.subscribeThread")[0]!;
+    const inheritedCmd = makeCmd("cmd-parent-1", 1, {
+      threadId: "thread-parent",
+      output: "",
+      outputOmitted: true,
+    });
+    const forkProjection = makeProjection("thread-fork");
+    ws2.receiveJson({
+      _tag: "Chunk",
+      requestId: forkSub.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 5,
+          projection: {
+            ...forkProjection,
+            visibleTurnItems: [
+              {
+                position: 0,
+                visibility: "inherited",
+                sourceThreadId: "thread-parent",
+                sourceItemId: "cmd-parent-1",
+                item: inheritedCmd,
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    const hydratePromise = store.getState().getTurnItem("thread-parent", "cmd-parent-1");
+    const getItemReq = ws2.findRequests("orchestration.getTurnItem")[0]!;
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: getItemReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          item: makeCmd("cmd-parent-1", 1, {
+            threadId: "thread-parent",
+            output: "hydrated-from-parent",
+          }),
+        },
+      },
+    });
+    await hydratePromise;
+    expect(
+      (
+        store.getState().activeThread.projection!.visibleTurnItems[0]!
+          .item as WireOrchestrationV2CommandExecutionTurnItem
+      ).output,
+    ).toBe("hydrated-from-parent");
+
+    // 5. Core stream error while socket stays connected schedules backoff resubscribe.
+    const shellReq2 = ws2.findRequests("orchestration.subscribeShell")[0]!;
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: shellReq2.id,
+      exit: { _tag: "Success", value: null },
+    });
+    vi.advanceTimersByTime(500);
+    expect(ws2.findRequests("orchestration.subscribeShell")).toHaveLength(2);
+
+    store.getState().reset();
+  });
+
+  it("wires Stage 3 fleet subagents, max-1 inspected child stream + reconnect resume, native work, ClaudeVille focus commands, PR refresh ticks, stopSubagentWave, and auxiliary RPCs", async () => {
+    const sockets: FakeWebSocket[] = [];
+    let viewportWidth = 1250;
+
+    const fetchThreadHistory = vi.fn(
+      async (threadId: string, params: { readonly view?: string }) => {
+        if (params.view === "work") {
+          return {
+            snapshotSequence: 9,
+            items: [
+              {
+                position: 0,
+                visibility: "local" as const,
+                sourceThreadId: threadId,
+                sourceItemId: "child-work-2",
+                item: makeCmd("child-work-2", 6, { threadId }),
+              },
+            ],
+            nextCursor: null,
+            hasMoreHistory: false,
+          };
+        }
+        return {
+          snapshotSequence: 9,
+          items: [
+            {
+              position: 0,
+              visibility: "local" as const,
+              sourceThreadId: threadId,
+              sourceItemId: "child-older-1",
+              item: makeCmd("child-older-1", 1, { threadId }),
+            },
+          ],
+          nextCursor: null,
+          hasMoreHistory: false,
+        };
+      },
+    );
+
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchThreadHistory,
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      getViewportWidth: () => viewportWidth,
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws1 = sockets[0]!;
+    ws1.open();
+
+    // Core Stage 3 streams are opened automatically on connect.
+    const uiCmdReq1 = ws1.findRequests("cockpit.subscribeUiCommands")[0]!;
+    expect(typeof uiCmdReq1.payload.windowId).toBe("string");
+    const prRefreshReq1 = ws1.findRequests("pullRequests.subscribeLinkedThreadRefreshes")[0]!;
+    const telemetryReq1 = ws1.findRequests("orchestration.subscribeSubagentTelemetry")[0]!;
+
+    // PR refresh stream increments prRefreshGeneration.
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: prRefreshReq1.id,
+      values: [1, 2],
+    });
+    expect(store.getState().prRefreshGeneration).toBe(2);
+
+    // Selecting thread-1 auto-loads orchestration.getThreadSubagents and auto-opens Fleet.
+    store.getState().selectThread("thread-1");
+    const subagentsReq1 = ws1.findRequests("orchestration.getThreadSubagents")[0]!;
+    expect(subagentsReq1.payload).toEqual({ threadId: "thread-1" });
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: subagentsReq1.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          entries: [
+            {
+              key: "child-a",
+              subagentId: "sub-a",
+              threadId: "thread-1",
+              runId: "run-1",
+              origin: "app_owned",
+              driver: "codex",
+              providerInstanceId: "codex",
+              childThreadId: "child-a",
+              waveId: "run-1:wave-0",
+              role: "reviewer",
+              title: "Codex A",
+              model: "gpt-6.1-sol",
+              status: "running",
+              phase: "thinking",
+              promptPreview: "Review A",
+              resultPreview: null,
+              activeToolName: null,
+              currentActivityLabel: null,
+              latestSnippet: null,
+              pendingActionCount: 0,
+              startedAtMs: 1_000,
+              updatedAtMs: 2_000,
+              completedAtMs: null,
+            },
+          ],
+          nextCursor: "cur-2",
+        },
+      },
+    });
+    await Promise.resolve();
+    expect(store.getState().threadSubagentsByThreadId["thread-1"]?.entries).toHaveLength(1);
+    expect(store.getState().fleetOpenByThreadId["thread-1"]).toBe(true);
+
+    // Explicit user close (`false`) is sticky: subsequent telemetry upsert must NOT reopen Fleet!
+    store.getState().toggleFleetRail("thread-1");
+    expect(store.getState().fleetOpenByThreadId["thread-1"]).toBe(false);
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: telemetryReq1.id,
+      values: [
+        {
+          type: "upsert",
+          serverTimeMs: 3_000,
+          entries: [
+            {
+              key: "child-a",
+              subagentId: "sub-a",
+              owningThreadId: "thread-1",
+              parentThreadId: "thread-1",
+              childThreadId: "child-a",
+              origin: "app_owned",
+              waveId: "run-1:wave-0",
+              role: "reviewer",
+              title: "Codex A",
+              providerDriver: "codex",
+              providerInstanceId: "codex",
+              model: "gpt-6.1-sol",
+              nativeSessionId: null,
+              cwd: "/repo",
+              projectName: "Repo",
+              phase: "tool_running",
+              activeToolName: "bash",
+              currentActivityLabel: "Running test",
+              latestSnippet: "ok",
+              workingSet: [],
+              planProgress: null,
+              tokenUsage: null,
+              pendingActions: [],
+              startedAtMs: 1_000,
+              updatedAtMs: 3_000,
+              completedAtMs: null,
+            },
+            {
+              key: "thread-2:sub-b",
+              subagentId: "sub-b",
+              owningThreadId: "thread-2",
+              parentThreadId: "thread-2",
+              childThreadId: null,
+              origin: "provider_native",
+              waveId: "run-9:wave-0",
+              role: "explorer",
+              title: "Claude Native",
+              providerDriver: "claudeAgent",
+              providerInstanceId: "claudeAgent",
+              model: "claude-opus-5-5",
+              nativeSessionId: "conv-native-b",
+              cwd: "/repo",
+              projectName: "Repo",
+              phase: "thinking",
+              activeToolName: null,
+              currentActivityLabel: null,
+              latestSnippet: null,
+              workingSet: [],
+              planProgress: null,
+              tokenUsage: null,
+              pendingActions: [],
+              startedAtMs: 1_500,
+              updatedAtMs: 3_000,
+              completedAtMs: null,
+            },
+          ],
+        },
+      ],
+    });
+    expect(store.getState().fleetOpenByThreadId["thread-1"]).toBe(false);
+    // Thread-2 was unset, so telemetry auto-opened it.
+    expect(store.getState().fleetOpenByThreadId["thread-2"]).toBe(true);
+
+    // Inspecting app_owned child-a subscribes to child-a, and switching to child-b interrupts child-a first (max 1 live stream).
+    store.getState().inspectSubagent({
+      key: "child-a",
+      owningThreadId: "thread-1",
+      subagentId: "sub-a",
+      childThreadId: "child-a",
+      origin: "app_owned",
+    });
+    const childAReq = ws1
+      .findRequests("orchestration.subscribeThread")
+      .find((req) => req.payload.threadId === "child-a")!;
+    expect(childAReq).toBeDefined();
+
+    const childAnchor = makeCmd("child-anchor", 5, {
+      threadId: "child-a",
+      deferredWork: { cursor: "child-work-cur", itemCount: 1, lastOrdinal: 6 },
+    });
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: childAReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 9,
+          historyCursor: "child-hist-cur",
+          hasMoreHistory: true,
+          latestLocalTurnOrdinal: 5,
+          projection: makeProjection("child-a", [childAnchor]),
+        },
+      ],
+    });
+
+    await store.getState().loadInspectedChildOlderHistory();
+    await store.getState().expandInspectedChildDeferredWork("child-work-cur");
+    expect(
+      store
+        .getState()
+        .inspectedChild.activeThread.projection?.visibleTurnItems.map((row) => row.sourceItemId),
+    ).toEqual(["child-older-1", "child-anchor", "child-work-2"]);
+
+    // Switching inspected child to child-c sends Interrupt for child-a before opening child-c.
+    store.getState().inspectSubagent({
+      key: "child-c",
+      owningThreadId: "thread-1",
+      subagentId: "sub-c",
+      childThreadId: "child-c",
+      origin: "app_owned",
+    });
+    expect(ws1.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === childAReq.id)).toBe(
+      true,
+    );
+    const childCReq = ws1
+      .findRequests("orchestration.subscribeThread")
+      .find((req) => req.payload.threadId === "child-c")!;
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: childCReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 14,
+          projection: makeProjection("child-c"),
+        },
+      ],
+    });
+
+    // Reconnect resumes inspected child with afterSequence = 14!
+    ws1.drop();
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(250);
+    const ws2 = sockets[1]!;
+    ws2.open();
+    const resumedChildC = ws2
+      .findRequests("orchestration.subscribeThread")
+      .find((req) => req.payload.threadId === "child-c")!;
+    expect(resumedChildC.payload.afterSequence).toBe(14);
+
+    // ClaudeVille focus UI command switches root thread, opens Fleet, closes Compare, inspects native child, and enters halfTileMode="inspect" when <= 980px!
+    store.getState().openCompareWithKeys("thread-1", ["child-a"]);
+    expect(store.getState().compareOpen).toBe(true);
+    viewportWidth = 900;
+    const uiCmdReq2 = ws2.findRequests("cockpit.subscribeUiCommands")[0]!;
+    ws2.receiveJson({
+      _tag: "Chunk",
+      requestId: uiCmdReq2.id,
+      values: [
+        {
+          type: "focus",
+          threadId: "thread-2",
+          subagentId: "sub-b",
+          childThreadId: null,
+          issuedAtMs: 5_000,
+        },
+      ],
+    });
+    expect(store.getState().activeThreadId).toBe("thread-2");
+    expect(store.getState().compareOpen).toBe(false);
+    expect(store.getState().fleetOpenByThreadId["thread-2"]).toBe(true);
+    expect(store.getState().halfTileMode).toBe("inspect");
+    expect(store.getState().inspectedChild.target).toEqual({
+      key: "sub-b",
+      owningThreadId: "thread-2",
+      subagentId: "sub-b",
+      childThreadId: null,
+      origin: "provider_native",
+    });
+
+    // Native child inspection calls orchestration.getNativeChildWork (no subscribeThread for native child).
+    const nativeReq = ws2.findRequests("orchestration.getNativeChildWork")[0]!;
+    expect(nativeReq.payload).toEqual({ threadId: "thread-2" });
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: nativeReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          children: [
+            {
+              conversationId: "conv-native-b",
+              role: "explorer",
+              prompt: "Inspect files",
+              steps: [
+                {
+                  index: 0,
+                  type: "tool",
+                  status: "completed",
+                  text: "Read auth.ts",
+                  toolCalls: [],
+                },
+              ],
+              truncated: false,
+            },
+          ],
+        },
+      },
+    });
+    await Promise.resolve();
+    expect(store.getState().inspectedChild.nativeWork?.conversationId).toBe("conv-native-b");
+
+    // stopSubagentWave handles mixed successes and failures cleanly.
+    const stopPromise = store.getState().stopSubagentWave("thread-2", ["sub-b", "sub-missing"]);
+    const stopReqs = ws2.findRequests("orchestration.dispatchCommand");
+    expect(stopReqs).toHaveLength(1);
+    expect(stopReqs[0]!.payload).toMatchObject({
+      type: "subagent.stop",
+      threadId: "thread-2",
+      runId: "run-9",
+      subagentId: "sub-b",
+    });
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: stopReqs[0]!.id,
+      exit: { _tag: "Success", value: { sequence: 30 } },
+    });
+    const stopResult = await stopPromise;
+    expect(stopResult.stopped).toEqual(["sub-b"]);
+    expect(stopResult.failed).toHaveLength(1);
+    expect(stopResult.failed[0]!.subagentId).toBe("sub-missing");
+
+    // Auxiliary Stage 3 RPC actions dispatch exact tags and normalize null/undefined safely.
+    const focusPromise = store.getState().focusInClaudeVille({ threadId: "thread-2" });
+    const focusReq = ws2.findRequests("claudeville.focus")[0]!;
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: focusReq.id,
+      exit: { _tag: "Success", value: { ok: true, status: "focused" } },
+    });
+    await expect(focusPromise).resolves.toEqual({ ok: true, status: "focused" });
+
+    const searchPromise = store.getState().searchThreads({ query: "council" });
+    const searchReq = ws2.findRequests("orchestration.searchThreads")[0]!;
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: searchReq.id,
+      exit: { _tag: "Success", value: { matches: [] } },
+    });
+    await expect(searchPromise).resolves.toEqual({ matches: [] });
+
+    const prRef = { projectId: "proj-1", repository: "org/repo", number: 7 };
+    const summaryPromise = store.getState().getPullRequestSummary(prRef);
+    const summaryReq = ws2.findRequests("pullRequests.summary")[0]!;
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: summaryReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          provider: "github",
+          projectId: "proj-1",
+          repository: "org/repo",
+          number: 7,
+          title: "Stage 3 Fleet",
+          url: "https://github.com/org/repo/pull/7",
+          state: "open",
+          headBranch: "feat/fleet",
+          baseBranch: "main",
+          updatedAt: T0,
+        },
+      },
+    });
+    await expect(summaryPromise).resolves.toMatchObject({ number: 7, state: "open" });
+
+    const checksPromise = store.getState().getPullRequestChecks(prRef);
+    const checksReq = ws2.findRequests("pullRequests.checks")[0]!;
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: checksReq.id,
+      exit: { _tag: "Success", value: null },
+    });
+    await expect(checksPromise).resolves.toEqual({ state: "open", checks: [] });
+
+    const actionPromise = store.getState().runPullRequestAction({ ...prRef, action: "merge" });
+    const actionReq = ws2.findRequests("pullRequests.runAction")[0]!;
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: actionReq.id,
+      exit: { _tag: "Success", value: undefined },
+    });
+    await expect(actionPromise).resolves.toBeNull();
+
+    // Telemetry and uiCommands streams backoff-resubscribe when ended while connected.
+    const telemetryReq2 = ws2.findRequests("orchestration.subscribeSubagentTelemetry")[0]!;
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: telemetryReq2.id,
+      exit: { _tag: "Success", value: null },
+    });
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: uiCmdReq2.id,
+      exit: { _tag: "Success", value: null },
+    });
+    vi.advanceTimersByTime(500);
+    expect(ws2.findRequests("orchestration.subscribeSubagentTelemetry")).toHaveLength(2);
+    expect(ws2.findRequests("cockpit.subscribeUiCommands")).toHaveLength(2);
+
+    // Switching root thread clears inspectedChild, compareOpen, and highlightedWaveId.
+    store.getState().highlightWave("run-9:wave-0");
+    store.getState().selectThread("thread-1");
+    expect(store.getState().inspectedChild.target).toBeNull();
+    expect(store.getState().highlightedWaveId).toBeNull();
+    expect(store.getState().halfTileMode).toBe("orchestrate");
+
+    // UI toggle helpers work deterministically (`child-a` was pinned earlier by openCompareWithKeys).
+    expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toEqual(["child-a"]);
+    store.getState().togglePinForCompare("thread-1", "child-c");
+    expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toEqual([
+      "child-a",
+      "child-c",
+    ]);
+    store.getState().togglePinForCompare("thread-1", "child-a");
+    expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toEqual(["child-c"]);
+    store.getState().setPinnedCompareKeys("thread-1", ["child-a", "child-a", "child-c"]);
+    expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toEqual([
+      "child-a",
+      "child-c",
+    ]);
+    store.getState().requestFocusNeedsYou();
+    expect(store.getState().focusNeedsYouNonce).toBe(1);
+    store.getState().toggleHalfTileMode();
+    expect(store.getState().halfTileMode).toBe("inspect");
+    store.getState().setNavOverlayOpen(true);
+    store.getState().setCommandPaletteOpen(true);
+    expect(store.getState().navOverlayOpen).toBe(true);
+    expect(store.getState().commandPaletteOpen).toBe(true);
+
+    store.getState().reset();
+  });
+
+  it("runs independent parent + bound-child stop paths in stopSubagent with forceStopThread fallback and never falls back to unrelated parent runId", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws = sockets[0]!;
+    ws.open();
+
+    // Populate shell with parent thread having an UNRELATED activeRunId plus two bound child threads:
+    // - child-with-run has activeRunId="child-run-1"
+    // - child-no-cached-run has activeRunId=null (forces forceStopThread)
+    const shellReq = ws.findRequests("orchestration.subscribeShell")[0]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 1,
+            projects: [],
+            threads: [
+              makeThreadShell("thread-parent", { activeRunId: "unrelated-parent-run" }),
+              makeThreadShell("child-with-run", { activeRunId: "child-run-1" }),
+              makeThreadShell("child-no-cached-run", { activeRunId: null }),
+            ],
+            archivedThreads: [],
+          },
+        },
+      ],
+    });
+
+    // 1. Even if subagent.stop fails on parent, bound child run.interrupt still runs and succeeds!
+    const p1 = store.getState().stopSubagent("thread-parent", {
+      subagentId: "sub-1",
+      childThreadId: "child-with-run",
+      runId: "run-1",
+    });
+    const cmds1 = ws.findRequests("orchestration.dispatchCommand");
+    const subStop1 = cmds1.find((r) => r.payload.type === "subagent.stop")!;
+    const childInt1 = cmds1.find((r) => r.payload.type === "run.interrupt")!;
+    expect(subStop1.payload).toMatchObject({
+      type: "subagent.stop",
+      threadId: "thread-parent",
+      runId: "run-1",
+      subagentId: "sub-1",
+    });
+    expect(childInt1.payload).toMatchObject({
+      type: "run.interrupt",
+      threadId: "child-with-run",
+      runId: "child-run-1",
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: subStop1.id,
+      exit: {
+        _tag: "Failure",
+        cause: [{ _tag: "Fail", error: { message: "Not stoppable via parent" } }],
+      },
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: childInt1.id,
+      exit: { _tag: "Success", value: { sequence: 2 } },
+    });
+    await expect(p1).resolves.toBeUndefined();
+
+    // 2. If child run.interrupt fails, falls back to forceStopThread; if forceStopThread succeeds, resolves.
+    const p2 = store.getState().stopSubagent("thread-parent", {
+      subagentId: "sub-1",
+      childThreadId: "child-with-run",
+      runId: "run-1",
+    });
+    const cmds2 = ws.findRequests("orchestration.dispatchCommand").slice(2);
+    const subStop2 = cmds2.find((r) => r.payload.type === "subagent.stop")!;
+    const childInt2 = cmds2.find((r) => r.payload.type === "run.interrupt")!;
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: subStop2.id,
+      exit: { _tag: "Success", value: { sequence: 3 } },
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: childInt2.id,
+      exit: {
+        _tag: "Failure",
+        cause: [{ _tag: "Fail", error: { message: "Interrupt rejected" } }],
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const forceStopFallback = ws.findRequests("orchestration.forceStopThread")[0]!;
+    expect(forceStopFallback.payload).toEqual({ threadId: "child-with-run" });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: forceStopFallback.id,
+      exit: { _tag: "Success", value: { outcome: "killed", sharedWithThreadIds: [] } },
+    });
+    await expect(p2).resolves.toBeUndefined();
+
+    // 3. When child has no cached activeRunId, forceStopThread runs directly; if it fails, stopSubagent MUST throw!
+    const p3 = store.getState().stopSubagent("thread-parent", {
+      subagentId: "sub-2",
+      childThreadId: "child-no-cached-run",
+      runId: "run-2",
+    });
+    const subStop3 = ws.findRequests("orchestration.dispatchCommand").at(-1)!;
+    const forceStop3 = ws.findRequests("orchestration.forceStopThread").at(-1)!;
+    expect(forceStop3.payload).toEqual({ threadId: "child-no-cached-run" });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: subStop3.id,
+      exit: { _tag: "Success", value: { sequence: 4 } },
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: forceStop3.id,
+      exit: {
+        _tag: "Failure",
+        cause: [{ _tag: "Fail", error: { message: "Child kill failed" } }],
+      },
+    });
+    await expect(p3).rejects.toThrow("Child kill failed");
+
+    // 4. Child-less subagent with unknown runId MUST fail instead of borrowing parent's unrelated activeRunId.
+    const beforeCmdCount = ws.findRequests("orchestration.dispatchCommand").length;
+    await expect(
+      store.getState().stopSubagent("thread-parent", { subagentId: "sub-orphan-native" }),
+    ).rejects.toThrow("Missing runId");
+    expect(ws.findRequests("orchestration.dispatchCommand")).toHaveLength(beforeCmdCount);
+
+    store.getState().reset();
+  });
+
+  it("keeps inspectedChild snapshotGeneration monotonic across close/reopen and bails cleanly on stale older-history and deferred-work responses/errors", async () => {
+    const sockets: FakeWebSocket[] = [];
+    let resolveStaleHistory!: (value: unknown) => void;
+    let rejectStaleDeferred!: (reason: Error) => void;
+
+    const fetchThreadHistory = vi.fn(
+      (threadId: string, params: { readonly view?: string }) =>
+        new Promise<never>((resolve, reject) => {
+          if (threadId === "child-a" && params.view === "work") {
+            rejectStaleDeferred = reject;
+          } else if (threadId === "child-a") {
+            resolveStaleHistory = resolve as (value: unknown) => void;
+          }
+        }),
+    );
+
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchThreadHistory,
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws = sockets[0]!;
+    ws.open();
+
+    // Open child-a and deliver snapshot with older history + deferred work anchor.
+    store.getState().inspectSubagent({
+      key: "child-a",
+      owningThreadId: "thread-1",
+      subagentId: "sub-a",
+      childThreadId: "child-a",
+      origin: "app_owned",
+    });
+    const childAReq = ws
+      .findRequests("orchestration.subscribeThread")
+      .find((r) => r.payload.threadId === "child-a")!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: childAReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 5,
+          historyCursor: "cur-a",
+          hasMoreHistory: true,
+          projection: makeProjection("child-a", [
+            makeCmd("anchor-a", 10, {
+              threadId: "child-a",
+              deferredWork: { cursor: "work-a", itemCount: 1, lastOrdinal: 11 },
+            }),
+          ]),
+        },
+      ],
+    });
+    const genA = store.getState().inspectedChild.activeThread.snapshotGeneration;
+    expect(genA).toBeGreaterThan(0);
+
+    // Start in-flight HTTP history + deferred work requests on child-a.
+    const staleOlderPromise = store.getState().loadInspectedChildOlderHistory();
+    const staleWorkPromise = store.getState().expandInspectedChildDeferredWork("work-a");
+
+    // Close inspector and open child-b -> generation MUST be strictly monotonic (never reset to 0 or collide with genA).
+    store.getState().inspectSubagent(null);
+    const genClosed = store.getState().inspectedChild.activeThread.snapshotGeneration;
+    expect(genClosed).toBeGreaterThan(genA);
+
+    store.getState().inspectSubagent({
+      key: "child-b",
+      owningThreadId: "thread-1",
+      subagentId: "sub-b",
+      childThreadId: "child-b",
+      origin: "app_owned",
+    });
+    const childBReq = ws
+      .findRequests("orchestration.subscribeThread")
+      .find((r) => r.payload.threadId === "child-b")!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: childBReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 3,
+          projection: makeProjection("child-b", [makeCmd("item-b-1", 1, { threadId: "child-b" })]),
+        },
+      ],
+    });
+    const genB = store.getState().inspectedChild.activeThread.snapshotGeneration;
+    expect(genB).toBeGreaterThan(genClosed);
+
+    // Resolve child-a's stale history and reject child-a's stale deferred work.
+    resolveStaleHistory({
+      snapshotSequence: 5,
+      items: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "child-a",
+          sourceItemId: "stale-item-from-a",
+          item: makeCmd("stale-item-from-a", 1, { threadId: "child-a" }),
+        },
+      ],
+      nextCursor: null,
+      hasMoreHistory: false,
+    });
+    rejectStaleDeferred(new Error("Stale deferred work HTTP 500"));
+
+    await expect(staleOlderPromise).resolves.toBeUndefined();
+    await expect(staleWorkPromise).resolves.toBeUndefined();
+
+    // child-b must have zero items or errors leaked from child-a.
+    expect(
+      store
+        .getState()
+        .inspectedChild.activeThread.projection?.visibleTurnItems.map((row) => row.sourceItemId),
+    ).toEqual(["item-b-1"]);
+    expect(store.getState().inspectedChild.activeThread.error).toBeNull();
+    expect(store.getState().lastError).toBeNull();
+
+    store.getState().reset();
+  });
+
+  it("streams provider_native children that have a childThreadId live and never falls back to children[0] in getNativeChildWork", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws1 = sockets[0]!;
+    ws1.open();
+
+    // 1. provider_native child WITH childThreadId (e.g. Claude/Codex native child) streams via subscribeThread!
+    store.getState().inspectSubagent({
+      key: "child-native-live",
+      owningThreadId: "thread-1",
+      subagentId: "sub-native-live",
+      childThreadId: "child-native-live",
+      origin: "provider_native",
+    });
+    const liveSubReq = ws1
+      .findRequests("orchestration.subscribeThread")
+      .find((r) => r.payload.threadId === "child-native-live")!;
+    expect(liveSubReq).toBeDefined();
+    expect(ws1.findRequests("orchestration.getNativeChildWork")).toHaveLength(0);
+
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: liveSubReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 22,
+          projection: makeProjection("child-native-live"),
+        },
+      ],
+    });
+
+    // Reconnect resumes the provider_native child thread with afterSequence=22.
+    ws1.drop();
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(250);
+    const ws2 = sockets[1]!;
+    ws2.open();
+    const resumedLive = ws2
+      .findRequests("orchestration.subscribeThread")
+      .find((r) => r.payload.threadId === "child-native-live")!;
+    expect(resumedLive.payload.afterSequence).toBe(22);
+    expect(ws2.findRequests("orchestration.getNativeChildWork")).toHaveLength(0);
+
+    // 2. provider_native child WITHOUT childThreadId calls getNativeChildWork and returns null when no conversationId matches.
+    store.getState().inspectSubagent({
+      key: "sub-ag-missing",
+      owningThreadId: "thread-1",
+      subagentId: "sub-ag-missing",
+      childThreadId: null,
+      origin: "provider_native",
+    });
+    const nativeReq = ws2.findRequests("orchestration.getNativeChildWork")[0]!;
+    expect(nativeReq.payload).toEqual({ threadId: "thread-1" });
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: nativeReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          children: [
+            {
+              conversationId: "conv-completely-different",
+              role: "other",
+              prompt: "Wrong child",
+              steps: [],
+              truncated: false,
+            },
+          ],
+        },
+      },
+    });
+    await Promise.resolve();
+    expect(store.getState().inspectedChild.nativeWork).toBeNull();
+
+    store.getState().reset();
+  });
+
+  it("validates cockpit.subscribeUiCommands payloads and reconciles early focus commands once metadata arrives", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws = sockets[0]!;
+    ws.open();
+
+    const uiCmdReq = ws.findRequests("cockpit.subscribeUiCommands")[0]!;
+    const telemetryReq = ws.findRequests("orchestration.subscribeSubagentTelemetry")[0]!;
+
+    // 1. Malformed or prototype-polluting UI command payloads must be ignored completely.
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: uiCmdReq.id,
+      values: [
+        null,
+        { type: "bogus", threadId: "thread-1", issuedAtMs: 1 },
+        { type: "focus", threadId: "   ", issuedAtMs: 2 },
+        { type: "focus", threadId: "__proto__", issuedAtMs: 3 },
+        { type: "focus", threadId: "constructor", issuedAtMs: 4 },
+        { type: "focus", threadId: "prototype", issuedAtMs: 5 },
+      ],
+    });
+    expect(store.getState().lastUiCommand).toBeNull();
+    expect(store.getState().activeThreadId).toBeNull();
+
+    // 2. Early focus command with subagentId before metadata arrives opens tentative target and reconciles when telemetry lands.
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: uiCmdReq.id,
+      values: [
+        {
+          type: "focus",
+          threadId: "thread-early",
+          subagentId: "sub-early",
+          childThreadId: "   ",
+          issuedAtMs: 100,
+        },
+      ],
+    });
+    expect(store.getState().activeThreadId).toBe("thread-early");
+    expect(store.getState().inspectedChild.target).toEqual({
+      key: "sub-early",
+      owningThreadId: "thread-early",
+      subagentId: "sub-early",
+      childThreadId: null,
+      origin: "provider_native",
+    });
+
+    // Telemetry later delivers the real origin + childThreadId -> auto-reconciles and starts live subscribeThread!
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: telemetryReq.id,
+      values: [
+        {
+          type: "upsert",
+          serverTimeMs: 200,
+          entries: [
+            {
+              key: "child-early",
+              subagentId: "sub-early",
+              owningThreadId: "thread-early",
+              parentThreadId: "thread-early",
+              childThreadId: "child-early",
+              origin: "app_owned",
+              waveId: "run-1:wave-1",
+              role: "reviewer",
+              title: "Early Reviewer",
+              providerDriver: "codex",
+              providerInstanceId: "codex",
+              model: "gpt-6.1-sol",
+              nativeSessionId: null,
+              cwd: "/repo",
+              projectName: "Repo",
+              phase: "thinking",
+              activeToolName: null,
+              currentActivityLabel: null,
+              latestSnippet: null,
+              workingSet: [],
+              planProgress: null,
+              tokenUsage: null,
+              pendingActions: [],
+              startedAtMs: 150,
+              updatedAtMs: 200,
+              completedAtMs: null,
+            },
+          ],
+        },
+      ],
+    });
+    expect(store.getState().inspectedChild.target).toEqual({
+      key: "child-early",
+      owningThreadId: "thread-early",
+      subagentId: "sub-early",
+      childThreadId: "child-early",
+      origin: "app_owned",
+    });
+    expect(
+      ws
+        .findRequests("orchestration.subscribeThread")
+        .some((r) => r.payload.threadId === "child-early"),
+    ).toBe(true);
+
+    // 3. Manual inspectSubagent clears pendingFocus so late-arriving metadata does not hijack the inspector.
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: uiCmdReq.id,
+      values: [
+        {
+          type: "focus",
+          threadId: "thread-early",
+          subagentId: "sub-late-cancelled",
+          childThreadId: null,
+          issuedAtMs: 300,
+        },
+      ],
+    });
+    store.getState().inspectSubagent({
+      key: "child-manual",
+      owningThreadId: "thread-early",
+      subagentId: "sub-manual",
+      childThreadId: "child-manual",
+      origin: "app_owned",
+    });
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: telemetryReq.id,
+      values: [
+        {
+          type: "upsert",
+          serverTimeMs: 400,
+          entries: [
+            {
+              key: "child-late-cancelled",
+              subagentId: "sub-late-cancelled",
+              owningThreadId: "thread-early",
+              parentThreadId: "thread-early",
+              childThreadId: "child-late-cancelled",
+              origin: "app_owned",
+              waveId: "run-1:wave-1",
+              role: "reviewer",
+              title: "Late Cancelled",
+              providerDriver: "codex",
+              providerInstanceId: "codex",
+              model: "gpt-6.1-sol",
+              nativeSessionId: null,
+              cwd: "/repo",
+              projectName: "Repo",
+              phase: "thinking",
+              activeToolName: null,
+              currentActivityLabel: null,
+              latestSnippet: null,
+              workingSet: [],
+              planProgress: null,
+              tokenUsage: null,
+              pendingActions: [],
+              startedAtMs: 350,
+              updatedAtMs: 400,
+              completedAtMs: null,
+            },
+          ],
+        },
+      ],
+    });
+    expect(store.getState().inspectedChild.target?.key).toBe("child-manual");
+
+    // 4. Early focus also reconciles via loadThreadSubagents and activeThread.projection.subagents.
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: uiCmdReq.id,
+      values: [
+        {
+          type: "focus",
+          threadId: "thread-from-subagents",
+          subagentId: "sub-from-summary",
+          childThreadId: null,
+          issuedAtMs: 500,
+        },
+      ],
+    });
+    const subagentsReq = ws
+      .findRequests("orchestration.getThreadSubagents")
+      .find((r) => r.payload.threadId === "thread-from-subagents")!;
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: subagentsReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          entries: [
+            {
+              key: "child-from-summary",
+              subagentId: "sub-from-summary",
+              threadId: "thread-from-subagents",
+              runId: "run-5",
+              origin: "provider_native",
+              driver: "claudeAgent",
+              providerInstanceId: "claudeAgent",
+              childThreadId: "child-from-summary",
+              waveId: "run-5:wave-1",
+              role: "reviewer",
+              title: "Claude Child",
+              model: "claude-opus-5-5",
+              status: "running",
+              phase: "thinking",
+              promptPreview: "Review",
+              resultPreview: null,
+              activeToolName: null,
+              currentActivityLabel: null,
+              latestSnippet: null,
+              pendingActionCount: 0,
+              startedAtMs: 450,
+              updatedAtMs: 500,
+              completedAtMs: null,
+            },
+          ],
+          nextCursor: null,
+        },
+      },
+    });
+    await Promise.resolve();
+    expect(store.getState().inspectedChild.target).toEqual({
+      key: "child-from-summary",
+      owningThreadId: "thread-from-subagents",
+      subagentId: "sub-from-summary",
+      childThreadId: "child-from-summary",
+      origin: "provider_native",
+    });
+    expect(
+      ws
+        .findRequests("orchestration.subscribeThread")
+        .some((r) => r.payload.threadId === "child-from-summary"),
+    ).toBe(true);
+
+    // Reconcile via activeThread.projection snapshot.
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: uiCmdReq.id,
+      values: [
+        {
+          type: "focus",
+          threadId: "thread-from-proj",
+          subagentId: "sub-from-proj",
+          childThreadId: null,
+          issuedAtMs: 600,
+        },
+      ],
+    });
+    const projSubReq = ws
+      .findRequests("orchestration.subscribeThread")
+      .find((r) => r.payload.threadId === "thread-from-proj")!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: projSubReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 1,
+          projection: {
+            ...makeProjection("thread-from-proj"),
+            subagents: [
+              {
+                id: "sub-from-proj",
+                threadId: "thread-from-proj",
+                runId: "run-6",
+                parentNodeId: "node-1",
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: "codex",
+                providerInstanceId: "codex",
+                providerThreadId: null,
+                childThreadId: "child-from-proj",
+                nativeTaskRef: null,
+                prompt: "Work",
+                title: "Proj Child",
+                model: "gpt-6.1-sol",
+                status: "running",
+                result: null,
+                startedAt: T0,
+                completedAt: null,
+                updatedAt: T0,
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(store.getState().inspectedChild.target).toEqual({
+      key: "child-from-proj",
+      owningThreadId: "thread-from-proj",
+      subagentId: "sub-from-proj",
+      childThreadId: "child-from-proj",
+      origin: "app_owned",
+    });
+    expect(
+      ws
+        .findRequests("orchestration.subscribeThread")
+        .some((r) => r.payload.threadId === "child-from-proj"),
+    ).toBe(true);
+
+    // 5. Root focus commands (childThreadId === null && (subagentId === null || subagentId === threadId))
+    //    only select the root thread and NEVER open the child inspector or request native child work.
+    const nativeCountBeforeRootFocus = ws.findRequests("orchestration.getNativeChildWork").length;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: uiCmdReq.id,
+      values: [
+        {
+          type: "focus",
+          threadId: "thread-root-self",
+          subagentId: "thread-root-self",
+          childThreadId: null,
+          issuedAtMs: 700,
+        },
+      ],
+    });
+    expect(store.getState().activeThreadId).toBe("thread-root-self");
+    expect(store.getState().inspectedChild.target).toBeNull();
+    expect(store.getState().halfTileMode).toBe("orchestrate");
+    expect(ws.findRequests("orchestration.getNativeChildWork")).toHaveLength(
+      nativeCountBeforeRootFocus,
+    );
+
+    // Open a child inspector on the same thread, then send root focus with subagentId: null -> closes inspector cleanly.
+    store.getState().inspectSubagent({
+      key: "child-on-root-self",
+      owningThreadId: "thread-root-self",
+      subagentId: "sub-on-root-self",
+      childThreadId: "child-on-root-self",
+      origin: "app_owned",
+    });
+    store.getState().setHalfTileMode("inspect");
+    expect(store.getState().inspectedChild.target).not.toBeNull();
+
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: uiCmdReq.id,
+      values: [
+        {
+          type: "focus",
+          threadId: "thread-root-self",
+          subagentId: null,
+          childThreadId: null,
+          issuedAtMs: 800,
+        },
+      ],
+    });
+    expect(store.getState().activeThreadId).toBe("thread-root-self");
+    expect(store.getState().inspectedChild.target).toBeNull();
+    expect(store.getState().halfTileMode).toBe("orchestrate");
+    expect(ws.findRequests("orchestration.getNativeChildWork")).toHaveLength(
+      nativeCountBeforeRootFocus,
+    );
+
+    store.getState().reset();
+  });
+
+  it("handles v1.1 quarter-tile inspectSubagent, targeted requestFocusNeedsYou, modal/filter state, steer drafts, and persisted uiPrefs", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const storage = makeMemoryStorage();
+    let viewportWidth = 900;
+
+    const createTestStore = () =>
+      createCockpitStore({
+        bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+        fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+        storage,
+        setDocumentTitle: vi.fn(),
+        getViewportWidth: () => viewportWidth,
+        createRpcClient: (options) =>
+          new CockpitRpcClient({
+            ...options,
+            url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+            reconnectJitterRatio: 0,
+            webSocketFactory: () => {
+              const ws = new FakeWebSocket();
+              sockets.push(ws);
+              return ws;
+            },
+          }),
+      });
+
+    const store = createTestStore();
+    await store.getState().initialize();
+    sockets[0]!.open();
+
+    // Quarter-tile inspectSubagent(target) flips halfTileMode to "inspect".
+    expect(store.getState().halfTileMode).toBe("orchestrate");
+    store.getState().inspectSubagent({
+      key: "child-q1",
+      owningThreadId: "thread-1",
+      subagentId: "sub-q1",
+      childThreadId: "child-q1",
+      origin: "app_owned",
+    });
+    expect(store.getState().halfTileMode).toBe("inspect");
+
+    // Targeted requestFocusNeedsYou flips halfTileMode back to "orchestrate" and populates focusNeedsYouTarget.
+    store.getState().requestFocusNeedsYou({ childKey: "child-q1", requestId: "req-9" });
+    expect(store.getState().halfTileMode).toBe("orchestrate");
+    expect(store.getState().focusNeedsYouNonce).toBe(1);
+    expect(store.getState().focusNeedsYouTarget).toEqual({
+      nonce: 1,
+      childKey: "child-q1",
+      requestId: "req-9",
+    });
+
+    // No-arg requestFocusNeedsYou increments nonce and clears target ids.
+    store.getState().requestFocusNeedsYou();
+    expect(store.getState().focusNeedsYouNonce).toBe(2);
+    expect(store.getState().focusNeedsYouTarget).toEqual({
+      nonce: 2,
+      childKey: null,
+      requestId: null,
+    });
+
+    // Wide viewport (> 980px, including 1250px inline right panel) inspectSubagent does not alter halfTileMode.
+    viewportWidth = 1250;
+    store.getState().inspectSubagent(null);
+    store.getState().inspectSubagent({
+      key: "child-wide",
+      owningThreadId: "thread-1",
+      subagentId: "sub-wide",
+      childThreadId: "child-wide",
+      origin: "app_owned",
+    });
+    expect(store.getState().halfTileMode).toBe("orchestrate");
+
+    // Project filter and modal state helpers.
+    store.getState().setSelectedProjectFilterId("proj-42");
+    expect(store.getState().selectedProjectFilterId).toBe("proj-42");
+    store.getState().setSelectedProjectFilterId(null);
+    expect(store.getState().selectedProjectFilterId).toBeNull();
+
+    store.getState().openAddProjectModal();
+    expect(store.getState().addProjectModalOpen).toBe(true);
+    store.getState().closeAddProjectModal();
+    expect(store.getState().addProjectModalOpen).toBe(false);
+
+    expect(store.getState().settingsModalTab).toBe("providers");
+    store.getState().openSettingsModal("keybindings");
+    expect(store.getState().settingsModalOpen).toBe(true);
+    expect(store.getState().settingsModalTab).toBe("keybindings");
+    store.getState().setSettingsModalTab("bridge");
+    expect(store.getState().settingsModalTab).toBe("bridge");
+    store.getState().closeSettingsModal();
+    expect(store.getState().settingsModalOpen).toBe(false);
+    store.getState().openSettingsModal();
+    expect(store.getState().settingsModalOpen).toBe(true);
+    expect(store.getState().settingsModalTab).toBe("bridge");
+
+    // Inspector steer drafts persist per childKey and delete on empty string.
+    store.getState().setInspectorSteerDraft("child-q1", "Focus on tests");
+    store.getState().setInspectorSteerDraft("child-q2", "Check types");
+    expect(store.getState().inspectorSteerDraftsByChildKey).toEqual({
+      "child-q1": "Focus on tests",
+      "child-q2": "Check types",
+    });
+    store.getState().setInspectorSteerDraft("child-q1", "");
+    expect(store.getState().inspectorSteerDraftsByChildKey).toEqual({
+      "child-q2": "Check types",
+    });
+    expect("child-q1" in store.getState().inspectorSteerDraftsByChildKey).toBe(false);
+
+    // uiPrefs persists via localPersistence and hydrates on fresh store creation.
+    expect(store.getState().uiPrefs.showRawDelegationTools).toBe(false);
+    store.getState().setShowRawDelegationTools(true);
+    expect(store.getState().uiPrefs.showRawDelegationTools).toBe(true);
+
+    const hydratedStore = createTestStore();
+    expect(hydratedStore.getState().uiPrefs.showRawDelegationTools).toBe(true);
+    hydratedStore.getState().setShowRawDelegationTools(false);
+    expect(hydratedStore.getState().uiPrefs.showRawDelegationTools).toBe(false);
+
+    store.getState().reset();
+    hydratedStore.getState().reset();
+    expect(store.getState().inspectorSteerDraftsByChildKey).toEqual({});
+    expect(store.getState().focusNeedsYouTarget).toEqual({
+      nonce: 0,
+      childKey: null,
+      requestId: null,
+    });
+    expect(store.getState().settingsModalOpen).toBe(false);
+    expect(store.getState().settingsModalTab).toBe("providers");
+    expect(store.getState().addProjectModalOpen).toBe(false);
+    expect(store.getState().selectedProjectFilterId).toBeNull();
+  });
+
+  it("wires browseDirectories showHidden, optimistic toggleModelFavorite with rollback, provider auth, project clones, and new project RPCs", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      signOutSession: vi.fn(async () => ({
+        authenticated: false as const,
+        mode: "local" as const,
+      })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws1 = sockets[0]!;
+    ws1.open();
+
+    // Seed settings via subscribeServerConfig snapshot.
+    const cfgReq = ws1.findRequests("subscribeServerConfig")[0]!;
+    const initialSettings = {
+      defaultRuntimeMode: "full-access",
+      favorites: [{ provider: "codex", model: "gpt-6.1-sol" }],
+    } as unknown as WireServerSettings;
+    const config: WireServerConfig = {
+      environment: {
+        environmentId: "env-local",
+        label: "Local",
+        platform: { os: "linux", arch: "x64" },
+        serverVersion: "0.1.0",
+        capabilities: { repositoryIdentity: true },
+      },
+      auth: {
+        policy: "loopback-browser",
+        bootstrapMethods: ["one-time-token"],
+        sessionMethods: ["browser-session-cookie"],
+        sessionCookieName: "hobotnica_session_13873",
+      },
+      cwd: "/repo",
+      keybindingsConfigPath: "/repo/kb.json",
+      keybindings: [],
+      issues: [],
+      providers: [makeProvider("codex", "codex")],
+      availableEditors: ["vscode"],
+      observability: {
+        logsDirectoryPath: "/tmp",
+        localTracingEnabled: true,
+        otlpTracesEnabled: false,
+        otlpMetricsEnabled: false,
+        otlpLogsEnabled: false,
+      },
+      settings: initialSettings,
+    };
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: cfgReq.id,
+      values: [{ version: 1, type: "snapshot", config }],
+    });
+
+    // 1. browseDirectories supports both legacy string cwd and options object with showHidden.
+    const browseLegacy = store.getState().browseDirectories("apps", "/repo");
+    const browseOpts = store
+      .getState()
+      .browseDirectories("~", { cwd: "/home/me", showHidden: true });
+    const browseReqs = ws1.findRequests("filesystem.browse");
+    expect(browseReqs[0]!.payload).toEqual({ partialPath: "apps", cwd: "/repo" });
+    expect(browseReqs[1]!.payload).toEqual({
+      partialPath: "~",
+      cwd: "/home/me",
+      showHidden: true,
+    });
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: browseReqs[0]!.id,
+      exit: { _tag: "Success", value: { parentPath: "/repo", entries: [] } },
+    });
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: browseReqs[1]!.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          parentPath: "/home/me",
+          entries: [{ name: ".config", fullPath: "/home/me/.config" }],
+        },
+      },
+    });
+    await expect(browseLegacy).resolves.toEqual({ parentPath: "/repo", entries: [] });
+    await expect(browseOpts).resolves.toEqual({
+      parentPath: "/home/me",
+      entries: [{ name: ".config", fullPath: "/home/me/.config" }],
+    });
+
+    // 2. toggleModelFavorite applies optimistic add, then rolls back on RPC failure.
+    const favFailPromise = store
+      .getState()
+      .toggleModelFavorite("claudeAgent", "claude-opus-5-5", true);
+    expect(store.getState().settings?.favorites).toEqual([
+      { provider: "codex", model: "gpt-6.1-sol" },
+      { provider: "claudeAgent", model: "claude-opus-5-5" },
+    ]);
+    const favFailReq = ws1.findRequests("server.updateSettings")[0]!;
+    expect(favFailReq.payload).toEqual({
+      patch: {
+        setModelFavorites: [{ provider: "claudeAgent", model: "claude-opus-5-5", favorite: true }],
+      },
+    });
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: favFailReq.id,
+      exit: {
+        _tag: "Failure",
+        cause: [{ _tag: "Fail", error: { message: "Disk full" } }],
+      },
+    });
+    await expect(favFailPromise).rejects.toThrow("Disk full");
+    expect(store.getState().settings?.favorites).toEqual([
+      { provider: "codex", model: "gpt-6.1-sol" },
+    ]);
+
+    // toggleModelFavorite optimistic remove commits on RPC success.
+    const favOkPromise = store.getState().toggleModelFavorite("codex", "gpt-6.1-sol", false);
+    expect(store.getState().settings?.favorites).toEqual([]);
+    const favOkReq = ws1.findRequests("server.updateSettings")[1]!;
+    const updatedSettings = {
+      ...initialSettings,
+      favorites: [],
+    } as WireServerSettings;
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: favOkReq.id,
+      exit: { _tag: "Success", value: updatedSettings },
+    });
+    await expect(favOkPromise).resolves.toEqual(updatedSettings);
+    expect(store.getState().settings?.favorites).toEqual([]);
+
+    // 3. createNewProject and lookupRepository dispatch exact RPC tags.
+    const createProjPromise = store.getState().createNewProject({
+      name: "demo-app",
+      parentPath: "/work",
+    });
+    const createProjReq = ws1.findRequests("projects.createNew")[0]!;
+    expect(createProjReq.payload).toEqual({ name: "demo-app", parentPath: "/work" });
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: createProjReq.id,
+      exit: {
+        _tag: "Success",
+        value: { projectId: "proj-new", workspaceRoot: "/work/demo-app" },
+      },
+    });
+    await expect(createProjPromise).resolves.toEqual({
+      projectId: "proj-new",
+      workspaceRoot: "/work/demo-app",
+    });
+
+    const lookupPromise = store.getState().lookupRepository({
+      provider: "github",
+      repository: "acme/demo",
+    });
+    const lookupReq = ws1.findRequests("sourceControl.lookupRepository")[0]!;
+    expect(lookupReq.payload).toEqual({ provider: "github", repository: "acme/demo" });
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: lookupReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          provider: "github",
+          nameWithOwner: "acme/demo",
+          url: "https://github.com/acme/demo",
+          sshUrl: "git@github.com:acme/demo.git",
+        },
+      },
+    });
+    await expect(lookupPromise).resolves.toMatchObject({ nameWithOwner: "acme/demo" });
+
+    // 4. Project clone start auto-subscribes subscribeProjectClones, updates snapshots, and cancels cleanly.
+    const startClonePromise = store.getState().startProjectClone({
+      projectId: "proj-clone-1",
+      title: "demo",
+      createdAt: T0,
+      provider: "github",
+      repository: "acme/demo",
+      destinationPath: "/work/demo",
+    });
+    const cloneSubReq1 = ws1.findRequests("subscribeProjectClones")[0]!;
+    expect(cloneSubReq1).toBeDefined();
+    const cloneStartReq = ws1.findRequests("projectClone.start")[0]!;
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: cloneStartReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          projectId: "proj-clone-1",
+          cwd: "/work/demo",
+          remoteUrl: "https://github.com/acme/demo.git",
+          repository: null,
+        },
+      },
+    });
+    await expect(startClonePromise).resolves.toMatchObject({
+      projectId: "proj-clone-1",
+      cwd: "/work/demo",
+    });
+    expect(store.getState().projectClonesById["proj-clone-1"]?.phase).toBe("running");
+
+    const cloneSnapshot: WireProjectCloneSnapshot = {
+      projectId: "proj-clone-1",
+      remoteUrl: "https://github.com/acme/demo.git",
+      destinationPath: "/work/demo",
+      repository: null,
+      phase: "running",
+      stage: "receiving",
+      percent: 45,
+      detail: "Receiving objects",
+      error: null,
+      startedAt: T0,
+      endedAt: null,
+      sequence: 2,
+    };
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: cloneSubReq1.id,
+      values: [[cloneSnapshot]],
+    });
+    expect(store.getState().projectClonesById["proj-clone-1"]).toEqual(cloneSnapshot);
+
+    const cancelClonePromise = store.getState().cancelProjectClone("proj-clone-1");
+    const cancelCloneReq = ws1.findRequests("projectClone.cancel")[0]!;
+    expect(cancelCloneReq.payload).toEqual({ projectId: "proj-clone-1" });
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: cancelCloneReq.id,
+      exit: { _tag: "Success", value: { applied: true } },
+    });
+    await expect(cancelClonePromise).resolves.toEqual({ applied: true });
+
+    // 5. Provider auth start updates on stream + respond/cancel/logout when subscribed.
+    const waitingAuth: WireProviderAuthState = {
+      instanceId: "codex",
+      phase: "waiting",
+      flowId: "flow-1",
+      authorizationUrl: "https://example.test/auth",
+      expiresAt: null,
+      message: "Complete sign in",
+    };
+    store.getState().subscribeProviderAuth("codex");
+    const authSubReq1 = ws1.findRequests("provider.auth.subscribe")[0]!;
+    expect(authSubReq1.payload).toEqual({ instanceId: "codex" });
+
+    const startAuthPromise = store.getState().startProviderAuth({ instanceId: "codex" });
+    const startAuthReq = ws1.findRequests("provider.auth.start")[0]!;
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: startAuthReq.id,
+      exit: { _tag: "Success", value: waitingAuth },
+    });
+    await expect(startAuthPromise).resolves.toEqual(waitingAuth);
+    expect(store.getState().providerAuthByInstanceId["codex"]).toEqual(waitingAuth);
+
+    const verifyingAuth: WireProviderAuthState = { ...waitingAuth, phase: "verifying" };
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: authSubReq1.id,
+      values: [verifyingAuth],
+    });
+    expect(store.getState().providerAuthByInstanceId["codex"]?.phase).toBe("verifying");
+
+    const respondPromise = store.getState().respondProviderAuth({
+      instanceId: "codex",
+      flowId: "flow-1",
+      interactionId: "int-1",
+      response: { type: "browser", action: "accept" },
+    });
+    const respondReq = ws1.findRequests("provider.auth.respond")[0]!;
+    const succeededAuth: WireProviderAuthState = {
+      ...waitingAuth,
+      phase: "succeeded",
+      flowId: null,
+    };
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: respondReq.id,
+      exit: { _tag: "Success", value: succeededAuth },
+    });
+    await expect(respondPromise).resolves.toEqual(succeededAuth);
+    expect(store.getState().providerAuthByInstanceId["codex"]?.phase).toBe("succeeded");
+
+    const cancelAuthPromise = store.getState().cancelProviderAuth({
+      instanceId: "codex",
+      flowId: "flow-1",
+    });
+    const cancelAuthReq = ws1.findRequests("provider.auth.cancel")[0]!;
+    const cancelledAuth: WireProviderAuthState = {
+      ...waitingAuth,
+      phase: "cancelled",
+      flowId: null,
+    };
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: cancelAuthReq.id,
+      exit: { _tag: "Success", value: cancelledAuth },
+    });
+    await expect(cancelAuthPromise).resolves.toEqual(cancelledAuth);
+    expect(store.getState().providerAuthByInstanceId["codex"]?.phase).toBe("cancelled");
+
+    const logoutPromise = store.getState().logoutProviderAuth("codex");
+    const logoutReq = ws1.findRequests("provider.auth.logout")[0]!;
+    expect(logoutReq.payload).toEqual({ instanceId: "codex" });
+    const idleAuth: WireProviderAuthState = {
+      ...waitingAuth,
+      phase: "idle",
+      flowId: null,
+      authorizationUrl: null,
+      message: null,
+    };
+    ws1.receiveJson({
+      _tag: "Exit",
+      requestId: logoutReq.id,
+      exit: { _tag: "Success", value: idleAuth },
+    });
+    await expect(logoutPromise).resolves.toEqual(idleAuth);
+    expect(store.getState().providerAuthByInstanceId["codex"]?.phase).toBe("idle");
+
+    // Reconnect restores both desired subscribeProjectClones and provider.auth.subscribe!
+    ws1.drop();
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(250);
+    const ws2 = sockets[1]!;
+    ws2.open();
+    const cloneSubReq2 = ws2.findRequests("subscribeProjectClones")[0]!;
+    const authSubReq2 = ws2.findRequests("provider.auth.subscribe")[0]!;
+    expect(cloneSubReq2).toBeDefined();
+    expect(authSubReq2.payload).toEqual({ instanceId: "codex" });
+
+    // reset() tears down both streams cleanly and clears state slices.
+    store.getState().reset();
+    expect(
+      ws2.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === cloneSubReq2.id),
+    ).toBe(true);
+    expect(
+      ws2.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === authSubReq2.id),
+    ).toBe(true);
+    expect(store.getState().projectClonesById).toEqual({});
+    expect(store.getState().providerAuthByInstanceId).toEqual({});
+  });
+
+  it("closes Compare on requestFocusNeedsYou, tracks consumable focus/modelPicker nonces, ref-counts streams, guards stale provider auth replies, serializes concurrent favorites, and guards cancelled draft uploads", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      signOutSession: vi.fn(async () => ({
+        authenticated: false as const,
+        mode: "local" as const,
+      })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws = sockets[0]!;
+    ws.open();
+
+    // 1. Consumable focusNeedsYou + Compare close + selectThread expiration + modelPickerOpenNonce.
+    store.getState().selectThread("thread-a");
+    store.getState().setCompareOpen(true);
+    store.getState().requestFocusNeedsYou({ childKey: "child-1", requestId: "req-1" });
+    expect(store.getState().compareOpen).toBe(false);
+    expect(store.getState().focusNeedsYouNonce).toBe(1);
+    expect(store.getState().consumedFocusNeedsYouNonce).toBe(0);
+
+    // Consuming nonce advances consumedFocusNeedsYouNonce monotonically.
+    store.getState().consumeFocusNeedsYou(1);
+    expect(store.getState().consumedFocusNeedsYouNonce).toBe(1);
+    store.getState().consumeFocusNeedsYou(0);
+    expect(store.getState().consumedFocusNeedsYouNonce).toBe(1);
+
+    // Unconsumed focus request expires when manually switching threads, while Alt+U (selectThread -> requestFocusNeedsYou) stays fresh.
+    store.getState().requestFocusNeedsYou({ childKey: "child-2", requestId: "req-2" });
+    expect(store.getState().focusNeedsYouNonce).toBe(2);
+    store.getState().selectThread("thread-b");
+    expect(store.getState().consumedFocusNeedsYouNonce).toBe(2);
+    expect(store.getState().focusNeedsYouTarget).toEqual({
+      nonce: 0,
+      childKey: null,
+      requestId: null,
+    });
+    store.getState().requestFocusNeedsYou();
+    expect(store.getState().focusNeedsYouNonce).toBe(3);
+    expect(store.getState().consumedFocusNeedsYouNonce).toBe(2);
+
+    store.getState().clearFocusNeedsYou();
+    expect(store.getState().consumedFocusNeedsYouNonce).toBe(3);
+    expect(store.getState().focusNeedsYouTarget).toEqual({
+      nonce: 0,
+      childKey: null,
+      requestId: null,
+    });
+
+    store.getState().consumeModelPickerOpenNonce(4);
+    expect(store.getState().consumedModelPickerOpenNonce).toBe(4);
+    store.getState().consumeModelPickerOpenNonce(2);
+    expect(store.getState().consumedModelPickerOpenNonce).toBe(4);
+
+    // 2. Ref-counting for subscribeProjectClones and subscribeProviderAuth + startProviderAuth no-leak guard.
+    store.getState().subscribeProjectClones();
+    store.getState().subscribeProjectClones();
+    const cloneSubReqs = ws.findRequests("subscribeProjectClones");
+    expect(cloneSubReqs).toHaveLength(1);
+    store.getState().unsubscribeProjectClones();
+    expect(
+      ws.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === cloneSubReqs[0]!.id),
+    ).toBe(false);
+    store.getState().unsubscribeProjectClones();
+    expect(
+      ws.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === cloneSubReqs[0]!.id),
+    ).toBe(true);
+
+    store.getState().subscribeProviderAuth("antigravity");
+    store.getState().subscribeProviderAuth("antigravity");
+    const agSubReqs = ws.findRequests("provider.auth.subscribe");
+    expect(agSubReqs).toHaveLength(1);
+    store.getState().unsubscribeProviderAuth("antigravity");
+    expect(
+      ws.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === agSubReqs[0]!.id),
+    ).toBe(false);
+
+    // Start provider auth while subscribed, then unsubscribe BEFORE unary reply resolves -> MUST NOT leak a new stream!
+    const leakStartPromise = store.getState().startProviderAuth({ instanceId: "antigravity" });
+    const leakStartReq = ws.findRequests("provider.auth.start")[0]!;
+    store.getState().unsubscribeProviderAuth("antigravity");
+    expect(
+      ws.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === agSubReqs[0]!.id),
+    ).toBe(true);
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: leakStartReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          instanceId: "antigravity",
+          phase: "waiting",
+          flowId: "flow-leak",
+          authorizationUrl: "https://example.test/ag",
+          expiresAt: null,
+          message: "Sign in",
+        },
+      },
+    });
+    await leakStartPromise;
+    expect(ws.findRequests("provider.auth.subscribe")).toHaveLength(1);
+
+    // 3. Stale unary provider.auth reply must NEVER overwrite a newer stream frame.
+    store.getState().subscribeProviderAuth("antigravity");
+    const agSub2 = ws.findRequests("provider.auth.subscribe")[1]!;
+    const staleUnaryPromise = store.getState().startProviderAuth({ instanceId: "antigravity" });
+    const staleUnaryReq = ws.findRequests("provider.auth.start")[1]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: agSub2.id,
+      values: [
+        {
+          instanceId: "antigravity",
+          phase: "succeeded",
+          flowId: null,
+          authorizationUrl: null,
+          expiresAt: null,
+          message: "Signed in",
+        },
+      ],
+    });
+    expect(store.getState().providerAuthByInstanceId["antigravity"]?.phase).toBe("succeeded");
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: staleUnaryReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          instanceId: "antigravity",
+          phase: "waiting",
+          flowId: "flow-stale",
+          authorizationUrl: "https://example.test/stale",
+          expiresAt: null,
+          message: "Old waiting state",
+        },
+      },
+    });
+    await staleUnaryPromise;
+    expect(store.getState().providerAuthByInstanceId["antigravity"]?.phase).toBe("succeeded");
+
+    // 4. toggleModelFavorite concurrency: different keys preserve each other's optimistic updates; double failure on same key reverts cleanly.
+    const cfgReq = ws.findRequests("subscribeServerConfig")[0]!;
+    const baseSettings = {
+      defaultRuntimeMode: "auto",
+      favorites: [],
+    } as unknown as WireServerSettings;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: cfgReq.id,
+      values: [
+        {
+          version: 1,
+          type: "snapshot",
+          config: {
+            environment: {
+              environmentId: "env-local",
+              label: "Local",
+              platform: { os: "linux", arch: "x64" },
+              serverVersion: "0.1.0",
+              capabilities: { repositoryIdentity: true },
+            },
+            auth: {
+              policy: "loopback-browser",
+              bootstrapMethods: ["one-time-token"],
+              sessionMethods: ["browser-session-cookie"],
+              sessionCookieName: "hobotnica_session_13873",
+            },
+            cwd: "/repo",
+            keybindingsConfigPath: "/repo/kb.json",
+            keybindings: [],
+            issues: [],
+            providers: [makeProvider("codex", "codex"), makeProvider("claudeAgent", "claudeAgent")],
+            availableEditors: ["vscode"],
+            observability: {
+              logsDirectoryPath: "/tmp",
+              localTracingEnabled: true,
+              otlpTracesEnabled: false,
+              otlpMetricsEnabled: false,
+              otlpLogsEnabled: false,
+            },
+            settings: baseSettings,
+          },
+        },
+      ],
+    });
+
+    const favA = store.getState().toggleModelFavorite("codex", "m-a", true);
+    const favB = store.getState().toggleModelFavorite("claudeAgent", "m-b", true);
+    expect(store.getState().settings?.favorites).toEqual([
+      { provider: "codex", model: "m-a" },
+      { provider: "claudeAgent", model: "m-b" },
+    ]);
+    const [reqA, reqB] = ws.findRequests("server.updateSettings");
+    // A resolves before B reaches server -> B's optimistic favorite MUST survive!
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqA!.id,
+      exit: {
+        _tag: "Success",
+        value: { ...baseSettings, favorites: [{ provider: "codex", model: "m-a" }] },
+      },
+    });
+    await favA;
+    expect(store.getState().settings?.favorites).toEqual([
+      { provider: "codex", model: "m-a" },
+      { provider: "claudeAgent", model: "m-b" },
+    ]);
+    // B fails -> only B rolls back while A stays!
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqB!.id,
+      exit: {
+        _tag: "Failure",
+        cause: [{ _tag: "Fail", error: { message: "B failed" } }],
+      },
+    });
+    await expect(favB).rejects.toThrow("B failed");
+    expect(store.getState().settings?.favorites).toEqual([{ provider: "codex", model: "m-a" }]);
+
+    // Double toggle on SAME key (`true` then `false`) where BOTH fail -> serialized and reverts to original baseline (`false`), never stuck `true`!
+    const sameFirst = store.getState().toggleModelFavorite("claudeAgent", "m-c", true);
+    const sameSecond = store.getState().toggleModelFavorite("claudeAgent", "m-c", false);
+    // Only the first request is in flight until it settles.
+    const sameReqsBefore = ws.findRequests("server.updateSettings").slice(2);
+    expect(sameReqsBefore).toHaveLength(1);
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: sameReqsBefore[0]!.id,
+      exit: {
+        _tag: "Failure",
+        cause: [{ _tag: "Fail", error: { message: "First failed" } }],
+      },
+    });
+    await expect(sameFirst).rejects.toThrow("First failed");
+    await Promise.resolve();
+    const sameReqSecond = ws.findRequests("server.updateSettings").slice(3)[0]!;
+    expect(sameReqSecond).toBeDefined();
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: sameReqSecond.id,
+      exit: {
+        _tag: "Failure",
+        cause: [{ _tag: "Fail", error: { message: "Second failed" } }],
+      },
+    });
+    await expect(sameSecond).rejects.toThrow("Second failed");
+    expect(store.getState().settings?.favorites).toEqual([{ provider: "codex", model: "m-a" }]);
+
+    // 5. Cancelling a pending draft upload drops late resolution cleanly without appending to draft.
+    let resolveLateUpload: ((att: WireChatAttachment) => void) | null = null;
+    store.setState({
+      uploadAttachment: vi.fn(
+        () =>
+          new Promise<WireChatAttachment>((resolve) => {
+            resolveLateUpload = resolve;
+          }),
+      ),
+    });
+    const file = new File(["bytes"], "cancel-me.png", { type: "image/png" });
+    store.getState().startDraftImageUploads("thread-cancel", "thread-cancel", [file]);
+    const pendingList = store.getState().pendingUploadsByDraftKey["thread-cancel"] ?? [];
+    expect(pendingList).toHaveLength(1);
+    store.getState().removeDraftImageUpload("thread-cancel", pendingList[0]!.id);
+    expect(store.getState().pendingUploadsByDraftKey["thread-cancel"]).toBeUndefined();
+    resolveLateUpload!({
+      type: "image",
+      id: "att-cancelled",
+      name: "cancel-me.png",
+      mimeType: "image/png",
+      sizeBytes: 5,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getState().draftsByThreadId["thread-cancel"]?.attachments ?? []).toEqual([]);
+
+    // 6. reset() clears consumed nonces and pendingUploadsByDraftKey.
+    store.getState().startDraftImageUploads("thread-reset", "thread-reset", [file]);
+    store.getState().reset();
+    expect(store.getState().consumedFocusNeedsYouNonce).toBe(0);
+    expect(store.getState().consumedModelPickerOpenNonce).toBe(0);
+    expect(store.getState().pendingUploadsByDraftKey).toEqual({});
+  });
+
+  it("persists streamWidth, sidebarCollapsed, settledShelfExpanded and tracks lastVisitedAtByThreadId on selectThread", () => {
+    vi.setSystemTime(Date.parse("2026-11-28T10:00:00.000Z"));
+    const storage = makeMemoryStorage();
+    const createTestStore = () =>
+      createCockpitStore({
+        bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+        fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+        storage,
+        setDocumentTitle: vi.fn(),
+      });
+
+    const store = createTestStore();
+    expect(store.getState().uiPrefs).toEqual({
+      showRawDelegationTools: false,
+      streamWidth: "comfortable",
+      sidebarCollapsed: false,
+      settledShelfExpanded: false,
+    });
+
+    store.getState().setStreamWidth("wide");
+    store.getState().setSidebarCollapsed(true);
+    store.getState().setSettledShelfExpanded(true);
+    expect(store.getState().uiPrefs).toEqual({
+      showRawDelegationTools: false,
+      streamWidth: "wide",
+      sidebarCollapsed: true,
+      settledShelfExpanded: true,
+    });
+
+    store.getState().toggleSidebarCollapsed();
+    expect(store.getState().uiPrefs.sidebarCollapsed).toBe(false);
+    store.getState().toggleSidebarCollapsed();
+    expect(store.getState().uiPrefs.sidebarCollapsed).toBe(true);
+
+    // Fresh store hydrates persisted v1.2 uiPrefs from storage.
+    const hydrated = createTestStore();
+    expect(hydrated.getState().uiPrefs).toEqual({
+      showRawDelegationTools: false,
+      streamWidth: "wide",
+      sidebarCollapsed: true,
+      settledShelfExpanded: true,
+    });
+
+    // selectThread stamps lastVisitedAtByThreadId for both entered and left threads.
+    expect(store.getState().lastVisitedAtByThreadId).toEqual({});
+    store.getState().selectThread("thread-a");
+    expect(store.getState().lastVisitedAtByThreadId).toEqual({
+      "thread-a": "2026-11-28T10:00:00.000Z",
+    });
+
+    vi.advanceTimersByTime(60_000);
+    store.getState().selectThread("thread-b");
+    expect(store.getState().lastVisitedAtByThreadId).toEqual({
+      "thread-a": "2026-11-28T10:01:00.000Z",
+      "thread-b": "2026-11-28T10:01:00.000Z",
+    });
+
+    vi.advanceTimersByTime(60_000);
+    store.getState().selectThread(null);
+    expect(store.getState().lastVisitedAtByThreadId["thread-b"]).toBe("2026-11-28T10:02:00.000Z");
+
+    store.getState().reset();
+    hydrated.getState().reset();
+    expect(store.getState().uiPrefs).toEqual({
+      showRawDelegationTools: false,
+      streamWidth: "comfortable",
+      sidebarCollapsed: false,
+      settledShelfExpanded: false,
+    });
+    expect(store.getState().lastVisitedAtByThreadId).toEqual({});
+  });
+
+  it("dismisses covering Fleet, Inspector, Nav, and Compare overlays on requestFocusNeedsYou at <= 980px and preserves per-project settled cursors", async () => {
+    const sockets: FakeWebSocket[] = [];
+    let viewportWidth = 900;
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      getViewportWidth: () => viewportWidth,
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws = sockets[0]!;
+    ws.open();
+
+    // 1. At 900px (<= 980px), requestFocusNeedsYou dismisses Fleet, Inspector, Nav overlay, and Compare.
+    store.getState().selectThread("thread-overlay");
+    store.getState().setFleetRailOpen("thread-overlay", true);
+    store.getState().setNavOverlayOpen(true);
+    store.getState().setCompareOpen(true);
+    store.getState().inspectSubagent({
+      key: "child-1",
+      owningThreadId: "thread-overlay",
+      subagentId: "sub-1",
+      childThreadId: "child-1",
+      origin: "app_owned",
+    });
+    expect(store.getState().halfTileMode).toBe("inspect");
+    expect(store.getState().inspectedChild.target?.key).toBe("child-1");
+
+    store.getState().requestFocusNeedsYou({ childKey: "child-1", requestId: "req-1" });
+    expect(store.getState().fleetOpenByThreadId["thread-overlay"]).toBe(false);
+    expect(store.getState().inspectedChild.target).toBeNull();
+    expect(store.getState().navOverlayOpen).toBe(false);
+    expect(store.getState().compareOpen).toBe(false);
+    expect(store.getState().halfTileMode).toBe("orchestrate");
+    expect(store.getState().focusNeedsYouNonce).toBe(1);
+
+    // At desktop width (> 980px), Fleet and Inspector stay docked while Nav/Compare still close.
+    viewportWidth = 1440;
+    store.getState().setFleetRailOpen("thread-overlay", true);
+    store.getState().setNavOverlayOpen(true);
+    store.getState().setCompareOpen(true);
+    store.getState().inspectSubagent({
+      key: "child-2",
+      owningThreadId: "thread-overlay",
+      subagentId: "sub-2",
+      childThreadId: "child-2",
+      origin: "app_owned",
+    });
+    store.getState().requestFocusNeedsYou();
+    expect(store.getState().fleetOpenByThreadId["thread-overlay"]).toBe(true);
+    expect(store.getState().inspectedChild.target?.key).toBe("child-2");
+    expect(store.getState().navOverlayOpen).toBe(false);
+    expect(store.getState().compareOpen).toBe(false);
+
+    // 2. Per-project loadOlderSettledThreads uses each project's independent cursor.
+    const shellSubReq = ws.findRequests("orchestration.subscribeShell")[0]!;
+    const cut = "2026-11-26T12:00:00.000Z";
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellSubReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 5,
+            projects: [],
+            threads: [],
+            archivedThreads: [],
+            olderSettled: {
+              before: cut,
+              asOfSequence: 5,
+              counts: [
+                { projectId: "proj-a", count: 1 },
+                { projectId: "proj-b", count: 1 },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    const loadA = store.getState().loadOlderSettledThreads(["proj-a"], 25);
+    const reqA = ws.findRequests("orchestration.getOlderSettledThreads")[0]!;
+    expect(reqA.payload).toEqual({
+      before: { settledAt: cut },
+      limit: 25,
+      projectIds: ["proj-a"],
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqA.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          snapshotSequence: 6,
+          threads: [
+            makeThreadShell("old-a", {
+              projectId: "proj-a",
+              settledOverride: "settled",
+              settledAt: "2026-11-25T10:00:00.000Z",
+            }),
+          ],
+          counts: [],
+        },
+      },
+    });
+    await loadA;
+    expect(store.getState().shell.olderSettledCursorsByProjectId['["proj-a"]']).toBeNull();
+
+    // Project B can still load even though Project A is exhausted!
+    const loadB = store.getState().loadOlderSettledThreads(["proj-b"], 25);
+    const reqB = ws.findRequests("orchestration.getOlderSettledThreads")[1]!;
+    expect(reqB.payload).toEqual({
+      before: { settledAt: cut },
+      limit: 25,
+      projectIds: ["proj-b"],
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqB.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          snapshotSequence: 7,
+          threads: [
+            makeThreadShell("old-b", {
+              projectId: "proj-b",
+              settledOverride: "settled",
+              settledAt: "2026-11-25T09:00:00.000Z",
+            }),
+          ],
+          counts: [],
+        },
+      },
+    });
+    await loadB;
+    expect(store.getState().shell.threadsById["old-b"]?.id).toBe("old-b");
+
+    store.getState().reset();
+  });
+
+  it("auto-skips already-loaded pages on All-projects Show 25 more and advances multi-project scope cursors cleanly", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws = sockets[0]!;
+    ws.open();
+
+    const shellSubReq = ws.findRequests("orchestration.subscribeShell")[0]!;
+    const baseMs = Date.parse("2026-11-20T00:00:00.000Z");
+    const cut = new Date(baseMs + 30 * 60_000).toISOString();
+    // 25 newer rows in Project A + 1 older row in Project B.
+    const projARows = Array.from({ length: 25 }, (_, idx) => {
+      const rank = 25 - idx;
+      const ts = new Date(baseMs + (rank + 1) * 60_000).toISOString();
+      return makeThreadShell(`old-a-${String(rank).padStart(2, "0")}`, {
+        projectId: "proj-a",
+        settledOverride: "settled",
+        settledAt: ts,
+        updatedAt: ts,
+      });
+    });
+    const projBRow = makeThreadShell("old-b-01", {
+      projectId: "proj-b",
+      settledOverride: "settled",
+      settledAt: new Date(baseMs + 60_000).toISOString(),
+      updatedAt: new Date(baseMs + 60_000).toISOString(),
+    });
+
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellSubReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 10,
+            projects: [],
+            threads: [],
+            archivedThreads: [],
+            olderSettled: {
+              before: cut,
+              asOfSequence: 10,
+              counts: [
+                { projectId: "proj-a", count: 25 },
+                { projectId: "proj-b", count: 1 },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    // 1. Pre-load Project A's 25 rows via Project A scope.
+    const loadA = store.getState().loadOlderSettledThreads(["proj-a"], 25);
+    const reqA = ws.findRequests("orchestration.getOlderSettledThreads")[0]!;
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqA.id,
+      exit: {
+        _tag: "Success",
+        value: { snapshotSequence: 11, threads: projARows, counts: [] },
+      },
+    });
+    await loadA;
+    expect(store.getState().shell.threadsById["old-a-25"]).toBeDefined();
+    expect(store.getState().shell.threadsById["old-b-01"]).toBeUndefined();
+
+    // 2. One single All-projects loadOlderSettledThreads automatically skips the duplicate Project A page and delivers Project B's row!
+    const loadAll = store.getState().loadOlderSettledThreads(undefined, 25);
+    const reqAll1 = ws.findRequests("orchestration.getOlderSettledThreads")[1]!;
+    expect(reqAll1.payload).toEqual({ before: { settledAt: cut }, limit: 25 });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqAll1.id,
+      exit: {
+        _tag: "Success",
+        value: { snapshotSequence: 12, threads: projARows, counts: [] },
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const reqAll2 = ws.findRequests("orchestration.getOlderSettledThreads")[2]!;
+    expect(reqAll2.payload).toEqual({
+      before: { settledAt: projARows.at(-1)!.settledAt!, threadId: projARows.at(-1)!.id },
+      limit: 25,
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqAll2.id,
+      exit: {
+        _tag: "Success",
+        value: { snapshotSequence: 13, threads: [projBRow], counts: [] },
+      },
+    });
+    await loadAll;
+
+    expect(store.getState().shell.threadsById["old-b-01"]?.id).toBe("old-b-01");
+    expect(store.getState().shell.olderSettledCursor).toBeNull();
+    expect(store.getState().shell.olderSettledLoading).toBe(false);
+
+    // 3. Repeated multi-project loadOlderSettledThreads(["proj-a", "proj-b"]) advances its composite scope cursor cleanly.
+    const cut2 = "2026-11-27T00:00:00.000Z";
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellSubReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 20,
+            projects: [],
+            threads: [],
+            archivedThreads: [],
+            olderSettled: {
+              before: cut2,
+              asOfSequence: 20,
+              counts: [
+                { projectId: "proj-a", count: 2 },
+                { projectId: "proj-b", count: 1 },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    const multi1 = store.getState().loadOlderSettledThreads(["proj-a", "proj-b"], 2);
+    const reqM1 = ws.findRequests("orchestration.getOlderSettledThreads")[3]!;
+    expect(reqM1.payload).toEqual({
+      before: { settledAt: cut2 },
+      limit: 2,
+      projectIds: ["proj-a", "proj-b"],
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqM1.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          snapshotSequence: 21,
+          threads: [
+            makeThreadShell("m-1", {
+              projectId: "proj-a",
+              settledOverride: "settled",
+              settledAt: "2026-11-26T10:00:00.000Z",
+            }),
+            makeThreadShell("m-2", {
+              projectId: "proj-b",
+              settledOverride: "settled",
+              settledAt: "2026-11-26T09:00:00.000Z",
+            }),
+          ],
+          counts: [],
+        },
+      },
+    });
+    await multi1;
+
+    const multi2 = store.getState().loadOlderSettledThreads(["proj-b", "proj-a"], 2);
+    const reqM2 = ws.findRequests("orchestration.getOlderSettledThreads")[4]!;
+    expect(reqM2.payload).toEqual({
+      before: { settledAt: "2026-11-26T09:00:00.000Z", threadId: "m-2" },
+      limit: 2,
+      projectIds: ["proj-b", "proj-a"],
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqM2.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          snapshotSequence: 22,
+          threads: [
+            makeThreadShell("m-3", {
+              projectId: "proj-a",
+              settledOverride: "settled",
+              settledAt: "2026-11-26T08:00:00.000Z",
+            }),
+          ],
+          counts: [],
+        },
+      },
+    });
+    await multi2;
+
+    expect(store.getState().shell.olderSettledCursorsByProjectId['["proj-a","proj-b"]']).toBeNull();
+    const requestCountBeforeNoop = ws.findRequests("orchestration.getOlderSettledThreads").length;
+    await store.getState().loadOlderSettledThreads(["proj-a", "proj-b"], 2);
+    expect(ws.findRequests("orchestration.getOlderSettledThreads")).toHaveLength(
+      requestCountBeforeNoop,
+    );
+
+    store.getState().reset();
+  });
+
+  it("discards an in-flight older-settled page when a resync snapshot moves the cutoff so all 105 settled threads remain reachable", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    await store.getState().initialize();
+    const ws = sockets[0]!;
+    ws.open();
+
+    const shellSubReq = ws.findRequests("orchestration.subscribeShell")[0]!;
+    const baseMs = Date.parse("2026-11-01T00:00:00.000Z");
+    const makeAll = (count: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const ts = new Date(baseMs + (idx + 1) * 60_000).toISOString();
+        const projectId = idx % 3 === 0 ? "proj-b" : "proj-a";
+        return makeThreadShell(`settled-${String(idx + 1).padStart(3, "0")}`, {
+          projectId,
+          settledOverride: "settled",
+          settledAt: ts,
+          updatedAt: ts,
+        });
+      });
+
+    const queryOlder = (
+      pool: ReturnType<typeof makeAll>,
+      before: { readonly settledAt: string; readonly threadId?: string },
+      limit: number,
+      projectIds?: ReadonlyArray<string>,
+    ) => {
+      const eligible = pool
+        .filter((row) => {
+          if (projectIds && !projectIds.includes(row.projectId)) return false;
+          const ts = row.settledAt!;
+          if (ts < before.settledAt) return true;
+          if (ts === before.settledAt && before.threadId !== undefined) {
+            return row.id < before.threadId;
+          }
+          return false;
+        })
+        .toSorted((left, right) => right.settledAt!.localeCompare(left.settledAt!));
+      return eligible.slice(0, limit);
+    };
+
+    const countOlder = (pool: ReturnType<typeof makeAll>, before: string) => {
+      const counts = new Map<string, number>();
+      for (const row of pool) {
+        if (row.settledAt! < before) {
+          counts.set(row.projectId, (counts.get(row.projectId) ?? 0) + 1);
+        }
+      }
+      return Array.from(counts, ([projectId, count]) => ({ projectId, count }));
+    };
+
+    const all105 = makeAll(105);
+    const initial75 = all105.slice(0, 75);
+    const snap1Recent = initial75.slice(50);
+    const cut1 = snap1Recent[0]!.settledAt!;
+
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellSubReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 100,
+            projects: [],
+            threads: snap1Recent,
+            archivedThreads: [],
+            olderSettled: {
+              before: cut1,
+              asOfSequence: 100,
+              counts: countOlder(initial75, cut1),
+            },
+          },
+        },
+      ],
+    });
+
+    // 1. Page 25 older rows in Project A.
+    const loadA = store.getState().loadOlderSettledThreads(["proj-a"], 25);
+    const reqA = ws.findRequests("orchestration.getOlderSettledThreads")[0]!;
+    const pageA = queryOlder(initial75, { settledAt: cut1 }, 25, ["proj-a"]);
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: reqA.id,
+      exit: { _tag: "Success", value: { snapshotSequence: 101, threads: pageA, counts: [] } },
+    });
+    await loadA;
+
+    // 2. Start an All-projects page BEFORE the resync snapshot arrives, and hold its RPC response in flight.
+    const staleAllLoad = store.getState().loadOlderSettledThreads(undefined, 25);
+    const staleReq = ws.findRequests("orchestration.getOlderSettledThreads")[1]!;
+    const stalePage = queryOlder(initial75, { settledAt: cut1 }, 25);
+
+    // 3. While staleAllLoad is in flight, 30 more threads settle (76..105) and an authoritative snapshot shifts cutoff to cut2.
+    const snap2Recent = all105.slice(80);
+    const cut2 = snap2Recent[0]!.settledAt!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellSubReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 200,
+            projects: [],
+            threads: snap2Recent,
+            archivedThreads: [],
+            olderSettled: {
+              before: cut2,
+              asOfSequence: 200,
+              counts: countOlder(all105, cut2),
+            },
+          },
+        },
+      ],
+    });
+    expect(store.getState().shell.olderSettledCursor).toEqual({ settledAt: cut2 });
+
+    // 4. Now release the stale in-flight All-projects RPC response: it MUST be ignored and leave olderSettledCursor at cut2!
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: staleReq.id,
+      exit: { _tag: "Success", value: { snapshotSequence: 102, threads: stalePage, counts: [] } },
+    });
+    await staleAllLoad;
+    expect(store.getState().shell.olderSettledCursor).toEqual({ settledAt: cut2 });
+    expect(store.getState().shell.olderSettledLoading).toBe(false);
+
+    // 5. Exhaust All projects from the preserved cut2 cursor (4 pages: 56..80, 31..55, 6..30, 1..5).
+    let nextSeq = 201;
+    const loadNextAllPage = async () => {
+      const p = store.getState().loadOlderSettledThreads(undefined, 25);
+      const req = ws.findRequests("orchestration.getOlderSettledThreads").at(-1)!;
+      const payload = req.payload as {
+        readonly before: { readonly settledAt: string; readonly threadId?: string };
+        readonly limit: number;
+        readonly projectIds?: ReadonlyArray<string>;
+      };
+      const page = queryOlder(all105, payload.before, payload.limit, payload.projectIds);
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: req.id,
+        exit: {
+          _tag: "Success",
+          value: { snapshotSequence: nextSeq++, threads: page, counts: [] },
+        },
+      });
+      await p;
+    };
+    await loadNextAllPage();
+    await loadNextAllPage();
+    await loadNextAllPage();
+    await loadNextAllPage();
+
+    const loadedIds = Object.keys(store.getState().shell.threadsById);
+    expect(loadedIds).toHaveLength(105);
+    expect(store.getState().shell.threadsById["settled-076"]).toBeDefined();
+    expect(store.getState().shell.threadsById["settled-080"]).toBeDefined();
+    expect(store.getState().shell.olderSettledCursor).toBeNull();
+
+    store.getState().reset();
+  });
+});

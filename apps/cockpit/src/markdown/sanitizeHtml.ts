@@ -1,0 +1,267 @@
+import DOMPurify, { type Config, type DOMPurify as DOMPurifyInstance } from "dompurify";
+
+const SAFE_LINK_SCHEMES = new Set(["http:", "https:", "mailto:", "hobotnica-thread:", "file:"]);
+const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i;
+const SAFE_CLASS_PATTERNS: ReadonlyArray<RegExp> = [
+  /^language-[a-z0-9_+-]+$/i,
+  /^shiki(?:-[a-z0-9_-]+)?$/i,
+  /^hljs(?:-[a-z0-9_-]+)?$/i,
+  /^code-[a-z0-9_-]+$/i,
+  /^highlights(?:-[a-z0-9_-]+)?$/i,
+];
+const ALLOWED_STYLE_PROPERTIES = new Set(["color", "font-style", "font-weight"]);
+const UNSAFE_STYLE_VALUE_PATTERN = /(?:url\s*\(|expression\s*\(|@import|javascript:|vbscript:)/i;
+const CONTROL_AND_SPACE_PATTERN = /[\u0000-\u0020\u007f-\u009f]+/g;
+
+const ALLOWED_TAGS = [
+  "a",
+  "abbr",
+  "b",
+  "blockquote",
+  "br",
+  "code",
+  "dd",
+  "del",
+  "details",
+  "div",
+  "dl",
+  "dt",
+  "em",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "i",
+  "img",
+  "kbd",
+  "li",
+  "mark",
+  "ol",
+  "p",
+  "pre",
+  "s",
+  "span",
+  "strong",
+  "sub",
+  "summary",
+  "sup",
+  "table",
+  "tbody",
+  "td",
+  "th",
+  "thead",
+  "tr",
+  "u",
+  "ul",
+];
+
+const ALLOWED_ATTR = [
+  "align",
+  "alt",
+  "class",
+  "colspan",
+  "data-lang",
+  "data-thread-id",
+  "decoding",
+  "height",
+  "href",
+  "loading",
+  "open",
+  "rel",
+  "rowspan",
+  "src",
+  "start",
+  "style",
+  "target",
+  "title",
+  "width",
+];
+
+// Explicit allowlist including `hobotnica-thread:`, absolute `file:///`, safe inline data images, and non-protocol-relative paths.
+const ALLOWED_URI_REGEXP =
+  /^(?:(?:https?|mailto|hobotnica-thread):|file:\/\/\/|data:image\/(?:png|jpeg|jpg|webp|gif);base64,|(?:\/(?![/\\])|\.\/|\.\.\/|#|\?))/i;
+
+const SANITIZE_CONFIG: Config = {
+  ALLOWED_TAGS,
+  ALLOWED_ATTR,
+  ALLOW_DATA_ATTR: false,
+  ALLOW_ARIA_ATTR: true,
+  ALLOW_UNKNOWN_PROTOCOLS: false,
+  ALLOWED_URI_REGEXP,
+  FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "svg", "math"],
+  FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "srcdoc"],
+};
+
+const configuredPurifiers = new WeakSet<DOMPurifyInstance>();
+
+function normalizeSchemeCheck(raw: string): string {
+  return raw.trim().replace(CONTROL_AND_SPACE_PATTERN, "");
+}
+
+function isSafeRelativeUrl(normalized: string): boolean {
+  if (
+    normalized.length === 0 ||
+    normalized.startsWith("//") ||
+    normalized.startsWith("\\\\") ||
+    normalized.startsWith("/\\") ||
+    normalized.startsWith("\\/")
+  ) {
+    return false;
+  }
+  return (
+    normalized.startsWith("/") ||
+    normalized.startsWith("./") ||
+    normalized.startsWith("../") ||
+    normalized.startsWith("#") ||
+    normalized.startsWith("?")
+  );
+}
+
+/** Allow only http(s), mailto, `hobotnica-thread://`, and non-protocol-relative paths. */
+export function isSafeCockpitHref(rawHref: string): boolean {
+  const normalized = normalizeSchemeCheck(rawHref);
+  if (normalized.length === 0) return false;
+  if (isSafeRelativeUrl(normalized)) return true;
+  const schemeMatch = /^([a-z][a-z0-9+.-]*:)/i.exec(normalized);
+  if (schemeMatch === null) return false;
+  const scheme = schemeMatch[1]?.toLowerCase() ?? "";
+  if (!SAFE_LINK_SCHEMES.has(scheme)) return false;
+  if (scheme === "hobotnica-thread:") {
+    return /^hobotnica-thread:\/\/[a-zA-Z0-9._:/?=&%#-]+$/i.test(normalized);
+  }
+  if (scheme === "file:") {
+    return /^file:\/\/\/[^\s<>"]+$/i.test(normalized);
+  }
+  try {
+    const parsed = new URL(normalized);
+    return SAFE_LINK_SCHEMES.has(parsed.protocol.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/** Allow only minted `/api/assets/` URLs and safe raster `data:image/*;base64,` payloads for `<img src>`. */
+export function isSafeCockpitImageSrc(rawSrc: string): boolean {
+  const normalized = normalizeSchemeCheck(rawSrc);
+  if (normalized.length === 0) return false;
+  if (
+    /^\/api\/assets\/[^\s<>"]+$/i.test(normalized) &&
+    !normalized.includes("..") &&
+    !/%2e/i.test(normalized)
+  ) {
+    return true;
+  }
+  return SAFE_DATA_IMAGE_PATTERN.test(normalized);
+}
+
+function sanitizeClassList(rawClass: string): string {
+  const kept: Array<string> = [];
+  for (const token of rawClass.split(/\s+/u)) {
+    if (token.length === 0) continue;
+    if (SAFE_CLASS_PATTERNS.some((pattern) => pattern.test(token))) {
+      kept.push(token);
+    }
+  }
+  return kept.join(" ");
+}
+
+function sanitizeInlineStyle(rawStyle: string): string {
+  const kept: Array<string> = [];
+  for (const declaration of rawStyle.split(";")) {
+    const colonIndex = declaration.indexOf(":");
+    if (colonIndex <= 0) continue;
+    const prop = declaration.slice(0, colonIndex).trim().toLowerCase();
+    const value = declaration.slice(colonIndex + 1).trim();
+    if (value.length === 0 || UNSAFE_STYLE_VALUE_PATTERN.test(value)) continue;
+    if (ALLOWED_STYLE_PROPERTIES.has(prop) || prop.startsWith("--hls-")) {
+      kept.push(`${prop}:${value}`);
+    }
+  }
+  return kept.join(";");
+}
+
+function ensureHooks(purifier: DOMPurifyInstance): void {
+  if (configuredPurifiers.has(purifier)) return;
+  purifier.addHook("afterSanitizeAttributes", (node) => {
+    const tag = node.tagName.toLowerCase();
+
+    if (node.hasAttribute("class")) {
+      const cleanedClass = sanitizeClassList(node.getAttribute("class") ?? "");
+      if (cleanedClass.length === 0) {
+        node.removeAttribute("class");
+      } else {
+        node.setAttribute("class", cleanedClass);
+      }
+    }
+
+    if (node.hasAttribute("style")) {
+      const cleaned = sanitizeInlineStyle(node.getAttribute("style") ?? "");
+      if (cleaned.length === 0) {
+        node.removeAttribute("style");
+      } else {
+        node.setAttribute("style", cleaned);
+      }
+    }
+
+    if (tag === "a" && node.hasAttribute("href")) {
+      const href = node.getAttribute("href") ?? "";
+      if (!isSafeCockpitHref(href)) {
+        node.removeAttribute("href");
+        node.removeAttribute("target");
+        node.removeAttribute("rel");
+      } else if (/^https?:/i.test(normalizeSchemeCheck(href))) {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "noopener noreferrer");
+      } else {
+        node.removeAttribute("target");
+        node.removeAttribute("rel");
+      }
+    }
+
+    if (tag === "img") {
+      const src = node.getAttribute("src") ?? "";
+      if (!isSafeCockpitImageSrc(src)) {
+        node.removeAttribute("src");
+        const alt = node.getAttribute("alt")?.trim() ?? "";
+        const doc = node.ownerDocument;
+        if (alt.length > 0 && doc && node.parentNode) {
+          const fallback = doc.createElement("span");
+          fallback.textContent = alt;
+          node.parentNode.replaceChild(fallback, node);
+        } else {
+          node.remove();
+        }
+      }
+    }
+  });
+  configuredPurifiers.add(purifier);
+}
+
+/** Escape plain text for safe inclusion in HTML markup. */
+export function escapeHtmlText(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+/**
+ * Sanitize rendered markdown or syntax-highlighted HTML through DOMPurify.
+ * Fails closed to entity-escaped text if invoked outside a DOM environment.
+ */
+export function sanitizeMarkdownHtml(
+  html: string,
+  purifier: DOMPurifyInstance = DOMPurify,
+): string {
+  if (html.length === 0) return "";
+  if (!purifier.isSupported) {
+    return escapeHtmlText(html);
+  }
+  ensureHooks(purifier);
+  return String(purifier.sanitize(html, SANITIZE_CONFIG));
+}

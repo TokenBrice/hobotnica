@@ -1,0 +1,1607 @@
+// @effect-diagnostics nodeBuiltinImport:off - verifies 0600 file permissions and real loopback HTTP redirect/timeout behavior.
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodePath from "node:path";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import {
+  NodeId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  type CockpitUiCommand,
+  type SubagentTelemetryEntry,
+} from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientError,
+  HttpClientResponse,
+  HttpRouter,
+} from "effect/http";
+
+import * as ServerConfig from "../config.ts";
+import { COCKPIT_FOCUS_PATH, layerCockpitFocusRoute } from "../http.ts";
+import * as SubagentActivityHub from "../orchestration-v2/SubagentActivityHub.ts";
+import * as ClaudeVilleBridge from "./ClaudeVilleBridge.ts";
+import * as CockpitUiCommandHub from "./CockpitUiCommandHub.ts";
+import * as HyprlandFocus from "./HyprlandFocus.ts";
+
+function makeEntry(
+  index: number,
+  snippet = "working",
+  overrides: Partial<SubagentTelemetryEntry> = {},
+): SubagentTelemetryEntry {
+  const key = overrides.key ?? `child-${index}`;
+  return {
+    key,
+    subagentId: `sub-${index}`,
+    owningThreadId: ThreadId.make("thread-1"),
+    parentThreadId: ThreadId.make("thread-1"),
+    childThreadId: ThreadId.make(key),
+    origin: "app_owned",
+    waveId: "run-1:wave-1",
+    role: "worker",
+    title: `Worker ${index}`,
+    providerDriver: "claudeAgent",
+    providerInstanceId: "claudeAgent",
+    model: "claude-sonnet-4-5",
+    nativeSessionId: `native-${index}`,
+    cwd: "/workspace/repo",
+    projectName: "hobotnica",
+    phase: "tool_running",
+    activeToolName: "file_change",
+    currentActivityLabel: "Editing files",
+    latestSnippet: snippet,
+    workingSet: [
+      {
+        path: `/workspace/repo/src/file-${index}.ts`,
+        op: "edit",
+        at: 1_700_000_000_000,
+        source: "push",
+      },
+    ],
+    planProgress: { completed: 1, total: 3, currentStep: "Run tests" },
+    tokenUsage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    pendingActions: [],
+    startedAtMs: 1_700_000_000_000,
+    updatedAtMs: 1_700_000_000_000,
+    completedAtMs: null,
+    ...overrides,
+  };
+}
+
+function listenLoopback(
+  handler: NodeHttp.RequestListener,
+): Promise<{ readonly url: string; readonly close: () => Promise<void> }> {
+  return new Promise((resolve, reject) => {
+    const server = NodeHttp.createServer(handler);
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        reject(new Error("Expected TCP address"));
+        return;
+      }
+      resolve({
+        url: `http://127.0.0.1:${address.port}`,
+        close: () =>
+          new Promise<void>((done) => {
+            server.closeAllConnections?.();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
+  it("restricts ClaudeVille base URL strictly to loopback HTTP origins and defaults push to opt-in", () => {
+    assert.equal(
+      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl(undefined),
+      ClaudeVilleBridge.DEFAULT_CLAUDEVILLE_BASE_URL,
+    );
+    assert.equal(
+      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("http://127.0.0.1:4123/extra"),
+      "http://127.0.0.1:4123",
+    );
+    assert.equal(
+      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("http://localhost:4000"),
+      "http://localhost:4000",
+    );
+    assert.equal(
+      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("http://[::1]:4000"),
+      "http://[::1]:4000",
+    );
+    // Reject off-loopback, https, and malformed URLs
+    assert.equal(
+      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("http://192.168.1.50:4000"),
+      ClaudeVilleBridge.DEFAULT_CLAUDEVILLE_BASE_URL,
+    );
+    assert.equal(
+      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("https://evil.example.com"),
+      ClaudeVilleBridge.DEFAULT_CLAUDEVILLE_BASE_URL,
+    );
+    assert.equal(
+      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("not-a-url"),
+      ClaudeVilleBridge.DEFAULT_CLAUDEVILLE_BASE_URL,
+    );
+
+    // Background telemetry push is opt-in (HOBOTNICA_CLAUDEVILLE_BRIDGE=1)
+    assert.isFalse(ClaudeVilleBridge.resolveDefaultPushEnabled({ bridgeFlag: undefined }));
+    assert.isFalse(ClaudeVilleBridge.resolveDefaultPushEnabled({ bridgeFlag: "0" }));
+    assert.isFalse(ClaudeVilleBridge.resolveDefaultPushEnabled({ bridgeFlag: "true" }));
+    assert.isTrue(ClaudeVilleBridge.resolveDefaultPushEnabled({ bridgeFlag: "1" }));
+
+    // Explicit phase -> ClaudeVille turnState mapping
+    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("starting"), "working");
+    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("thinking"), "working");
+    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("tool_running"), "tool_pending");
+    assert.equal(
+      ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("awaiting_approval"),
+      "awaiting_input",
+    );
+    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("completed"), "awaiting_input");
+    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("failed"), "unknown");
+    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("interrupted"), "unknown");
+
+    // Provider normalization matches ClaudeVille canonical providers (including GLM/ZAI ACP)
+    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("claude"), "claude");
+    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("claudeAgent"), "claude");
+    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("claude-agent"), "claude");
+    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("claude_agent"), "claude");
+    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("codex"), "codex");
+    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("antigravity"), "antigravity");
+    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("zai"), "zai");
+    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("glm"), "zai");
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "glm-5", "acpRegistry_glm"),
+      "zai",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "glm4.7", "acpRegistry"),
+      "zai",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "auto", "acpRegistry_zai"),
+      "zai",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "grok-3", "acpRegistry_grok"),
+      "acpregistry",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp-registry", "glm-5", "acp-registry"),
+      "zai",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp-registry", "glm4.7", "custom"),
+      "zai",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp", null, "glm-lifecycle"),
+      "zai",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp_registry", "auto", "zai-coding"),
+      "zai",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp-registry", "gemini-2.5", "gemini-acp"),
+      "acp-registry",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("replay", "glm-5", "replay"),
+      "replay",
+    );
+    assert.isNull(ClaudeVilleBridge.normalizeClaudeVilleProvider(null));
+    assert.isNull(ClaudeVilleBridge.normalizeClaudeVilleProvider("   "));
+
+    const glmWire = ClaudeVilleBridge.toClaudeVilleAgentPayload(
+      makeEntry(77, "glm run", {
+        providerDriver: "acpRegistry",
+        providerInstanceId: "acpRegistry_glm",
+        model: "glm-5",
+      }),
+    );
+    assert.equal(glmWire.provider, "zai");
+    assert.equal(glmWire.providerDriver, "acpRegistry");
+    assert.equal(glmWire.providerInstanceId, "acpRegistry_glm");
+    assert.equal(glmWire.model, "glm-5");
+  });
+
+  it("excludes provider_native entries, bounds oversized 300 KB entries, and keeps every snapshot and delta batch strictly under 256 KiB", () => {
+    const nativeExcluded = makeEntry(999, "native", {
+      key: "thread-1:sub-native-999",
+      origin: "provider_native",
+      childThreadId: null,
+    });
+    const oversizedSingle = makeEntry(0, "s".repeat(10_000), {
+      title: "T".repeat(300 * 1024),
+      currentActivityLabel: "L".repeat(20_000),
+      workingSet: Array.from({ length: 40 }, (_, i) => ({
+        path: `/${"p".repeat(500)}/file-${i}.ts`,
+        op: "edit" as const,
+        at: 1_700_000_000_000 + i,
+        source: "push" as const,
+      })),
+    });
+
+    const singleChunks = ClaudeVilleBridge.chunkTelemetrySnapshot({
+      snapshotId: "snap-single",
+      serverTimeMs: 1_700_000_000_000,
+      entries: [oversizedSingle, nativeExcluded],
+      instanceId: "env-test",
+      bootId: "boot-test",
+      startSeq: 1,
+      mode: "dev",
+    });
+    assert.equal(singleChunks.length, 1);
+    assert.equal(singleChunks[0]!.agents.length, 1);
+    const wireAgent = singleChunks[0]!.agents[0]!;
+    assert.isAtMost(wireAgent.title!.length, ClaudeVilleBridge.CLAUDEVILLE_BRIDGE_TITLE_MAX_CHARS);
+    assert.isAtMost(
+      wireAgent.currentActivityLabel!.length,
+      ClaudeVilleBridge.CLAUDEVILLE_BRIDGE_ACTIVITY_LABEL_MAX_CHARS,
+    );
+    assert.isAtMost(
+      wireAgent.latestSnippet!.length,
+      ClaudeVilleBridge.CLAUDEVILLE_BRIDGE_SNIPPET_MAX_CHARS,
+    );
+    assert.isAtMost(
+      wireAgent.workingSet.length,
+      ClaudeVilleBridge.CLAUDEVILLE_BRIDGE_WORKING_SET_MAX_ENTRIES,
+    );
+    assert.equal(wireAgent.provider, "claude");
+    assert.equal(wireAgent.turnState, "tool_pending");
+    const singleBytes = new TextEncoder().encode(JSON.stringify(singleChunks[0]!)).byteLength;
+    assert.isBelow(singleBytes, ClaudeVilleBridge.CLAUDEVILLE_SNAPSHOT_HARD_LIMIT_BYTES);
+
+    // 400 eligible entries + 50 provider_native entries -> chunked snapshot AND chunked delta both strictly < 256 KiB
+    const eligibleEntries = Array.from({ length: 400 }, (_, i) => makeEntry(i, "x".repeat(120)));
+    const nativeEntries = Array.from({ length: 50 }, (_, i) =>
+      makeEntry(1000 + i, "native", {
+        key: `thread-1:native-${i}`,
+        origin: "provider_native",
+        childThreadId: null,
+      }),
+    );
+    const chunks = ClaudeVilleBridge.chunkTelemetrySnapshot({
+      snapshotId: "snap-1",
+      serverTimeMs: 1_700_000_000_000,
+      entries: [...eligibleEntries, ...nativeEntries],
+      maxBytes: 64 * 1024,
+      instanceId: "env-test",
+      bootId: "boot-test",
+      startSeq: 10,
+      mode: "prod",
+    });
+    assert.isAbove(chunks.length, 2);
+    let totalAgents = 0;
+    for (const [index, chunk] of chunks.entries()) {
+      assert.equal(chunk.protocol, ClaudeVilleBridge.CLAUDEVILLE_PROTOCOL_VERSION);
+      assert.equal(chunk.instanceId, "env-test");
+      assert.equal(chunk.bootId, "boot-test");
+      assert.equal(chunk.seq, 10 + index);
+      assert.equal(chunk.mode, "prod");
+      assert.equal(chunk.chunkIndex, index);
+      assert.equal(chunk.totalChunks, chunks.length);
+      const serializedBytes = new TextEncoder().encode(JSON.stringify(chunk)).byteLength;
+      assert.isBelow(serializedBytes, ClaudeVilleBridge.CLAUDEVILLE_SNAPSHOT_HARD_LIMIT_BYTES);
+      assert.isAtMost(serializedBytes, 64 * 1024);
+      assert.isTrue(chunk.agents.every((agent) => agent.origin !== "provider_native"));
+      totalAgents += chunk.agents.length;
+    }
+    assert.equal(totalAgents, eligibleEntries.length);
+
+    // Large delta batch also packs strictly under 256 KiB (and maxBytes)
+    const deltaBatches = ClaudeVilleBridge.chunkTelemetryDelta({
+      instanceId: "env-test",
+      bootId: "boot-test",
+      mode: "dev",
+      startSeq: 100,
+      serverTimeMs: 1_700_000_000_000,
+      upserts: [oversizedSingle, ...eligibleEntries, ...nativeEntries],
+      removes: Array.from({ length: 100 }, (_, i) => `removed-${i}`),
+      maxBytes: 64 * 1024,
+    });
+    assert.isAbove(deltaBatches.length, 2);
+    let deltaUpserts = 0;
+    let deltaRemoves = 0;
+    for (const [index, batch] of deltaBatches.entries()) {
+      assert.equal(batch.seq, 100 + index);
+      const serializedBytes = new TextEncoder().encode(JSON.stringify(batch)).byteLength;
+      assert.isBelow(serializedBytes, ClaudeVilleBridge.CLAUDEVILLE_SNAPSHOT_HARD_LIMIT_BYTES);
+      assert.isAtMost(serializedBytes, 64 * 1024);
+      assert.isTrue(batch.upserts.every((agent) => agent.origin !== "provider_native"));
+      deltaUpserts += batch.upserts.length;
+      deltaRemoves += batch.removes.length;
+    }
+    assert.equal(deltaUpserts, eligibleEntries.length + 1);
+    assert.equal(deltaRemoves, 100);
+  });
+
+  it.live(
+    "blocks HTTP 307 redirects without following to target origin and times out stalled response bodies",
+    () =>
+      Effect.gen(function* () {
+        let targetHits = 0;
+        const targetServer = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            listenLoopback((_req, res) => {
+              targetHits += 1;
+              res.writeHead(200, { "content-type": "application/json" });
+              res.end(JSON.stringify({ ok: true }));
+            }),
+          ),
+          (srv) => Effect.promise(() => srv.close()),
+        );
+
+        const redirectServer = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            listenLoopback((_req, res) => {
+              res.writeHead(307, { location: `${targetServer.url}/steal-token` });
+              res.end();
+            }),
+          ),
+          (srv) => Effect.promise(() => srv.close()),
+        );
+
+        const redirectBridge = yield* ClaudeVilleBridge.make({
+          baseUrl: redirectServer.url,
+          pushEnabled: false,
+          focusTimeoutMs: 1_000,
+        });
+        const redirectResult = yield* redirectBridge.focus({
+          threadId: ThreadId.make("t-redirect"),
+        });
+        assert.equal(redirectResult.ok, false);
+        assert.equal(redirectResult.status, "unreachable");
+        assert.equal(targetHits, 0);
+
+        // Server sends 200 headers immediately then stalls response body forever -> must timeout cleanly!
+        const stalledServer = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            listenLoopback((_req, res) => {
+              res.writeHead(200, { "content-type": "application/json" });
+              res.flushHeaders();
+            }),
+          ),
+          (srv) => Effect.promise(() => srv.close()),
+        );
+
+        const stalledBridge = yield* ClaudeVilleBridge.make({
+          baseUrl: stalledServer.url,
+          pushEnabled: false,
+          focusTimeoutMs: 120,
+        });
+        const stalledResult = yield* stalledBridge.focus({
+          threadId: ThreadId.make("t-stalled"),
+        });
+        assert.equal(stalledResult.ok, false);
+        assert.equal(stalledResult.status, "unreachable");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            FetchHttpClient.layer,
+            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-http-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "creates a 0600 bridge token file, handles focus responses, targets most recently focused window, and protects POST /api/cockpit/focus",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const focusRequests: Array<{
+          readonly url: string;
+          readonly auth: string | undefined;
+          readonly body: unknown;
+        }> = [];
+        let focusStatus = 200;
+        let focusResponseBody: Record<string, unknown> | null = null;
+        let focusFailNetwork = false;
+
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            if (focusFailNetwork) {
+              return yield* new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({ request }),
+              });
+            }
+            const rawBody =
+              request.body._tag === "Uint8Array"
+                ? JSON.parse(new TextDecoder().decode(request.body.body))
+                : undefined;
+            focusRequests.push({
+              url: request.url,
+              auth: request.headers.authorization,
+              body: rawBody,
+            });
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(JSON.stringify(focusResponseBody ?? { ok: focusStatus === 200 }), {
+                status: focusStatus,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }),
+        );
+
+        const bridge = yield* ClaudeVilleBridge.make({ pushEnabled: false }).pipe(
+          Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+        );
+        const uiCommands = yield* CockpitUiCommandHub.make;
+
+        // Verify 0600 token file was created inside isolated config.secretsDir
+        const expectedTokenPath = NodePath.join(
+          config.secretsDir,
+          ClaudeVilleBridge.CLAUDEVILLE_TOKEN_FILENAME,
+        );
+        assert.equal(bridge.tokenPath, expectedTokenPath);
+        const stat = NodeFS.statSync(expectedTokenPath);
+        assert.equal(stat.mode & 0o777, 0o600);
+        const diskToken = NodeFS.readFileSync(expectedTokenPath, "utf8").trim();
+        assert.isTrue(diskToken.length >= 32);
+        assert.isTrue(yield* bridge.verifyBridgeToken(diskToken));
+        assert.isFalse(yield* bridge.verifyBridgeToken("wrong-token"));
+
+        // Startup must refuse unsafe pre-existing token files (symlink, 0644 permissions, directory).
+        const unsafeBase = NodePath.join(config.secretsDir, "unsafe-token-cases");
+        NodeFS.mkdirSync(unsafeBase, { recursive: true });
+        const looseTokenPath = NodePath.join(unsafeBase, "loose-token");
+        NodeFS.writeFileSync(looseTokenPath, "secret-token-loose\n", { mode: 0o644 });
+        NodeFS.chmodSync(looseTokenPath, 0o644);
+        const looseStartup = yield* Effect.exit(
+          ClaudeVilleBridge.make({ tokenPath: looseTokenPath, pushEnabled: false }).pipe(
+            Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+          ),
+        );
+        assert.isTrue(Exit.isFailure(looseStartup));
+
+        const symlinkTargetPath = NodePath.join(unsafeBase, "symlink-target");
+        NodeFS.writeFileSync(symlinkTargetPath, "secret-token-target\n", { mode: 0o600 });
+        NodeFS.chmodSync(symlinkTargetPath, 0o600);
+        const symlinkTokenPath = NodePath.join(unsafeBase, "symlink-token");
+        NodeFS.symlinkSync(symlinkTargetPath, symlinkTokenPath);
+        const symlinkStartup = yield* Effect.exit(
+          ClaudeVilleBridge.make({ tokenPath: symlinkTokenPath, pushEnabled: false }).pipe(
+            Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+          ),
+        );
+        assert.isTrue(Exit.isFailure(symlinkStartup));
+
+        const dirTokenPath = NodePath.join(unsafeBase, "dir-token");
+        NodeFS.mkdirSync(dirTokenPath, { mode: 0o700 });
+        const dirStartup = yield* Effect.exit(
+          ClaudeVilleBridge.make({ tokenPath: dirTokenPath, pushEnabled: false }).pipe(
+            Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+          ),
+        );
+        assert.isTrue(Exit.isFailure(dirStartup));
+
+        // claudeville.focus -> 200 focused (normalized provider), 200 focused:false -> unreachable, 404 rejected, 307 unreachable, network error unreachable
+        const okRes = yield* bridge.focus({
+          threadId: ThreadId.make("t-1"),
+          nativeSessionId: "native-1",
+          provider: "claudeAgent",
+        });
+        assert.deepStrictEqual(okRes, { ok: true, status: "focused" });
+        assert.equal(focusRequests[0]?.url, "http://127.0.0.1:4000/api/focus");
+        assert.equal(focusRequests[0]?.auth, `Bearer ${diskToken}`);
+        assert.equal((focusRequests[0]?.body as Record<string, unknown>)?.provider, "claude");
+
+        focusResponseBody = { ok: true, focused: false };
+        const noConnectedWindowRes = yield* bridge.focus({ threadId: ThreadId.make("t-1") });
+        assert.deepStrictEqual(noConnectedWindowRes, {
+          ok: false,
+          status: "unreachable",
+          detail: "No ClaudeVille window is connected.",
+        });
+        focusResponseBody = null;
+
+        focusStatus = 307;
+        const redirectRes = yield* bridge.focus({ threadId: ThreadId.make("t-1") });
+        assert.equal(redirectRes.ok, false);
+        assert.equal(redirectRes.status, "unreachable");
+
+        focusStatus = 404;
+        const rejectedRes = yield* bridge.focus({ threadId: ThreadId.make("t-1") });
+        assert.equal(rejectedRes.ok, false);
+        assert.equal(rejectedRes.status, "rejected");
+
+        focusFailNetwork = true;
+        const unreachableRes = yield* bridge.focus({ threadId: ThreadId.make("t-1") });
+        assert.equal(unreachableRes.ok, false);
+        assert.equal(unreachableRes.status, "unreachable");
+
+        // Exercise POST /api/cockpit/focus route through HttpRouter.toWebHandler
+        const routeLayer = layerCockpitFocusRoute.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(ServerConfig.ServerConfig, { ...config, port: 3873 }),
+              Layer.succeed(ClaudeVilleBridge.ClaudeVilleBridge, bridge),
+              Layer.succeed(CockpitUiCommandHub.CockpitUiCommandHub, uiCommands),
+            ),
+          ),
+        );
+        const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
+        yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+        // 1. Non-loopback Host -> 421
+        const badHost = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://evil.example${COCKPIT_FOCUS_PATH}`, {
+              method: "POST",
+              headers: {
+                host: "evil.example:3873",
+                authorization: `Bearer ${diskToken}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ threadId: "thread-1" }),
+            }),
+          ),
+        );
+        assert.equal(badHost.status, 421);
+
+        // 2. Cross-origin Origin -> 403
+        const badOrigin = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
+              method: "POST",
+              headers: {
+                host: "127.0.0.1:3873",
+                origin: "https://evil.example",
+                authorization: `Bearer ${diskToken}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ threadId: "thread-1" }),
+            }),
+          ),
+        );
+        assert.equal(badOrigin.status, 403);
+
+        // 3a. Cookie auth without Origin -> 403 from LoopbackGuard
+        const cookieNoOrigin = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
+              method: "POST",
+              headers: {
+                host: "127.0.0.1:3873",
+                cookie: "hobotnica_session=fake-cookie",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ threadId: "thread-1" }),
+            }),
+          ),
+        );
+        assert.equal(cookieNoOrigin.status, 403);
+
+        // 3b. Missing / invalid bearer token (even with same-origin Origin + cookie) -> 401
+        const unauth = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
+              method: "POST",
+              headers: {
+                host: "127.0.0.1:3873",
+                origin: "http://127.0.0.1:3873",
+                cookie: "hobotnica_session=fake-cookie",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ threadId: "thread-1" }),
+            }),
+          ),
+        );
+        assert.equal(unauth.status, 401);
+
+        // 4. Invalid body -> 400
+        const badBody = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
+              method: "POST",
+              headers: {
+                host: "127.0.0.1:3873",
+                authorization: `Bearer ${diskToken}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ wrong: 123 }),
+            }),
+          ),
+        );
+        assert.equal(badBody.status, 400);
+
+        // 5. Valid request with NO connected cockpit window -> 202 delivered:false (ephemeral, no replay!)
+        const noWindow = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
+              method: "POST",
+              headers: {
+                host: "127.0.0.1:3873",
+                authorization: `Bearer ${diskToken}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ threadId: "thread-missed" }),
+            }),
+          ),
+        );
+        assert.equal(noWindow.status, 202);
+        assert.deepStrictEqual(yield* Effect.promise(() => noWindow.json()), {
+          ok: true,
+          delivered: false,
+        });
+
+        // 6. Two windows connected: most recently connected wins by default, and markWindowFocused switches target!
+        const win1Queue = yield* Queue.unbounded<CockpitUiCommand>();
+        const win2Queue = yield* Queue.unbounded<CockpitUiCommand>();
+        const f1 = yield* uiCommands.subscribe({ windowId: "win-1" }).pipe(
+          Stream.runForEach((cmd) => Queue.offer(win1Queue, cmd)),
+          Effect.forkScoped,
+        );
+        yield* TestClock.adjust(10);
+        const f2 = yield* uiCommands.subscribe({ windowId: "win-2" }).pipe(
+          Stream.runForEach((cmd) => Queue.offer(win2Queue, cmd)),
+          Effect.forkScoped,
+        );
+        yield* TestClock.adjust(10);
+
+        const delivered = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
+              method: "POST",
+              headers: {
+                host: "127.0.0.1:3873",
+                authorization: `Bearer ${diskToken}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                threadId: "thread-live",
+                subagentId: "sub-42",
+                childThreadId: "thread-child-42",
+              }),
+            }),
+          ),
+        );
+        assert.equal(delivered.status, 200);
+        assert.deepStrictEqual(yield* Effect.promise(() => delivered.json()), {
+          ok: true,
+          delivered: true,
+        });
+        yield* TestClock.adjust(0);
+
+        assert.equal(yield* Queue.size(win1Queue), 0);
+        const received = yield* Queue.take(win2Queue);
+        assert.equal(received.type, "focus");
+        assert.equal(received.threadId, "thread-live");
+        assert.equal(received.subagentId, "sub-42");
+        assert.equal(received.childThreadId, "thread-child-42");
+
+        // Mark win-1 as most recently focused -> next focus targets win-1!
+        yield* TestClock.adjust(50);
+        assert.isTrue(yield* uiCommands.markWindowFocused("win-1"));
+        assert.isFalse(yield* uiCommands.markWindowFocused("win-missing"));
+        const deliveredToWin1 = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
+              method: "POST",
+              headers: {
+                host: "127.0.0.1:3873",
+                authorization: `Bearer ${diskToken}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ threadId: "thread-focused-win1" }),
+            }),
+          ),
+        );
+        assert.equal(deliveredToWin1.status, 200);
+        yield* TestClock.adjust(0);
+        assert.equal(yield* Queue.size(win2Queue), 0);
+        assert.equal((yield* Queue.take(win1Queue)).threadId, "thread-focused-win1");
+
+        // 7. Live 0600 token-file revocation: loosening perms, replacing with symlink, or deleting file immediately invalidates verifyBridgeToken & POST /api/cockpit/focus!
+        NodeFS.chmodSync(expectedTokenPath, 0o644);
+        assert.isFalse(yield* bridge.verifyBridgeToken(diskToken));
+        const loosePermsFocus = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
+              method: "POST",
+              headers: {
+                host: "127.0.0.1:3873",
+                authorization: `Bearer ${diskToken}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ threadId: "thread-revoked-perms" }),
+            }),
+          ),
+        );
+        assert.equal(loosePermsFocus.status, 401);
+
+        // Restoring 0600 restores live verification cleanly.
+        NodeFS.chmodSync(expectedTokenPath, 0o600);
+        assert.isTrue(yield* bridge.verifyBridgeToken(diskToken));
+
+        // Replacing token file with a symlink (even pointing to a 0600 copy with the same token) immediately revokes auth.
+        const copyTokenPath = NodePath.join(config.secretsDir, "token-copy");
+        NodeFS.writeFileSync(copyTokenPath, `${diskToken}\n`, { mode: 0o600 });
+        NodeFS.chmodSync(copyTokenPath, 0o600);
+        NodeFS.unlinkSync(expectedTokenPath);
+        NodeFS.symlinkSync(copyTokenPath, expectedTokenPath);
+        assert.isFalse(yield* bridge.verifyBridgeToken(diskToken));
+
+        // Removing the token file completely immediately revokes auth.
+        NodeFS.unlinkSync(expectedTokenPath);
+        assert.isFalse(yield* bridge.verifyBridgeToken(diskToken));
+
+        yield* Fiber.interrupt(f1);
+        yield* Fiber.interrupt(f2);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-test-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "pushes Level 0.5 hooks (sessionId, normalized provider, ingest token header, retry until 2xx), recovers full snapshot when ClaudeVille starts late, filters provider_native, re-snapshots on bootId change, and drops to heartbeat when wsClients === 0",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make({ bridgeThrottleMs: 100 });
+        const posted: Array<{
+          readonly pathname: string;
+          readonly headers: Record<string, string | undefined>;
+          readonly body: Record<string, unknown>;
+          readonly status: number;
+        }> = [];
+        let bootId = "boot-A";
+        let wsClients = 1;
+        let ingestOnline = false;
+        let hookStatus = 503;
+
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const url = new URL(request.url);
+            const rawBody =
+              request.body._tag === "Uint8Array"
+                ? (JSON.parse(new TextDecoder().decode(request.body.body)) as Record<
+                    string,
+                    unknown
+                  >)
+                : {};
+            const headers = {
+              authorization: request.headers.authorization,
+              "x-claudeville-ingest-token": request.headers["x-claudeville-ingest-token"],
+            };
+            if (url.pathname === "/api/ingest/hook") {
+              const status = hookStatus;
+              posted.push({ pathname: url.pathname, headers, body: rawBody, status });
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ ok: status === 200 }), {
+                  status,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            if (!ingestOnline) {
+              posted.push({ pathname: url.pathname, headers, body: rawBody, status: 503 });
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ ok: false }), {
+                  status: 503,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            posted.push({ pathname: url.pathname, headers, body: rawBody, status: 200 });
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(JSON.stringify({ ok: true, claudevilleBootId: bootId, wsClients }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }),
+        );
+
+        const bridge = yield* ClaudeVilleBridge.make({
+          pushEnabled: true,
+          heartbeatIntervalMs: 5_000,
+          instanceId: "env-push-1",
+          bootId: "hobotnica-boot-1",
+          mode: "dev",
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+          Effect.provideService(SubagentActivityHub.SubagentActivityHub, hub),
+        );
+        const diskToken = NodeFS.readFileSync(bridge.tokenPath, "utf8").trim();
+
+        // Initial snapshot attempt fails because ClaudeVille is NOT up yet!
+        yield* TestClock.adjust(0);
+        assert.equal(
+          posted.filter(
+            (req) =>
+              req.pathname === "/api/ingest/hobotnica" &&
+              req.body.type === "snapshot" &&
+              req.status === 503,
+          ).length,
+          1,
+        );
+
+        const threadId = ThreadId.make("thread-push-1");
+        const childAppId = ThreadId.make("thread-child-app-1");
+        const now = DateTime.makeUnsafe("2026-11-27T02:00:00.000Z");
+
+        // Assign nativeSessionId + open operator-facing approval while hook endpoint returns 503 -> hook MUST NOT be marked notified!
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-1"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          threadId,
+          event: {
+            type: "provider_thread.updated",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            providerThread: {
+              id: ProviderThreadId.make("pt-push-1"),
+              driver: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              providerSessionId: ProviderSessionId.make("ps-1"),
+              appThreadId: threadId,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                nativeId: "claude-native-sess-99",
+                strength: "strong",
+              },
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              contextUsage: null,
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+        });
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-1"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          threadId,
+          event: {
+            type: "runtime_request.updated",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            threadId,
+            runtimeRequest: {
+              id: RuntimeRequestId.make("rreq-hook-1"),
+              nodeId: NodeId.make("node-root"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps-1"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        });
+
+        // While initial snapshot failed and bridge is in backoff (t=0 < nextRetryAtMs=2000),
+        // upserts MUST NOT hammer /api/ingest/hook!
+        yield* TestClock.adjust(0);
+        assert.equal(posted.filter((req) => req.pathname === "/api/ingest/hook").length, 0);
+
+        // Now ingest comes online while /api/ingest/hook still returns 503 -> hook is attempted once at heartbeat,
+        // NOT marked notified, and respects hook backoff on subsequent upserts until retry succeeds!
+        ingestOnline = true;
+        yield* TestClock.adjust(5_000);
+
+        const failedHookCalls = posted.filter(
+          (req) => req.pathname === "/api/ingest/hook" && req.status === 503,
+        );
+        assert.equal(failedHookCalls.length, 1);
+
+        const recoveredSnapshots = posted.filter(
+          (req) =>
+            req.pathname === "/api/ingest/hobotnica" &&
+            req.body.type === "snapshot" &&
+            req.status === 200,
+        );
+        assert.isAtLeast(recoveredSnapshots.length, 1);
+        const firstOkSnapshot = recoveredSnapshots[0]!;
+        assert.equal(firstOkSnapshot.body.instanceId, "env-push-1");
+        assert.equal(firstOkSnapshot.body.bootId, "hobotnica-boot-1");
+        assert.equal(firstOkSnapshot.body.mode, "dev");
+        assert.isAbove(Number(firstOkSnapshot.body.seq), 0);
+        const snapshotAgents = firstOkSnapshot.body.agents as ReadonlyArray<
+          Record<string, unknown>
+        >;
+        assert.equal(snapshotAgents.length, 1);
+        assert.equal(snapshotAgents[0]?.turnState, "awaiting_input");
+
+        // Now /api/ingest/hook recovers (200) -> next heartbeat after hook backoff retries and delivers exact Level 0.5 payload!
+        hookStatus = 200;
+        yield* TestClock.adjust(5_000);
+
+        const succeededHooks = posted.filter(
+          (req) => req.pathname === "/api/ingest/hook" && req.status === 200,
+        );
+        assert.equal(succeededHooks.length, 1);
+        const hookBody = succeededHooks[0]?.body;
+        assert.equal(hookBody?.provider, "claude");
+        assert.equal(hookBody?.sessionId, "claude-native-sess-99");
+        assert.isUndefined(hookBody?.session_id);
+        assert.equal(hookBody?.kind, "PermissionRequest");
+        assert.equal(hookBody?.tool, "Approval");
+        assert.isNumber(hookBody?.ts);
+        assert.isString(hookBody?.message);
+        assert.isAbove(String(hookBody?.message).length, 0);
+        assert.deepStrictEqual(hookBody?.input, { message: hookBody?.message });
+        assert.equal(hookBody?.threadId, threadId);
+        assert.equal(hookBody?.subagentId, threadId);
+        assert.equal(succeededHooks[0]?.headers["x-claudeville-ingest-token"], diskToken);
+
+        // User-input prompt emits kind: "Notification" and tool: "Prompt" (when no activeToolName)
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-1"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          threadId,
+          event: {
+            type: "runtime_request.updated",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            threadId,
+            runtimeRequest: {
+              id: RuntimeRequestId.make("rreq-hook-q-1"),
+              nodeId: NodeId.make("node-root"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps-1"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        });
+        yield* TestClock.adjust(200);
+        const notificationHooks = posted.filter(
+          (req) =>
+            req.pathname === "/api/ingest/hook" &&
+            req.status === 200 &&
+            req.body.kind === "Notification",
+        );
+        assert.equal(notificationHooks.length, 1);
+        assert.equal(notificationHooks[0]?.body.tool, "Prompt");
+        assert.deepStrictEqual(notificationHooks[0]?.body.input, {
+          message: notificationHooks[0]?.body.message,
+        });
+
+        // Resolving rreq-hook-1 immediately emits a PostToolUse resolution hook so ClaudeVille clears the wait bell!
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-1"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          threadId,
+          event: {
+            type: "runtime_request.updated",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            threadId,
+            runtimeRequest: {
+              id: RuntimeRequestId.make("rreq-hook-1"),
+              nodeId: NodeId.make("node-root"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "resolved",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps-1"),
+              },
+              createdAt: now,
+              resolvedAt: now,
+            },
+          },
+        });
+        yield* TestClock.adjust(200);
+        const resolutionHooks = posted.filter(
+          (req) =>
+            req.pathname === "/api/ingest/hook" &&
+            req.status === 200 &&
+            req.body.kind === "PostToolUse",
+        );
+        assert.equal(resolutionHooks.length, 1);
+        assert.equal(resolutionHooks[0]?.body.provider, "claude");
+        assert.equal(resolutionHooks[0]?.body.sessionId, "claude-native-sess-99");
+        assert.isNumber(resolutionHooks[0]?.body.ts);
+
+        // GLM ("acpRegistry" + glm instanceId -> "zai") and non-GLM ACP ("acpRegistry" + grok -> "acpregistry")
+        // BOTH skip Level 0.5 /api/ingest/hook (strict allowlist: claude/codex/antigravity only) and ride Level 1!
+        const glmThreadId = ThreadId.make("thread-glm-1");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-glm-1"),
+          providerInstanceId: ProviderInstanceId.make("acpRegistry_glm"),
+          threadId: glmThreadId,
+          event: {
+            type: "provider_thread.updated",
+            driver: ProviderDriverKind.make("acpRegistry"),
+            providerThread: {
+              id: ProviderThreadId.make("pt-glm-1"),
+              driver: ProviderDriverKind.make("acpRegistry"),
+              providerInstanceId: ProviderInstanceId.make("acpRegistry_glm"),
+              providerSessionId: ProviderSessionId.make("ps-glm-1"),
+              appThreadId: glmThreadId,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver: ProviderDriverKind.make("acpRegistry"),
+                nativeId: "glm-native-sess-1",
+                strength: "strong",
+              },
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              contextUsage: null,
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+        });
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-glm-1"),
+          providerInstanceId: ProviderInstanceId.make("acpRegistry_glm"),
+          threadId: glmThreadId,
+          event: {
+            type: "runtime_request.updated",
+            driver: ProviderDriverKind.make("acpRegistry"),
+            threadId: glmThreadId,
+            runtimeRequest: {
+              id: RuntimeRequestId.make("rreq-glm-1"),
+              nodeId: NodeId.make("node-glm-root"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps-glm-1"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        });
+
+        const grokAcpThreadId = ThreadId.make("thread-grok-acp-1");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-grok-1"),
+          providerInstanceId: ProviderInstanceId.make("acpRegistry_grok"),
+          threadId: grokAcpThreadId,
+          event: {
+            type: "provider_thread.updated",
+            driver: ProviderDriverKind.make("acpRegistry"),
+            providerThread: {
+              id: ProviderThreadId.make("pt-grok-1"),
+              driver: ProviderDriverKind.make("acpRegistry"),
+              providerInstanceId: ProviderInstanceId.make("acpRegistry_grok"),
+              providerSessionId: ProviderSessionId.make("ps-grok-1"),
+              appThreadId: grokAcpThreadId,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver: ProviderDriverKind.make("acpRegistry"),
+                nativeId: "grok-native-sess-1",
+                strength: "strong",
+              },
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              contextUsage: null,
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+        });
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-grok-1"),
+          providerInstanceId: ProviderInstanceId.make("acpRegistry_grok"),
+          threadId: grokAcpThreadId,
+          event: {
+            type: "runtime_request.updated",
+            driver: ProviderDriverKind.make("acpRegistry"),
+            threadId: grokAcpThreadId,
+            runtimeRequest: {
+              id: RuntimeRequestId.make("rreq-grok-1"),
+              nodeId: NodeId.make("node-grok-root"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps-grok-1"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        });
+
+        yield* TestClock.adjust(200);
+        assert.equal(
+          posted.filter(
+            (req) =>
+              req.pathname === "/api/ingest/hook" &&
+              (req.body.sessionId === "glm-native-sess-1" ||
+                req.body.sessionId === "grok-native-sess-1"),
+          ).length,
+          0,
+        );
+        const level1DeltaAgents = posted
+          .filter((req) => req.pathname === "/api/ingest/hobotnica" && req.body.type === "delta")
+          .flatMap((req) => (req.body.upserts as ReadonlyArray<Record<string, unknown>>) ?? []);
+        const glmLevel1Agents = level1DeltaAgents.filter(
+          (agent) => agent.owningThreadId === glmThreadId,
+        );
+        assert.isAtLeast(glmLevel1Agents.length, 1);
+        assert.equal(glmLevel1Agents.at(-1)?.provider, "zai");
+        assert.equal(glmLevel1Agents.at(-1)?.providerDriver, "acpRegistry");
+
+        const grokLevel1Agents = level1DeltaAgents.filter(
+          (agent) => agent.owningThreadId === grokAcpThreadId,
+        );
+        assert.isAtLeast(grokLevel1Agents.length, 1);
+        assert.equal(grokLevel1Agents.at(-1)?.provider, "acpregistry");
+
+        // Another heartbeat tick does NOT re-send already-acknowledged hooks or resolved PostToolUse!
+        const okHookCountBeforeHeartbeat = posted.filter(
+          (req) => req.pathname === "/api/ingest/hook" && req.status === 200,
+        ).length;
+        yield* TestClock.adjust(5_000);
+        assert.equal(
+          posted.filter((req) => req.pathname === "/api/ingest/hook" && req.status === 200).length,
+          okHookCountBeforeHeartbeat,
+        );
+
+        // Emit a provider_native subagent -> MUST be excluded from bridge deltas!
+        const postedBeforeNative = posted.length;
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-1"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          threadId,
+          runId: RunId.make("run-push-1"),
+          event: {
+            type: "subagent.updated",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            subagent: {
+              id: NodeId.make("sub-native-excluded"),
+              threadId,
+              runId: RunId.make("run-push-1"),
+              parentNodeId: NodeId.make("node-root"),
+              origin: "provider_native",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              providerThreadId: null,
+              childThreadId: null,
+              nativeTaskRef: null,
+              prompt: "Native internal child",
+              title: "Native child",
+              model: "claude-sonnet-4-5",
+              status: "running",
+              result: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            },
+          },
+        });
+        yield* TestClock.adjust(200);
+        assert.equal(
+          posted
+            .slice(postedBeforeNative)
+            .filter((req) => req.pathname === "/api/ingest/hobotnica" && req.body.type === "delta")
+            .length,
+          0,
+        );
+
+        // Simulate ClaudeVille restart (new claudevilleBootId) on an app_owned delegate -> triggers fresh snapshot!
+        const snapshotCountBeforeRestart = posted.filter(
+          (req) =>
+            req.pathname === "/api/ingest/hobotnica" &&
+            req.body.type === "snapshot" &&
+            req.status === 200,
+        ).length;
+        bootId = "boot-B";
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-1"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          threadId,
+          runId: RunId.make("run-push-1"),
+          event: {
+            type: "subagent.updated",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            subagent: {
+              id: NodeId.make("sub-push-app-1"),
+              threadId,
+              runId: RunId.make("run-push-1"),
+              parentNodeId: NodeId.make("node-root"),
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              providerThreadId: null,
+              childThreadId: childAppId,
+              nativeTaskRef: null,
+              prompt: "Check logs",
+              title: "Log checker",
+              model: "claude-sonnet-4-5",
+              status: "running",
+              result: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            },
+          },
+        });
+        yield* TestClock.adjust(0);
+        const snapshotCountAfterRestart = posted.filter(
+          (req) =>
+            req.pathname === "/api/ingest/hobotnica" &&
+            req.body.type === "snapshot" &&
+            req.status === 200,
+        ).length;
+        assert.isAbove(snapshotCountAfterRestart, snapshotCountBeforeRestart);
+
+        // Verify strictly monotonic seq across all /api/ingest/hobotnica envelopes!
+        const ingestSeqs = posted
+          .filter((req) => req.pathname === "/api/ingest/hobotnica")
+          .map((req) => Number(req.body.seq));
+        for (let i = 1; i < ingestSeqs.length; i += 1) {
+          assert.isAbove(ingestSeqs[i]!, ingestSeqs[i - 1]!);
+        }
+
+        // Report wsClients = 0 -> drops delta pushes and sends heartbeat only
+        wsClients = 0;
+        yield* TestClock.adjust(5_000);
+        const postedBeforeZeroClients = posted.length;
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-1"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          threadId,
+          runId: RunId.make("run-push-1"),
+          event: {
+            type: "subagent.updated",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            subagent: {
+              id: NodeId.make("sub-push-app-2"),
+              threadId,
+              runId: RunId.make("run-push-1"),
+              parentNodeId: NodeId.make("node-root"),
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              providerThreadId: null,
+              childThreadId: ThreadId.make("thread-child-app-2"),
+              nativeTaskRef: null,
+              prompt: "Silent while no viewers",
+              title: "Silent worker",
+              model: "claude-sonnet-4-5",
+              status: "running",
+              result: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            },
+          },
+        });
+        yield* TestClock.adjust(200);
+        const deltaCallsAfterZeroClients = posted
+          .slice(postedBeforeZeroClients)
+          .filter((req) => req.pathname === "/api/ingest/hobotnica" && req.body.type === "delta");
+        assert.equal(deltaCallsAfterZeroClients.length, 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-push-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "validates Hyprland window classes strictly and dispatches Lua (>=0.57) or legacy (<0.57) hyprctl focus behind linux + HOBOTNICA_HYPRLAND_FOCUS=1",
+    () =>
+      Effect.gen(function* () {
+        assert.equal(HyprlandFocus.DEFAULT_HYPRLAND_WINDOW_CLASS, "chrome-127.0.0.1__-Hobotnica");
+        assert.equal(
+          HyprlandFocus.validateHyprlandWindowClass("chrome-127.0.0.1__-Hobotnica"),
+          "chrome-127.0.0.1__-Hobotnica",
+        );
+        assert.equal(
+          HyprlandFocus.validateHyprlandWindowClass("chrome-127.0.0.1__-Default"),
+          "chrome-127.0.0.1__-Default",
+        );
+        assert.equal(
+          HyprlandFocus.validateHyprlandWindowClass("org.hobotnica.App:main@1"),
+          "org.hobotnica.App:main@1",
+        );
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass(""));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("   "));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("--help"));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("-flag"));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("chrome 127.0.0.1"));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("chrome;rm -rf /"));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("$(whoami)"));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass('chrome"test'));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("chrome)test"));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("chrome\\test"));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("chrome\ntest"));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("chrome\n"));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("chrome\rtest"));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass('foo" }) os.execute("id") --'));
+        assert.isNull(HyprlandFocus.validateHyprlandWindowClass("a".repeat(129)));
+
+        // Version parser: >= 0.57 uses Lua dispatch; < 0.57 or unparseable stays legacy.
+        assert.isTrue(
+          HyprlandFocus.parseHyprlandUsesLuaDispatch(
+            JSON.stringify({ version: "0.57.0", tag: "v0.57.0" }),
+          ),
+        );
+        assert.isTrue(
+          HyprlandFocus.parseHyprlandUsesLuaDispatch(
+            JSON.stringify({ version: "0.57.2", tag: "v0.57.2" }),
+          ),
+        );
+        assert.isTrue(
+          HyprlandFocus.parseHyprlandUsesLuaDispatch(JSON.stringify({ version: "1.0.0" })),
+        );
+        assert.isTrue(
+          HyprlandFocus.parseHyprlandUsesLuaDispatch(JSON.stringify({ tag: "v0.58.1" })),
+        );
+        assert.isFalse(
+          HyprlandFocus.parseHyprlandUsesLuaDispatch(
+            JSON.stringify({ version: "0.56.9", tag: "v0.56.9" }),
+          ),
+        );
+        assert.isFalse(
+          HyprlandFocus.parseHyprlandUsesLuaDispatch(JSON.stringify({ version: "0.9.5" })),
+        );
+        assert.isFalse(
+          HyprlandFocus.parseHyprlandUsesLuaDispatch(
+            JSON.stringify({ buildHyprgraphics: "1.2.0", systemHyprcursor: "1.0.0" }),
+          ),
+        );
+        assert.isTrue(
+          HyprlandFocus.parseHyprlandUsesLuaDispatch("Hyprland 0.57.2 built from branch v0.57.2"),
+        );
+        assert.isFalse(
+          HyprlandFocus.parseHyprlandUsesLuaDispatch("Hyprland 0.56.0 built from branch v0.56.0"),
+        );
+        assert.isFalse(HyprlandFocus.parseHyprlandUsesLuaDispatch(""));
+        assert.isFalse(HyprlandFocus.parseHyprlandUsesLuaDispatch("not-a-version"));
+
+        // Pure arg builder: Lua escapes dots as `\\.` inside double-quoted string; legacy escapes as `\.`.
+        assert.deepStrictEqual(
+          HyprlandFocus.buildHyprlandFocusArgs("chrome-127.0.0.1__-Hobotnica", true),
+          [
+            "dispatch",
+            'hl.dsp.focus({ window = "class:^(chrome-127\\\\.0\\\\.0\\\\.1__-Hobotnica)$" })',
+          ],
+        );
+        assert.deepStrictEqual(
+          HyprlandFocus.buildHyprlandFocusArgs("chrome-127.0.0.1__-Hobotnica", false),
+          ["dispatch", "focuswindow", "class:^(chrome-127\\.0\\.0\\.1__-Hobotnica)$"],
+        );
+
+        const calls: Array<{
+          readonly file: string;
+          readonly args: ReadonlyArray<string>;
+          readonly options: { readonly timeout: number; readonly windowsHide: boolean };
+        }> = [];
+        const makeMockExec =
+          (versionStdout: string): HyprlandFocus.HyprlandExecFile =>
+          (file, args, options, onComplete) => {
+            calls.push({ file, args, options });
+            if (args[0] === "version") {
+              onComplete?.(null, versionStdout);
+            } else {
+              onComplete?.(null, "ok");
+            }
+          };
+
+        const luaExec = makeMockExec(JSON.stringify({ version: "0.57.2", tag: "v0.57.2" }));
+        const guard = HyprlandFocus.createHyprlandFocusGuard();
+
+        // Unset opt-in flag -> no-op
+        assert.isFalse(
+          yield* HyprlandFocus.triggerHyprlandFocus(luaExec, guard).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, {}),
+          ),
+        );
+        // Non-"1" flag -> no-op
+        assert.isFalse(
+          yield* HyprlandFocus.triggerHyprlandFocus(luaExec, guard).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, { HOBOTNICA_HYPRLAND_FOCUS: "true" }),
+          ),
+        );
+        // Non-linux platform -> no-op
+        assert.isFalse(
+          yield* HyprlandFocus.triggerHyprlandFocus(luaExec, guard).pipe(
+            Effect.provideService(HostProcess.Platform, "darwin"),
+            Effect.provideService(HostProcess.Environment, { HOBOTNICA_HYPRLAND_FOCUS: "1" }),
+          ),
+        );
+        // Invalid / injection window classes -> rejected no-op
+        for (const badClass of ["bad;class", 'chrome")', "chrome\\evil", "chrome\nevil"]) {
+          assert.isFalse(
+            yield* HyprlandFocus.triggerHyprlandFocus(luaExec, guard).pipe(
+              Effect.provideService(HostProcess.Platform, "linux"),
+              Effect.provideService(HostProcess.Environment, {
+                HOBOTNICA_HYPRLAND_FOCUS: "1",
+                HOBOTNICA_HYPRLAND_WINDOW_CLASS: badClass,
+              }),
+            ),
+          );
+        }
+        assert.equal(calls.length, 0);
+
+        // Opt-in enabled on linux with Hyprland 0.57.2 -> probes version -j once, caches Lua mode, dispatches Lua focus.
+        assert.isTrue(
+          yield* HyprlandFocus.triggerHyprlandFocus(luaExec, guard).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, { HOBOTNICA_HYPRLAND_FOCUS: "1" }),
+          ),
+        );
+        assert.equal(guard.useLuaDispatch, true);
+        assert.deepStrictEqual(calls[0], {
+          file: "hyprctl",
+          args: ["version", "-j"],
+          options: { timeout: 1_500, windowsHide: true },
+        });
+        assert.deepStrictEqual(calls[1], {
+          file: "hyprctl",
+          args: [
+            "dispatch",
+            'hl.dsp.focus({ window = "class:^(chrome-127\\\\.0\\\\.0\\\\.1__-Hobotnica)$" })',
+          ],
+          options: { timeout: 1_500, windowsHide: true },
+        });
+
+        // Rapid back-to-back burst within 500ms debounce window is dropped cleanly.
+        assert.isFalse(
+          yield* HyprlandFocus.triggerHyprlandFocus(luaExec, guard).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, { HOBOTNICA_HYPRLAND_FOCUS: "1" }),
+          ),
+        );
+        yield* TestClock.adjust(250);
+        assert.isFalse(
+          yield* HyprlandFocus.triggerHyprlandFocus(luaExec, guard).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, { HOBOTNICA_HYPRLAND_FOCUS: "1" }),
+          ),
+        );
+        assert.equal(calls.length, 2);
+
+        // After 500ms debounce elapses -> skips cached version probe and dispatches custom valid class in Lua mode.
+        yield* TestClock.adjust(250);
+        assert.isTrue(
+          yield* HyprlandFocus.triggerHyprlandFocus(luaExec, guard).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, {
+              HOBOTNICA_HYPRLAND_FOCUS: "1",
+              HOBOTNICA_HYPRLAND_WINDOW_CLASS: "Hobotnica",
+            }),
+          ),
+        );
+        assert.equal(calls.length, 3);
+        assert.deepStrictEqual(calls[2], {
+          file: "hyprctl",
+          args: ["dispatch", 'hl.dsp.focus({ window = "class:^(Hobotnica)$" })'],
+          options: { timeout: 1_500, windowsHide: true },
+        });
+
+        // Legacy Hyprland < 0.57 -> probes once, caches false, dispatches focuswindow with regex-escaped class.
+        const legacyGuard = HyprlandFocus.createHyprlandFocusGuard();
+        const legacyExec = makeMockExec(JSON.stringify({ version: "0.56.2", tag: "v0.56.2" }));
+        assert.isTrue(
+          yield* HyprlandFocus.triggerHyprlandFocus(legacyExec, legacyGuard).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, { HOBOTNICA_HYPRLAND_FOCUS: "1" }),
+          ),
+        );
+        assert.equal(legacyGuard.useLuaDispatch, false);
+        assert.deepStrictEqual(calls[3], {
+          file: "hyprctl",
+          args: ["version", "-j"],
+          options: { timeout: 1_500, windowsHide: true },
+        });
+        assert.deepStrictEqual(calls[4], {
+          file: "hyprctl",
+          args: ["dispatch", "focuswindow", "class:^(chrome-127\\.0\\.0\\.1__-Hobotnica)$"],
+          options: { timeout: 1_500, windowsHide: true },
+        });
+
+        // Single in-flight guard blocks concurrent spawns even after >500ms until completion callback runs.
+        let finishInFlight: (() => void) | undefined;
+        let asyncCount = 0;
+        const asyncSpyExec: HyprlandFocus.HyprlandExecFile = (
+          _file,
+          _args,
+          _options,
+          onComplete,
+        ) => {
+          asyncCount += 1;
+          finishInFlight = () => onComplete?.(null, "ok");
+        };
+        const inFlightGuard = HyprlandFocus.createHyprlandFocusGuard({ useLuaDispatch: true });
+        assert.isTrue(
+          yield* HyprlandFocus.triggerHyprlandFocus(asyncSpyExec, inFlightGuard).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, { HOBOTNICA_HYPRLAND_FOCUS: "1" }),
+          ),
+        );
+        assert.equal(asyncCount, 1);
+        yield* TestClock.adjust(600);
+        assert.isFalse(
+          yield* HyprlandFocus.triggerHyprlandFocus(asyncSpyExec, inFlightGuard).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, { HOBOTNICA_HYPRLAND_FOCUS: "1" }),
+          ),
+        );
+        assert.equal(asyncCount, 1);
+        finishInFlight?.();
+        assert.isTrue(
+          yield* HyprlandFocus.triggerHyprlandFocus(asyncSpyExec, inFlightGuard).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, { HOBOTNICA_HYPRLAND_FOCUS: "1" }),
+          ),
+        );
+        assert.equal(asyncCount, 2);
+      }),
+  );
+});

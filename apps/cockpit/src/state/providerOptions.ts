@@ -1,0 +1,633 @@
+import type {
+  WireProviderInteractionMode,
+  WireProviderOptionDescriptor,
+  WireProviderOptionSelection,
+  WireProviderOptionSelectionValue,
+  WireProviderStatus,
+  WireRuntimeMode,
+  WireServerProviderSlashCommand,
+  WireServerProviderUsageWindow,
+} from "@hobotnica/contracts/cockpitWireTypes";
+
+export type CanonicalProviderKey = "codex" | "claude" | "gemini" | "glm";
+
+export interface ProviderVisualMeta {
+  readonly key: CanonicalProviderKey | "custom";
+  readonly label: string;
+  readonly color: string;
+  readonly colorVar: string;
+  readonly glyph: string;
+  readonly loginCommand: string;
+  readonly driverAliases: ReadonlyArray<string>;
+}
+
+export const CANONICAL_PROVIDER_META: Readonly<Record<CanonicalProviderKey, ProviderVisualMeta>> = {
+  codex: {
+    key: "codex",
+    label: "Codex",
+    color: "#34D399",
+    colorVar: "var(--provider-codex)",
+    glyph: "◆",
+    loginCommand: "codex login",
+    driverAliases: ["codex"],
+  },
+  claude: {
+    key: "claude",
+    label: "Claude",
+    color: "#E0835A",
+    colorVar: "var(--provider-claude)",
+    glyph: "▲",
+    loginCommand: "claude /login",
+    driverAliases: ["claudeagent", "claude", "claude-code", "claudecode"],
+  },
+  gemini: {
+    key: "gemini",
+    label: "Gemini",
+    color: "#A78BFA",
+    colorVar: "var(--provider-gemini)",
+    glyph: "●",
+    loginCommand: "",
+    driverAliases: ["antigravity", "gemini"],
+  },
+  glm: {
+    key: "glm",
+    label: "GLM",
+    color: "#38BDF8",
+    colorVar: "var(--provider-glm)",
+    glyph: "■",
+    loginCommand: "",
+    driverAliases: ["glm", "glm-acp-agent", "acp-registry", "acp"],
+  },
+};
+
+export const CANONICAL_PROVIDER_LIST: ReadonlyArray<ProviderVisualMeta> = [
+  CANONICAL_PROVIDER_META.codex,
+  CANONICAL_PROVIDER_META.claude,
+  CANONICAL_PROVIDER_META.gemini,
+  CANONICAL_PROVIDER_META.glm,
+];
+
+const FALLBACK_PROVIDER_META: ProviderVisualMeta = {
+  key: "custom",
+  label: "Provider",
+  color: "#94A3B8",
+  colorVar: "var(--ink-secondary)",
+  glyph: "◇",
+  loginCommand: "",
+  driverAliases: [],
+};
+
+export const DEFAULT_RUNTIME_MODE: WireRuntimeMode = "auto";
+export const DEFAULT_INTERACTION_MODE: WireProviderInteractionMode = "default";
+
+export function resolveEffectiveDefaultRuntimeMode(input: {
+  readonly projectDefaultRuntimeMode?: WireRuntimeMode | null | undefined;
+  readonly settingsDefaultRuntimeMode?: WireRuntimeMode | null | undefined;
+}): WireRuntimeMode {
+  return input.projectDefaultRuntimeMode ?? input.settingsDefaultRuntimeMode ?? "auto";
+}
+
+export const RUNTIME_MODE_OPTIONS: ReadonlyArray<{
+  readonly id: WireRuntimeMode;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  {
+    id: "full-access",
+    label: "Full Access",
+    description: "Run commands and edit files without approval prompts.",
+  },
+  {
+    id: "auto",
+    label: "Auto",
+    description: "Approve routine edits and safe commands automatically.",
+  },
+  {
+    id: "auto-accept-edits",
+    label: "Accept Edits",
+    description: "Auto-approve file edits while prompting before shell commands.",
+  },
+  {
+    id: "approval-required",
+    label: "Ask Always",
+    description: "Require explicit approval before commands and file changes.",
+  },
+];
+
+export const INTERACTION_MODE_OPTIONS: ReadonlyArray<{
+  readonly id: WireProviderInteractionMode;
+  readonly label: string;
+}> = [
+  { id: "default", label: "Default" },
+  { id: "plan", label: "Plan" },
+];
+
+export const QUOTA_WARNING_COLOR = "#ffb900";
+const QUOTA_LOW_REMAINING_THRESHOLD_PERCENT = 20;
+
+const EFFORT_OPTION_IDS: ReadonlySet<string> = new Set([
+  "reasoningEffort",
+  "effort",
+  "reasoning",
+  "thinkingLevel",
+  "thinkingEffort",
+  "thinking",
+]);
+
+const CANONICAL_EFFORT_LABELS: Readonly<Record<string, string>> = {
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  "extra-high": "Extra High",
+  extra_high: "Extra High",
+  max: "Max",
+};
+
+const DEFAULT_WINDOW_DURATION_MINS: Readonly<
+  Record<WireServerProviderUsageWindow["kind"], number | null>
+> = {
+  session: 5 * 60,
+  weekly: 7 * 24 * 60,
+  monthly: 30 * 24 * 60,
+  other: null,
+};
+
+const DEFAULT_DESCRIPTORS_BY_PROVIDER: Readonly<
+  Record<CanonicalProviderKey, ReadonlyArray<WireProviderOptionDescriptor>>
+> = {
+  codex: [
+    {
+      id: "reasoningEffort",
+      label: "Reasoning",
+      type: "select",
+      role: "reasoning",
+      currentValue: "medium",
+      options: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium", isDefault: true },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra High" },
+      ],
+    },
+    {
+      id: "serviceTier",
+      label: "Service Tier",
+      type: "select",
+      role: "mode",
+      currentValue: "default",
+      options: [
+        { id: "default", label: "Standard", isDefault: true },
+        { id: "fast", label: "Fast" },
+        { id: "flex", label: "Flex" },
+      ],
+    },
+  ],
+  claude: [
+    {
+      id: "effort",
+      label: "Reasoning",
+      type: "select",
+      role: "reasoning",
+      currentValue: "high",
+      promptInjectedValues: ["ultrathink"],
+      options: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High", isDefault: true },
+        { id: "xhigh", label: "Extra High" },
+        { id: "max", label: "Max" },
+        {
+          id: "ultracode",
+          label: "Ultracode",
+          description: "xhigh effort plus multi-agent workflow orchestration",
+        },
+        { id: "ultrathink", label: "Ultrathink" },
+      ],
+    },
+    {
+      id: "fastMode",
+      label: "Fast Mode",
+      type: "boolean",
+      role: "mode",
+      currentValue: false,
+    },
+  ],
+  gemini: [
+    {
+      id: "reasoningEffort",
+      label: "Reasoning",
+      type: "select",
+      role: "reasoning",
+      currentValue: "high",
+      options: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High", isDefault: true },
+      ],
+    },
+  ],
+  glm: [
+    {
+      id: "reasoningEffort",
+      label: "Reasoning",
+      type: "select",
+      role: "reasoning",
+      currentValue: "medium",
+      options: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium", isDefault: true },
+        { id: "high", label: "High" },
+      ],
+    },
+  ],
+};
+
+export function resolveProviderVisualMeta(
+  driverOrInstanceId: string | null | undefined,
+): ProviderVisualMeta {
+  if (!driverOrInstanceId) return FALLBACK_PROVIDER_META;
+  const normalized = driverOrInstanceId.trim().toLowerCase();
+  for (const meta of CANONICAL_PROVIDER_LIST) {
+    if (
+      meta.key === normalized ||
+      meta.driverAliases.some(
+        (alias) =>
+          normalized === alias ||
+          normalized.startsWith(`${alias}:`) ||
+          normalized.startsWith(`${alias}-`),
+      )
+    ) {
+      return meta;
+    }
+  }
+  if (normalized.includes("glm")) return CANONICAL_PROVIDER_META.glm;
+  if (normalized.includes("claude")) return CANONICAL_PROVIDER_META.claude;
+  if (normalized.includes("gemini") || normalized.includes("antigravity")) {
+    return CANONICAL_PROVIDER_META.gemini;
+  }
+  if (normalized.includes("codex")) return CANONICAL_PROVIDER_META.codex;
+  return FALLBACK_PROVIDER_META;
+}
+
+export function resolveModelOptionDescriptors(
+  provider: Pick<
+    WireProviderStatus,
+    "driver" | "instanceId" | "models" | "workspaceSnapshots"
+  > | null,
+  modelSlug: string | null | undefined,
+  cwd?: string,
+): ReadonlyArray<WireProviderOptionDescriptor> {
+  if (provider !== null) {
+    const workspaceSnapshot =
+      cwd !== undefined
+        ? provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd)
+        : undefined;
+    const candidateModels = workspaceSnapshot?.models ?? provider.models;
+    const model =
+      modelSlug != null
+        ? candidateModels.find((entry) => entry.slug === modelSlug)
+        : (candidateModels.find((entry) => entry.isDefault) ?? candidateModels[0]);
+    const fromModel = model?.capabilities?.optionDescriptors;
+    if (fromModel && fromModel.length > 0) {
+      return fromModel;
+    }
+    if (workspaceSnapshot?.optionDescriptors && workspaceSnapshot.optionDescriptors.length > 0) {
+      return workspaceSnapshot.optionDescriptors;
+    }
+    const meta = resolveProviderVisualMeta(provider.driver || provider.instanceId);
+    if (meta.key !== "custom") {
+      return DEFAULT_DESCRIPTORS_BY_PROVIDER[meta.key];
+    }
+  }
+  return [];
+}
+
+export function formatModelEffortLabel(
+  provider:
+    | Pick<WireProviderStatus, "driver" | "instanceId" | "models" | "workspaceSnapshots">
+    | null
+    | undefined,
+  modelSlug: string | null | undefined,
+  options: ReadonlyArray<WireProviderOptionSelection> | null | undefined,
+  cwd?: string,
+): string | null {
+  if (!options || options.length === 0) return null;
+
+  const descriptors = resolveModelOptionDescriptors(provider ?? null, modelSlug, cwd);
+  const selectDescriptors = descriptors.filter(
+    (
+      descriptor,
+    ): descriptor is Extract<WireProviderOptionDescriptor, { readonly type: "select" }> =>
+      descriptor.type === "select",
+  );
+
+  const reasoningDescriptor =
+    selectDescriptors.find((descriptor) => descriptor.role === "reasoning") ??
+    selectDescriptors.find((descriptor) => EFFORT_OPTION_IDS.has(descriptor.id));
+
+  let matchedDescriptor = reasoningDescriptor;
+  let rawValue: string | undefined;
+
+  if (reasoningDescriptor !== undefined) {
+    const selected = getOptionValue(options, reasoningDescriptor.id);
+    if (typeof selected === "string") {
+      rawValue = selected;
+    }
+  }
+
+  if (rawValue === undefined) {
+    for (const entry of options) {
+      if (typeof entry.value !== "string" || !EFFORT_OPTION_IDS.has(entry.id)) continue;
+      rawValue = entry.value;
+      matchedDescriptor =
+        selectDescriptors.find((descriptor) => descriptor.id === entry.id) ?? matchedDescriptor;
+      break;
+    }
+  }
+
+  if (rawValue === undefined) return null;
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0) return null;
+
+  const normalized = trimmed.toLowerCase();
+  if (
+    normalized === "ultrathink" ||
+    matchedDescriptor?.promptInjectedValues?.some(
+      (injected) => injected.trim().toLowerCase() === normalized,
+    )
+  ) {
+    return null;
+  }
+
+  const canonical = CANONICAL_EFFORT_LABELS[normalized];
+  if (canonical !== undefined) {
+    return canonical;
+  }
+
+  const declaredLabel = matchedDescriptor?.options
+    .find((choice) => choice.id === trimmed || choice.id.trim().toLowerCase() === normalized)
+    ?.label.trim();
+  if (declaredLabel) {
+    return declaredLabel;
+  }
+
+  return trimmed;
+}
+
+export function getOptionValue(
+  options: ReadonlyArray<WireProviderOptionSelection> | undefined,
+  optionId: string,
+): WireProviderOptionSelectionValue | undefined {
+  return options?.find((entry) => entry.id === optionId)?.value;
+}
+
+export function setOptionValue(
+  options: ReadonlyArray<WireProviderOptionSelection> | undefined,
+  optionId: string,
+  value: WireProviderOptionSelectionValue | undefined,
+): ReadonlyArray<WireProviderOptionSelection> {
+  const existing = options ?? [];
+  if (value === undefined) {
+    return existing.filter((entry) => entry.id !== optionId);
+  }
+  const index = existing.findIndex((entry) => entry.id === optionId);
+  if (index === -1) {
+    return [...existing, { id: optionId, value }];
+  }
+  const next = existing.slice();
+  next[index] = { id: optionId, value };
+  return next;
+}
+
+function isNonStickyOptionValue(
+  descriptor: WireProviderOptionDescriptor | undefined,
+  optionId: string,
+  value: WireProviderOptionSelectionValue,
+): boolean {
+  if (optionId === "ultrathink") return value === true || value === "ultrathink";
+  if (descriptor?.type === "select" && descriptor.promptInjectedValues !== undefined) {
+    return typeof value === "string" && descriptor.promptInjectedValues.includes(value);
+  }
+  return typeof value === "string" && value === "ultrathink";
+}
+
+export function isUltrathinkActive(
+  options: ReadonlyArray<WireProviderOptionSelection> | undefined,
+  descriptors: ReadonlyArray<WireProviderOptionDescriptor>,
+): boolean {
+  if (!options) return false;
+  return options.some((entry) => {
+    const descriptor = descriptors.find((desc) => desc.id === entry.id);
+    return isNonStickyOptionValue(descriptor, entry.id, entry.value);
+  });
+}
+
+export function applyUltrathinkOption(
+  options: ReadonlyArray<WireProviderOptionSelection> | undefined,
+  enabled: boolean,
+  descriptors: ReadonlyArray<WireProviderOptionDescriptor>,
+  fallbackValue?: string,
+): ReadonlyArray<WireProviderOptionSelection> {
+  const effortDescriptor = descriptors.find(
+    (descriptor) =>
+      descriptor.type === "select" &&
+      (descriptor.promptInjectedValues?.includes("ultrathink") ||
+        descriptor.options.some((opt) => opt.id === "ultrathink")),
+  );
+  if (effortDescriptor !== undefined && effortDescriptor.type === "select") {
+    if (enabled) {
+      return setOptionValue(options, effortDescriptor.id, "ultrathink");
+    }
+    const defaultId =
+      fallbackValue ??
+      effortDescriptor.options.find((opt) => opt.isDefault)?.id ??
+      effortDescriptor.currentValue;
+    return setOptionValue(options, effortDescriptor.id, defaultId);
+  }
+  return setOptionValue(options, "ultrathink", enabled ? true : undefined);
+}
+
+/** Auto-clears non-sticky prompt-injected flags such as Claude `ultrathink` after sending a turn. */
+export function clearNonStickyOptionsAfterSend(
+  options: ReadonlyArray<WireProviderOptionSelection> | undefined,
+  descriptors: ReadonlyArray<WireProviderOptionDescriptor>,
+  stickyFallbacks?: Readonly<Record<string, WireProviderOptionSelectionValue>>,
+): ReadonlyArray<WireProviderOptionSelection> {
+  if (!options || options.length === 0) return [];
+  const next: WireProviderOptionSelection[] = [];
+  for (const entry of options) {
+    const descriptor = descriptors.find((candidate) => candidate.id === entry.id);
+    if (!isNonStickyOptionValue(descriptor, entry.id, entry.value)) {
+      next.push(entry);
+      continue;
+    }
+    const fallback =
+      stickyFallbacks?.[entry.id] ??
+      (descriptor?.type === "select"
+        ? (descriptor.options.find((opt) => opt.isDefault)?.id ?? descriptor.currentValue)
+        : undefined);
+    if (fallback !== undefined && !isNonStickyOptionValue(descriptor, entry.id, fallback)) {
+      next.push({ id: entry.id, value: fallback });
+    }
+  }
+  return next;
+}
+
+export interface QuotaWindowEvaluation {
+  readonly id: string;
+  readonly kind: WireServerProviderUsageWindow["kind"];
+  readonly label: string;
+  readonly usedPercent: number;
+  readonly remainingPercent: number;
+  readonly resetsAt: string | null;
+  readonly resetsInMs: number | null;
+  readonly resetCountdown: string | null;
+  readonly elapsedRatio: number | null;
+  readonly paceTickRatio: number | null;
+  readonly isBehindPace: boolean;
+  readonly isLowRemaining: boolean;
+  readonly isWarning: boolean;
+  readonly warningColor: string | null;
+}
+
+export function formatResetCountdown(
+  resetsAtIso: string | undefined,
+  nowMs: number,
+): string | null {
+  if (!resetsAtIso) return null;
+  const resetMs = Date.parse(resetsAtIso);
+  if (!Number.isFinite(resetMs)) return null;
+  const diffMs = Math.max(0, resetMs - nowMs);
+  if (diffMs === 0) return "now";
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  if (totalMinutes < 1) return "<1m";
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) {
+    return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  }
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  return `${minutes}m`;
+}
+
+export function evaluateQuotaWindow(
+  window: WireServerProviderUsageWindow,
+  nowMs: number,
+): QuotaWindowEvaluation {
+  const usedPercent = Math.max(0, Math.min(100, window.usedPercent));
+  const remainingPercent = Math.max(0, Math.min(100, 100 - usedPercent));
+  const resetMs = window.resetsAt !== undefined ? Date.parse(window.resetsAt) : Number.NaN;
+  const resetsInMs = Number.isFinite(resetMs) ? Math.max(0, resetMs - nowMs) : null;
+  const resetCountdown = formatResetCountdown(window.resetsAt, nowMs);
+
+  const durationMins = window.windowDurationMins ?? DEFAULT_WINDOW_DURATION_MINS[window.kind];
+  let elapsedRatio: number | null = null;
+  if (resetsInMs !== null && durationMins !== null && durationMins > 0) {
+    const durationMs = durationMins * 60_000;
+    const rawElapsed = 1 - resetsInMs / durationMs;
+    elapsedRatio = Math.max(0, Math.min(1, rawElapsed));
+  }
+
+  // Pace tick marks expected remaining quota on a remaining-bar (1 - elapsedRatio).
+  const paceTickRatio = elapsedRatio === null ? null : Math.max(0, Math.min(1, 1 - elapsedRatio));
+  const isBehindPace = elapsedRatio !== null && usedPercent / 100 > elapsedRatio;
+  const isLowRemaining = remainingPercent < QUOTA_LOW_REMAINING_THRESHOLD_PERCENT;
+  const isWarning = isLowRemaining || isBehindPace;
+
+  return {
+    id: window.id,
+    kind: window.kind,
+    label: window.label,
+    usedPercent,
+    remainingPercent,
+    resetsAt: window.resetsAt ?? null,
+    resetsInMs,
+    resetCountdown,
+    elapsedRatio,
+    paceTickRatio,
+    isBehindPace,
+    isLowRemaining,
+    isWarning,
+    warningColor: isWarning ? QUOTA_WARNING_COLOR : null,
+  };
+}
+
+export function summarizeProviderQuota(
+  provider: Pick<WireProviderStatus, "usageLimits">,
+  nowMs: number,
+): ReadonlyArray<QuotaWindowEvaluation> {
+  const windows = provider.usageLimits?.windows ?? [];
+  return windows.map((window) => evaluateQuotaWindow(window, nowMs));
+}
+
+export interface CockpitSlashCommandDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly source: "builtin" | "provider";
+  readonly inputHint?: string;
+}
+
+export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<CockpitSlashCommandDefinition> = [
+  { name: "clear", description: "Start the next turn with fresh context.", source: "builtin" },
+  { name: "plan", description: "Switch composer interaction mode to Plan.", source: "builtin" },
+  {
+    name: "default",
+    description: "Switch composer interaction mode to Default.",
+    source: "builtin",
+  },
+  { name: "stop", description: "Interrupt the active run on this thread.", source: "builtin" },
+  { name: "fork", description: "Fork this thread from the latest stable run.", source: "builtin" },
+  { name: "settle", description: "Move this thread to the Settled list.", source: "builtin" },
+  {
+    name: "ultrathink",
+    description: "Enable one-shot Ultrathink reasoning for the next message.",
+    source: "builtin",
+  },
+];
+
+export function filterSlashCommands(
+  query: string,
+  providerCommands: ReadonlyArray<WireServerProviderSlashCommand> = [],
+): ReadonlyArray<CockpitSlashCommandDefinition> {
+  const normalized = query.trim().replace(/^\/+/u, "").toLowerCase();
+  const seen = new Set<string>();
+  const combined: CockpitSlashCommandDefinition[] = [];
+
+  for (const cmd of BUILTIN_SLASH_COMMANDS) {
+    seen.add(cmd.name.toLowerCase());
+    combined.push(cmd);
+  }
+  for (const cmd of providerCommands) {
+    const cleanName = cmd.name.replace(/^\/+/u, "");
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    combined.push({
+      name: cleanName,
+      description: cmd.description ?? "Provider slash command.",
+      source: "provider",
+      ...(cmd.input?.hint === undefined ? {} : { inputHint: cmd.input.hint }),
+    });
+  }
+
+  if (normalized.length === 0) return combined;
+  const prefixMatches: CockpitSlashCommandDefinition[] = [];
+  const substringMatches: CockpitSlashCommandDefinition[] = [];
+  for (const cmd of combined) {
+    const lowerName = cmd.name.toLowerCase();
+    if (lowerName.startsWith(normalized)) {
+      prefixMatches.push(cmd);
+    } else if (
+      lowerName.includes(normalized) ||
+      cmd.description.toLowerCase().includes(normalized)
+    ) {
+      substringMatches.push(cmd);
+    }
+  }
+  return [...prefixMatches, ...substringMatches];
+}

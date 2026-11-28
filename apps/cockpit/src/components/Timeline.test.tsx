@@ -1,0 +1,1328 @@
+import type {
+  WireOrchestrationV2AssistantMessageTurnItem,
+  WireOrchestrationV2DynamicToolTurnItem,
+  WireOrchestrationV2ProjectedTurnItem,
+  WireOrchestrationV2SubagentTurnItem,
+  WireOrchestrationV2ThreadProjection,
+  WireSubagentTelemetryEntry,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { act, Profiler } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { DEFAULT_COCKPIT_UI_PREFS } from "../state/localPersistence.ts";
+import { createInitialActiveThreadState } from "../state/threadSync.ts";
+import { CommandRow } from "./CommandRow.tsx";
+import { Timeline } from "./Timeline.tsx";
+
+const T0 = "2026-11-27T10:00:00.000Z";
+const T1 = "2026-11-27T10:01:00.000Z";
+
+function makeProjection(
+  threadId: string,
+  visibleTurnItems: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
+  updatedAt = T0,
+): WireOrchestrationV2ThreadProjection {
+  return {
+    thread: {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId: "proj-1",
+      title: "Timeline Test",
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: "main",
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      createdAt: T0,
+      updatedAt,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    },
+    runs: [],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    plans: [],
+    turnItems: visibleTurnItems.map((row) => row.item),
+    checkpointScopes: [],
+    contextHandoffs: [],
+    contextTransfers: [],
+    visibleTurnItems,
+    updatedAt,
+  };
+}
+
+function makeUserRow(
+  threadId: string,
+  id: string,
+  ordinal: number,
+  text: string,
+): WireOrchestrationV2ProjectedTurnItem {
+  return {
+    position: ordinal,
+    visibility: "local",
+    sourceThreadId: threadId,
+    sourceItemId: id,
+    item: {
+      id,
+      type: "user_message",
+      threadId,
+      runId: "run-1",
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed",
+      title: null,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+      createdBy: "user",
+      creationSource: "web",
+      messageId: `msg-${id}`,
+      inputIntent: "turn_start",
+      text,
+      attachments: [],
+    },
+  };
+}
+
+describe("Timeline scroll discipline, memoization, and fork sourceThreadId routing", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    useCockpitStore.getState().reset();
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    useCockpitStore.getState().reset();
+    vi.restoreAllMocks();
+  });
+
+  it("never snaps back on small upward scrolls (10px, 20px, 30px, 45px) and causes 0 extra Timeline renders on scroll", () => {
+    vi.useFakeTimers();
+    const setThreadScrollPosition = vi.fn();
+    const onOpenImage = vi.fn();
+    const rows = Array.from({ length: 12 }, (_, idx) =>
+      makeUserRow("thread-scroll", `item-${idx}`, idx, `Message ${idx}`),
+    );
+    const projection = makeProjection("thread-scroll", rows);
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-scroll",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-scroll",
+        projection,
+      },
+      setThreadScrollPosition,
+    });
+
+    let renderCount = 0;
+    act(() => {
+      root.render(
+        <Profiler
+          id="timeline"
+          onRender={() => {
+            renderCount += 1;
+          }}
+        >
+          <Timeline threadId="thread-scroll" onOpenImage={onOpenImage} />
+        </Profiler>,
+      );
+    });
+
+    const scroller = container.querySelector<HTMLDivElement>(".overflow-y-auto");
+    expect(scroller).not.toBeNull();
+
+    // Configure realistic scrollable dimensions: scrollHeight=1000, clientHeight=400 -> bottom scrollTop=600.
+    let currentScrollTop = 600;
+    Object.defineProperty(scroller!, "scrollHeight", { value: 1000, configurable: true });
+    Object.defineProperty(scroller!, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(scroller!, "scrollTop", {
+      get: () => currentScrollTop,
+      set: (value: number) => {
+        currentScrollTop = value;
+      },
+      configurable: true,
+    });
+
+    const rendersAfterMount = renderCount;
+
+    for (const deltaUp of [10, 20, 30, 45]) {
+      const targetTop = 600 - deltaUp;
+      act(() => {
+        scroller!.scrollTop = targetTop;
+        scroller!.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      expect(scroller!.scrollTop).toBe(targetTop);
+      expect(renderCount).toBe(rendersAfterMount);
+      expect(setThreadScrollPosition).not.toHaveBeenCalled();
+    }
+
+    // Even if a streaming update arrives after scrolling up 45px, user stays where they scrolled.
+    const streamedProjection = makeProjection(
+      "thread-scroll",
+      [...rows, makeUserRow("thread-scroll", "item-12", 12, "New streamed message")],
+      T1,
+    );
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: { ...state.activeThread, projection: streamedProjection },
+      }));
+    });
+    expect(scroller!.scrollTop).toBe(555);
+
+    // Debounced persistence flushes once after 250ms with the latest position.
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(setThreadScrollPosition).toHaveBeenCalledTimes(1);
+    expect(setThreadScrollPosition).toHaveBeenCalledWith("thread-scroll", {
+      scrollTop: 555,
+      followBottom: false,
+    });
+
+    // Pending scroll position also flushes immediately on pagehide.
+    setThreadScrollPosition.mockClear();
+    act(() => {
+      scroller!.scrollTop = 520;
+      scroller!.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(setThreadScrollPosition).not.toHaveBeenCalled();
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    expect(setThreadScrollPosition).toHaveBeenCalledTimes(1);
+    expect(setThreadScrollPosition).toHaveBeenCalledWith("thread-scroll", {
+      scrollTop: 520,
+      followBottom: false,
+    });
+  });
+
+  it("routes inherited command output and dynamic tool hydration to sourceThreadId in forked threads", async () => {
+    const subscribeCommandOutput = vi.fn();
+    const unsubscribeCommandOutput = vi.fn();
+    const getTurnItem = vi.fn().mockResolvedValue({ item: null });
+    const onOpenImage = vi.fn();
+
+    const inheritedCmdRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 0,
+      visibility: "inherited",
+      sourceThreadId: "thread-parent",
+      sourceItemId: "cmd-inherited-1",
+      item: {
+        id: "cmd-inherited-1",
+        type: "command_execution",
+        threadId: "thread-parent",
+        runId: "run-parent-1",
+        nodeId: "node-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: "vp test",
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+        input: "vp test run",
+        exitCode: 0,
+      },
+    };
+
+    const inheritedToolRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 1,
+      visibility: "inherited",
+      sourceThreadId: "thread-parent",
+      sourceItemId: "tool-inherited-1",
+      item: {
+        id: "tool-inherited-1",
+        type: "dynamic_tool",
+        threadId: "thread-parent",
+        runId: "run-parent-1",
+        nodeId: "node-2",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: "read_file",
+        toolName: "read_file",
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+        input: { path: "README.md" },
+        outputOmitted: true,
+      },
+    };
+
+    const projection = makeProjection("thread-fork", [inheritedCmdRow, inheritedToolRow]);
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-fork",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-fork",
+        projection,
+      },
+      subscribeCommandOutput,
+      unsubscribeCommandOutput,
+      getTurnItem,
+    });
+
+    act(() => {
+      root.render(<Timeline threadId="thread-fork" onOpenImage={onOpenImage} />);
+    });
+
+    // Two consecutive completed tool rows fold into a single expandable work-log group.
+    const groupToggle = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Ran 2 actions"),
+    );
+    expect(groupToggle).toBeDefined();
+    act(() => {
+      groupToggle!.click();
+    });
+
+    const buttons = Array.from(container.querySelectorAll("button"));
+    const cmdToggle = buttons.find((btn) => btn.textContent?.includes("vp test"));
+    const toolToggle = buttons.find((btn) => btn.textContent?.includes("read_file"));
+    expect(cmdToggle).toBeDefined();
+    expect(toolToggle).toBeDefined();
+
+    await act(async () => {
+      cmdToggle!.click();
+      toolToggle!.click();
+      await Promise.resolve();
+    });
+
+    expect(subscribeCommandOutput).toHaveBeenCalledWith("thread-parent", "cmd-inherited-1");
+    expect(getTurnItem).toHaveBeenCalledWith("thread-parent", "tool-inherited-1");
+  });
+
+  it("deduplicates non-adjacent subagent rows of the same wave while preserving interleaved reasoning rows", async () => {
+    await import("./DelegationWaveCard.tsx");
+    const subRowA: WireOrchestrationV2ProjectedTurnItem = {
+      position: 0,
+      visibility: "local",
+      sourceThreadId: "thread-dedupe",
+      sourceItemId: "item-sub-a",
+      item: {
+        id: "item-sub-a",
+        type: "subagent",
+        threadId: "thread-dedupe",
+        runId: "run-1",
+        nodeId: "node-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running",
+        title: "Seat A",
+        startedAt: T0,
+        completedAt: null,
+        updatedAt: T0,
+        subagentId: "sub-a",
+        childThreadId: "child-a",
+        origin: "app_owned",
+        providerInstanceId: "codex",
+        driver: "codex",
+        prompt: "Review A",
+        progress: "Working",
+        result: null,
+      },
+    };
+    const reasoningRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 1,
+      visibility: "local",
+      sourceThreadId: "thread-dedupe",
+      sourceItemId: "item-reason-1",
+      item: {
+        id: "item-reason-1",
+        type: "reasoning",
+        threadId: "thread-dedupe",
+        runId: "run-1",
+        nodeId: "node-2",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: "Coordinating council seats",
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+        text: "Waiting for both reviewers to finish.",
+        streaming: false,
+      },
+    };
+    const subRowB: WireOrchestrationV2ProjectedTurnItem = {
+      position: 2,
+      visibility: "local",
+      sourceThreadId: "thread-dedupe",
+      sourceItemId: "item-sub-b",
+      item: {
+        id: "item-sub-b",
+        type: "subagent",
+        threadId: "thread-dedupe",
+        runId: "run-1",
+        nodeId: "node-3",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 3,
+        status: "running",
+        title: "Seat B",
+        startedAt: T0,
+        completedAt: null,
+        updatedAt: T0,
+        subagentId: "sub-b",
+        childThreadId: "child-b",
+        origin: "app_owned",
+        providerInstanceId: "claudeAgent",
+        driver: "claudeAgent",
+        prompt: "Review B",
+        progress: "Working",
+        result: null,
+      },
+    };
+
+    const projection = makeProjection("thread-dedupe", [subRowA, reasoningRow, subRowB]);
+    useCockpitStore.setState({
+      activeThreadId: "thread-dedupe",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-dedupe",
+        projection,
+      },
+    });
+
+    await act(async () => {
+      root.render(<Timeline threadId="thread-dedupe" fleetVisible={true} onOpenImage={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelectorAll('[data-wave-card-mode="anchor"]')).toHaveLength(1);
+    expect(container.querySelectorAll(".timeline-item")).toHaveLength(2);
+    expect(container.textContent).toContain("Wave 1");
+    expect(container.textContent).toContain("Waiting for both reviewers to finish.");
+  });
+
+  it("re-pins scroll bottom on ResizeObserver growth when following bottom, does not snap when scrolled up 30px, and shows Jump to latest past 160px", () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const rows = Array.from({ length: 8 }, (_, idx) =>
+        makeUserRow("thread-resize", `item-${idx}`, idx, `Message ${idx}`),
+      );
+      useCockpitStore.setState({
+        activeThreadId: "thread-resize",
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "thread-resize",
+          projection: makeProjection("thread-resize", rows),
+        },
+      });
+
+      let renderCount = 0;
+      act(() => {
+        root.render(
+          <Profiler
+            id="timeline-resize"
+            onRender={() => {
+              renderCount += 1;
+            }}
+          >
+            <Timeline threadId="thread-resize" onOpenImage={vi.fn()} />
+          </Profiler>,
+        );
+      });
+
+      const scroller = container.querySelector<HTMLDivElement>(".overflow-y-auto")!;
+      let currentScrollHeight = 1000;
+      let currentScrollTop = 600;
+      Object.defineProperty(scroller, "scrollHeight", {
+        get: () => currentScrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(scroller, "clientHeight", {
+        value: 400,
+        configurable: true,
+      });
+      Object.defineProperty(scroller, "scrollTop", {
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = value;
+        },
+        configurable: true,
+      });
+
+      expect(resizeCallback).not.toBeNull();
+      const rendersAfterMount = renderCount;
+
+      // Async markdown / Mermaid growth while following bottom re-pins with 0 extra React renders.
+      currentScrollHeight = 1400;
+      act(() => {
+        resizeCallback!([], {} as ResizeObserver);
+      });
+      expect(scroller.scrollTop).toBe(1000);
+      expect(renderCount).toBe(rendersAfterMount);
+
+      // Scrolling up 30px disengages bottom follow so further ResizeObserver growth does NOT snap.
+      act(() => {
+        scroller.scrollTop = 970;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      expect(container.textContent).not.toContain("Jump to latest");
+      currentScrollHeight = 1600;
+      act(() => {
+        resizeCallback!([], {} as ResizeObserver);
+      });
+      expect(scroller.scrollTop).toBe(970);
+
+      // Scrolling > 160px away from bottom reveals Jump to latest; clicking it re-pins & re-enables follow.
+      act(() => {
+        scroller.scrollTop = 800;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      const jumpBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+        btn.textContent?.includes("Jump to latest"),
+      );
+      expect(jumpBtn).toBeDefined();
+      act(() => {
+        jumpBtn!.click();
+      });
+      expect(scroller.scrollTop).toBe(1200);
+      expect(container.textContent).not.toContain("Jump to latest");
+
+      currentScrollHeight = 1800;
+      act(() => {
+        resizeCallback!([], {} as ResizeObserver);
+      });
+      expect(scroller.scrollTop).toBe(1400);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("folds a 6-agent wave (2 native Codex + 4 Claude delegate_task calls) into 1 DelegationWaveCard with Tool details (4), keeps failed delegate_task visible, preserves deferredWork, and restores raw rows via showRawDelegationTools", async () => {
+    await import("./DelegationWaveCard.tsx");
+    const threadId = "thread-wave-fold";
+    const t0Ms = Date.parse(T0);
+    const expandDeferredWork = vi.fn().mockResolvedValue(undefined);
+
+    const makeDynamicToolRow = (
+      id: string,
+      ordinal: number,
+      toolName: string,
+      status: WireOrchestrationV2DynamicToolTurnItem["status"],
+      output: unknown,
+      extra?: Partial<WireOrchestrationV2DynamicToolTurnItem>,
+    ): WireOrchestrationV2ProjectedTurnItem => ({
+      position: ordinal,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: id,
+      item: {
+        id,
+        type: "dynamic_tool",
+        threadId,
+        runId: "run-council-1",
+        nodeId: `node-${id}`,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status,
+        title: toolName,
+        toolName,
+        input: { role: "reviewer", title: id },
+        output,
+        startedAt: T0,
+        completedAt: status === "completed" || status === "failed" ? T0 : null,
+        updatedAt: T0,
+        ...extra,
+      },
+    });
+
+    const makeSubagentRow = (
+      id: string,
+      ordinal: number,
+      subagentId: string,
+      childThreadId: string | null,
+      origin: "app_owned" | "provider_native",
+      driver: "codex" | "claudeAgent",
+      title: string,
+    ): WireOrchestrationV2ProjectedTurnItem => ({
+      position: ordinal,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: id,
+      item: {
+        id,
+        type: "subagent",
+        threadId,
+        runId: "run-council-1",
+        nodeId: `node-${id}`,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "running",
+        title,
+        startedAt: T0,
+        completedAt: null,
+        updatedAt: T0,
+        subagentId,
+        childThreadId,
+        origin,
+        providerInstanceId: driver,
+        driver,
+        prompt: `Review task for ${title}`,
+        progress: "Working",
+        result: null,
+      },
+    });
+
+    const makeTelemetry = (
+      key: string,
+      subagentId: string,
+      childThreadId: string | null,
+      origin: "app_owned" | "provider_native",
+      driver: "codex" | "claudeAgent",
+      title: string,
+      offsetMs: number,
+    ): WireSubagentTelemetryEntry => ({
+      key,
+      subagentId,
+      owningThreadId: threadId,
+      parentThreadId: threadId,
+      childThreadId,
+      origin,
+      waveId: "run-council-1:wave-0",
+      role: "reviewer",
+      title,
+      providerDriver: driver,
+      providerInstanceId: driver,
+      model: driver === "codex" ? "gpt-5.4" : "claude-opus-4-6",
+      nativeSessionId: origin === "provider_native" ? `native-${subagentId}` : null,
+      cwd: "/repo",
+      projectName: "Repo",
+      phase: "thinking",
+      activeToolName: null,
+      currentActivityLabel: "Reviewing",
+      latestSnippet: null,
+      workingSet: [],
+      planProgress: null,
+      tokenUsage: null,
+      pendingActions: [],
+      startedAtMs: t0Ms + offsetMs,
+      updatedAtMs: t0Ms + offsetMs + 500,
+      completedAtMs: null,
+    });
+
+    const capabilitiesRow = makeDynamicToolRow(
+      "tool-caps-1",
+      0,
+      "hobotnica.orchestrator_capabilities",
+      "completed",
+      { providers: ["codex", "claudeAgent"] },
+    );
+
+    const delegateRow1 = makeDynamicToolRow(
+      "tool-del-1",
+      1,
+      "hobotnica-direct.delegate_task",
+      "completed",
+      { taskId: "sub-claude-1", childThreadId: "child-claude-1" },
+      {
+        title: "Delegate Claude 1",
+        deferredWork: { cursor: "cursor-folded-1", itemCount: 7, lastOrdinal: 1 },
+      },
+    );
+    const delegateRow2 = makeDynamicToolRow(
+      "tool-del-2",
+      2,
+      "hobotnica-direct.delegate_task",
+      "completed",
+      { taskId: "sub-claude-2", childThreadId: "child-claude-2" },
+      { title: "Delegate Claude 2" },
+    );
+    const delegateRow3 = makeDynamicToolRow(
+      "tool-del-3",
+      3,
+      "hobotnica-direct.delegate_task",
+      "completed",
+      { taskId: "sub-claude-3", childThreadId: "child-claude-3" },
+      { title: "Delegate Claude 3" },
+    );
+    const delegateRow4 = makeDynamicToolRow(
+      "tool-del-4",
+      4,
+      "hobotnica-direct.delegate_task",
+      "completed",
+      { taskId: "sub-claude-4", childThreadId: "child-claude-4" },
+      { title: "Delegate Claude 4" },
+    );
+    const failedDelegateRow = makeDynamicToolRow(
+      "tool-del-failed",
+      5,
+      "hobotnica-direct.delegate_task",
+      "failed",
+      { error: "Quota exceeded" },
+      { title: "Failed delegate_task call" },
+    );
+
+    const nativeSub1 = makeSubagentRow(
+      "item-sub-codex-1",
+      6,
+      "sub-codex-1",
+      null,
+      "provider_native",
+      "codex",
+      "Codex Native 1",
+    );
+    const nativeSub2 = makeSubagentRow(
+      "item-sub-codex-2",
+      7,
+      "sub-codex-2",
+      null,
+      "provider_native",
+      "codex",
+      "Codex Native 2",
+    );
+    const claudeSub1 = makeSubagentRow(
+      "item-sub-claude-1",
+      8,
+      "sub-claude-1",
+      "child-claude-1",
+      "app_owned",
+      "claudeAgent",
+      "Claude Seat 1",
+    );
+    const claudeSub2 = makeSubagentRow(
+      "item-sub-claude-2",
+      9,
+      "sub-claude-2",
+      "child-claude-2",
+      "app_owned",
+      "claudeAgent",
+      "Claude Seat 2",
+    );
+    const claudeSub3 = makeSubagentRow(
+      "item-sub-claude-3",
+      10,
+      "sub-claude-3",
+      "child-claude-3",
+      "app_owned",
+      "claudeAgent",
+      "Claude Seat 3",
+    );
+    const claudeSub4 = makeSubagentRow(
+      "item-sub-claude-4",
+      11,
+      "sub-claude-4",
+      "child-claude-4",
+      "app_owned",
+      "claudeAgent",
+      "Claude Seat 4",
+    );
+
+    const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+      capabilitiesRow,
+      delegateRow1,
+      delegateRow2,
+      delegateRow3,
+      delegateRow4,
+      failedDelegateRow,
+      nativeSub1,
+      nativeSub2,
+      claudeSub1,
+      claudeSub2,
+      claudeSub3,
+      claudeSub4,
+    ];
+
+    const subagentTelemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "sub-codex-1": makeTelemetry(
+        "sub-codex-1",
+        "sub-codex-1",
+        null,
+        "provider_native",
+        "codex",
+        "Codex Native 1",
+        100,
+      ),
+      "sub-codex-2": makeTelemetry(
+        "sub-codex-2",
+        "sub-codex-2",
+        null,
+        "provider_native",
+        "codex",
+        "Codex Native 2",
+        200,
+      ),
+      "child-claude-1": makeTelemetry(
+        "child-claude-1",
+        "sub-claude-1",
+        "child-claude-1",
+        "app_owned",
+        "claudeAgent",
+        "Claude Seat 1",
+        300,
+      ),
+      "child-claude-2": makeTelemetry(
+        "child-claude-2",
+        "sub-claude-2",
+        "child-claude-2",
+        "app_owned",
+        "claudeAgent",
+        "Claude Seat 2",
+        400,
+      ),
+      "child-claude-3": makeTelemetry(
+        "child-claude-3",
+        "sub-claude-3",
+        "child-claude-3",
+        "app_owned",
+        "claudeAgent",
+        "Claude Seat 3",
+        500,
+      ),
+      "child-claude-4": makeTelemetry(
+        "child-claude-4",
+        "sub-claude-4",
+        "child-claude-4",
+        "app_owned",
+        "claudeAgent",
+        "Claude Seat 4",
+        600,
+      ),
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeProjection(threadId, rows),
+      },
+      subagentTelemetryByKey,
+      uiPrefs: { ...DEFAULT_COCKPIT_UI_PREFS, showRawDelegationTools: false },
+      expandDeferredWork,
+    });
+
+    await act(async () => {
+      root.render(<Timeline threadId={threadId} fleetVisible={true} onOpenImage={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 1 DelegationWaveCard anchor with 6 agents and Tool details (4).
+    const anchors = container.querySelectorAll('[data-wave-card-mode="anchor"]');
+    expect(anchors).toHaveLength(1);
+    expect(anchors[0]?.textContent).toContain("6 agents");
+    expect(anchors[0]?.textContent).toContain("Tool details (4)");
+
+    // 3 timeline items total: capabilities metadata row + 1 wave card + 1 failed delegate_task row.
+    expect(container.querySelectorAll(".timeline-item")).toHaveLength(3);
+
+    // Completed capabilities lookup renders friendly label instead of raw tool name.
+    expect(container.textContent).toContain("Checked model capabilities");
+    expect(container.textContent).not.toContain("hobotnica.orchestrator_capabilities");
+
+    // 0 stray completed delegate_task CommandRows at top level; failed delegate_task stays visible!
+    expect(container.textContent).not.toContain("Delegate Claude 1");
+    expect(container.textContent).not.toContain("Delegate Claude 4");
+    expect(container.textContent).toContain("Failed delegate_task call");
+
+    // deferredWork attached to the folded delegate_task row is preserved right beneath the wave card.
+    const deferredBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Show 7 collapsed work steps"),
+    );
+    expect(deferredBtn).toBeDefined();
+    act(() => {
+      deferredBtn!.click();
+    });
+    expect(expandDeferredWork).toHaveBeenCalledWith("cursor-folded-1", "tool-del-1");
+
+    // Expanding Tool details (4) reveals all 4 folded delegate_task items inside the wave drawer.
+    const detailsBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Tool details (4)"),
+    );
+    expect(detailsBtn).toBeDefined();
+    act(() => {
+      detailsBtn!.click();
+    });
+    expect(container.querySelectorAll("[data-folded-tool-id]")).toHaveLength(4);
+
+    // Setting uiPrefs.showRawDelegationTools = true restores all raw delegate_task rows + capabilities label.
+    act(() => {
+      useCockpitStore.setState({
+        uiPrefs: { showRawDelegationTools: true },
+      });
+    });
+    expect(container.textContent).toContain("Delegate Claude 1");
+    expect(container.textContent).toContain("Delegate Claude 2");
+    expect(container.textContent).toContain("Delegate Claude 3");
+    expect(container.textContent).toContain("Delegate Claude 4");
+    expect(container.textContent).toContain("hobotnica.orchestrator_capabilities");
+    expect(container.textContent).not.toContain("Tool details (4)");
+  });
+
+  it("renders editorial chat rhythm without YOU or ASSISTANT headers, uses Generating indicator on streaming replies, and renders ProviderIcon SVG in CommandRow", () => {
+    const threadId = "thread-editorial";
+    const userRow = makeUserRow(threadId, "user-1", 0, "Audit the header layout.");
+    const assistantItem: WireOrchestrationV2AssistantMessageTurnItem = {
+      id: "asst-1",
+      type: "assistant_message",
+      threadId,
+      runId: "run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "running",
+      title: null,
+      startedAt: T0,
+      completedAt: null,
+      updatedAt: T0,
+      messageId: "msg-asst-1",
+      text: "Reviewing single-row layout constraints now.",
+      streaming: true,
+    };
+    const assistantRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 1,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: assistantItem.id,
+      item: assistantItem,
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeProjection(threadId, [userRow, assistantRow]),
+      },
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    // Zero YOU / ASSISTANT role headers in rendered text.
+    const text = container.textContent ?? "";
+    expect(text).toContain("Audit the header layout.");
+    expect(text).toContain("Reviewing single-row layout constraints now.");
+    expect(text).toContain("Generating");
+    expect(text).not.toMatch(/\bYOU\b/);
+    expect(text).not.toMatch(/\bASSISTANT\b/);
+    expect(text).not.toMatch(/\bYou\b/);
+    expect(text).not.toMatch(/\bAssistant\b/);
+
+    // Track width locks onto --stream-measure with zero 74ch mid-width caps and conversational mt-4 turn rhythm.
+    const track = container.querySelector(".max-w-\\[var\\(--stream-measure\\)\\]");
+    expect(track).not.toBeNull();
+    expect(container.querySelector(".max-w-\\[920px\\]")).toBeNull();
+    expect(container.innerHTML).not.toContain("max-w-[74ch]");
+    const timelineItems = container.querySelectorAll(".timeline-item");
+    expect(timelineItems[1]?.className).toContain("mt-4");
+
+    // Standalone subagent CommandRow uses SVG ProviderIcon instead of raw geometric unicode glyphs.
+    const standaloneSubagent: WireOrchestrationV2SubagentTurnItem = {
+      id: "sub-standalone-1",
+      type: "subagent",
+      threadId,
+      runId: "run-1",
+      nodeId: "node-2",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 2,
+      status: "completed",
+      title: "Codex Inspector",
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+      subagentId: "sub-standalone",
+      childThreadId: null,
+      origin: "provider_native",
+      providerInstanceId: "codex",
+      driver: "codex",
+      prompt: "Inspect CSS tokens",
+      result: "Done",
+    };
+
+    act(() => {
+      root.render(
+        <CommandRow threadId={threadId} item={standaloneSubagent} onOpenImage={vi.fn()} />,
+      );
+    });
+
+    expect(container.querySelector('[data-provider-icon="codex"]')).not.toBeNull();
+    expect(container.textContent).not.toMatch(/[◆▲●■]/u);
+  });
+
+  it("aligns Timeline and sticky todo to --stream-measure with zero 74ch caps, right-aligned borderless user bubbles, and long-prompt auto-fold", () => {
+    const threadId = "thread-stream-align";
+    const shortUser = makeUserRow(threadId, "u-short", 0, "Keep the stream aligned.");
+    const longPromptText = Array.from({ length: 12 }, (_, idx) => `Line ${idx + 1} of prompt`).join(
+      "\n",
+    );
+    const longUser = makeUserRow(threadId, "u-long", 1, longPromptText);
+    const todoRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 2,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "todo-1",
+      item: {
+        id: "todo-1",
+        type: "todo_list",
+        threadId,
+        runId: "run-1",
+        nodeId: "node-todo",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "running",
+        title: "Plan",
+        planId: "plan-1",
+        explanation: "Align stream",
+        startedAt: T0,
+        completedAt: null,
+        updatedAt: T0,
+        steps: [
+          { id: "s1", text: "Align edges", status: "completed" },
+          { id: "s2", text: "Verify layout", status: "running" },
+        ],
+      },
+    };
+    const assistantRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 3,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "asst-align-1",
+      item: {
+        id: "asst-align-1",
+        type: "assistant_message",
+        threadId,
+        runId: "run-1",
+        nodeId: "node-a1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 3,
+        status: "completed",
+        title: null,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+        messageId: "msg-a1",
+        text: "Everything is aligned to the single vertical stream axis.",
+        streaming: false,
+      },
+    };
+
+    const alignedProjection: WireOrchestrationV2ThreadProjection = {
+      ...makeProjection(threadId, [shortUser, longUser, todoRow, assistantRow]),
+      plans: [
+        {
+          id: "plan-1",
+          kind: "todo_list",
+          threadId,
+          runId: "run-1",
+          nodeId: "node-todo",
+          status: "active",
+          explanation: "Align stream",
+          steps: [
+            { id: "s1", text: "Align edges", status: "completed" },
+            { id: "s2", text: "Verify layout", status: "running" },
+          ],
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: alignedProjection,
+      },
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    // Both sticky todo and timeline stream lock onto var(--stream-measure) with zero 920px or 74ch caps.
+    const measureContainers = container.querySelectorAll(".max-w-\\[var\\(--stream-measure\\)\\]");
+    expect(measureContainers.length).toBeGreaterThanOrEqual(2);
+    expect(container.innerHTML).not.toContain("max-w-[920px]");
+    expect(container.innerHTML).not.toContain("max-w-[74ch]");
+    expect(container.innerHTML).toContain("text-[var(--status-success)]");
+    expect(container.innerHTML).not.toContain("text-[var(--provider-codex)]");
+
+    // User messages render right-aligned in borderless rounded-2xl bubbles.
+    const userRows = container.querySelectorAll<HTMLDivElement>('[data-message-role="user"]');
+    expect(userRows).toHaveLength(2);
+    expect(userRows[0]?.className).toContain("items-end");
+    const bubble = userRows[0]?.firstElementChild as HTMLElement | null;
+    expect(bubble?.className).toContain("rounded-2xl");
+    expect(bubble?.className).toContain("bg-[var(--surface-message)]");
+    expect(bubble?.className).not.toMatch(/\bborder(?:-[^\s]+)?\b/);
+
+    // Long user prompt folds by default with a borderless Show full message / Show less toggle.
+    const expandBtn = Array.from(userRows[1]!.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Show full message"),
+    );
+    expect(expandBtn).toBeDefined();
+    expect(userRows[1]!.innerHTML).toContain("max-h-44");
+    act(() => {
+      expandBtn!.click();
+    });
+    expect(userRows[1]!.textContent).toContain("Show less");
+    expect(userRows[1]!.innerHTML).not.toContain("max-h-44");
+  });
+
+  it("groups consecutive completed tool runs into collapsible borderless work-log rows while keeping standalone, running, and failed tools immediately visible", () => {
+    const threadId = "thread-worklog-group";
+    const makeCmd = (
+      id: string,
+      ordinal: number,
+      title: string,
+      status: "completed" | "running" | "failed",
+      exitCode?: number,
+    ): WireOrchestrationV2ProjectedTurnItem => ({
+      position: ordinal,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: id,
+      item: {
+        id,
+        type: "command_execution",
+        threadId,
+        runId: "run-1",
+        nodeId: `node-${id}`,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status,
+        title,
+        input: title,
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        startedAt: T0,
+        completedAt: status === "completed" || status === "failed" ? T0 : null,
+        updatedAt: T0,
+      },
+    });
+    const makeSearch = (
+      id: string,
+      ordinal: number,
+      pattern: string,
+    ): WireOrchestrationV2ProjectedTurnItem => ({
+      position: ordinal,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: id,
+      item: {
+        id,
+        type: "file_search",
+        threadId,
+        runId: "run-1",
+        nodeId: `node-${id}`,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: `Search ${pattern}`,
+        pattern,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+      },
+    });
+
+    const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+      makeUserRow(threadId, "u1", 0, "Run checks"),
+      makeCmd("c1", 1, "vp fmt", "completed", 0),
+      makeCmd("c2", 2, "vp lint", "completed", 0),
+      makeCmd("c3", 3, "vp test", "completed", 0),
+      makeCmd("c-fail", 4, "vp build", "failed", 1),
+      makeSearch("s1", 5, "Timeline"),
+      makeSearch("s2", 6, "CommandRow"),
+      makeCmd("c-run", 7, "vp dev", "running"),
+      makeUserRow(threadId, "u2", 8, "One more"),
+      makeCmd("c-single", 9, "git status", "completed", 0),
+    ];
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeProjection(threadId, rows),
+      },
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    // 3 consecutive completed commands collapse into "Ran 3 commands"; 2 searches into "Searched 2 files".
+    const groups = container.querySelectorAll('[data-work-log-group="true"]');
+    expect(groups).toHaveLength(2);
+    expect(groups[0]?.textContent).toContain("Ran 3 commands");
+    expect(groups[1]?.textContent).toContain("Searched 2 files");
+
+    // Collapsed commands are hidden until expanded, while failed, running, and standalone tools stay visible.
+    expect(container.textContent).not.toContain("vp fmt");
+    expect(container.textContent).toContain("vp build");
+    expect(container.textContent).toContain("exit 1");
+    expect(container.textContent).toContain("vp dev");
+    expect(container.textContent).toContain("git status");
+    expect(container.textContent).not.toContain("exit 0");
+
+    // Expanding the command group reveals all 3 borderless command rows with no noisy "exit 0" badges.
+    const cmdGroupBtn = groups[0]?.querySelector<HTMLButtonElement>("button");
+    expect(cmdGroupBtn?.getAttribute("aria-expanded")).toBe("false");
+    act(() => {
+      cmdGroupBtn!.click();
+    });
+    expect(cmdGroupBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("vp fmt");
+    expect(container.textContent).toContain("vp lint");
+    expect(container.textContent).toContain("vp test");
+    expect(container.textContent).not.toContain("exit 0");
+  });
+
+  it("presents Hobotnica MCP tools with clean human labels and strips hobotnica/hobotnica-direct prefixes", () => {
+    const threadId = "thread-mcp-labels";
+    const makeMcpRow = (
+      id: string,
+      toolName: string,
+      status: WireOrchestrationV2DynamicToolTurnItem["status"],
+      input?: unknown,
+    ): WireOrchestrationV2DynamicToolTurnItem => ({
+      id,
+      type: "dynamic_tool",
+      threadId,
+      runId: "run-1",
+      nodeId: `node-${id}`,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status,
+      title: toolName,
+      toolName,
+      input,
+      startedAt: T0,
+      completedAt: status === "completed" ? T0 : null,
+      updatedAt: T0,
+    });
+
+    const cases: ReadonlyArray<{
+      readonly item: WireOrchestrationV2DynamicToolTurnItem;
+      readonly expected: string;
+    }> = [
+      {
+        item: makeMcpRow("m1", "hobotnica.orchestrator_capabilities", "completed"),
+        expected: "Checked model capabilities",
+      },
+      {
+        item: makeMcpRow("m2", "hobotnica-direct.hobotnica_thread_wait", "completed"),
+        expected: "Waited for thread",
+      },
+      {
+        item: makeMcpRow("m3", "hobotnica.hobotnica_thread_launch", "completed"),
+        expected: "Launched project thread",
+      },
+      {
+        item: makeMcpRow("m4", "hobotnica_thread_read", "completed"),
+        expected: "Read thread",
+      },
+      {
+        item: makeMcpRow("m5", "hobotnica-direct.delegate_task", "completed"),
+        expected: "Delegated child task",
+      },
+      {
+        item: makeMcpRow("m6", "hobotnica-direct.hobotnica_thread_wait", "running"),
+        expected: "Waiting for thread",
+      },
+      {
+        item: makeMcpRow("m7", "hobotnica.hobotnica_queue", "completed", { action: "list" }),
+        expected: "Listed queued messages",
+      },
+    ];
+
+    for (const entry of cases) {
+      act(() => {
+        root.render(<CommandRow threadId={threadId} item={entry.item} onOpenImage={vi.fn()} />);
+      });
+      expect(container.textContent).toContain(entry.expected);
+      expect(container.textContent).not.toContain("hobotnica-direct.");
+      expect(container.textContent).not.toContain("hobotnica.hobotnica_");
+      expect(container.textContent).not.toContain("hobotnica.orchestrator_");
+    }
+  });
+});

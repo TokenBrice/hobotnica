@@ -1,0 +1,71 @@
+# Hobotnica User Guide
+
+Welcome to Hobotnica. This guide explains how Hobotnica works, what you need before starting, what to expect, and where to find documentation for every feature.
+
+## How Hobotnica works
+
+Hobotnica is a local, loopback-first control plane and multi-agent cockpit for coding agents. A Node HTTP/WebSocket server (`hobotnica` in `apps/server`) drives the coding agents installed on your machine and serves a fast, zero-Effect React cockpit (`@hobotnica/cockpit` in `apps/cockpit`) in your browser or an isolated Linux Wayland Chromium app window.
+
+### Core concepts
+
+- **Local server & Cockpit**: The `hobotnica` server runs on the machine holding your code and provider CLIs, binding strictly to loopback (`127.0.0.1`, default port `3873`). The browser-based cockpit connects over authenticated HTTP and WebSocket to manage threads, subagent fleets, and GitHub pull requests.
+- **Hobotnica is not a harness**: It drives the agent harnesses you already have—**Claude Code**, **Codex**, **Google Antigravity**, and any [ACP](./providers-acp.md) agent (including GLM / Z.AI via ACP). You can switch providers or models mid-thread and let one agent delegate tasks to another.
+- **Projects**: A project points to a folder on your machine (a single Git repo, a [multi-repo folder](./multi-repo-projects.md), or a plain folder).
+- **Threads & Worktrees**: Each task gets its own **thread**. Run a thread in the project's main checkout, or create an isolated Git **worktree** so multiple agents can work in parallel without stepping on each other.
+- **Fleet Rail & Council Compare**: Inspect parallel delegated and provider-native subagents in the **Fleet Rail** (`Alt+3`), drill into live output in the **Live Child Inspector** (`Alt+4`), and compare outputs side-by-side in **Council Compare** (`Alt+C`).
+- **Permission modes**: Control per thread whether an agent asks before acting (**Supervised**), auto-approves file edits (**Auto-accept edits**), uses provider auto-review (**Auto**), or runs without prompts (**Full access**).
+
+## Prerequisites and expectations
+
+- **Bring your own subscription or API keys**: Hobotnica is free and does not resell tokens. You need at least **one installed, authenticated provider** on your machine before starting a thread (for example, `claude auth login`, `codex login`, or signing into Antigravity from Settings).
+- **Code stays on your machine**: Your code and prompts go directly from your machine to your chosen provider. Hobotnica binds strictly to loopback by default and has no cloud relay.
+- **Isolated runtime home**: Production state lives under `~/.local/share/hobotnica/userdata` (and development runs default to `<repo>/.hobotnica/dev`). Runtime isolation guards (`StockT3HomeForbiddenError`) refuse any path resolving into stock `~/.t3`.
+- **Git is optional but unlocks worktrees and PRs**: Branching, isolated worktrees, checkpoints, and GitHub pull request tracking require a Git repository (and `gh` or a GitHub token for PR features).
+
+## Quickstart
+
+1. **Build and install Hobotnica** ([Install Hobotnica](./install.md)).
+2. **Set up at least one agent** via **Settings → Providers & Auth** (`Ctrl+,`), or sign in from your terminal (`claude auth login`, `codex login`).
+3. **Add or clone a project** and start a thread ([Working with threads](./thread-sidebar.md)).
+4. **Optional — Linux user service & Hyprland**: Install the `systemd --user` service and native Wayland Chromium launcher ([Linux background service](./background-service.md)).
+
+---
+
+## Documentation index
+
+### Getting started
+
+- [Install Hobotnica](./install.md) — Building from source, CLI usage, Linux user service, and provider setup.
+- [FAQ](./faq.md) — Common questions on harnesses, subscriptions, isolation, and troubleshooting.
+
+### Everyday workflow
+
+- [Working with threads](./thread-sidebar.md) — Starting threads, worktrees, pinning, settling, archiving, and searching.
+- [Messages and context](./composer.md) — Composer, attachments, queueing/steering, slash commands, model picker, and rewind.
+- [Permission modes](./permission-modes.md) — Supervised, Auto-accept edits, Auto, Full access, push-hook prompts, and provider differences.
+- [Subagents and Fleet Rail](./subagents.md) — Parallel delegated and provider-native subagents, Live Child Inspector, Council Compare, and ClaudeVille bridge.
+- [Source control (GitHub)](./source-control.md) — GitHub authentication, adding/cloning projects, PR pills, linked PRs, and PR watching.
+- [Visual replies (HTML renders)](./html-renders.md) — Sandboxed inline HTML charts, diagrams, and mockups.
+
+### Projects & customization
+
+- [Settings and project overrides](./project-settings.md) — Cockpit settings, `settings.json`, worktree cleanup, and auto-settlement.
+- [Project configuration (`hobotnica.json`) and actions](./hobotnica-json.md) — Checked-in repo config (`hobotnica.json`, with `t3.json` fallback), scripts, and schema reference.
+- [Projects with several repositories](./multi-repo-projects.md) — Multi-repo folders, external folders (`--track`), submodules, and custom worktree layouts.
+- [Text generation models](./text-generation.md) — Fast API models for thread titles, commit messages, and PR descriptions.
+- [Keybindings](./keybindings.md) — Physical-key (`event.code`) Cockpit shortcuts and `keybindings.json`.
+- [Usage and quotas](./usage.md) — Quota micro-bars and usage-limit recovery.
+
+### Providers
+
+- [Codex](./providers-codex.md) — Codex CLI login, shadow-home multi-account, image generation, async questions, and options.
+- [Claude](./providers-claude.md) — Multi-account `CLAUDE_CONFIG_DIR`, idle compaction, skills, MCP OAuth, and OpenRouter.
+- [Antigravity](./providers-antigravity.md) — Managed runtime, Google/Vertex sign-in and `agy` CLI import, skills, and attachments.
+- [ACP providers](./providers-acp.md) — ACP Registry agents, local ACP commands, and GLM (Z.AI) ACP setup.
+
+### Integrations & operations
+
+- [Outside agents](./outside-agents.md) — Connecting local MCP clients to `/mcp` with bearer auth, plus `hobotnica thread` host scripting.
+- [Secrets](./secrets.md) — Private in-thread agent secret request cards (`request_secret`).
+- [Linux background service & Hyprland](./background-service.md) — `systemd --user` service, Wayland Chrome launcher, ClaudeVille bridge, and `hobotnica doctor`.
+- [CLI reference (`hobotnica`)](./cli.md) — Complete overview of `hobotnica` subcommands.

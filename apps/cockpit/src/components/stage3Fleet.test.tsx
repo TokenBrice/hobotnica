@@ -1,0 +1,2029 @@
+import type {
+  WireOrchestrationV2AssistantMessageTurnItem,
+  WireOrchestrationV2CommandExecutionTurnItem,
+  WireOrchestrationV2DynamicToolTurnItem,
+  WireOrchestrationV2NativeChildWork,
+  WireOrchestrationV2Run,
+  WireOrchestrationV2Subagent,
+  WireOrchestrationV2SubagentSummary,
+  WireOrchestrationV2ThreadProjection,
+  WireSubagentTelemetryEntry,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { act, Profiler } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { getActiveElapsedTimerCount } from "../state/elapsedTimer.ts";
+import {
+  groupFleetAgentsByWave,
+  selectFleetAgentsForThread,
+  type FleetAgentEntry,
+} from "../state/fleetReducer.ts";
+import { createInitialActiveThreadState } from "../state/threadSync.ts";
+import { CouncilCompare, resolveCompareCandidateKeys } from "./CouncilCompare.tsx";
+import { DelegationWaveCard } from "./DelegationWaveCard.tsx";
+import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { FleetRail } from "./FleetRail.tsx";
+import { LiveChildInspector } from "./LiveChildInspector.tsx";
+
+const T0 = "2026-11-27T10:00:00.000Z";
+const T0_MS = Date.parse(T0);
+
+function makeTelemetry(
+  overrides: Partial<WireSubagentTelemetryEntry> & {
+    readonly key: string;
+    readonly subagentId: string;
+    readonly owningThreadId: string;
+  },
+): WireSubagentTelemetryEntry {
+  return {
+    parentThreadId: overrides.owningThreadId,
+    childThreadId: null,
+    origin: "app_owned",
+    waveId: "run-1:wave-0",
+    role: "reviewer",
+    title: "Reviewer",
+    providerDriver: "codex",
+    providerInstanceId: "codex",
+    model: "gpt-6.2-astra",
+    nativeSessionId: null,
+    cwd: "/repo",
+    projectName: "Repo",
+    phase: "thinking",
+    activeToolName: null,
+    currentActivityLabel: "Reviewing changes",
+    latestSnippet: "Inspecting diff",
+    workingSet: [],
+    planProgress: null,
+    tokenUsage: null,
+    pendingActions: [],
+    startedAtMs: T0_MS,
+    updatedAtMs: T0_MS + 1_000,
+    completedAtMs: null,
+    ...overrides,
+  };
+}
+
+function makeSubagentRecord(
+  overrides: Partial<WireOrchestrationV2Subagent> & {
+    readonly id: string;
+    readonly threadId: string;
+  },
+): WireOrchestrationV2Subagent {
+  return {
+    runId: "run-2",
+    parentNodeId: "node-root",
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: "codex",
+    providerInstanceId: "codex",
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    title: "Council Seat",
+    model: "gpt-6.2-astra",
+    modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+    status: "completed",
+    prompt: "Review the patch",
+    result: null,
+    startedAt: T0,
+    updatedAt: T0,
+    completedAt: T0,
+    ...overrides,
+  };
+}
+
+function makeSummary(
+  overrides: Partial<WireOrchestrationV2SubagentSummary> & {
+    readonly key: string;
+    readonly subagentId: string;
+    readonly threadId: string;
+  },
+): WireOrchestrationV2SubagentSummary {
+  return {
+    runId: "run-2",
+    origin: "app_owned",
+    driver: "codex",
+    providerInstanceId: "codex",
+    childThreadId: null,
+    waveId: "run-2:wave-0",
+    role: "reviewer",
+    title: "Council Seat",
+    model: "gpt-6.2-astra",
+    status: "completed",
+    phase: "completed",
+    promptPreview: "Review the patch",
+    resultPreview: null,
+    activeToolName: null,
+    currentActivityLabel: null,
+    latestSnippet: null,
+    pendingActionCount: 0,
+    startedAtMs: T0_MS + 20_000,
+    updatedAtMs: T0_MS + 30_000,
+    completedAtMs: T0_MS + 30_000,
+    ...overrides,
+  };
+}
+
+function makeBaseProjection(
+  threadId: string,
+  overrides?: Partial<WireOrchestrationV2ThreadProjection>,
+): WireOrchestrationV2ThreadProjection {
+  return {
+    thread: {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId: "proj-1",
+      title: `Thread ${threadId}`,
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: "main",
+      worktreePath: "/repo",
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      createdAt: T0,
+      updatedAt: T0,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    },
+    runs: [],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    plans: [],
+    turnItems: [],
+    checkpointScopes: [],
+    contextHandoffs: [],
+    contextTransfers: [],
+    visibleTurnItems: [],
+    updatedAt: T0,
+    ...overrides,
+  };
+}
+
+function makeActiveRun(threadId: string, runId: string): WireOrchestrationV2Run {
+  return {
+    id: runId,
+    threadId,
+    ordinal: 1,
+    status: "running",
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+    providerThreadId: null,
+    userMessageId: "msg-1",
+    rootNodeId: "node-1",
+    activeAttemptId: "att-1",
+    queuePosition: null,
+    requestedAt: T0,
+    startedAt: T0,
+    completedAt: null,
+    contextHandoffId: null,
+  };
+}
+
+function setNativeTextareaValue(element: HTMLTextAreaElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  setter?.call(element, value);
+  element.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll("button")).find((btn) =>
+    (btn.textContent ?? "").trim().includes(text),
+  );
+}
+
+async function flushMarkdownRender(): Promise<void> {
+  await act(async () => {
+    await loadWordsMarkdown();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer components", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    useCockpitStore.getState().reset();
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    Object.defineProperty(window, "innerWidth", {
+      value: 1024,
+      configurable: true,
+      writable: true,
+    });
+    useCockpitStore.getState().reset();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("ElapsedTimer updates DOM textContent on 1s ticks with 0 extra React renders and cleans up on completion/unmount", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+
+    let renderCount = 0;
+    const onRender = () => {
+      renderCount += 1;
+    };
+
+    act(() => {
+      root.render(
+        <Profiler id="elapsed-timer-test" onRender={onRender}>
+          <ElapsedTimer startedAtMs={T0_MS} completedAtMs={null} />
+        </Profiler>,
+      );
+    });
+
+    const span = container.querySelector("span");
+    expect(span).not.toBeNull();
+    expect(span?.className).toContain("tabular-nums");
+    expect(span?.textContent).toBe("0s");
+    expect(renderCount).toBe(1);
+    expect(getActiveElapsedTimerCount()).toBe(1);
+
+    vi.advanceTimersByTime(1_000);
+    expect(span?.textContent).toBe("1s");
+    expect(renderCount).toBe(1);
+
+    vi.advanceTimersByTime(1_000);
+    expect(span?.textContent).toBe("2s");
+    expect(renderCount).toBe(1);
+
+    vi.advanceTimersByTime(1_000);
+    expect(span?.textContent).toBe("3s");
+    expect(renderCount).toBe(1);
+
+    // Completing the timer deregisters it immediately and freezes the final duration.
+    act(() => {
+      root.render(
+        <Profiler id="elapsed-timer-test" onRender={onRender}>
+          <ElapsedTimer startedAtMs={T0_MS} completedAtMs={T0_MS + 65_000} />
+        </Profiler>,
+      );
+    });
+    expect(span?.textContent).toBe("1m 05s");
+    expect(getActiveElapsedTimerCount()).toBe(0);
+
+    // Re-mounting active then unmounting must also deregister cleanly.
+    act(() => {
+      root.render(<ElapsedTimer startedAtMs={T0_MS} completedAtMs={null} />);
+    });
+    expect(getActiveElapsedTimerCount()).toBe(1);
+
+    act(() => {
+      root.unmount();
+    });
+    expect(getActiveElapsedTimerCount()).toBe(0);
+    root = createRoot(container);
+  });
+
+  it("FleetRail renders reverse-chronological waves, filters Active/All/Failed, renders provider bars + glyphs + planProgress, triggers Review/CV/Stop, and shows partial-failure banner on Stop Wave", async () => {
+    const focusInClaudeVille = vi.fn().mockResolvedValue({
+      ok: true,
+      status: "focused",
+    });
+    const stopSubagentWave = vi.fn().mockResolvedValue({
+      stopped: ["sub-2a"],
+      failed: [{ subagentId: "sub-2b", error: "RPC timeout" }],
+    });
+    const stopSubagent = vi.fn().mockResolvedValue(undefined);
+    const loadThreadSubagents = vi.fn().mockResolvedValue(undefined);
+
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-1": makeTelemetry({
+        key: "child-1",
+        subagentId: "sub-1",
+        owningThreadId: "thread-1",
+        childThreadId: "child-1",
+        waveId: "run-1:wave-0",
+        title: "Old Wave Failed Seat",
+        providerDriver: "gemini",
+        providerInstanceId: "antigravity",
+        model: "gemini-3-pro",
+        phase: "failed",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 5_000,
+        completedAtMs: T0_MS + 5_000,
+      }),
+      "child-2a": makeTelemetry({
+        key: "child-2a",
+        subagentId: "sub-2a",
+        owningThreadId: "thread-1",
+        childThreadId: "child-2a",
+        waveId: "run-2:wave-0",
+        title: "Codex Implementer",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        model: "gpt-6.2-astra",
+        phase: "tool_running",
+        activeToolName: "bash",
+        currentActivityLabel: "vp test run",
+        planProgress: { completed: 2, total: 4, currentStep: "Verify types" },
+        pendingActions: [
+          {
+            kind: "approval",
+            targetThreadId: "child-2a",
+            requestId: "req-1",
+            audience: "operator",
+            summary: "Run migration",
+            awaitingSinceMs: T0_MS + 12_000,
+          },
+        ],
+        startedAtMs: T0_MS + 10_000,
+        updatedAtMs: T0_MS + 15_000,
+      }),
+      "sub-2b": makeTelemetry({
+        key: "sub-2b",
+        subagentId: "sub-2b",
+        owningThreadId: "thread-1",
+        childThreadId: null,
+        origin: "provider_native",
+        nativeSessionId: "native-sess-2b",
+        waveId: "run-2:wave-0",
+        title: "Claude Reviewer",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        model: "opus-5.5",
+        phase: "thinking",
+        currentActivityLabel: "Auditing contracts",
+        startedAtMs: T0_MS + 11_000,
+        updatedAtMs: T0_MS + 16_000,
+      }),
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: makeBaseProjection("thread-1", {
+          runs: [makeActiveRun("thread-1", "run-2")],
+        }),
+      },
+      subagentTelemetryByKey: telemetryByKey,
+      threadSubagentsByThreadId: {
+        "thread-1": {
+          entries: [],
+          nextCursor: "cursor-older-1",
+          loading: false,
+          loaded: true,
+        },
+      },
+      focusInClaudeVille,
+      stopSubagentWave,
+      stopSubagent,
+      loadThreadSubagents,
+    });
+
+    act(() => {
+      root.render(<FleetRail threadId="thread-1" />);
+    });
+
+    // Reverse-chronological waves: Wave 2 first (expanded), Wave 1 second (collapsed).
+    const sections = Array.from(container.querySelectorAll("section[data-wave-id]"));
+    expect(sections.map((el) => el.getAttribute("data-wave-id"))).toEqual([
+      "run-2:wave-0",
+      "run-1:wave-0",
+    ]);
+    expect(container.textContent).toContain("Wave 2");
+    expect(container.textContent).toContain("Wave 1");
+    expect(container.textContent).toContain("Codex Implementer");
+    expect(container.textContent).toContain("Claude Reviewer");
+    // Wave 1 is collapsed by default.
+    expect(container.textContent).not.toContain("Old Wave Failed Seat");
+
+    // 3px provider bar + SVG provider icons (no raw geometric glyphs) + planProgress + Native origin pill.
+    expect(container.querySelector('[data-provider-bar="codex"]')).not.toBeNull();
+    expect(container.querySelector('[data-provider-bar="claude"]')).not.toBeNull();
+    expect(container.querySelector('[data-provider-icon="codex"]')).not.toBeNull();
+    expect(container.querySelector('[data-provider-icon="claude"]')).not.toBeNull();
+    expect(container.textContent).not.toMatch(/[◆▲●■]/u);
+    expect(container.textContent).toContain("2/4");
+    expect(container.textContent).toContain("Verify types");
+    expect(container.textContent).toContain("Native");
+
+    // Amber "Review" triggers targeted requestFocusNeedsYou with childKey + requestId.
+    const beforeNonce = useCockpitStore.getState().focusNeedsYouNonce;
+    const reviewButton = findButtonByText(container, "Review");
+    expect(reviewButton).toBeDefined();
+    act(() => {
+      reviewButton!.click();
+    });
+    expect(useCockpitStore.getState().focusNeedsYouNonce).toBe(beforeNonce + 1);
+    expect(useCockpitStore.getState().focusNeedsYouTarget).toEqual({
+      nonce: beforeNonce + 1,
+      childKey: "child-2a",
+      requestId: "req-1",
+    });
+
+    // Card action menu exposes spelled-out "Open in ClaudeVille" and shows inline "Focused" feedback.
+    const claudeCard = container.querySelector('[data-fleet-agent-key="sub-2b"]')!;
+    const menuTrigger = claudeCard.querySelector<HTMLButtonElement>(
+      'button[aria-label="Card actions for Claude Reviewer"]',
+    );
+    expect(menuTrigger).not.toBeNull();
+    act(() => {
+      menuTrigger!.click();
+    });
+    const openCvItem = Array.from(
+      claudeCard.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+    ).find((btn) => (btn.textContent ?? "").includes("Open in ClaudeVille"));
+    expect(openCvItem).toBeDefined();
+    await act(async () => {
+      openCvItem!.click();
+      await Promise.resolve();
+    });
+    expect(focusInClaudeVille).toHaveBeenCalledWith({
+      threadId: "thread-1",
+      subagentId: "sub-2b",
+      nativeSessionId: "native-sess-2b",
+      provider: "claudeAgent",
+    });
+    expect(claudeCard.textContent).toContain("Focused");
+
+    // 1-click "Stop" calls unified stopSubagent.
+    const codexCard = container.querySelector('[data-fleet-agent-key="child-2a"]')!;
+    const stopCardButton = findButtonByText(codexCard, "Stop");
+    expect(stopCardButton).toBeDefined();
+    await act(async () => {
+      stopCardButton!.click();
+      await Promise.resolve();
+    });
+    expect(stopSubagent).toHaveBeenCalledWith("thread-1", {
+      subagentId: "sub-2a",
+      childThreadId: "child-2a",
+      runId: "run-2",
+    });
+
+    // "Stop Wave" calls stopSubagentWave and renders dismissible partial-failure banner.
+    const stopWaveButton = findButtonByText(container, "Stop Wave");
+    expect(stopWaveButton).toBeDefined();
+    await act(async () => {
+      stopWaveButton!.click();
+      await Promise.resolve();
+    });
+    expect(stopSubagentWave).toHaveBeenCalledWith("thread-1", ["sub-2a", "sub-2b"]);
+    const alertBanner = container.querySelector('[role="alert"]');
+    expect(alertBanner?.textContent).toContain("Stopped 1 of 2 agents; failed:");
+    expect(alertBanner?.textContent).toContain("sub-2b (RPC timeout)");
+
+    // Dismissing the banner removes it.
+    const dismissButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Dismiss wave stop failure banner"]',
+    );
+    expect(dismissButton).not.toBeNull();
+    act(() => {
+      dismissButton!.click();
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    // Filter tabs: Failed shows only Old Wave Failed Seat; Active shows only Wave 2 active seats.
+    const failedTab = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).find((tab) => tab.textContent?.includes("Failed"));
+    expect(failedTab).toBeDefined();
+    act(() => {
+      failedTab!.click();
+    });
+    expect(container.textContent).toContain("Old Wave Failed Seat");
+    expect(container.textContent).not.toContain("Codex Implementer");
+
+    const activeTab = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).find((tab) => tab.textContent?.includes("Active"));
+    act(() => {
+      activeTab!.click();
+    });
+    expect(container.textContent).toContain("Codex Implementer");
+    expect(container.textContent).not.toContain("Old Wave Failed Seat");
+
+    // Highlighting Wave 1 auto-switches filter if needed, expands Wave 1, and scrolls header into view.
+    const scrollIntoViewSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+    act(() => {
+      useCockpitStore.getState().highlightWave("run-1:wave-0");
+    });
+    expect(container.textContent).toContain("Old Wave Failed Seat");
+    expect(scrollIntoViewSpy).toHaveBeenCalled();
+
+    // Load older waves footer button calls loadThreadSubagents.
+    const loadOlderButton = findButtonByText(container, "Load older waves");
+    expect(loadOlderButton).toBeDefined();
+    await act(async () => {
+      loadOlderButton!.click();
+      await Promise.resolve();
+    });
+    expect(loadThreadSubagents).toHaveBeenCalledWith("thread-1");
+  });
+
+  it("DelegationWaveCard switches cleanly between 1-line anchor (fleetVisible=true) and 2-column chip grid (fleetVisible=false)", () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-a": makeTelemetry({
+        key: "child-a",
+        subagentId: "sub-a",
+        owningThreadId: "thread-1",
+        childThreadId: "child-a",
+        waveId: "run-1:wave-0",
+        title: "Seat Alpha",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        phase: "thinking",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 1_000,
+      }),
+      "child-b": makeTelemetry({
+        key: "child-b",
+        subagentId: "sub-b",
+        owningThreadId: "thread-1",
+        childThreadId: "child-b",
+        waveId: "run-1:wave-0",
+        title: "Seat Beta",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "approval",
+            targetThreadId: "child-b",
+            requestId: "req-b",
+            audience: "operator",
+            summary: "Approve write",
+            awaitingSinceMs: T0_MS + 2_000,
+          },
+        ],
+        startedAtMs: T0_MS + 1_000,
+        updatedAtMs: T0_MS + 2_000,
+      }),
+    };
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-1",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    const highlightWave = vi.fn();
+    const inspectSubagent = vi.fn();
+    const openCompareWithKeys = vi.fn();
+    useCockpitStore.setState({ highlightWave, inspectSubagent, openCompareWithKeys });
+
+    // fleetVisible=true -> 1-line anchor bar only, no agent grid cards.
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={true} />);
+    });
+    expect(container.querySelector('[data-wave-card-mode="anchor"]')).not.toBeNull();
+    expect(container.querySelector('[data-wave-card-mode="grid"]')).toBeNull();
+    expect(container.textContent).toContain("Wave 1");
+    expect(container.textContent).toContain("2 agents");
+    expect(container.textContent).not.toContain("Seat Alpha");
+
+    const anchorButton = container.querySelector<HTMLButtonElement>(
+      '[data-wave-card-mode="anchor"] button',
+    );
+    act(() => {
+      anchorButton!.click();
+    });
+    expect(highlightWave).toHaveBeenCalledWith("run-1:wave-0");
+
+    // fleetVisible=false -> 2-column live chip grid, clicking a chip inspects it.
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />);
+    });
+    expect(container.querySelector('[data-wave-card-mode="grid"]')).not.toBeNull();
+    expect(container.querySelector('[data-wave-card-mode="anchor"]')).toBeNull();
+    expect(container.textContent).toContain("Seat Alpha");
+    expect(container.textContent).toContain("Seat Beta");
+
+    const alphaChipButton = findButtonByText(container, "Seat Alpha");
+    expect(alphaChipButton).toBeDefined();
+    act(() => {
+      alphaChipButton!.click();
+    });
+    expect(inspectSubagent).toHaveBeenCalledWith({
+      key: "child-a",
+      owningThreadId: "thread-1",
+      subagentId: "sub-a",
+      childThreadId: "child-a",
+      origin: "app_owned",
+    });
+  });
+
+  it("LiveChildInspector renders app_owned tabs + Direct Steer dispatch AND provider_native snapshot refresh without extra thread subscriptions", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 22 });
+    const refreshNativeChildWork = vi.fn().mockResolvedValue(undefined);
+    const inspectSubagentSpy = vi.fn();
+
+    const commandItem: WireOrchestrationV2CommandExecutionTurnItem = {
+      type: "command_execution",
+      id: "item-cmd-1",
+      threadId: "child-1",
+      runId: "child-run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      input: "vp test run src/state/fleetReducer.test.ts",
+      title: "Run fleet tests",
+      output: "All tests passed",
+      exitCode: 0,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    };
+
+    const assistantItem: WireOrchestrationV2AssistantMessageTurnItem = {
+      type: "assistant_message",
+      id: "item-asst-1",
+      threadId: "child-1",
+      runId: "child-run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 2,
+      status: "completed",
+      title: null,
+      messageId: "msg-asst-1",
+      text: "## Summary\nAll checks are green.",
+      streaming: false,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    };
+
+    const childProjection = makeBaseProjection("child-1", {
+      runs: [makeActiveRun("child-1", "child-run-1")],
+      turnItems: [commandItem, assistantItem],
+      visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "child-1",
+          sourceItemId: commandItem.id,
+          item: commandItem,
+        },
+        {
+          position: 1,
+          visibility: "local",
+          sourceThreadId: "child-1",
+          sourceItemId: assistantItem.id,
+          item: assistantItem,
+        },
+      ],
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      subagentTelemetryByKey: {
+        "child-1": makeTelemetry({
+          key: "child-1",
+          subagentId: "sub-1",
+          owningThreadId: "thread-1",
+          childThreadId: "child-1",
+          waveId: "run-1:wave-0",
+          title: "App-Owned Worker",
+          providerDriver: "codex",
+          providerInstanceId: "codex",
+          model: "gpt-6.2-astra",
+          phase: "tool_running",
+        }),
+      },
+      inspectedChild: {
+        target: {
+          key: "child-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-1",
+          synchronized: true,
+          projection: childProjection,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      dispatchCommand,
+      refreshNativeChildWork,
+      inspectSubagent: inspectSubagentSpy,
+    });
+
+    act(() => {
+      root.render(<LiveChildInspector />);
+    });
+    await flushMarkdownRender();
+
+    expect(container.textContent).toContain("App-Owned Worker");
+    expect(container.textContent).toContain("live stream");
+    expect(container.textContent).toContain("Run fleet tests");
+    expect(container.textContent).toContain("All checks are green.");
+
+    // Switch to Tools tab -> shows command item, hides assistant prose.
+    const toolsTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => tab.textContent?.includes("Tools"),
+    );
+    act(() => {
+      toolsTab!.click();
+    });
+    expect(container.textContent).toContain("Run fleet tests");
+    expect(container.textContent).not.toContain("All checks are green.");
+
+    // Switch to Final Answer tab -> shows assistant markdown.
+    const finalTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => tab.textContent?.includes("Final Answer"),
+    );
+    act(() => {
+      finalTab!.click();
+    });
+    await flushMarkdownRender();
+    expect(container.textContent).toContain("All checks are green.");
+
+    // Direct Steer footer: Ctrl+Enter steers active run; Enter queues after active run.
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    );
+    expect(textarea).not.toBeNull();
+
+    act(() => {
+      setNativeTextareaValue(textarea!, "Focus on the auth edge case");
+    });
+    await act(async () => {
+      textarea!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: "child-1",
+        text: "Focus on the auth edge case",
+        deliveryIntent: "steer",
+        dispatchMode: { type: "steer_active", targetRunId: "child-run-1" },
+      }),
+    );
+
+    act(() => {
+      setNativeTextareaValue(textarea!, "Then run typecheck");
+    });
+    await act(async () => {
+      textarea!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: "child-1",
+        text: "Then run typecheck",
+        explicitQueue: true,
+        dispatchMode: { type: "queue_after_active" },
+      }),
+    );
+
+    // Switch to provider_native snapshot mode.
+    const nativeWork: WireOrchestrationV2NativeChildWork = {
+      conversationId: "native-conv-9",
+      role: "auditor",
+      prompt: "Audit SQL queries",
+      steps: [
+        {
+          index: 0,
+          type: "assistant",
+          status: "completed",
+          text: "Checked parameterized bindings.",
+          toolCalls: [{ name: "grep_search", input: '{"pattern":"SELECT"}' }],
+        },
+      ],
+      truncated: false,
+    };
+
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          "native-sub-9": makeTelemetry({
+            key: "native-sub-9",
+            subagentId: "native-sub-9",
+            owningThreadId: "thread-1",
+            childThreadId: null,
+            origin: "provider_native",
+            nativeSessionId: "native-conv-9",
+            title: "Native Auditor",
+            providerDriver: "claudeAgent",
+            providerInstanceId: "claudeAgent",
+            model: "opus-5.5",
+            phase: "completed",
+            completedAtMs: T0_MS + 9_000,
+          }),
+        },
+        inspectedChild: {
+          target: {
+            key: "native-sub-9",
+            owningThreadId: "thread-1",
+            subagentId: "native-sub-9",
+            childThreadId: null,
+            origin: "provider_native",
+          },
+          activeThread: createInitialActiveThreadState(),
+          nativeWork,
+          nativeLoading: false,
+          nativeError: null,
+          nativeRefreshedAtMs: T0_MS + 9_000,
+        },
+      });
+    });
+    await flushMarkdownRender();
+
+    expect(container.textContent).toContain("Native Auditor");
+    expect(container.textContent).toContain("snapshot · refresh");
+    expect(container.textContent).toContain("Snapshot · provider_native");
+    expect(container.textContent).toContain("Checked parameterized bindings.");
+    expect(container.textContent).toContain("grep_search");
+    // No Direct Steer composer for provider_native children.
+    expect(
+      container.querySelector('textarea[aria-label="Direct steer or follow-up message"]'),
+    ).toBeNull();
+
+    const refreshButton = findButtonByText(container, "Refresh");
+    expect(refreshButton).toBeDefined();
+    await act(async () => {
+      refreshButton!.click();
+      await Promise.resolve();
+    });
+    expect(refreshNativeChildWork).toHaveBeenCalledTimes(1);
+    expect(inspectSubagentSpy).not.toHaveBeenCalled();
+  });
+
+  it("CouncilCompare renders 6-seat Verdict Strip with parsed verdicts, switches seats with 0 extra WS calls, sync-scrolls headings to Blockers, and inserts structured digest into Composer", async () => {
+    const getTurnItem = vi.fn();
+    const inspectSubagent = vi.fn();
+
+    const seatSpecs: ReadonlyArray<{
+      readonly id: string;
+      readonly title: string;
+      readonly driver: string;
+      readonly model: string;
+      readonly markdown: string;
+    }> = [
+      {
+        id: "seat-1",
+        title: "Codex Security",
+        driver: "codex",
+        model: "gpt-6.2-astra",
+        markdown: [
+          "## Verdict",
+          "BLOCK",
+          "",
+          "## Blockers",
+          "- Missing token signature check on webhook endpoint",
+          "- Unbounded payload allocation in decoder",
+          "",
+          "## Majors",
+          "- Missing retry jitter",
+          "",
+          "## Summary",
+          "Fix signature verification before merge.",
+        ].join("\n"),
+      },
+      {
+        id: "seat-2",
+        title: "Claude Architecture",
+        driver: "claudeAgent",
+        model: "opus-5.5",
+        markdown: [
+          "## Verdict",
+          "APPROVE",
+          "",
+          "## Blockers",
+          "None",
+          "",
+          "## Minors",
+          "- Rename helper for clarity",
+          "",
+          "## Summary",
+          "Clean separation of concerns.",
+        ].join("\n"),
+      },
+      {
+        id: "seat-3",
+        title: "Gemini Perf",
+        driver: "antigravity",
+        model: "gemini-3-pro",
+        markdown: [
+          "## Verdict",
+          "CHANGES REQUESTED",
+          "",
+          "## Blockers",
+          "None",
+          "",
+          "## Majors",
+          "- Avoid O(n^2) sort inside render loop",
+          "",
+          "## Summary",
+          "Memoize wave grouping.",
+        ].join("\n"),
+      },
+      {
+        id: "seat-4",
+        title: "GLM Contracts",
+        driver: "glm",
+        model: "glm-5",
+        markdown: [
+          "## Verdict",
+          "APPROVE",
+          "",
+          "## Blockers",
+          "None",
+          "",
+          "## Summary",
+          "Wire schemas match cleanly.",
+        ].join("\n"),
+      },
+      {
+        id: "seat-5",
+        title: "Codex Tests",
+        driver: "codex",
+        model: "gpt-6.1-sol",
+        markdown: [
+          "## Verdict",
+          "BLOCK",
+          "",
+          "## Blockers",
+          "- Flaky timer cleanup in unit suite",
+          "",
+          "## Summary",
+          "Stabilize fake timer teardown.",
+        ].join("\n"),
+      },
+      {
+        id: "seat-6",
+        title: "Claude UX",
+        driver: "claudeAgent",
+        model: "sonnet-5",
+        markdown: [
+          "## Verdict",
+          "APPROVE",
+          "",
+          "## Blockers",
+          "None",
+          "",
+          "## Summary",
+          "Typography and density are crisp.",
+        ].join("\n"),
+      },
+    ];
+
+    const subagents = seatSpecs.map((seat, idx) =>
+      makeSubagentRecord({
+        id: seat.id,
+        threadId: "thread-council",
+        driver: seat.driver,
+        providerInstanceId: seat.driver,
+        title: seat.title,
+        model: seat.model,
+        result: seat.markdown,
+        startedAt: new Date(T0_MS + idx * 1_000).toISOString(),
+        updatedAt: new Date(T0_MS + 10_000 + idx * 1_000).toISOString(),
+        completedAt: new Date(T0_MS + 10_000 + idx * 1_000).toISOString(),
+      }),
+    );
+
+    const summaries = seatSpecs.map((seat, idx) =>
+      makeSummary({
+        key: seat.id,
+        subagentId: seat.id,
+        threadId: "thread-council",
+        driver: seat.driver,
+        providerInstanceId: seat.driver,
+        title: seat.title,
+        model: seat.model,
+        waveId: "run-2:wave-0",
+        startedAtMs: T0_MS + idx * 1_000,
+        updatedAtMs: T0_MS + 10_000 + idx * 1_000,
+        completedAtMs: T0_MS + 10_000 + idx * 1_000,
+      }),
+    );
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-council",
+      compareOpen: true,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-council",
+        projection: makeBaseProjection("thread-council", { subagents }),
+      },
+      threadSubagentsByThreadId: {
+        "thread-council": {
+          entries: summaries,
+          nextCursor: null,
+          loading: false,
+          loaded: true,
+        },
+      },
+      getTurnItem,
+      inspectSubagent,
+    });
+
+    act(() => {
+      root.render(<CouncilCompare threadId="thread-council" />);
+    });
+    await flushMarkdownRender();
+
+    // All 6 seats rendered in the pinned Verdict Strip with SVG provider icons & parsed verdicts.
+    const stripSeats = Array.from(container.querySelectorAll("button[data-verdict-seat-key]"));
+    expect(stripSeats).toHaveLength(6);
+    expect(container.querySelector('[data-provider-icon="codex"]')).not.toBeNull();
+    expect(container.querySelector('[data-provider-icon="claude"]')).not.toBeNull();
+    expect(container.querySelector('[data-provider-icon="gemini"]')).not.toBeNull();
+    expect(container.querySelector('[data-provider-icon="glm"]')).not.toBeNull();
+    expect(container.textContent).not.toMatch(/[◆▲●■]/u);
+    expect(stripSeats[0]?.textContent).toContain("BLOCK");
+    expect(stripSeats[0]?.textContent).toContain("B:2 M:1 m:0");
+    expect(stripSeats[1]?.textContent).toContain("APPROVE");
+    expect(stripSeats[1]?.textContent).toContain("B:0 M:0 m:1");
+    expect(stripSeats[2]?.textContent).toContain("CHANGES REQUESTED");
+
+    // Click through seats 3 and 5 -> caps open columns at 3, shows replacement feedback, and makes 0 WS calls.
+    act(() => {
+      (stripSeats[2] as HTMLButtonElement).click();
+    });
+    expect(container.querySelectorAll("article[data-compare-column-key]")).toHaveLength(3);
+
+    act(() => {
+      (stripSeats[4] as HTMLButtonElement).click();
+    });
+    const openColumnKeys = Array.from(
+      container.querySelectorAll("article[data-compare-column-key]"),
+    ).map((el) => el.getAttribute("data-compare-column-key"));
+    expect(openColumnKeys).toEqual(["seat-2", "seat-3", "seat-5"]);
+    const limitNotice = container.querySelector('[role="status"]');
+    expect(limitNotice?.textContent).toContain("Showing 3 of 6: replaced oldest column");
+    expect(limitNotice?.textContent).toContain("Codex Security");
+    expect(getTurnItem).not.toHaveBeenCalled();
+    expect(inspectSubagent).not.toHaveBeenCalled();
+    await flushMarkdownRender();
+
+    // Heading Section-Sync: clicking "Blockers" scrolls EVERY open column's Blockers heading.
+    const scrolledHeadings: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledHeadings.push((this.textContent ?? "").trim());
+    };
+
+    const syncBar = container.querySelector('[aria-label="Heading section sync"]');
+    expect(syncBar).not.toBeNull();
+    const blockersSyncButton = findButtonByText(syncBar!, "Blockers");
+    expect(blockersSyncButton).toBeDefined();
+
+    act(() => {
+      blockersSyncButton!.click();
+    });
+    expect(scrolledHeadings).toHaveLength(3);
+    expect(scrolledHeadings.every((text) => text === "Blockers")).toBe(true);
+
+    // Copy & Insert Digest buttons explicitly state visible scope and operate ONLY on visible columns.
+    expect(findButtonByText(container, "Copy Digest (3 visible)")).toBeDefined();
+    const insertButton = findButtonByText(container, "Insert Digest (3 visible)");
+    expect(insertButton).toBeDefined();
+    act(() => {
+      insertButton!.click();
+    });
+
+    const draft = useCockpitStore.getState().draftsByThreadId["thread-council"];
+    expect(draft?.text).toContain("## Council Compare Digest");
+    expect(draft?.text).toContain("| Claude Architecture |");
+    expect(draft?.text).toContain("| Gemini Perf |");
+    expect(draft?.text).toContain("| Codex Tests |");
+    expect(draft?.text).toContain("Flaky timer cleanup in unit suite");
+    expect(draft?.text).not.toContain("| Codex Security |");
+    expect(useCockpitStore.getState().compareOpen).toBe(false);
+    expect(getTurnItem).not.toHaveBeenCalled();
+    expect(inspectSubagent).not.toHaveBeenCalled();
+  });
+
+  it("LiveChildInspector routes Stop through unified stopSubagent, preserves steer draft across late childThreadId key resolution, and renders live timeline for provider_native with childThreadId without Direct Steer", async () => {
+    const stopSubagent = vi.fn().mockResolvedValue(undefined);
+    const nativeCmdItem: WireOrchestrationV2CommandExecutionTurnItem = {
+      type: "command_execution",
+      id: "item-native-cmd-1",
+      threadId: "child-native-1",
+      runId: "run-native-1",
+      nodeId: "node-n1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      input: "rg sanitizeDiagramSvg",
+      title: "Search sanitizer",
+      output: "found",
+      exitCode: 0,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    };
+
+    const nativeChildProjection = makeBaseProjection("child-native-1", {
+      runs: [makeActiveRun("child-native-1", "run-native-1")],
+      turnItems: [nativeCmdItem],
+      visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "child-native-1",
+          sourceItemId: nativeCmdItem.id,
+          item: nativeCmdItem,
+        },
+      ],
+    });
+
+    // 1. Start inspecting an app_owned child whose key updates on late childThreadId resolution.
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      subagentTelemetryByKey: {
+        "sub-late-1": makeTelemetry({
+          key: "sub-late-1",
+          subagentId: "sub-late-1",
+          owningThreadId: "thread-1",
+          childThreadId: "child-late-1",
+          waveId: "run-9:wave-0",
+          title: "Late Bound Worker",
+          phase: "thinking",
+        }),
+      },
+      inspectedChild: {
+        target: {
+          key: "sub-late-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-late-1",
+          childThreadId: "child-late-1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-late-1",
+          synchronized: true,
+          projection: makeBaseProjection("child-late-1"),
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      stopSubagent,
+    });
+
+    act(() => {
+      root.render(<LiveChildInspector />);
+    });
+
+    const steerBox = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    act(() => {
+      setNativeTextareaValue(steerBox, "Keep this draft intact");
+    });
+    expect(steerBox.value).toBe("Keep this draft intact");
+
+    // Simulate late key transition from subagentId -> childThreadId while subagentId stays unchanged.
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        inspectedChild: {
+          ...state.inspectedChild,
+          target: {
+            ...state.inspectedChild.target!,
+            key: "child-late-1",
+          },
+        },
+      }));
+    });
+    const steerBoxAfter = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    expect(steerBoxAfter.value).toBe("Keep this draft intact");
+
+    // Stop button invokes unified stopSubagent.
+    const stopBtn = findButtonByText(container, "Stop")!;
+    await act(async () => {
+      stopBtn.click();
+      await Promise.resolve();
+    });
+    expect(stopSubagent).toHaveBeenCalledWith("thread-1", {
+      subagentId: "sub-late-1",
+      childThreadId: "child-late-1",
+      runId: "run-9",
+    });
+
+    // 2. Claude/Codex provider_native child WITH childThreadId renders live timeline WITHOUT Direct Steer.
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          "child-native-1": makeTelemetry({
+            key: "child-native-1",
+            subagentId: "sub-native-live",
+            owningThreadId: "thread-1",
+            childThreadId: "child-native-1",
+            origin: "provider_native",
+            title: "Claude Native Live Child",
+            providerDriver: "claudeAgent",
+            providerInstanceId: "claudeAgent",
+            phase: "tool_running",
+          }),
+        },
+        inspectedChild: {
+          target: {
+            key: "child-native-1",
+            owningThreadId: "thread-1",
+            subagentId: "sub-native-live",
+            childThreadId: "child-native-1",
+            origin: "provider_native",
+          },
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId: "child-native-1",
+            synchronized: true,
+            projection: nativeChildProjection,
+          },
+          nativeWork: null,
+          nativeLoading: false,
+          nativeError: null,
+          nativeRefreshedAtMs: null,
+        },
+      });
+    });
+
+    expect(container.textContent).toContain("Claude Native Live Child");
+    expect(container.textContent).toContain("live stream");
+    expect(container.textContent).not.toContain("snapshot · refresh");
+    expect(container.textContent).toContain("Search sanitizer");
+    expect(
+      container.querySelector('textarea[aria-label="Direct steer or follow-up message"]'),
+    ).toBeNull();
+  });
+
+  it("CouncilCompare navigates exact duplicate heading occurrences and retries failed getTurnItem hydration on reconnect without aborting on telemetry ticks", async () => {
+    let resolveSecondAttempt: ((value: unknown) => void) | null = null;
+    const getTurnItem = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("WebSocket disconnected"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondAttempt = resolve;
+          }),
+      );
+
+    const dupMarkdown = [
+      "## Verdict",
+      "CHANGES REQUESTED",
+      "",
+      "## Check `foo_bar`",
+      "First occurrence notes",
+      "",
+      "## Check `foo_bar`",
+      "Second occurrence notes",
+    ].join("\n");
+
+    const subTurnItem = {
+      id: "turn-item-sub-hydrate",
+      type: "subagent" as const,
+      threadId: "thread-retry",
+      runId: "run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: "Hydrated Reviewer",
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+      subagentId: "sub-hydrate",
+      childThreadId: null,
+      origin: "app_owned" as const,
+      providerInstanceId: "codex",
+      driver: "codex",
+      prompt: "Audit changes",
+      progress: "Completed audit",
+      result: null,
+      resultOmitted: true as const,
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-retry",
+      connectionState: "reconnecting",
+      compareOpen: true,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-retry",
+        projection: makeBaseProjection("thread-retry", {
+          turnItems: [subTurnItem],
+          visibleTurnItems: [
+            {
+              position: 0,
+              visibility: "local",
+              sourceThreadId: "thread-retry",
+              sourceItemId: subTurnItem.id,
+              item: subTurnItem,
+            },
+          ],
+        }),
+      },
+      getTurnItem,
+    });
+
+    await act(async () => {
+      root.render(<CouncilCompare threadId="thread-retry" />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getTurnItem).toHaveBeenCalledTimes(1);
+
+    // Reconnecting transitions connectionState to "connected" -> retries failed getTurnItem.
+    await act(async () => {
+      useCockpitStore.setState({ connectionState: "connected" });
+      await Promise.resolve();
+    });
+    expect(getTurnItem).toHaveBeenCalledTimes(2);
+    expect(resolveSecondAttempt).not.toBeNull();
+
+    // An unrelated telemetry tick arrives mid-flight -> MUST NOT cancel the in-flight hydration!
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          "unrelated-sub": makeTelemetry({
+            key: "unrelated-sub",
+            subagentId: "unrelated-sub",
+            owningThreadId: "thread-other",
+            updatedAtMs: T0_MS + 99_000,
+          }),
+        },
+      });
+    });
+
+    await act(async () => {
+      resolveSecondAttempt!({
+        item: { ...subTurnItem, result: dupMarkdown, resultOmitted: false },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushMarkdownRender();
+
+    expect(container.textContent).toContain("Second occurrence notes");
+
+    // Clicking the SECOND duplicate `Check foo_bar` outline button scrolls the SECOND <h2>, not the first.
+    const scrolledNodes: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledNodes.push(this);
+    };
+
+    const column = container.querySelector('article[data-compare-column-key="sub-hydrate"]')!;
+    const h2Nodes = Array.from(column.querySelectorAll("h2")).filter((el) =>
+      (el.textContent ?? "").includes("Check"),
+    );
+    expect(h2Nodes).toHaveLength(2);
+
+    const outlineButtons = Array.from(column.querySelectorAll("button")).filter((btn) =>
+      (btn.textContent ?? "").includes("Check"),
+    );
+    expect(outlineButtons).toHaveLength(2);
+
+    act(() => {
+      outlineButtons[1]!.click();
+    });
+    expect(scrolledNodes).toEqual([h2Nodes[1]]);
+  });
+
+  it("LiveChildInspector persists steer drafts across child A -> child B -> child A, targets Review in Needs You with { childKey, requestId }, and exposes quarter-tile Nav Rail + Back controls", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 900,
+      configurable: true,
+      writable: true,
+    });
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 31 });
+    const childProjectionA = makeBaseProjection("child-a", {
+      runs: [makeActiveRun("child-a", "run-child-a")],
+      runtimeRequests: [
+        {
+          id: "req-child-a",
+          nodeId: "node-a",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: "sess-a" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+      ],
+    });
+    const childProjectionB = makeBaseProjection("child-b", {
+      runs: [makeActiveRun("child-b", "run-child-b")],
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      halfTileMode: "inspect",
+      subagentTelemetryByKey: {
+        "child-a": makeTelemetry({
+          key: "child-a",
+          subagentId: "sub-a",
+          owningThreadId: "thread-1",
+          childThreadId: "child-a",
+          title: "Worker Alpha",
+          providerDriver: "codex",
+          providerInstanceId: "codex",
+          phase: "awaiting_approval",
+          pendingActions: [
+            {
+              kind: "approval",
+              targetThreadId: "child-a",
+              requestId: "req-child-a",
+              audience: "operator",
+              summary: "Approve command",
+              awaitingSinceMs: T0_MS + 1_000,
+            },
+          ],
+        }),
+        "child-b": makeTelemetry({
+          key: "child-b",
+          subagentId: "sub-b",
+          owningThreadId: "thread-1",
+          childThreadId: "child-b",
+          title: "Worker Beta",
+          providerDriver: "claudeAgent",
+          providerInstanceId: "claudeAgent",
+          phase: "thinking",
+        }),
+      },
+      inspectedChild: {
+        target: {
+          key: "child-a",
+          owningThreadId: "thread-1",
+          subagentId: "sub-a",
+          childThreadId: "child-a",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-a",
+          synchronized: true,
+          projection: childProjectionA,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      dispatchCommand,
+    });
+
+    act(() => {
+      root.render(<LiveChildInspector />);
+    });
+
+    // Quarter-tile Nav Rail button + Back button appear in narrow inspector header.
+    const navToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open navigation rail (Alt+1)"]',
+    );
+    expect(navToggle).not.toBeNull();
+    act(() => {
+      navToggle!.click();
+    });
+    expect(useCockpitStore.getState().navOverlayOpen).toBe(true);
+
+    // Type steer draft on Child A.
+    const textareaA = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    act(() => {
+      setNativeTextareaValue(textareaA, "Keep auth tokens scoped");
+    });
+    expect(useCockpitStore.getState().inspectorSteerDraftsByChildKey["child-a"]).toBe(
+      "Keep auth tokens scoped",
+    );
+
+    // Switch to Child B -> starts empty, type separate draft.
+    act(() => {
+      useCockpitStore.setState({
+        inspectedChild: {
+          target: {
+            key: "child-b",
+            owningThreadId: "thread-1",
+            subagentId: "sub-b",
+            childThreadId: "child-b",
+            origin: "app_owned",
+          },
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId: "child-b",
+            synchronized: true,
+            projection: childProjectionB,
+          },
+          nativeWork: null,
+          nativeLoading: false,
+          nativeError: null,
+          nativeRefreshedAtMs: null,
+        },
+      });
+    });
+
+    const textareaB = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    expect(textareaB.value).toBe("");
+    act(() => {
+      setNativeTextareaValue(textareaB, "Check migration indexes");
+    });
+
+    // Switch back to Child A -> draft survives intact!
+    act(() => {
+      useCockpitStore.setState({
+        inspectedChild: {
+          target: {
+            key: "child-a",
+            owningThreadId: "thread-1",
+            subagentId: "sub-a",
+            childThreadId: "child-a",
+            origin: "app_owned",
+          },
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId: "child-a",
+            synchronized: true,
+            projection: childProjectionA,
+          },
+          nativeWork: null,
+          nativeLoading: false,
+          nativeError: null,
+          nativeRefreshedAtMs: null,
+        },
+      });
+    });
+
+    const textareaAAgain = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    expect(textareaAAgain.value).toBe("Keep auth tokens scoped");
+
+    // Successful steer clears Child A's draft while preserving Child B's draft.
+    const steerBtn = findButtonByText(container, "Steer")!;
+    await act(async () => {
+      steerBtn.click();
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().inspectorSteerDraftsByChildKey["child-a"]).toBeUndefined();
+    expect(useCockpitStore.getState().inspectorSteerDraftsByChildKey["child-b"]).toBe(
+      "Check migration indexes",
+    );
+
+    // "Review in Needs You" targets { childKey, requestId } and switches quarter-tile mode back to orchestrate.
+    const reviewInNeedsYouBtn = findButtonByText(container, "Review in Needs You");
+    expect(reviewInNeedsYouBtn).toBeDefined();
+    const prevNonce = useCockpitStore.getState().focusNeedsYouNonce;
+    act(() => {
+      reviewInNeedsYouBtn!.click();
+    });
+    expect(useCockpitStore.getState().focusNeedsYouTarget).toEqual({
+      nonce: prevNonce + 1,
+      childKey: "child-a",
+      requestId: "req-child-a",
+    });
+    expect(useCockpitStore.getState().halfTileMode).toBe("orchestrate");
+  });
+
+  it("resolveCompareCandidateKeys unifies 0, 1, and 2+ pins across FleetRail and CouncilCompare, deduplicates Fleet card summary == title, and Copy Digest uses visible columns", async () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "seat-a": makeTelemetry({
+        key: "seat-a",
+        subagentId: "seat-a",
+        owningThreadId: "thread-u",
+        waveId: "run-2:wave-0",
+        title: "Seat Alpha",
+        currentActivityLabel: "Seat Alpha",
+        latestSnippet: "Seat Alpha",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        phase: "completed",
+        startedAtMs: T0_MS + 10_000,
+        completedAtMs: T0_MS + 20_000,
+      }),
+      "seat-b": makeTelemetry({
+        key: "seat-b",
+        subagentId: "seat-b",
+        owningThreadId: "thread-u",
+        waveId: "run-2:wave-0",
+        title: "Seat Beta",
+        currentActivityLabel: "Diffing schema",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        phase: "completed",
+        startedAtMs: T0_MS + 11_000,
+        completedAtMs: T0_MS + 21_000,
+      }),
+      "seat-c": makeTelemetry({
+        key: "seat-c",
+        subagentId: "seat-c",
+        owningThreadId: "thread-u",
+        waveId: "run-2:wave-0",
+        title: "Seat Gamma",
+        currentActivityLabel: "Reviewing styles",
+        providerDriver: "antigravity",
+        providerInstanceId: "antigravity",
+        phase: "completed",
+        startedAtMs: T0_MS + 12_000,
+        completedAtMs: T0_MS + 22_000,
+      }),
+    };
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-u",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+
+    // 0 pins -> full wave in order.
+    expect(resolveCompareCandidateKeys(agents, [])).toEqual(["seat-a", "seat-b", "seat-c"]);
+    // 1 pin -> pinned seat first, followed by remaining wave peers (never a 1-column dead end).
+    expect(resolveCompareCandidateKeys(agents, ["seat-c"])).toEqual(["seat-c", "seat-a", "seat-b"]);
+    // 2+ pins -> exact valid pinned seats in pin order, ignoring stale keys.
+    expect(resolveCompareCandidateKeys(agents, ["stale-key", "seat-c", "seat-a"])).toEqual([
+      "seat-c",
+      "seat-a",
+    ]);
+
+    const subagents = [
+      makeSubagentRecord({
+        id: "seat-a",
+        threadId: "thread-u",
+        title: "Seat Alpha",
+        driver: "codex",
+        providerInstanceId: "codex",
+        result: "## Verdict\nAPPROVE\n\n## Summary\nAlpha looks good.",
+      }),
+      makeSubagentRecord({
+        id: "seat-b",
+        threadId: "thread-u",
+        title: "Seat Beta",
+        driver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        result: "## Verdict\nBLOCK\n\n## Blockers\n- Beta blocker item",
+      }),
+      makeSubagentRecord({
+        id: "seat-c",
+        threadId: "thread-u",
+        title: "Seat Gamma",
+        driver: "antigravity",
+        providerInstanceId: "antigravity",
+        result: "## Verdict\nCHANGES REQUESTED\n\n## Majors\n- Gamma major item",
+      }),
+    ];
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-u",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-u",
+        projection: makeBaseProjection("thread-u", { subagents }),
+      },
+      subagentTelemetryByKey: telemetryByKey,
+      pinnedCompareKeysByThreadId: { "thread-u": ["seat-c"] },
+    });
+
+    // FleetRail: deduplicates summary equal to title, labels Compare as "Compare wave" for 1 pin, and opens Compare without clobbering pins.
+    act(() => {
+      root.render(<FleetRail threadId="thread-u" />);
+    });
+    const alphaCard = container.querySelector('[data-fleet-agent-key="seat-a"]')!;
+    const alphaMatches = (alphaCard.textContent ?? "").match(/Seat Alpha/gu) ?? [];
+    expect(alphaMatches).toHaveLength(1);
+    const compareWaveBtn = findButtonByText(container, "Compare wave");
+    expect(compareWaveBtn).toBeDefined();
+    act(() => {
+      compareWaveBtn!.click();
+    });
+    expect(useCockpitStore.getState().compareOpen).toBe(true);
+    expect(useCockpitStore.getState().pinnedCompareKeysByThreadId["thread-u"]).toEqual(["seat-c"]);
+
+    // With 2 pins, FleetRail labels Compare as "Compare pinned (2)".
+    act(() => {
+      useCockpitStore.getState().togglePinForCompare("thread-u", "seat-a");
+    });
+    expect(findButtonByText(container, "Compare pinned (2)")).toBeDefined();
+
+    // Reset to 1 pin and mount CouncilCompare -> Seat Gamma is opened FIRST alongside Seat Alpha (2 visible columns).
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    Object.defineProperty(window, "innerWidth", {
+      value: 900,
+      configurable: true,
+      writable: true,
+    });
+    act(() => {
+      useCockpitStore.setState({
+        pinnedCompareKeysByThreadId: { "thread-u": ["seat-c"] },
+        compareOpen: true,
+      });
+      root.render(<CouncilCompare threadId="thread-u" />);
+    });
+    await flushMarkdownRender();
+
+    const visibleKeys = Array.from(
+      container.querySelectorAll("article[data-compare-column-key]"),
+    ).map((el) => el.getAttribute("data-compare-column-key"));
+    expect(visibleKeys).toEqual(["seat-c", "seat-a"]);
+
+    const copyBtn = findButtonByText(container, "Copy Digest (2 visible)");
+    expect(copyBtn).toBeDefined();
+    await act(async () => {
+      copyBtn!.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedMarkdown = String(writeText.mock.calls[0]?.[0] ?? "");
+    expect(copiedMarkdown).toContain("| Seat Gamma |");
+    expect(copiedMarkdown).toContain("| Seat Alpha |");
+    expect(copiedMarkdown).not.toContain("| Seat Beta |");
+
+    // Quarter-tile Nav Rail button in Compare header opens nav overlay.
+    const compareNavBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open navigation rail (Alt+1)"]',
+    );
+    expect(compareNavBtn).not.toBeNull();
+    act(() => {
+      compareNavBtn!.click();
+    });
+    expect(useCockpitStore.getState().navOverlayOpen).toBe(true);
+  });
+
+  it("DelegationWaveCard renders Tool details (4) collapsed by default with 0 getTurnItem RPCs and fetches lazily only on expand", async () => {
+    const getTurnItem = vi.fn().mockResolvedValue({
+      item: {
+        type: "dynamic_tool",
+        id: "tool-del-2",
+        threadId: "thread-1",
+        runId: "run-1",
+        nodeId: "node-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: "Delegate Beta",
+        toolName: "delegate_task",
+        input: { role: "reviewer", title: "Seat Beta", task: "Inspect SQL bindings" },
+        output: { taskId: "sub-b", status: "launched" },
+        outputOmitted: false,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+      } satisfies WireOrchestrationV2DynamicToolTurnItem,
+    });
+
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-a": makeTelemetry({
+        key: "child-a",
+        subagentId: "sub-a",
+        owningThreadId: "thread-1",
+        childThreadId: "child-a",
+        waveId: "run-1:wave-0",
+        title: "Seat Alpha",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+      }),
+      "child-b": makeTelemetry({
+        key: "child-b",
+        subagentId: "sub-b",
+        owningThreadId: "thread-1",
+        childThreadId: "child-b",
+        waveId: "run-1:wave-0",
+        title: "Seat Beta",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+      }),
+    };
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-1",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    const foldedTools: ReadonlyArray<WireOrchestrationV2DynamicToolTurnItem> = [1, 2, 3, 4].map(
+      (idx) => ({
+        type: "dynamic_tool",
+        id: `tool-del-${idx}`,
+        threadId: "thread-1",
+        runId: "run-1",
+        nodeId: "node-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: idx,
+        status: "completed",
+        title: `Delegate Seat ${idx}`,
+        toolName: "delegate_task",
+        input: { title: `Seat ${idx}` },
+        outputOmitted: true,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+      }),
+    );
+
+    useCockpitStore.setState({ getTurnItem });
+
+    act(() => {
+      root.render(
+        <DelegationWaveCard
+          threadId="thread-1"
+          wave={wave}
+          fleetVisible={true}
+          foldedDelegationTools={foldedTools}
+        />,
+      );
+    });
+
+    // Renders SVG provider icon cluster with zero raw glyphs.
+    expect(container.querySelector('[data-provider-icon="codex"]')).not.toBeNull();
+    expect(container.querySelector('[data-provider-icon="claude"]')).not.toBeNull();
+    expect(container.textContent).not.toMatch(/[◆▲●■]/u);
+
+    // Collapsed by default -> 0 getTurnItem calls.
+    const toggleBtn = findButtonByText(container, "Tool details (4)");
+    expect(toggleBtn).toBeDefined();
+    expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-wave-tool-details-drawer="true"]')).toBeNull();
+    expect(getTurnItem).not.toHaveBeenCalled();
+
+    // Expanding the drawer lists all 4 calls while still issuing 0 getTurnItem RPCs.
+    act(() => {
+      toggleBtn!.click();
+    });
+    expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelectorAll("[data-folded-tool-id]")).toHaveLength(4);
+    expect(getTurnItem).not.toHaveBeenCalled();
+
+    // Expanding an individual folded call triggers lazy getTurnItem for that call ONLY.
+    const secondToolBtn = container.querySelector<HTMLButtonElement>(
+      '[data-folded-tool-id="tool-del-2"] button',
+    );
+    expect(secondToolBtn).not.toBeNull();
+    await act(async () => {
+      secondToolBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(getTurnItem).toHaveBeenCalledTimes(1);
+    expect(getTurnItem).toHaveBeenCalledWith("thread-1", "tool-del-2");
+    expect(container.textContent).toContain("Inspect SQL bindings");
+    expect(container.textContent).toContain("launched");
+  });
+
+  it("FleetRail renders calm Details + Thread Context + Lineage view when a thread has 0 subagents", () => {
+    const openInEditor = vi.fn().mockResolvedValue(undefined);
+    useCockpitStore.setState({
+      activeThreadId: "thread-empty",
+      shell: {
+        ...useCockpitStore.getState().shell,
+        projectsById: {
+          "proj-1": {
+            id: "proj-1",
+            title: "Hobotnica",
+            workspaceRoot: "/repo",
+            defaultModelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+            scripts: [],
+            createdAt: T0,
+            updatedAt: T0,
+          },
+        },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-empty",
+        projection: makeBaseProjection("thread-empty", {
+          providerThreads: [
+            {
+              id: "pt-empty",
+              driver: "codex",
+              providerInstanceId: "codex",
+              providerSessionId: null,
+              appThreadId: "thread-empty",
+              ownerNodeId: null,
+              nativeThreadRef: null,
+              nativeConversationHeadRef: null,
+              status: "active",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: T0,
+              updatedAt: T0,
+              contextUsage: { usedTokens: 42_000, maxTokens: 200_000 },
+            },
+          ],
+        }),
+      },
+      providers: [
+        {
+          instanceId: "codex",
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          status: "ready",
+          installed: true,
+          version: "1.0.0",
+          checkedAt: T0,
+          auth: { status: "authenticated" },
+          models: [],
+          slashCommands: [],
+          skills: [],
+          usageLimits: {
+            checkedAt: T0,
+            windows: [
+              {
+                id: "5h",
+                kind: "session",
+                label: "5h window",
+                usedPercent: 25,
+              },
+            ],
+          },
+        },
+      ],
+      subagentTelemetryByKey: {},
+      openInEditor,
+    });
+
+    act(() => {
+      root.render(<FleetRail threadId="thread-empty" />);
+    });
+
+    expect(container.textContent).toContain("Details");
+    expect(container.textContent).toContain("Lineage");
+    expect(container.textContent).toContain("No subagents on this thread yet.");
+    expect(container.textContent).toContain("42.0k / 200k");
+    expect(container.textContent).toContain("5h window");
+    expect(container.textContent).toContain("75%");
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
+    expect(findButtonByText(container, "Compare wave")).toBeUndefined();
+
+    const openEditorBtn = findButtonByText(container, "Open workspace in editor");
+    expect(openEditorBtn).toBeDefined();
+    act(() => {
+      openEditorBtn!.click();
+    });
+    expect(openInEditor).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo" }));
+  });
+});
+
+// Compile-time guard verifying FleetAgentEntry remains compatible with exported component props.
+export type _Stage3FleetTypeCheck = FleetAgentEntry;

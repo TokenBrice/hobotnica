@@ -1,0 +1,36 @@
+# Dependencies and package caches
+node_modules/
+.pnpm-store/
+.repos/
+.bun
+.turbo
+.vite-plus
+
+# Build outputs
+apps/*/dist
+apps/*/dist-exe
+packages/*/dist
+build/
+*.tsbuildinfo
+/.generated/
+release/
+release-mock/
+
+# Local runtime state and environment files
+.hobotnica
+.t3
+.env*
+!.env.example
+
+# Logs, test output, and local tooling
+*.log
+.logs/
+.vitest-*
+__screenshots__/
+scripts/.e2e/
+.github/pr-assets/
+.gstack/
+.plans/
+/audits/
+.idea/
+.DS_Store

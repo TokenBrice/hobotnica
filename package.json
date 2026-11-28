@@ -1,0 +1,43 @@
+{
+  "name": "@hobotnica/monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "vp config --no-agent",
+    "dev": "node scripts/dev-runner.ts dev",
+    "profile:startup": "node scripts/profile-startup.mjs",
+    "dev:server": "node scripts/dev-runner.ts dev:server",
+    "dev:cockpit": "node scripts/dev-runner.ts dev:cockpit",
+    "migrate-dev-db": "node apps/server/scripts/migrate-dev-db.ts",
+    "start": "vp run --filter hobotnica start",
+    "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
+    "build": "vp run --filter './apps/*' build",
+    "smoke:artifact": "node scripts/smoke-installed-artifact.ts",
+    "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
+    "tc": "vp run -r --cache --concurrency-limit 4 typecheck",
+    "check:changed": "node scripts/check-changed.ts",
+    "lint": "vp lint --report-unused-disable-directives",
+    "knip": "knip --preprocessor ./scripts/knip-schemas.ts",
+    "knip:check": "vp run knip:check:all",
+    "knip:check:files": "knip --include files,dependencies --no-config-hints",
+    "knip:check:exports": "knip --workspace apps/server --workspace apps/cockpit --workspace packages/contracts --workspace packages/effect-acp --workspace packages/effect-codex-app-server --workspace packages/shared --workspace packages/provider-core --workspace packages/provider-acp --workspace packages/provider-acp-registry --workspace packages/provider-testing --workspace packages/secret-provider-core --workspace packages/secret-provider-definitions --workspace packages/source-control-core --workspace packages/source-control-definitions --workspace packages/source-control-github --workspace packages/source-control-testing --exports --preprocessor ./scripts/knip-schemas.ts --no-config-hints",
+    "knip:production": "knip --production --preprocessor ./scripts/knip-schemas.ts",
+    "test": "vp run -r test",
+    "test:cached": "node scripts/test-cached.ts",
+    "fmt": "vp fmt",
+    "fmt:check": "vp fmt --check",
+    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/*/dist packages/*/dist .vite-plus apps/*/.vite-plus packages/*/.vite-plus",
+    "sync:repos": "node scripts/sync-reference-repos.ts"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.67.1",
+    "@shadcn/lint": "0.1.5",
+    "@types/node": "catalog:",
+    "knip": "6.34.0",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": "26.13.1"
+  },
+  "packageManager": "pnpm@12.14.0"
+}

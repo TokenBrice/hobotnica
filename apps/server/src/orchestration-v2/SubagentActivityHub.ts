@@ -1,0 +1,1808 @@
+import {
+  isSubagentActivityPhaseActive,
+  SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
+  SUBAGENT_LATEST_SNIPPET_MAX_CHARS,
+  SUBAGENT_WORKING_SET_MAX_ENTRIES,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2PlanArtifact,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2SubagentTelemetryFrame,
+  type OrchestrationV2SubscribeSubagentTelemetryInput,
+  type OrchestrationV2TurnItem,
+  type ProjectId,
+  type RunId,
+  type SubagentActivityOrigin,
+  type SubagentActivityPhase,
+  type SubagentPendingAction,
+  type SubagentPlanProgress,
+  type SubagentTelemetryEntry,
+  type SubagentTokenUsage,
+  type SubagentWorkingSetEntry,
+  type SubagentWorkingSetOp,
+  type ThreadId,
+  OrchestrationV2SubagentTelemetryError,
+} from "@hobotnica/contracts";
+import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+
+import { withoutParentSpan } from "../serverActivation.ts";
+import * as EventSink from "./EventSink.ts";
+import * as ProjectStore from "./ProjectStore.ts";
+import type { ProviderEventIngestInput } from "./ProviderEventIngestor.ts";
+
+export const SUBAGENT_HUB_MAX_ENTRIES = 256;
+export const SUBAGENT_HUB_COCKPIT_THROTTLE_MS = 250;
+export const SUBAGENT_HUB_BRIDGE_THROTTLE_MS = 125;
+const MAX_WAVE_TRACKERS = 512;
+const MAX_THREAD_META = 1024;
+const MAX_SESSION_META = 1024;
+const MAX_REQUEST_SUMMARY_HINTS = 1024;
+const MAX_PROJECT_NAMES = 512;
+const MAX_VERSION_ENTRIES = 2048;
+const PROJECT_NAME_CACHE_TTL_MS = 60_000;
+
+export interface SubagentActivityHubOptions {
+  readonly maxEntries?: number;
+  readonly cockpitThrottleMs?: number;
+  readonly bridgeThrottleMs?: number;
+}
+
+export interface SubagentActivityHubShape {
+  readonly ingestProviderEvent: (input: ProviderEventIngestInput) => Effect.Effect<void>;
+  readonly ingestDomainEvent: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
+  readonly getSnapshot: (
+    options?: OrchestrationV2SubscribeSubagentTelemetryInput,
+  ) => Effect.Effect<ReadonlyArray<SubagentTelemetryEntry>>;
+  readonly getOverlayForThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyMap<string, SubagentTelemetryEntry>>;
+  readonly subscribe: (
+    input?: OrchestrationV2SubscribeSubagentTelemetryInput,
+  ) => Stream.Stream<OrchestrationV2SubagentTelemetryFrame, OrchestrationV2SubagentTelemetryError>;
+  readonly subscribeBridge: () => Stream.Stream<
+    OrchestrationV2SubagentTelemetryFrame,
+    OrchestrationV2SubagentTelemetryError
+  >;
+}
+
+export class SubagentActivityHub extends Context.Service<
+  SubagentActivityHub,
+  SubagentActivityHubShape
+>()("hobotnica/orchestration-v2/SubagentActivityHub") {}
+
+type IngestSource = "tap" | "sink";
+
+interface WaveTracker {
+  batchIndex: number;
+  inDelegationBurst: boolean;
+  readonly subagentWaves: Map<string, string>;
+}
+
+interface CachedThreadMetadata {
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly providerInstanceId: string;
+  readonly model: string;
+  readonly cwd: string | null;
+  readonly projectName: string | null;
+  readonly isSubagent: boolean;
+  readonly parentThreadId: ThreadId | null;
+  readonly origin: SubagentActivityOrigin;
+  readonly updatedAtMs: number;
+}
+
+interface CachedProjectName {
+  readonly title: string;
+  readonly fetchedAtMs: number;
+}
+
+interface RequestVersion {
+  readonly isTerminal: boolean;
+  readonly eventTimeMs: number;
+}
+
+interface TurnItemVersion {
+  readonly isTerminal: boolean;
+  readonly updatedAtMs: number;
+}
+
+interface SubagentVersion {
+  readonly statusRank: number;
+  readonly updatedAtMs: number;
+  readonly hasChildThreadId: boolean;
+}
+
+interface ProviderThreadVersion {
+  readonly updatedAtMs: number;
+  readonly hasNativeSessionId: boolean;
+}
+
+interface RunVersion {
+  readonly statusRank: number;
+  readonly eventTimeMs: number;
+}
+
+interface Subscriber {
+  readonly parentThreadId: ThreadId | undefined;
+  readonly bridge: boolean;
+  readonly dirtyKeys: Set<string>;
+  readonly removedKeys: Set<string>;
+  readonly pendingSupersedes: Map<string, string>;
+  readonly wake: Queue.Queue<void>;
+  readonly urgentWake: Queue.Queue<void>;
+  urgent: boolean;
+}
+
+/** Owner-qualified public entry key for provider_native subagents without a child thread. */
+export function nativeSubagentEntryKey(owningThreadId: ThreadId, subagentId: string): string {
+  return `${owningThreadId}:${subagentId}`;
+}
+
+function ownerSubagentKey(owningThreadId: string, subagentId: string): string {
+  return `${owningThreadId}\u0000${subagentId}`;
+}
+
+function threadNodeKey(threadId: string, nodeId: string): string {
+  return `${threadId}\u0000${nodeId}`;
+}
+
+function waveTrackerKey(owningThreadId: string, runId: string): string {
+  return `${owningThreadId}\u0000${runId}`;
+}
+
+function setBoundedLru<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function withoutSupersedes(entry: SubagentTelemetryEntry): SubagentTelemetryEntry {
+  if (entry.supersedes === undefined) return entry;
+  const { supersedes: _supersedes, ...rest } = entry;
+  return rest;
+}
+
+function truncateText(text: string | null | undefined, maxChars: number): string | null {
+  if (text == null) return null;
+  const normalized = text.replace(/\s+/gu, " ").trim();
+  if (normalized.length === 0) return null;
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+function extractSnippet(text: string | null | undefined): string | null {
+  if (text == null) return null;
+  const lines = text
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) return null;
+  return truncateText(lines.at(-1), SUBAGENT_LATEST_SNIPPET_MAX_CHARS);
+}
+
+function basenameOf(filePath: string): string {
+  const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/u, "");
+  const index = normalized.lastIndexOf("/");
+  return index === -1 ? normalized : normalized.slice(index + 1);
+}
+
+function subagentStatusRank(status: OrchestrationV2Subagent["status"]): number {
+  switch (status) {
+    case "idle":
+    case "pending":
+      return 0;
+    case "running":
+    case "waiting":
+      return 1;
+    case "completed":
+    case "failed":
+    case "cancelled":
+    case "interrupted":
+      return 2;
+  }
+}
+
+function runStatusRank(status: OrchestrationV2Run["status"]): number {
+  switch (status) {
+    case "queued":
+    case "preparing":
+    case "starting":
+      return 0;
+    case "running":
+    case "waiting":
+      return 1;
+    case "completed":
+    case "failed":
+    case "interrupted":
+    case "cancelled":
+    case "rolled_back":
+      return 2;
+  }
+}
+
+function mapSubagentStatusToPhase(
+  status: OrchestrationV2Subagent["status"],
+  hasPendingActions: boolean,
+): SubagentActivityPhase {
+  if (hasPendingActions && (status === "pending" || status === "running" || status === "waiting")) {
+    return "awaiting_approval";
+  }
+  switch (status) {
+    case "idle":
+    case "pending":
+      return "starting";
+    case "running":
+    case "waiting":
+      return "thinking";
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "cancelled":
+    case "interrupted":
+      return "interrupted";
+  }
+}
+
+function mapRunStatusToPhase(
+  status: OrchestrationV2Run["status"],
+  current: SubagentActivityPhase,
+  hasPendingActions: boolean,
+): SubagentActivityPhase {
+  if (
+    hasPendingActions &&
+    (status === "preparing" ||
+      status === "starting" ||
+      status === "running" ||
+      status === "waiting")
+  ) {
+    return "awaiting_approval";
+  }
+  switch (status) {
+    case "preparing":
+    case "queued":
+    case "starting":
+      return "starting";
+    case "running":
+    case "waiting":
+      return current === "tool_running" ? "tool_running" : "thinking";
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "interrupted":
+    case "cancelled":
+    case "rolled_back":
+      return "interrupted";
+  }
+}
+
+function mapProviderTurnStatusToPhase(
+  status: OrchestrationV2ProviderTurn["status"],
+  current: SubagentActivityPhase,
+  hasPendingActions: boolean,
+): SubagentActivityPhase {
+  if (hasPendingActions && (status === "pending" || status === "running")) {
+    return "awaiting_approval";
+  }
+  switch (status) {
+    case "pending":
+      return "starting";
+    case "running":
+      return current === "tool_running" ? "tool_running" : "thinking";
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "interrupted":
+    case "cancelled":
+      return "interrupted";
+  }
+}
+
+function matchesFilter(
+  entry: SubagentTelemetryEntry,
+  parentThreadId: ThreadId | undefined,
+): boolean {
+  if (parentThreadId === undefined) return true;
+  return (
+    entry.parentThreadId === parentThreadId ||
+    (entry.owningThreadId === parentThreadId && entry.origin !== "root")
+  );
+}
+
+function addWorkingSetItems(
+  current: ReadonlyArray<SubagentWorkingSetEntry>,
+  additions: ReadonlyArray<{ readonly path: string; readonly op: SubagentWorkingSetOp }>,
+  at: number,
+): ReadonlyArray<SubagentWorkingSetEntry> {
+  if (additions.length === 0) return current;
+  const next = [...current];
+  for (const addition of additions) {
+    const cleaned = addition.path.trim();
+    if (cleaned.length === 0) continue;
+    const pathValue = cleaned.length > 240 ? cleaned.slice(0, 240) : cleaned;
+    const existingIndex = next.findIndex(
+      (item) => item.path === pathValue && item.op === addition.op,
+    );
+    if (existingIndex !== -1) {
+      next.splice(existingIndex, 1);
+    }
+    next.push({ path: pathValue, op: addition.op, at, source: "push" });
+  }
+  if (next.length > SUBAGENT_WORKING_SET_MAX_ENTRIES) {
+    return next.slice(next.length - SUBAGENT_WORKING_SET_MAX_ENTRIES);
+  }
+  return next;
+}
+
+function classifyDynamicToolOp(toolName: string | null): SubagentWorkingSetOp {
+  const lowered = (toolName ?? "").toLowerCase();
+  if (/write|create/.test(lowered)) return "write";
+  if (/edit|patch|replace|multi_replace/.test(lowered)) return "edit";
+  if (/grep|search|find|glob|ls|list/.test(lowered)) return "search";
+  if (/bash|exec|shell|command|run|terminal/.test(lowered)) return "exec";
+  return "read";
+}
+
+function extractPathsFromDynamicToolInput(
+  toolName: string | null,
+  input: unknown,
+): ReadonlyArray<{ readonly path: string; readonly op: SubagentWorkingSetOp }> {
+  if (typeof input !== "object" || input === null) return [];
+  const record = input as Record<string, unknown>;
+  const op = classifyDynamicToolOp(toolName);
+  const candidates: Array<{ readonly path: string; readonly op: SubagentWorkingSetOp }> = [];
+  for (const field of [
+    "path",
+    "file_path",
+    "filePath",
+    "Path",
+    "AbsolutePath",
+    "TargetFile",
+    "DirectoryPath",
+    "SearchPath",
+    "cwd",
+  ]) {
+    const value = record[field];
+    if (typeof value === "string" && value.trim().length > 0) {
+      candidates.push({ path: value, op });
+    }
+  }
+  if (candidates.length === 0 && op === "exec") {
+    const cmd = record.command ?? record.cmd ?? record.CommandLine;
+    if (typeof cmd === "string" && cmd.trim().length > 0) {
+      candidates.push({ path: cmd.split(/\r?\n/u, 1)[0] ?? cmd, op: "exec" });
+    }
+  }
+  if (candidates.length === 0 && op === "search") {
+    const query = record.pattern ?? record.query ?? record.Query;
+    if (typeof query === "string" && query.trim().length > 0) {
+      candidates.push({ path: query, op: "search" });
+    }
+  }
+  return candidates;
+}
+
+function planProgressFromSteps(
+  steps: ReadonlyArray<{ readonly text: string; readonly status: string }>,
+): SubagentPlanProgress {
+  const completed = steps.filter((step) => step.status === "completed").length;
+  const active =
+    steps.find((step) => step.status === "running") ??
+    steps.find((step) => step.status === "pending");
+  return {
+    completed,
+    total: steps.length,
+    currentStep: truncateText(active?.text, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS),
+  };
+}
+
+function tokenUsageFromProviderTurn(turn: OrchestrationV2ProviderTurn): SubagentTokenUsage | null {
+  const usage = turn.tokenUsage;
+  if (usage === undefined) return null;
+  return {
+    ...(usage.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
+    ...(usage.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
+    ...(usage.cachedInputTokens === undefined
+      ? {}
+      : { cachedInputTokens: usage.cachedInputTokens }),
+    totalTokens: usage.usedTokens,
+  };
+}
+
+function pendingActionsSignature(actions: ReadonlyArray<SubagentPendingAction>): string {
+  return actions
+    .map(
+      (action) =>
+        `${action.kind}:${action.audience}:${action.targetThreadId}:${action.requestId ?? ""}:${action.turnItemId ?? ""}:${action.summary}`,
+    )
+    .join("|");
+}
+
+function isTurnItemActive(status: OrchestrationV2TurnItem["status"]): boolean {
+  return status === "pending" || status === "running" || status === "waiting";
+}
+
+export const make = Effect.fn("SubagentActivityHub.make")(function* (
+  options: SubagentActivityHubOptions = {},
+) {
+  const maxEntries = options.maxEntries ?? SUBAGENT_HUB_MAX_ENTRIES;
+  const cockpitThrottleMs = options.cockpitThrottleMs ?? SUBAGENT_HUB_COCKPIT_THROTTLE_MS;
+  const bridgeThrottleMs = options.bridgeThrottleMs ?? SUBAGENT_HUB_BRIDGE_THROTTLE_MS;
+
+  const eventSink = yield* Effect.serviceOption(EventSink.EventSinkV2);
+  const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+
+  const entries = new Map<string, SubagentTelemetryEntry>();
+  const byOwnerAndSubagent = new Map<string, string>();
+  const byNode = new Map<string, string>();
+  const byProviderThread = new Map<string, string>();
+  const byThreadId = new Map<string, string>();
+  const threadMeta = new Map<string, CachedThreadMetadata>();
+  const requestSummaryHints = new Map<string, string>();
+  const projectNames = new Map<string, CachedProjectName>();
+  const sessionMeta = new Map<
+    string,
+    { readonly cwd: string | null; readonly model: string | null }
+  >();
+  const waveTrackers = new Map<string, WaveTracker>();
+  const requestVersions = new Map<string, RequestVersion>();
+  const turnItemVersions = new Map<string, TurnItemVersion>();
+  const subagentVersions = new Map<string, SubagentVersion>();
+  const providerThreadVersions = new Map<string, ProviderThreadVersion>();
+  const runVersions = new Map<string, RunVersion>();
+  const subscribers = new Set<Subscriber>();
+
+  const resolveProjectName = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    nowMs: number,
+  ): Effect.fn.Return<string | null> {
+    const cached = projectNames.get(projectId);
+    if (cached !== undefined && nowMs - cached.fetchedAtMs < PROJECT_NAME_CACHE_TTL_MS) {
+      return cached.title;
+    }
+    if (Option.isNone(projectStore)) {
+      return cached?.title ?? null;
+    }
+    const fetched = yield* projectStore.value
+      .getShell(projectId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isSome(fetched)) {
+      setBoundedLru(
+        projectNames,
+        projectId,
+        { title: fetched.value.title, fetchedAtMs: nowMs },
+        MAX_PROJECT_NAMES,
+      );
+      return fetched.value.title;
+    }
+    return cached?.title ?? null;
+  });
+
+  const refreshProjectNames = Effect.gen(function* () {
+    if (Option.isNone(projectStore)) return;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const shells = yield* projectStore.value.listShells().pipe(Effect.orElseSucceed(() => []));
+    for (const shell of shells) {
+      setBoundedLru(
+        projectNames,
+        shell.id,
+        { title: shell.title, fetchedAtMs: nowMs },
+        MAX_PROJECT_NAMES,
+      );
+    }
+  });
+  yield* refreshProjectNames;
+
+  const assignWaveId = (
+    owningThreadId: ThreadId,
+    parentRunId: RunId | null,
+    subagentId: string,
+  ): string | null => {
+    if (parentRunId === null) return null;
+    const trackerId = waveTrackerKey(owningThreadId, parentRunId);
+    let tracker = waveTrackers.get(trackerId);
+    if (tracker === undefined) {
+      tracker = { batchIndex: 0, inDelegationBurst: false, subagentWaves: new Map() };
+      setBoundedLru(waveTrackers, trackerId, tracker, MAX_WAVE_TRACKERS);
+    }
+    const existing = tracker.subagentWaves.get(subagentId);
+    if (existing !== undefined) return existing;
+    if (!tracker.inDelegationBurst) {
+      tracker.batchIndex += 1;
+      tracker.inDelegationBurst = true;
+    }
+    const waveId = `${parentRunId}:wave-${tracker.batchIndex}`;
+    tracker.subagentWaves.set(subagentId, waveId);
+    return waveId;
+  };
+
+  const markParentAssistantText = (owningThreadId: ThreadId, runId: RunId | null) => {
+    if (runId === null) return;
+    const tracker = waveTrackers.get(waveTrackerKey(owningThreadId, runId));
+    if (tracker !== undefined && tracker.inDelegationBurst) {
+      tracker.inDelegationBurst = false;
+    }
+  };
+
+  const purgeIndexesForKey = (key: string) => {
+    for (const [k, v] of byOwnerAndSubagent) if (v === key) byOwnerAndSubagent.delete(k);
+    for (const [k, v] of byNode) if (v === key) byNode.delete(k);
+    for (const [k, v] of byProviderThread) if (v === key) byProviderThread.delete(k);
+    for (const [k, v] of byThreadId) if (v === key) byThreadId.delete(k);
+  };
+
+  const notifySubscribers = (
+    upserted: ReadonlyArray<SubagentTelemetryEntry>,
+    removed: ReadonlyArray<string>,
+    urgentBridge: boolean,
+  ) =>
+    Effect.forEach(
+      subscribers,
+      (subscriber) => {
+        let changed = false;
+        for (const entry of upserted) {
+          if (matchesFilter(entry, subscriber.parentThreadId)) {
+            subscriber.removedKeys.delete(entry.key);
+            subscriber.dirtyKeys.add(entry.key);
+            if (typeof entry.supersedes === "string" && entry.supersedes.length > 0) {
+              subscriber.pendingSupersedes.set(entry.key, entry.supersedes);
+            }
+            changed = true;
+          }
+        }
+        for (const key of removed) {
+          subscriber.dirtyKeys.delete(key);
+          subscriber.pendingSupersedes.delete(key);
+          subscriber.removedKeys.add(key);
+          changed = true;
+        }
+        if (!changed) return Effect.void;
+        if (subscriber.bridge && urgentBridge) {
+          subscriber.urgent = true;
+          return Queue.offer(subscriber.wake, undefined).pipe(
+            Effect.andThen(Queue.offer(subscriber.urgentWake, undefined)),
+            Effect.asVoid,
+          );
+        }
+        return Queue.offer(subscriber.wake, undefined).pipe(Effect.asVoid);
+      },
+      { discard: true },
+    );
+
+  const evictIfNeeded = (): Array<string> => {
+    if (entries.size <= maxEntries) return [];
+    const evictable = [...entries.values()]
+      .filter(
+        (entry) => !isSubagentActivityPhaseActive(entry.phase) && entry.pendingActions.length === 0,
+      )
+      .toSorted(
+        (left, right) =>
+          (left.completedAtMs ?? left.updatedAtMs) - (right.completedAtMs ?? right.updatedAtMs) ||
+          left.key.localeCompare(right.key),
+      );
+    const evicted: Array<string> = [];
+    let excess = entries.size - maxEntries;
+    for (const candidate of evictable) {
+      if (excess <= 0) break;
+      entries.delete(candidate.key);
+      purgeIndexesForKey(candidate.key);
+      evicted.push(candidate.key);
+      excess -= 1;
+    }
+    return evicted;
+  };
+
+  const makeDefaultEntry = (input: {
+    readonly key: string;
+    readonly subagentId: string;
+    readonly owningThreadId: ThreadId;
+    readonly parentThreadId: ThreadId | null;
+    readonly childThreadId: ThreadId | null;
+    readonly origin: SubagentActivityOrigin;
+    readonly nowMs: number;
+    readonly meta?: CachedThreadMetadata | undefined;
+  }): SubagentTelemetryEntry => ({
+    key: input.key,
+    subagentId: input.subagentId,
+    owningThreadId: input.owningThreadId,
+    parentThreadId: input.parentThreadId,
+    childThreadId: input.childThreadId,
+    origin: input.origin,
+    waveId: null,
+    role: null,
+    title: input.meta?.title ?? null,
+    providerDriver: null,
+    providerInstanceId: input.meta?.providerInstanceId ?? null,
+    model: input.meta?.model ?? null,
+    nativeSessionId: null,
+    cwd: input.meta?.cwd ?? null,
+    projectName: input.meta?.projectName ?? null,
+    phase: "starting",
+    activeToolName: null,
+    currentActivityLabel: null,
+    latestSnippet: null,
+    workingSet: [],
+    planProgress: null,
+    tokenUsage: null,
+    pendingActions: [],
+    startedAtMs: input.nowMs,
+    updatedAtMs: input.nowMs,
+    completedAtMs: null,
+  });
+
+  const resolveOrCreateEntry = Effect.fnUntraced(function* (input: {
+    readonly threadId: ThreadId;
+    readonly nodeId?: string | null | undefined;
+    readonly providerThreadId?: string | null | undefined;
+    readonly nowMs: number;
+  }): Effect.fn.Return<{ readonly entry: SubagentTelemetryEntry; readonly created: boolean }> {
+    if (input.nodeId != null) {
+      const nodeKey = byNode.get(threadNodeKey(input.threadId, input.nodeId));
+      if (nodeKey !== undefined) {
+        const found = entries.get(nodeKey);
+        if (found !== undefined) return { entry: found, created: false };
+      }
+    }
+    if (input.providerThreadId != null) {
+      const ptKey = byProviderThread.get(input.providerThreadId);
+      if (ptKey !== undefined) {
+        const found = entries.get(ptKey);
+        if (found !== undefined) return { entry: found, created: false };
+      }
+    }
+    const existingThreadKey = byThreadId.get(input.threadId);
+    if (existingThreadKey !== undefined) {
+      const found = entries.get(existingThreadKey);
+      if (found !== undefined) return { entry: found, created: false };
+    }
+    const cachedMeta = threadMeta.get(input.threadId);
+    const hydratedMeta =
+      cachedMeta !== undefined && cachedMeta.projectName === null
+        ? {
+            ...cachedMeta,
+            projectName: yield* resolveProjectName(cachedMeta.projectId, input.nowMs),
+          }
+        : cachedMeta;
+    if (hydratedMeta !== undefined && hydratedMeta !== cachedMeta) {
+      setBoundedLru(threadMeta, input.threadId, hydratedMeta, MAX_THREAD_META);
+    }
+    const rootEntry = makeDefaultEntry({
+      key: input.threadId,
+      subagentId: input.threadId,
+      owningThreadId:
+        hydratedMeta?.isSubagent === true
+          ? (hydratedMeta.parentThreadId ?? input.threadId)
+          : input.threadId,
+      parentThreadId: hydratedMeta?.isSubagent === true ? hydratedMeta.parentThreadId : null,
+      childThreadId: hydratedMeta?.isSubagent === true ? input.threadId : null,
+      origin: hydratedMeta?.origin ?? "root",
+      nowMs: input.nowMs,
+      meta: hydratedMeta,
+    });
+    entries.set(rootEntry.key, rootEntry);
+    byThreadId.set(input.threadId, rootEntry.key);
+    return { entry: rootEntry, created: true };
+  });
+
+  const commitEntry = Effect.fnUntraced(function* (
+    previous: SubagentTelemetryEntry | undefined,
+    next: SubagentTelemetryEntry,
+    extraRemoved: ReadonlyArray<string> = [],
+  ) {
+    entries.set(next.key, next);
+    const evicted = evictIfNeeded();
+    const removed = extraRemoved.length === 0 ? evicted : [...extraRemoved, ...evicted];
+
+    const isNew = previous === undefined;
+    const nativeIdChanged =
+      next.nativeSessionId !== null && previous?.nativeSessionId !== next.nativeSessionId;
+    const pendingChanged =
+      pendingActionsSignature(previous?.pendingActions ?? []) !==
+      pendingActionsSignature(next.pendingActions);
+    const enteredTerminal =
+      previous?.phase !== next.phase &&
+      (next.phase === "completed" || next.phase === "failed" || next.phase === "interrupted");
+    const enteredStart = previous?.phase !== "starting" && next.phase === "starting";
+    const urgentBridge =
+      isNew ||
+      nativeIdChanged ||
+      pendingChanged ||
+      enteredTerminal ||
+      enteredStart ||
+      extraRemoved.length > 0;
+
+    yield* notifySubscribers([next], removed, urgentBridge);
+  });
+
+  const handleSubagentUpdated = Effect.fnUntraced(function* (
+    subagent: OrchestrationV2Subagent,
+    nowMs: number,
+    source: IngestSource,
+  ) {
+    const ownerKey = ownerSubagentKey(subagent.threadId, subagent.id);
+    const eventUpdatedAtMs = DateTime.toEpochMillis(subagent.updatedAt);
+    const nextRank = subagentStatusRank(subagent.status);
+    const prevVersion = subagentVersions.get(ownerKey);
+    if (prevVersion !== undefined) {
+      if (eventUpdatedAtMs < prevVersion.updatedAtMs) return;
+      if (eventUpdatedAtMs === prevVersion.updatedAtMs && nextRank < prevVersion.statusRank) {
+        return;
+      }
+      if (
+        prevVersion.hasChildThreadId &&
+        subagent.childThreadId === null &&
+        eventUpdatedAtMs <= prevVersion.updatedAtMs
+      ) {
+        return;
+      }
+      if (source === "sink" && prevVersion.statusRank >= 2 && nextRank < 2) {
+        return;
+      }
+    }
+    setBoundedLru(
+      subagentVersions,
+      ownerKey,
+      {
+        statusRank: Math.max(
+          nextRank,
+          prevVersion?.updatedAtMs === eventUpdatedAtMs ? prevVersion.statusRank : nextRank,
+        ),
+        updatedAtMs: Math.max(eventUpdatedAtMs, prevVersion?.updatedAtMs ?? eventUpdatedAtMs),
+        hasChildThreadId:
+          subagent.childThreadId !== null || (prevVersion?.hasChildThreadId ?? false),
+      },
+      MAX_VERSION_ENTRIES,
+    );
+
+    const targetKey: string =
+      subagent.childThreadId ?? nativeSubagentEntryKey(subagent.threadId, subagent.id);
+    const priorKey = byOwnerAndSubagent.get(ownerKey);
+    let migratedFrom: string | null = null;
+    let priorEntry: SubagentTelemetryEntry | undefined;
+    const removedKeys: Array<string> = [];
+
+    if (priorKey !== undefined && priorKey !== targetKey) {
+      priorEntry = entries.get(priorKey);
+      entries.delete(priorKey);
+      purgeIndexesForKey(priorKey);
+      migratedFrom = priorKey;
+      removedKeys.push(priorKey);
+    }
+
+    const existingAtTarget = entries.get(targetKey);
+    const childMeta =
+      subagent.childThreadId !== null ? threadMeta.get(subagent.childThreadId) : undefined;
+    const parentMeta = threadMeta.get(subagent.threadId);
+    const base = withoutSupersedes(
+      existingAtTarget ??
+        priorEntry ??
+        makeDefaultEntry({
+          key: targetKey,
+          subagentId: subagent.id,
+          owningThreadId: subagent.threadId,
+          parentThreadId: subagent.threadId,
+          childThreadId: subagent.childThreadId,
+          origin: subagent.origin,
+          nowMs,
+          meta: childMeta,
+        }),
+    );
+
+    const mergedPendingActions =
+      priorEntry !== undefined && existingAtTarget !== undefined
+        ? existingAtTarget.pendingActions.length > 0
+          ? existingAtTarget.pendingActions
+          : priorEntry.pendingActions
+        : base.pendingActions;
+    const waveId = base.waveId ?? assignWaveId(subagent.threadId, subagent.runId, subagent.id);
+    const phase = mapSubagentStatusToPhase(subagent.status, mergedPendingActions.length > 0);
+    const isTerminal = !isSubagentActivityPhaseActive(phase);
+    const startedAtMs =
+      subagent.startedAt !== null ? DateTime.toEpochMillis(subagent.startedAt) : base.startedAtMs;
+    const completedAtMs =
+      subagent.completedAt !== null
+        ? DateTime.toEpochMillis(subagent.completedAt)
+        : isTerminal
+          ? (base.completedAtMs ?? nowMs)
+          : null;
+    const updatedAtMs = Math.max(nowMs, eventUpdatedAtMs);
+    const model =
+      subagent.executedModel ?? subagent.model ?? subagent.modelSelection?.model ?? base.model;
+    const label =
+      truncateText(subagent.progress, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
+      truncateText(subagent.title, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
+      base.currentActivityLabel;
+    const snippet =
+      extractSnippet(subagent.result) ?? extractSnippet(subagent.progress) ?? base.latestSnippet;
+    const parentEntry = entries.get(subagent.threadId);
+    let projectName =
+      base.projectName ??
+      childMeta?.projectName ??
+      parentEntry?.projectName ??
+      parentMeta?.projectName ??
+      null;
+    if (projectName === null) {
+      const projectId = childMeta?.projectId ?? parentMeta?.projectId;
+      if (projectId !== undefined) {
+        projectName = yield* resolveProjectName(projectId, nowMs);
+      }
+    }
+    const next: SubagentTelemetryEntry = {
+      ...base,
+      key: targetKey,
+      subagentId: subagent.id,
+      owningThreadId: subagent.threadId,
+      parentThreadId: subagent.threadId,
+      childThreadId: subagent.childThreadId ?? base.childThreadId,
+      origin: subagent.origin,
+      waveId,
+      title: subagent.title ?? base.title,
+      role: base.role ?? subagent.title ?? null,
+      providerDriver: subagent.driver,
+      providerInstanceId: subagent.providerInstanceId,
+      model,
+      cwd: base.cwd ?? childMeta?.cwd ?? parentEntry?.cwd ?? parentMeta?.cwd ?? null,
+      projectName,
+      phase,
+      activeToolName: isTerminal ? null : base.activeToolName,
+      currentActivityLabel: label,
+      latestSnippet: snippet,
+      pendingActions: mergedPendingActions,
+      startedAtMs,
+      updatedAtMs,
+      completedAtMs,
+      ...(migratedFrom !== null ? { supersedes: migratedFrom } : {}),
+    };
+
+    byOwnerAndSubagent.set(ownerKey, targetKey);
+    byNode.set(threadNodeKey(subagent.threadId, subagent.id), targetKey);
+    if (subagent.providerThreadId !== null) {
+      byProviderThread.set(subagent.providerThreadId, targetKey);
+    }
+    if (subagent.childThreadId !== null) {
+      byThreadId.set(subagent.childThreadId, targetKey);
+    }
+
+    yield* commitEntry(existingAtTarget ?? priorEntry, next, removedKeys);
+  });
+
+  const handleProviderThreadUpdated = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    providerThread: OrchestrationV2ProviderThread,
+    nowMs: number,
+  ) {
+    const eventUpdatedAtMs = DateTime.toEpochMillis(providerThread.updatedAt);
+    const nativeId = providerThread.nativeThreadRef?.nativeId ?? null;
+    const prevVersion = providerThreadVersions.get(providerThread.id);
+    if (prevVersion !== undefined) {
+      if (eventUpdatedAtMs < prevVersion.updatedAtMs) return;
+      if (
+        prevVersion.hasNativeSessionId &&
+        nativeId === null &&
+        eventUpdatedAtMs <= prevVersion.updatedAtMs
+      ) {
+        return;
+      }
+    }
+    setBoundedLru(
+      providerThreadVersions,
+      providerThread.id,
+      {
+        updatedAtMs: Math.max(eventUpdatedAtMs, prevVersion?.updatedAtMs ?? eventUpdatedAtMs),
+        hasNativeSessionId: nativeId !== null || (prevVersion?.hasNativeSessionId ?? false),
+      },
+      MAX_VERSION_ENTRIES,
+    );
+
+    const targetThreadId = providerThread.appThreadId ?? threadId;
+    const { entry, created } = yield* resolveOrCreateEntry({
+      threadId: targetThreadId,
+      nodeId: providerThread.ownerNodeId,
+      providerThreadId: providerThread.id,
+      nowMs,
+    });
+    byProviderThread.set(providerThread.id, entry.key);
+    const nativeSessionId = nativeId ?? entry.nativeSessionId;
+    const sessionInfo =
+      providerThread.providerSessionId !== null
+        ? sessionMeta.get(providerThread.providerSessionId)
+        : undefined;
+    const next: SubagentTelemetryEntry = {
+      ...withoutSupersedes(entry),
+      providerDriver: providerThread.driver,
+      providerInstanceId: providerThread.providerInstanceId,
+      nativeSessionId,
+      cwd: entry.cwd ?? sessionInfo?.cwd ?? null,
+      model: entry.model ?? sessionInfo?.model ?? null,
+      updatedAtMs: Math.max(nowMs, eventUpdatedAtMs),
+    };
+    yield* commitEntry(created ? undefined : entry, next);
+  });
+
+  const handleProviderTurnUpdated = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    driver: string,
+    providerInstanceId: string,
+    providerTurn: OrchestrationV2ProviderTurn,
+    nowMs: number,
+  ) {
+    const { entry, created } = yield* resolveOrCreateEntry({
+      threadId,
+      nodeId: providerTurn.nodeId,
+      providerThreadId: providerTurn.providerThreadId,
+      nowMs,
+    });
+    byProviderThread.set(providerTurn.providerThreadId, entry.key);
+    const usage = tokenUsageFromProviderTurn(providerTurn);
+    const phase = mapProviderTurnStatusToPhase(
+      providerTurn.status,
+      entry.phase,
+      entry.pendingActions.length > 0,
+    );
+    const isTerminal = !isSubagentActivityPhaseActive(phase);
+    const next: SubagentTelemetryEntry = {
+      ...withoutSupersedes(entry),
+      providerDriver: entry.providerDriver ?? driver,
+      providerInstanceId: entry.providerInstanceId ?? providerInstanceId,
+      phase,
+      activeToolName: isTerminal ? null : entry.activeToolName,
+      tokenUsage: usage ?? entry.tokenUsage,
+      updatedAtMs: nowMs,
+      completedAtMs: isTerminal
+        ? providerTurn.completedAt !== null
+          ? DateTime.toEpochMillis(providerTurn.completedAt)
+          : (entry.completedAtMs ?? nowMs)
+        : null,
+    };
+    yield* commitEntry(created ? undefined : entry, next);
+  });
+
+  const handleMessageUpdated = Effect.fnUntraced(function* (
+    message: OrchestrationV2ConversationMessage,
+    nowMs: number,
+  ) {
+    if (message.role !== "assistant") return;
+    const snippet = extractSnippet(message.text);
+    if (snippet === null) return;
+    const { entry, created } = yield* resolveOrCreateEntry({
+      threadId: message.threadId,
+      nodeId: message.nodeId,
+      nowMs,
+    });
+    // Only non-empty assistant text from the owning thread (not a provider-native child) closes a wave burst.
+    if (entry.origin === "root" || entry.childThreadId === message.threadId) {
+      markParentAssistantText(message.threadId, message.runId);
+    }
+    const phase: SubagentActivityPhase =
+      entry.phase === "starting"
+        ? entry.pendingActions.length > 0
+          ? "awaiting_approval"
+          : "thinking"
+        : entry.phase;
+    const next: SubagentTelemetryEntry = {
+      ...withoutSupersedes(entry),
+      phase,
+      latestSnippet: snippet,
+      updatedAtMs: Math.max(nowMs, DateTime.toEpochMillis(message.updatedAt)),
+    };
+    yield* commitEntry(created ? undefined : entry, next);
+  });
+
+  const handleTurnItemUpdated = Effect.fnUntraced(function* (
+    item: OrchestrationV2TurnItem,
+    nowMs: number,
+    source: IngestSource,
+  ) {
+    const itemUpdatedAtMs = DateTime.toEpochMillis(item.updatedAt);
+    const isTerminal =
+      item.type === "secret_request"
+        ? !(item.status === "waiting" && item.secretStatus === "pending")
+        : !isTurnItemActive(item.status);
+    const prevVersion = turnItemVersions.get(item.id);
+    if (prevVersion !== undefined) {
+      if (prevVersion.isTerminal && !isTerminal) return;
+      if (itemUpdatedAtMs < prevVersion.updatedAtMs) return;
+      if (
+        source === "sink" &&
+        prevVersion.isTerminal === isTerminal &&
+        itemUpdatedAtMs <= prevVersion.updatedAtMs
+      ) {
+        return;
+      }
+    }
+    setBoundedLru(
+      turnItemVersions,
+      item.id,
+      {
+        isTerminal: isTerminal || (prevVersion?.isTerminal ?? false),
+        updatedAtMs: Math.max(itemUpdatedAtMs, prevVersion?.updatedAtMs ?? itemUpdatedAtMs),
+      },
+      MAX_VERSION_ENTRIES,
+    );
+
+    if (item.type === "approval_request") {
+      if (!isTurnItemActive(item.status) || requestVersions.get(item.requestId)?.isTerminal) {
+        requestSummaryHints.delete(item.requestId);
+      } else {
+        const hint = truncateText(
+          item.prompt ?? item.reason ?? item.title ?? `Approval required (${item.requestKind})`,
+          SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
+        );
+        if (hint !== null) {
+          setBoundedLru(requestSummaryHints, item.requestId, hint, MAX_REQUEST_SUMMARY_HINTS);
+        }
+      }
+    } else if (item.type === "user_input_request") {
+      if (!isTurnItemActive(item.status) || requestVersions.get(item.requestId)?.isTerminal) {
+        requestSummaryHints.delete(item.requestId);
+      } else {
+        const firstQuestion = item.questions[0];
+        const hint = truncateText(
+          firstQuestion?.header ?? firstQuestion?.question ?? item.title ?? "Input requested",
+          SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
+        );
+        if (hint !== null) {
+          setBoundedLru(requestSummaryHints, item.requestId, hint, MAX_REQUEST_SUMMARY_HINTS);
+        }
+      }
+    }
+
+    if (item.type === "subagent") {
+      const ownerKey = ownerSubagentKey(item.threadId, item.subagentId);
+      const mappedKey = byOwnerAndSubagent.get(ownerKey);
+      if (mappedKey !== undefined) {
+        const existing = entries.get(mappedKey);
+        if (existing !== undefined) {
+          const next: SubagentTelemetryEntry = {
+            ...withoutSupersedes(existing),
+            currentActivityLabel:
+              truncateText(item.progress, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
+              existing.currentActivityLabel,
+            latestSnippet:
+              extractSnippet(item.result) ??
+              extractSnippet(item.progress) ??
+              existing.latestSnippet,
+            updatedAtMs: Math.max(nowMs, itemUpdatedAtMs),
+          };
+          yield* commitEntry(existing, next);
+        }
+      }
+      return;
+    }
+
+    const { entry, created } = yield* resolveOrCreateEntry({
+      threadId: item.threadId,
+      nodeId: item.nodeId,
+      providerThreadId: item.providerThreadId,
+      nowMs,
+    });
+
+    const active = isTurnItemActive(item.status);
+    let phase = entry.phase;
+    let activeToolName = entry.activeToolName;
+    let currentActivityLabel = entry.currentActivityLabel;
+    let latestSnippet = entry.latestSnippet;
+    let workingSet = entry.workingSet;
+    let planProgress = entry.planProgress;
+    let pendingActions = entry.pendingActions;
+    const completedAtMs = entry.completedAtMs;
+
+    switch (item.type) {
+      case "assistant_message": {
+        const snippet = extractSnippet(item.text);
+        if (snippet !== null) {
+          latestSnippet = snippet;
+          if (entry.origin === "root" || entry.childThreadId === item.threadId) {
+            markParentAssistantText(item.threadId, item.runId);
+          }
+        }
+        if (phase === "starting" && entry.pendingActions.length === 0) {
+          phase = "thinking";
+        }
+        break;
+      }
+      case "reasoning": {
+        if (active && entry.pendingActions.length === 0) {
+          phase = "thinking";
+          currentActivityLabel =
+            truncateText(item.title ?? "Reasoning", SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
+            currentActivityLabel;
+        }
+        break;
+      }
+      case "file_change": {
+        const paths: Array<{ readonly path: string; readonly op: SubagentWorkingSetOp }> = [];
+        const primaryOp: SubagentWorkingSetOp = item.changes?.some((c) =>
+          /create|add|write/i.test(c.operation),
+        )
+          ? "write"
+          : "edit";
+        paths.push({ path: item.fileName, op: primaryOp });
+        for (const change of item.changes ?? []) {
+          const changeOp: SubagentWorkingSetOp = /create|add|write/i.test(change.operation)
+            ? "write"
+            : "edit";
+          paths.push({ path: change.path, op: changeOp });
+        }
+        workingSet = addWorkingSetItems(workingSet, paths, nowMs);
+        if (active) {
+          activeToolName = "file_change";
+          if (pendingActions.length === 0) phase = "tool_running";
+          currentActivityLabel = truncateText(
+            `${primaryOp === "write" ? "Write" : "Edit"} ${basenameOf(item.fileName)}`,
+            SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
+          );
+        } else if (activeToolName === "file_change") {
+          activeToolName = null;
+          if (phase === "tool_running") phase = "thinking";
+        }
+        break;
+      }
+      case "command_execution": {
+        const firstLine = item.input.split(/\r?\n/u, 1)[0]?.trim() ?? "";
+        if (firstLine.length > 0) {
+          workingSet = addWorkingSetItems(workingSet, [{ path: firstLine, op: "exec" }], nowMs);
+        }
+        if (active) {
+          activeToolName = "command_execution";
+          if (pendingActions.length === 0) phase = "tool_running";
+          currentActivityLabel = truncateText(
+            item.title ?? (firstLine.length > 0 ? `Run ${firstLine}` : "Run command"),
+            SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
+          );
+        } else if (activeToolName === "command_execution") {
+          activeToolName = null;
+          if (phase === "tool_running") phase = "thinking";
+        }
+        break;
+      }
+      case "file_search": {
+        const additions: Array<{ readonly path: string; readonly op: SubagentWorkingSetOp }> = [];
+        if (item.pattern) additions.push({ path: item.pattern, op: "search" });
+        for (const result of (item.results ?? []).slice(0, 4)) {
+          additions.push({ path: result.fileName, op: "read" });
+        }
+        workingSet = addWorkingSetItems(workingSet, additions, nowMs);
+        if (active) {
+          activeToolName = "file_search";
+          if (pendingActions.length === 0) phase = "tool_running";
+          currentActivityLabel = truncateText(
+            item.title ?? (item.pattern ? `Search ${item.pattern}` : "Search files"),
+            SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
+          );
+        } else if (activeToolName === "file_search") {
+          activeToolName = null;
+          if (phase === "tool_running") phase = "thinking";
+        }
+        break;
+      }
+      case "web_search": {
+        const firstPattern = item.patterns?.[0];
+        if (firstPattern) {
+          workingSet = addWorkingSetItems(
+            workingSet,
+            [{ path: firstPattern, op: "search" }],
+            nowMs,
+          );
+        }
+        if (active) {
+          activeToolName = "web_search";
+          if (pendingActions.length === 0) phase = "tool_running";
+          currentActivityLabel = truncateText(
+            item.title ?? (firstPattern ? `Web search ${firstPattern}` : "Web search"),
+            SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
+          );
+        } else if (activeToolName === "web_search") {
+          activeToolName = null;
+          if (phase === "tool_running") phase = "thinking";
+        }
+        break;
+      }
+      case "dynamic_tool": {
+        const toolName = item.toolName ?? "tool";
+        const additions = [
+          ...extractPathsFromDynamicToolInput(toolName, item.input),
+          ...(item.viewedImagePath ? [{ path: item.viewedImagePath, op: "read" as const }] : []),
+        ];
+        workingSet = addWorkingSetItems(workingSet, additions, nowMs);
+        if (active) {
+          activeToolName = toolName;
+          if (pendingActions.length === 0) phase = "tool_running";
+          currentActivityLabel = truncateText(
+            item.title ?? toolName,
+            SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
+          );
+        } else if (activeToolName === toolName) {
+          activeToolName = null;
+          if (phase === "tool_running") phase = "thinking";
+        }
+        break;
+      }
+      case "todo_list": {
+        planProgress = planProgressFromSteps(item.steps);
+        break;
+      }
+      case "secret_request": {
+        // Strict redaction: carry only the operator-facing label, never values, refs, or inputs.
+        const isOpen = item.status === "waiting" && item.secretStatus === "pending";
+        const filtered = pendingActions.filter((action) => action.turnItemId !== item.id);
+        if (isOpen) {
+          const secretAction: SubagentPendingAction = {
+            kind: "secret",
+            targetThreadId: item.threadId,
+            turnItemId: item.id,
+            audience: "operator",
+            summary:
+              truncateText(item.label, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ?? "Secret required",
+            awaitingSinceMs:
+              item.startedAt !== null ? DateTime.toEpochMillis(item.startedAt) : itemUpdatedAtMs,
+          };
+          pendingActions = [...filtered, secretAction];
+          phase = "awaiting_approval";
+        } else {
+          pendingActions = filtered;
+          if (pendingActions.length === 0 && phase === "awaiting_approval") {
+            phase = activeToolName !== null ? "tool_running" : "thinking";
+          }
+        }
+        break;
+      }
+      case "error": {
+        // Non-fatal error turn items surface the message without prematurely marking the entry terminal failed;
+        // terminal run/turn/subagent failures own transitioning phase to "failed".
+        currentActivityLabel =
+          truncateText(item.failure.message, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
+          currentActivityLabel;
+        break;
+      }
+      default:
+        break;
+    }
+
+    const next: SubagentTelemetryEntry = {
+      ...withoutSupersedes(entry),
+      phase,
+      activeToolName,
+      currentActivityLabel,
+      latestSnippet,
+      workingSet,
+      planProgress,
+      pendingActions,
+      updatedAtMs: Math.max(nowMs, itemUpdatedAtMs),
+      completedAtMs,
+    };
+    yield* commitEntry(created ? undefined : entry, next);
+  });
+
+  const handleRuntimeRequestUpdated = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    request: OrchestrationV2RuntimeRequest,
+    nowMs: number,
+    source: IngestSource,
+    occurredAtMs?: number,
+  ) {
+    const isTerminal = request.status !== "pending";
+    const eventTimeMs =
+      request.resolvedAt !== null
+        ? DateTime.toEpochMillis(request.resolvedAt)
+        : Math.max(DateTime.toEpochMillis(request.createdAt), occurredAtMs ?? 0);
+    const prevVersion = requestVersions.get(request.id);
+    if (prevVersion !== undefined) {
+      // Never allow a lagging event to reopen a resolved/terminal runtime request.
+      if (prevVersion.isTerminal && !isTerminal) return;
+      if (prevVersion.isTerminal === isTerminal && eventTimeMs < prevVersion.eventTimeMs) return;
+      if (
+        source === "sink" &&
+        prevVersion.isTerminal &&
+        isTerminal &&
+        eventTimeMs <= prevVersion.eventTimeMs
+      ) {
+        return;
+      }
+    }
+    setBoundedLru(
+      requestVersions,
+      request.id,
+      {
+        isTerminal: isTerminal || (prevVersion?.isTerminal ?? false),
+        eventTimeMs: Math.max(eventTimeMs, prevVersion?.eventTimeMs ?? eventTimeMs),
+      },
+      MAX_VERSION_ENTRIES,
+    );
+
+    const { entry, created } = yield* resolveOrCreateEntry({
+      threadId,
+      nodeId: request.nodeId,
+      nowMs,
+    });
+    const filtered = entry.pendingActions.filter((action) => action.requestId !== request.id);
+    let pendingActions = filtered;
+    let phase = entry.phase;
+
+    if (!isTerminal) {
+      const isQuestion = request.kind === "user_input";
+      const kind = isQuestion ? ("question" as const) : ("approval" as const);
+      const audience =
+        isQuestion && entry.origin !== "root" ? ("parent" as const) : ("operator" as const);
+      const hint = requestSummaryHints.get(request.id);
+      const fallbackSummary = isQuestion
+        ? "Question awaiting response"
+        : `Approval required (${request.kind})`;
+      const action: SubagentPendingAction = {
+        kind,
+        targetThreadId: threadId,
+        requestId: request.id,
+        audience,
+        summary:
+          truncateText(hint ?? fallbackSummary, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
+          fallbackSummary,
+        awaitingSinceMs: DateTime.toEpochMillis(request.createdAt),
+      };
+      pendingActions = [...filtered, action];
+      phase = "awaiting_approval";
+    } else {
+      requestSummaryHints.delete(request.id);
+      if (pendingActions.length === 0 && phase === "awaiting_approval") {
+        phase = entry.activeToolName !== null ? "tool_running" : "thinking";
+      }
+    }
+
+    const next: SubagentTelemetryEntry = {
+      ...withoutSupersedes(entry),
+      phase,
+      pendingActions,
+      updatedAtMs: nowMs,
+    };
+    yield* commitEntry(created ? undefined : entry, next);
+  });
+
+  const handlePlanUpdated = Effect.fnUntraced(function* (
+    plan: OrchestrationV2PlanArtifact,
+    nowMs: number,
+  ) {
+    if (plan.kind !== "todo_list") return;
+    const { entry, created } = yield* resolveOrCreateEntry({
+      threadId: plan.threadId,
+      nodeId: plan.nodeId,
+      nowMs,
+    });
+    const next: SubagentTelemetryEntry = {
+      ...withoutSupersedes(entry),
+      planProgress: planProgressFromSteps(plan.steps),
+      updatedAtMs: nowMs,
+    };
+    yield* commitEntry(created ? undefined : entry, next);
+  });
+
+  const handleTurnTerminal = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    runId: RunId | undefined,
+    event: Extract<ProviderAdapter.ProviderAdapterV2Event, { readonly type: "turn.terminal" }>,
+    nowMs: number,
+  ) {
+    if (runId !== undefined) {
+      const prevRun = runVersions.get(runId);
+      setBoundedLru(
+        runVersions,
+        runId,
+        {
+          statusRank: 2,
+          eventTimeMs: Math.max(nowMs, prevRun?.eventTimeMs ?? nowMs),
+        },
+        MAX_VERSION_ENTRIES,
+      );
+    }
+    const { entry, created } = yield* resolveOrCreateEntry({
+      threadId,
+      providerThreadId: event.providerThreadId,
+      nowMs,
+    });
+    const phase: SubagentActivityPhase =
+      event.status === "completed"
+        ? "completed"
+        : event.status === "failed"
+          ? "failed"
+          : "interrupted";
+    const next: SubagentTelemetryEntry = {
+      ...withoutSupersedes(entry),
+      phase,
+      activeToolName: null,
+      currentActivityLabel:
+        event.status === "failed"
+          ? (truncateText(event.failure.message, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
+            entry.currentActivityLabel)
+          : entry.currentActivityLabel,
+      updatedAtMs: nowMs,
+      completedAtMs: nowMs,
+    };
+    yield* commitEntry(created ? undefined : entry, next);
+  });
+
+  /** Caches thread metadata in a bounded LRU and updates any existing active entry without spawning phantom idle entries. */
+  const handleThreadMetadata = Effect.fnUntraced(function* (
+    thread: Extract<OrchestrationV2DomainEvent, { readonly type: "thread.created" }>["payload"],
+    nowMs: number,
+  ) {
+    const isSubagent = thread.lineage.relationshipToParent === "subagent";
+    const origin: SubagentActivityOrigin = isSubagent
+      ? thread.creationSource === "provider"
+        ? "provider_native"
+        : "app_owned"
+      : "root";
+    const updatedAtMs = DateTime.toEpochMillis(thread.updatedAt);
+    const prevMeta = threadMeta.get(thread.id);
+    const projectName =
+      (yield* resolveProjectName(thread.projectId, nowMs)) ?? prevMeta?.projectName ?? null;
+    const cached: CachedThreadMetadata = {
+      threadId: thread.id,
+      projectId: thread.projectId,
+      title: thread.title,
+      providerInstanceId: thread.providerInstanceId,
+      model: thread.modelSelection.model,
+      cwd: thread.worktreePath ?? prevMeta?.cwd ?? null,
+      projectName,
+      isSubagent,
+      parentThreadId: isSubagent ? thread.lineage.parentThreadId : null,
+      origin,
+      updatedAtMs,
+    };
+    setBoundedLru(threadMeta, thread.id, cached, MAX_THREAD_META);
+
+    const existingKey = byThreadId.get(thread.id) ?? thread.id;
+    const existing = entries.get(existingKey);
+    if (existing === undefined) {
+      return;
+    }
+    const next: SubagentTelemetryEntry = {
+      ...withoutSupersedes(existing),
+      owningThreadId: isSubagent
+        ? (existing.owningThreadId ?? thread.lineage.parentThreadId ?? thread.id)
+        : thread.id,
+      parentThreadId: isSubagent
+        ? (thread.lineage.parentThreadId ?? existing.parentThreadId)
+        : null,
+      childThreadId: isSubagent ? thread.id : existing.childThreadId,
+      origin: existing.origin,
+      title: thread.title,
+      providerInstanceId: thread.providerInstanceId,
+      model: thread.modelSelection.model,
+      cwd: thread.worktreePath ?? existing.cwd,
+      projectName: projectName ?? existing.projectName,
+      updatedAtMs: Math.max(nowMs, updatedAtMs),
+    };
+    byThreadId.set(thread.id, next.key);
+    yield* commitEntry(existing, next);
+  });
+
+  const ingestProviderEvent: SubagentActivityHubShape["ingestProviderEvent"] = (input) =>
+    Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
+      const event = input.event;
+      switch (event.type) {
+        case "app_thread.created":
+          return handleThreadMetadata(event.appThread, nowMs);
+        case "provider_session.updated":
+          return Effect.sync(() => {
+            setBoundedLru(
+              sessionMeta,
+              event.providerSession.id,
+              {
+                cwd: event.providerSession.cwd,
+                model: event.providerSession.model,
+              },
+              MAX_SESSION_META,
+            );
+          });
+        case "provider_thread.updated":
+          return handleProviderThreadUpdated(input.threadId, event.providerThread, nowMs);
+        case "provider_turn.updated":
+          return handleProviderTurnUpdated(
+            event.threadId ?? input.threadId,
+            event.driver,
+            input.providerInstanceId,
+            event.providerTurn,
+            nowMs,
+          );
+        case "subagent.updated":
+          return handleSubagentUpdated(event.subagent, nowMs, "tap");
+        case "message.updated":
+          return handleMessageUpdated(event.message, nowMs);
+        case "turn_item.updated":
+          return handleTurnItemUpdated(event.turnItem, nowMs, "tap");
+        case "runtime_request.updated":
+          return handleRuntimeRequestUpdated(
+            event.threadId ?? input.threadId,
+            event.runtimeRequest,
+            nowMs,
+            "tap",
+          );
+        case "plan.updated":
+          return handlePlanUpdated(event.plan, nowMs);
+        case "turn.terminal":
+          return handleTurnTerminal(input.threadId, input.runId, event, nowMs);
+        default:
+          return Effect.void;
+      }
+    });
+
+  const ingestDomainEvent: SubagentActivityHubShape["ingestDomainEvent"] = (event) =>
+    Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
+      const occurredAtMs = DateTime.toEpochMillis(event.occurredAt);
+      switch (event.type) {
+        case "thread.created":
+        case "thread.metadata-updated":
+        case "thread.model-selection-updated":
+          return handleThreadMetadata(event.payload, nowMs);
+        case "thread.deleted": {
+          threadMeta.delete(event.threadId);
+          const key = byThreadId.get(event.threadId);
+          if (key === undefined || !entries.has(key)) return Effect.void;
+          entries.delete(key);
+          purgeIndexesForKey(key);
+          return notifySubscribers([], [key], true);
+        }
+        case "run.created":
+        case "run.updated": {
+          return Effect.gen(function* () {
+            const run = event.payload;
+            const nextRank = runStatusRank(run.status);
+            const runTimeMs = Math.max(
+              occurredAtMs,
+              run.completedAt !== null ? DateTime.toEpochMillis(run.completedAt) : 0,
+              run.startedAt !== null ? DateTime.toEpochMillis(run.startedAt) : 0,
+              DateTime.toEpochMillis(run.requestedAt),
+            );
+            const prevRun = runVersions.get(run.id);
+            if (prevRun !== undefined) {
+              if (prevRun.statusRank >= 2 && nextRank < 2) return;
+              if (runTimeMs < prevRun.eventTimeMs) return;
+              if (runTimeMs === prevRun.eventTimeMs && nextRank < prevRun.statusRank) return;
+            }
+            setBoundedLru(
+              runVersions,
+              run.id,
+              {
+                statusRank: Math.max(
+                  nextRank,
+                  prevRun?.eventTimeMs === runTimeMs ? prevRun.statusRank : nextRank,
+                ),
+                eventTimeMs: Math.max(runTimeMs, prevRun?.eventTimeMs ?? runTimeMs),
+              },
+              MAX_VERSION_ENTRIES,
+            );
+
+            const { entry, created } = yield* resolveOrCreateEntry({
+              threadId: run.threadId,
+              nowMs,
+            });
+            const phase = mapRunStatusToPhase(
+              run.status,
+              entry.phase,
+              entry.pendingActions.length > 0,
+            );
+            const isTerminal = !isSubagentActivityPhaseActive(phase);
+            const next: SubagentTelemetryEntry = {
+              ...withoutSupersedes(entry),
+              providerInstanceId: run.providerInstanceId,
+              model: run.modelSelection.model,
+              phase,
+              activeToolName: isTerminal ? null : entry.activeToolName,
+              startedAtMs:
+                run.startedAt !== null ? DateTime.toEpochMillis(run.startedAt) : entry.startedAtMs,
+              updatedAtMs: nowMs,
+              completedAtMs: isTerminal
+                ? run.completedAt !== null
+                  ? DateTime.toEpochMillis(run.completedAt)
+                  : (entry.completedAtMs ?? nowMs)
+                : null,
+            };
+            yield* commitEntry(created ? undefined : entry, next);
+          });
+        }
+        case "run-attempt.created":
+        case "run-attempt.updated": {
+          return Effect.gen(function* () {
+            const attempt = event.payload;
+            if (attempt.nativeThreadId == null) return;
+            const { entry, created } = yield* resolveOrCreateEntry({
+              threadId: event.threadId,
+              nowMs,
+            });
+            if (entry.nativeSessionId === attempt.nativeThreadId) return;
+            const next: SubagentTelemetryEntry = {
+              ...withoutSupersedes(entry),
+              nativeSessionId: attempt.nativeThreadId,
+              updatedAtMs: nowMs,
+            };
+            yield* commitEntry(created ? undefined : entry, next);
+          });
+        }
+        case "subagent.updated":
+          return handleSubagentUpdated(event.payload, nowMs, "sink");
+        case "runtime-request.updated":
+          return handleRuntimeRequestUpdated(
+            event.threadId,
+            event.payload,
+            nowMs,
+            "sink",
+            occurredAtMs,
+          );
+        case "provider-thread.updated":
+          return handleProviderThreadUpdated(event.threadId, event.payload, nowMs);
+        case "turn-item.updated":
+          return event.payload.type === "secret_request" ||
+            event.payload.type === "approval_request" ||
+            event.payload.type === "user_input_request"
+            ? handleTurnItemUpdated(event.payload, nowMs, "sink")
+            : Effect.void;
+        default:
+          return Effect.void;
+      }
+    });
+
+  if (Option.isSome(eventSink)) {
+    const sink = eventSink.value;
+    const startSequence = yield* sink.latestSequence().pipe(Effect.orElseSucceed(() => 0));
+    yield* withoutParentSpan(
+      sink.stream({ afterSequence: startSequence, bounded: true }).pipe(
+        Stream.runForEach((stored) => ingestDomainEvent(stored.event).pipe(Effect.ignoreCause)),
+        Effect.ignoreCause,
+      ),
+    ).pipe(Effect.forkScoped);
+  }
+
+  const getSnapshot: SubagentActivityHubShape["getSnapshot"] = (input) =>
+    Effect.sync(() =>
+      [...entries.values()].filter((entry) => matchesFilter(entry, input?.parentThreadId)),
+    );
+
+  const getOverlayForThread: SubagentActivityHubShape["getOverlayForThread"] = (threadId) =>
+    Effect.sync(() => {
+      const result = new Map<string, SubagentTelemetryEntry>();
+      for (const entry of entries.values()) {
+        if (entry.owningThreadId !== threadId && entry.parentThreadId !== threadId) continue;
+        if (entry.origin === "root") continue;
+        result.set(entry.subagentId, entry);
+        result.set(entry.key, entry);
+      }
+      return result;
+    });
+
+  const subscribeInternal = (
+    parentThreadId: ThreadId | undefined,
+    bridge: boolean,
+  ): Stream.Stream<OrchestrationV2SubagentTelemetryFrame, OrchestrationV2SubagentTelemetryError> =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const wake = yield* Queue.sliding<void>(1);
+        const urgentWake = yield* Queue.sliding<void>(1);
+        const subscriber: Subscriber = {
+          parentThreadId,
+          bridge,
+          dirtyKeys: new Set<string>(),
+          removedKeys: new Set<string>(),
+          pendingSupersedes: new Map<string, string>(),
+          wake,
+          urgentWake,
+          urgent: false,
+        };
+        subscribers.add(subscriber);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            subscribers.delete(subscriber);
+          }),
+        );
+
+        const initialNowMs = yield* Clock.currentTimeMillis;
+        const initialEntries = [...entries.values()].filter((entry) =>
+          matchesFilter(entry, parentThreadId),
+        );
+        const initialFrame: OrchestrationV2SubagentTelemetryFrame = {
+          type: "snapshot",
+          entries: initialEntries,
+          serverTimeMs: initialNowMs,
+        };
+
+        const throttleMs = bridge ? bridgeThrottleMs : cockpitThrottleMs;
+        let lastEmitAtMs: number | undefined = initialNowMs;
+
+        const nextBatch = Effect.gen(function* () {
+          yield* Queue.take(wake);
+          if (!subscriber.urgent && lastEmitAtMs !== undefined && throttleMs > 0) {
+            const now = yield* Clock.currentTimeMillis;
+            const elapsed = now - lastEmitAtMs;
+            if (elapsed < throttleMs) {
+              const waitMs = throttleMs - elapsed;
+              if (bridge) {
+                yield* Queue.take(urgentWake).pipe(
+                  Effect.asVoid,
+                  Effect.timeoutOption(waitMs),
+                  Effect.asVoid,
+                );
+              } else {
+                yield* Effect.sleep(waitMs);
+              }
+            }
+          }
+          subscriber.urgent = false;
+          // Drain any stale urgent signal accumulated before emission without blocking.
+          yield* Queue.clear(urgentWake);
+
+          const emitNowMs = yield* Clock.currentTimeMillis;
+          lastEmitAtMs = emitNowMs;
+
+          const frames: Array<OrchestrationV2SubagentTelemetryFrame> = [];
+          if (subscriber.removedKeys.size > 0) {
+            const keys = [...subscriber.removedKeys];
+            subscriber.removedKeys.clear();
+            frames.push({ type: "remove", keys, serverTimeMs: emitNowMs });
+          }
+          if (subscriber.dirtyKeys.size > 0) {
+            const upserts: Array<SubagentTelemetryEntry> = [];
+            for (const key of subscriber.dirtyKeys) {
+              const current = entries.get(key);
+              if (current !== undefined && matchesFilter(current, parentThreadId)) {
+                const pendingSupersedes = subscriber.pendingSupersedes.get(key);
+                subscriber.pendingSupersedes.delete(key);
+                if (pendingSupersedes !== undefined && current.supersedes === undefined) {
+                  upserts.push({ ...current, supersedes: pendingSupersedes });
+                } else {
+                  upserts.push(current);
+                }
+              } else {
+                subscriber.pendingSupersedes.delete(key);
+              }
+            }
+            subscriber.dirtyKeys.clear();
+            if (upserts.length > 0) {
+              frames.push({ type: "upsert", entries: upserts, serverTimeMs: emitNowMs });
+            }
+          }
+          return frames;
+        });
+
+        const updates = Stream.fromEffectRepeat(nextBatch).pipe(
+          Stream.flatMap(Stream.fromIterable),
+        );
+        return Stream.concat(Stream.make(initialFrame), updates);
+      }),
+    );
+
+  const subscribe: SubagentActivityHubShape["subscribe"] = (input) =>
+    subscribeInternal(input?.parentThreadId, false);
+
+  const subscribeBridge: SubagentActivityHubShape["subscribeBridge"] = () =>
+    subscribeInternal(undefined, true);
+
+  return SubagentActivityHub.of({
+    ingestProviderEvent,
+    ingestDomainEvent,
+    getSnapshot,
+    getOverlayForThread,
+    subscribe,
+    subscribeBridge,
+  });
+});
+
+export const layer: Layer.Layer<SubagentActivityHub, never, EventSink.EventSinkV2> = Layer.effect(
+  SubagentActivityHub,
+  make(),
+);

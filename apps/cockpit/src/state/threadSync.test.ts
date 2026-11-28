@@ -1,0 +1,567 @@
+import type {
+  WireOrchestrationV2CommandExecutionTurnItem,
+  WireOrchestrationV2ProjectedTurnItem,
+  WireOrchestrationV2ThreadProjection,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  applyFetchedTurnItem,
+  applyThreadStreamItem,
+  createInitialActiveThreadState,
+  mergeDeferredWorkPage,
+  mergeOlderHistoryPage,
+  selectActiveRun,
+  selectActiveThreadState,
+  selectContextWindowUsage,
+  selectPendingOperatorActions,
+  selectQueuedRuns,
+  selectStickyTodoPlan,
+} from "./threadSync.ts";
+
+const T0 = "2026-11-27T10:00:00.000Z";
+const T1 = "2026-11-27T10:01:00.000Z";
+
+function makeCmdItem(
+  id: string,
+  ordinal: number,
+  overrides: Partial<WireOrchestrationV2CommandExecutionTurnItem> = {},
+): WireOrchestrationV2CommandExecutionTurnItem {
+  return {
+    type: "command_execution",
+    id,
+    threadId: "thread-1",
+    runId: "run-1",
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal,
+    status: "completed",
+    title: `Command ${id}`,
+    startedAt: T0,
+    completedAt: T0,
+    updatedAt: T0,
+    input: `echo ${id}`,
+    output: `out-${id}`,
+    exitCode: 0,
+    ...overrides,
+  };
+}
+
+function makeProjectedRow(
+  item: WireOrchestrationV2CommandExecutionTurnItem,
+  position = 0,
+): WireOrchestrationV2ProjectedTurnItem {
+  return {
+    position,
+    visibility: "local",
+    sourceThreadId: item.threadId,
+    sourceItemId: item.id,
+    item,
+  };
+}
+
+function makeBaseProjection(
+  overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
+): WireOrchestrationV2ThreadProjection {
+  return {
+    thread: {
+      createdBy: "user",
+      creationSource: "web",
+      id: "thread-1",
+      projectId: "proj-1",
+      title: "Stage 2B",
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: "hobotnica-v1",
+      worktreePath: null,
+      activeProviderThreadId: "p-thread-1",
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
+      forkedFrom: null,
+      createdAt: T0,
+      updatedAt: T0,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    },
+    runs: [],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    plans: [],
+    turnItems: [],
+    checkpointScopes: [],
+    contextHandoffs: [],
+    contextTransfers: [],
+    visibleTurnItems: [],
+    updatedAt: T0,
+    ...overrides,
+  };
+}
+
+describe("threadSync", () => {
+  it("guards against stale HTTP history and view=work pages via snapshotGeneration and deduplicates merges", () => {
+    const anchor = makeCmdItem("item-anchor", 10, {
+      deferredWork: { cursor: "work-cur-1", itemCount: 3, lastOrdinal: 12 },
+    });
+    const recent = makeCmdItem("item-recent", 20);
+
+    let state = selectActiveThreadState(createInitialActiveThreadState(), "thread-1");
+    state = applyThreadStreamItem(state, "thread-1", {
+      kind: "snapshot",
+      snapshotSequence: 50,
+      historyCursor: "hist-cur-1",
+      hasMoreHistory: true,
+      latestLocalTurnOrdinal: 20,
+      projection: makeBaseProjection({
+        turnItems: [anchor, recent],
+        visibleTurnItems: [makeProjectedRow(anchor, 0), makeProjectedRow(recent, 1)],
+      }),
+    });
+
+    const gen1 = state.snapshotGeneration;
+    expect(gen1).toBe(2);
+    expect(state.lastSequence).toBe(50);
+
+    // turn-item.updated replaces by ID in place without duplicating and preserves deferredWork.
+    const updatedRecent = makeCmdItem("item-recent", 20, {
+      output: "updated-output",
+      updatedAt: T1,
+    });
+    state = applyThreadStreamItem(state, "thread-1", {
+      kind: "event",
+      sequence: 51,
+      event: {
+        id: "evt-51",
+        threadId: "thread-1",
+        occurredAt: T1,
+        type: "turn-item.updated",
+        payload: updatedRecent,
+      },
+    });
+    expect(state.lastSequence).toBe(51);
+    expect(state.projection?.visibleTurnItems).toHaveLength(2);
+    expect(
+      (state.projection!.visibleTurnItems[1]!.item as WireOrchestrationV2CommandExecutionTurnItem)
+        .output,
+    ).toBe("updated-output");
+
+    // Sequence <= lastSequence is ignored.
+    const ignored = applyThreadStreamItem(state, "thread-1", {
+      kind: "event",
+      sequence: 50,
+      event: {
+        id: "evt-old",
+        threadId: "thread-1",
+        occurredAt: T0,
+        type: "turn-item.updated",
+        payload: makeCmdItem("item-recent", 20, { output: "stale-output" }),
+      },
+    });
+    expect(ignored).toBe(state);
+
+    // mergeOlderHistoryPage prepends older rows without duplicating existing IDs.
+    const olderItem = makeCmdItem("item-older", 5);
+    state = mergeOlderHistoryPage(state, gen1, {
+      snapshotSequence: 50,
+      items: [makeProjectedRow(olderItem, 0), makeProjectedRow(anchor, 1)],
+      nextCursor: null,
+      hasMoreHistory: false,
+    });
+    expect(state.projection?.visibleTurnItems.map((row) => row.sourceItemId)).toEqual([
+      "item-older",
+      "item-anchor",
+      "item-recent",
+    ]);
+    expect(state.hasMoreHistory).toBe(false);
+
+    // mergeDeferredWorkPage splices expanded work rows in ordinal order and clears deferredWork when complete.
+    const work1 = makeCmdItem("item-work-1", 11);
+    const work2 = makeCmdItem("item-work-2", 12);
+    state = mergeDeferredWorkPage(
+      state,
+      gen1,
+      "item-anchor",
+      {
+        snapshotSequence: 50,
+        items: [
+          makeProjectedRow(anchor, 0),
+          makeProjectedRow(work1, 1),
+          makeProjectedRow(work2, 2),
+        ],
+        nextCursor: null,
+        hasMoreHistory: false,
+      },
+      "work-cur-1",
+    );
+    expect(state.projection?.visibleTurnItems.map((row) => row.sourceItemId)).toEqual([
+      "item-older",
+      "item-anchor",
+      "item-work-1",
+      "item-work-2",
+      "item-recent",
+    ]);
+    expect(state.projection?.visibleTurnItems[1]?.item.deferredWork).toBeUndefined();
+    expect(state.expandedDeferredWorkAnchors["item-anchor"]).toBe(true);
+
+    // Replacement snapshot increments snapshotGeneration so any stale older/deferred page is ignored.
+    const freshAnchor = makeCmdItem("item-fresh-anchor", 30, {
+      deferredWork: { cursor: "work-cur-2", itemCount: 5, lastOrdinal: 34 },
+    });
+    state = applyThreadStreamItem(state, "thread-1", {
+      kind: "snapshot",
+      snapshotSequence: 80,
+      historyCursor: "hist-cur-2",
+      hasMoreHistory: true,
+      latestLocalTurnOrdinal: 30,
+      projection: makeBaseProjection({
+        turnItems: [freshAnchor],
+        visibleTurnItems: [makeProjectedRow(freshAnchor, 0)],
+      }),
+    });
+    expect(state.snapshotGeneration).toBe(gen1 + 1);
+
+    const afterStaleOlder = mergeOlderHistoryPage(state, gen1, {
+      snapshotSequence: 50,
+      items: [makeProjectedRow(makeCmdItem("stale-old", 1), 0)],
+      nextCursor: null,
+      hasMoreHistory: false,
+    });
+    expect(afterStaleOlder).toBe(state);
+
+    const afterStaleDeferred = mergeDeferredWorkPage(state, gen1, "item-fresh-anchor", {
+      snapshotSequence: 50,
+      items: [makeProjectedRow(makeCmdItem("stale-work", 31), 0)],
+      nextCursor: null,
+      hasMoreHistory: false,
+    });
+    expect(afterStaleDeferred).toBe(state);
+
+    // applyFetchedTurnItem updates matching item in-place and preserves deferredWork.
+    const fetched = makeCmdItem("item-fresh-anchor", 30, { output: "full-untruncated-output" });
+    const afterFetch = applyFetchedTurnItem(state, state.snapshotGeneration, fetched);
+    expect(
+      (
+        afterFetch.projection!.visibleTurnItems[0]!
+          .item as WireOrchestrationV2CommandExecutionTurnItem
+      ).output,
+    ).toBe("full-untruncated-output");
+    expect(afterFetch.projection?.visibleTurnItems[0]?.item.deferredWork?.cursor).toBe(
+      "work-cur-2",
+    );
+  });
+
+  it("selects active run, queued runs, sticky todo plan, pending operator actions, and context window usage", () => {
+    const projection = makeBaseProjection({
+      runs: [
+        {
+          id: "run-1",
+          threadId: "thread-1",
+          ordinal: 1,
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+          providerThreadId: "p-thread-1",
+          userMessageId: "msg-1",
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: T0,
+          startedAt: T0,
+          completedAt: null,
+          contextHandoffId: null,
+        },
+        {
+          id: "run-q2",
+          threadId: "thread-1",
+          ordinal: 3,
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+          providerThreadId: null,
+          userMessageId: "msg-3",
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          queuePosition: 2,
+          requestedAt: T1,
+          startedAt: null,
+          completedAt: null,
+          contextHandoffId: null,
+        },
+        {
+          id: "run-q1",
+          threadId: "thread-1",
+          ordinal: 2,
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+          providerThreadId: null,
+          userMessageId: "msg-2",
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          queuePosition: 1,
+          requestedAt: T1,
+          startedAt: null,
+          completedAt: null,
+          contextHandoffId: null,
+        },
+      ],
+      plans: [
+        {
+          id: "plan-todo-1",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-1",
+          status: "active",
+          kind: "todo_list",
+          steps: [
+            { id: "s1", text: "Build RPC client", status: "completed" },
+            { id: "s2", text: "Write unit tests", status: "running" },
+            { id: "s3", text: "Verify bundle", status: "pending" },
+          ],
+        },
+      ],
+      runtimeRequests: [
+        {
+          id: "req-approval-1",
+          nodeId: "node-2",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: "sess-1" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+        {
+          id: "req-question-1",
+          nodeId: "node-3",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: "sess-1" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+      ],
+      turnItems: [
+        {
+          type: "approval_request",
+          id: "item-app-1",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-2",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: "Run rm -rf build",
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+          requestId: "req-approval-1",
+          requestKind: "command",
+        },
+        {
+          type: "user_input_request",
+          id: "item-q-1",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-3",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "waiting",
+          title: "Pick target",
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+          requestId: "req-question-1",
+          questions: [],
+        },
+        {
+          type: "secret_request",
+          id: "item-secret-1",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-4",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 3,
+          status: "waiting",
+          title: "API Key",
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+          label: "GITHUB_TOKEN",
+          reason: "Publish release",
+          secretStatus: "pending",
+        },
+      ],
+      providerThreads: [
+        {
+          id: "p-thread-1",
+          driver: "codex",
+          providerInstanceId: "codex",
+          providerSessionId: "sess-1",
+          appThreadId: "thread-1",
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "active",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          contextUsage: {
+            usedTokens: 50_000,
+            maxTokens: 200_000,
+            inputTokens: 40_000,
+            outputTokens: 10_000,
+          },
+          createdAt: T0,
+          updatedAt: T0,
+        },
+      ],
+    });
+
+    expect(selectActiveRun(projection)?.id).toBe("run-1");
+    expect(selectQueuedRuns(projection).map((run) => run.id)).toEqual(["run-q1", "run-q2"]);
+
+    const todo = selectStickyTodoPlan(projection);
+    expect(todo).toMatchObject({
+      planId: "plan-todo-1",
+      completed: 1,
+      total: 3,
+      currentStep: "Write unit tests",
+      summaryLabel: "1 / 3 · Write unit tests",
+    });
+
+    const pendingActions = selectPendingOperatorActions(projection);
+    expect(pendingActions.map((action) => action.kind)).toEqual(["approval", "question", "secret"]);
+
+    const usage = selectContextWindowUsage(projection);
+    expect(usage).toEqual({
+      usedTokens: 50_000,
+      maxTokens: 200_000,
+      percent: 25,
+      inputTokens: 40_000,
+      outputTokens: 10_000,
+    });
+  });
+
+  it("merges expanded deferred work in true ordinal order across intervening visible items", () => {
+    const item1 = makeCmdItem("item-1", 1);
+    const item3 = makeCmdItem("item-3", 3);
+    const item5 = makeCmdItem("item-5", 5, {
+      deferredWork: { cursor: "work-cur-ord", itemCount: 2, lastOrdinal: 4 },
+    });
+
+    let state = selectActiveThreadState(createInitialActiveThreadState(), "thread-1");
+    state = applyThreadStreamItem(state, "thread-1", {
+      kind: "snapshot",
+      snapshotSequence: 10,
+      projection: makeBaseProjection({
+        turnItems: [item1, item3, item5],
+        visibleTurnItems: [
+          makeProjectedRow(item1, 0),
+          makeProjectedRow(item3, 1),
+          makeProjectedRow(item5, 2),
+        ],
+      }),
+    });
+
+    const item2 = makeCmdItem("item-2", 2);
+    const item4 = makeCmdItem("item-4", 4);
+    state = mergeDeferredWorkPage(
+      state,
+      state.snapshotGeneration,
+      "item-5",
+      {
+        snapshotSequence: 10,
+        items: [makeProjectedRow(item2, 0), makeProjectedRow(item4, 1)],
+        nextCursor: null,
+        hasMoreHistory: false,
+      },
+      "work-cur-ord",
+    );
+
+    expect(state.projection?.visibleTurnItems.map((row) => row.item.ordinal)).toEqual([
+      1, 2, 3, 4, 5,
+    ]);
+    expect(state.projection?.visibleTurnItems.map((row) => row.position)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("discards stale applyFetchedTurnItem responses when a live stream update already advanced the item within the same generation", () => {
+    const initial = makeCmdItem("item-cmd-1", 1, {
+      status: "running",
+      output: "",
+      outputOmitted: true,
+      updatedAt: T0,
+    });
+    let state = selectActiveThreadState(createInitialActiveThreadState(), "thread-1");
+    state = applyThreadStreamItem(state, "thread-1", {
+      kind: "snapshot",
+      snapshotSequence: 10,
+      projection: makeBaseProjection({
+        turnItems: [initial],
+        visibleTurnItems: [makeProjectedRow(initial, 0)],
+      }),
+    });
+
+    const gen = state.snapshotGeneration;
+    const preFetchUpdatedAt = initial.updatedAt;
+
+    // Live stream event updates the item to T1 while getTurnItem is in flight.
+    const liveNewer = makeCmdItem("item-cmd-1", 1, {
+      status: "completed",
+      output: "final-live-output",
+      updatedAt: T1,
+    });
+    state = applyThreadStreamItem(state, "thread-1", {
+      kind: "event",
+      sequence: 11,
+      event: {
+        id: "evt-11",
+        threadId: "thread-1",
+        occurredAt: T1,
+        type: "turn-item.updated",
+        payload: liveNewer,
+      },
+    });
+
+    // Late getTurnItem response from T0 arrives for the same generation -> must be discarded!
+    const staleFetched = makeCmdItem("item-cmd-1", 1, {
+      status: "running",
+      output: "stale-partial-output",
+      updatedAt: T0,
+    });
+    const afterStale = applyFetchedTurnItem(state, gen, staleFetched, {
+      updatedAt: preFetchUpdatedAt,
+    });
+    expect(afterStale).toBe(state);
+    expect(
+      (
+        afterStale.projection!.visibleTurnItems[0]!
+          .item as WireOrchestrationV2CommandExecutionTurnItem
+      ).output,
+    ).toBe("final-live-output");
+  });
+});

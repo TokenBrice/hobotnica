@@ -1,0 +1,322 @@
+import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  BUILTIN_SLASH_COMMANDS,
+  CANONICAL_PROVIDER_META,
+  DEFAULT_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
+  INTERACTION_MODE_OPTIONS,
+  QUOTA_WARNING_COLOR,
+  RUNTIME_MODE_OPTIONS,
+  applyUltrathinkOption,
+  clearNonStickyOptionsAfterSend,
+  evaluateQuotaWindow,
+  filterSlashCommands,
+  formatModelEffortLabel,
+  formatResetCountdown,
+  getOptionValue,
+  isUltrathinkActive,
+  resolveEffectiveDefaultRuntimeMode,
+  resolveModelOptionDescriptors,
+  resolveProviderVisualMeta,
+  setOptionValue,
+  summarizeProviderQuota,
+} from "./providerOptions.ts";
+
+describe("providerOptions", () => {
+  it("defines canonical visual metadata and login commands for Codex, Claude, Gemini, and GLM", () => {
+    expect(CANONICAL_PROVIDER_META.codex).toMatchObject({
+      color: "#34D399",
+      glyph: "◆",
+      loginCommand: "codex login",
+    });
+    expect(CANONICAL_PROVIDER_META.claude).toMatchObject({
+      color: "#E0835A",
+      glyph: "▲",
+      loginCommand: "claude /login",
+    });
+    expect(CANONICAL_PROVIDER_META.gemini).toMatchObject({
+      color: "#A78BFA",
+      glyph: "●",
+      loginCommand: "",
+    });
+    expect(CANONICAL_PROVIDER_META.glm).toMatchObject({
+      color: "#38BDF8",
+      glyph: "■",
+      loginCommand: "",
+    });
+
+    expect(resolveProviderVisualMeta("claudeAgent").key).toBe("claude");
+    expect(resolveProviderVisualMeta("antigravity").key).toBe("gemini");
+    expect(resolveProviderVisualMeta("glm-acp-agent").key).toBe("glm");
+    expect(resolveProviderVisualMeta("codex").key).toBe("codex");
+    expect(DEFAULT_RUNTIME_MODE).toBe("auto");
+    expect(DEFAULT_INTERACTION_MODE).toBe("default");
+    expect(resolveEffectiveDefaultRuntimeMode({})).toBe("auto");
+    expect(
+      resolveEffectiveDefaultRuntimeMode({ settingsDefaultRuntimeMode: "approval-required" }),
+    ).toBe("approval-required");
+    expect(
+      resolveEffectiveDefaultRuntimeMode({
+        projectDefaultRuntimeMode: "full-access",
+        settingsDefaultRuntimeMode: "approval-required",
+      }),
+    ).toBe("full-access");
+    expect(RUNTIME_MODE_OPTIONS[0]?.id).toBe("full-access");
+    expect(INTERACTION_MODE_OPTIONS.map((mode) => mode.id)).toEqual(["default", "plan"]);
+    expect(BUILTIN_SLASH_COMMANDS.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it("handles Claude ultracode (sticky) vs ultrathink (non-sticky auto-cleared after send) and Codex serviceTier", () => {
+    const claudeProvider = {
+      driver: "claudeAgent",
+      instanceId: "claudeAgent",
+      models: [],
+    } as Pick<WireProviderStatus, "driver" | "instanceId" | "models" | "workspaceSnapshots">;
+    const claudeDescriptors = resolveModelOptionDescriptors(claudeProvider, "claude-opus-5-5");
+
+    const withUltrathink = applyUltrathinkOption(
+      [{ id: "fastMode", value: true }],
+      true,
+      claudeDescriptors,
+    );
+    expect(isUltrathinkActive(withUltrathink, claudeDescriptors)).toBe(true);
+
+    const afterSend = clearNonStickyOptionsAfterSend(withUltrathink, claudeDescriptors, {
+      effort: "ultracode",
+    });
+    expect(isUltrathinkActive(afterSend, claudeDescriptors)).toBe(false);
+    expect(afterSend).toEqual([
+      { id: "fastMode", value: true },
+      { id: "effort", value: "ultracode" },
+    ]);
+
+    // Sticky ultracode remains untouched across sends.
+    const afterStickySend = clearNonStickyOptionsAfterSend(afterSend, claudeDescriptors);
+    expect(afterStickySend).toEqual(afterSend);
+
+    const codexDescriptors = resolveModelOptionDescriptors(
+      { driver: "codex", instanceId: "codex", models: [] },
+      "gpt-6.1-sol",
+    );
+    expect(codexDescriptors.map((d) => d.id)).toEqual(["reasoningEffort", "serviceTier"]);
+    const updated = setOptionValue([], "serviceTier", "fast");
+    expect(getOptionValue(updated, "serviceTier")).toBe("fast");
+    expect(
+      summarizeProviderQuota(
+        {
+          usageLimits: {
+            checkedAt: "2026-11-27T12:00:00.000Z",
+            windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 25 }],
+          },
+        },
+        Date.parse("2026-11-27T12:00:00.000Z"),
+      )[0]?.remainingPercent,
+    ).toBe(75);
+  });
+
+  it("evaluates 5h/7d quota windows, pace tick ratio, reset countdown, and amber warning threshold", () => {
+    const nowMs = Date.parse("2026-11-27T12:00:00.000Z");
+
+    // 5h window with 2h 30m remaining => 50% elapsed, 40% used => on pace, 60% remaining (OK).
+    const healthy = evaluateQuotaWindow(
+      {
+        id: "5h",
+        kind: "session",
+        label: "5h window",
+        usedPercent: 40,
+        resetsAt: "2026-11-27T14:30:00.000Z",
+        windowDurationMins: 300,
+      },
+      nowMs,
+    );
+    expect(healthy.remainingPercent).toBe(60);
+    expect(healthy.resetCountdown).toBe("2h 30m");
+    expect(healthy.elapsedRatio).toBeCloseTo(0.5, 5);
+    expect(healthy.paceTickRatio).toBeCloseTo(0.5, 5);
+    expect(healthy.isBehindPace).toBe(false);
+    expect(healthy.isLowRemaining).toBe(false);
+    expect(healthy.isWarning).toBe(false);
+    expect(healthy.warningColor).toBeNull();
+
+    // Behind pace: only 25% of 7d window elapsed, 45% already used => amber warning!
+    const behindPace = evaluateQuotaWindow(
+      {
+        id: "7d",
+        kind: "weekly",
+        label: "7d window",
+        usedPercent: 45,
+        resetsAt: "2026-12-02T18:00:00.000Z",
+        windowDurationMins: 7 * 24 * 60,
+      },
+      nowMs,
+    );
+    expect(behindPace.resetCountdown).toBe("5d 6h");
+    expect(behindPace.isBehindPace).toBe(true);
+    expect(behindPace.isWarning).toBe(true);
+    expect(behindPace.warningColor).toBe(QUOTA_WARNING_COLOR);
+
+    // Low remaining (<20%) even if near end of window => amber warning!
+    const lowRemaining = evaluateQuotaWindow(
+      {
+        id: "5h",
+        kind: "session",
+        label: "5h window",
+        usedPercent: 85,
+        resetsAt: "2026-11-27T12:15:00.000Z",
+        windowDurationMins: 300,
+      },
+      nowMs,
+    );
+    expect(lowRemaining.remainingPercent).toBe(15);
+    expect(lowRemaining.isLowRemaining).toBe(true);
+    expect(lowRemaining.isWarning).toBe(true);
+    expect(lowRemaining.warningColor).toBe("#ffb900");
+
+    expect(formatResetCountdown("2026-11-27T12:00:20.000Z", nowMs)).toBe("<1m");
+    expect(formatResetCountdown("2026-11-27T11:59:00.000Z", nowMs)).toBe("now");
+  });
+
+  it("formats human-readable effort labels and falls back to model capability option labels", () => {
+    const codexProvider: Pick<
+      WireProviderStatus,
+      "driver" | "instanceId" | "models" | "workspaceSnapshots"
+    > = {
+      driver: "codex",
+      instanceId: "codex",
+      models: [
+        {
+          slug: "gpt-6.2-astra",
+          name: "6.2 Astra",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                label: "Reasoning",
+                type: "select",
+                role: "reasoning",
+                currentValue: "medium",
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "medium", label: "Medium", isDefault: true },
+                  { id: "high", label: "High" },
+                  { id: "xhigh", label: "xhigh" },
+                  { id: "max", label: "Max" },
+                  { id: "extra", label: "Extra" },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    expect(
+      formatModelEffortLabel(codexProvider, "gpt-6.2-astra", [
+        { id: "reasoningEffort", value: "xhigh" },
+      ]),
+    ).toBe("Extra High");
+    expect(
+      formatModelEffortLabel(codexProvider, "gpt-6.2-astra", [
+        { id: "reasoningEffort", value: "high" },
+      ]),
+    ).toBe("High");
+    expect(
+      formatModelEffortLabel(codexProvider, "gpt-6.2-astra", [
+        { id: "reasoningEffort", value: "medium" },
+      ]),
+    ).toBe("Medium");
+    expect(
+      formatModelEffortLabel(codexProvider, "gpt-6.2-astra", [
+        { id: "reasoningEffort", value: "low" },
+      ]),
+    ).toBe("Low");
+    expect(
+      formatModelEffortLabel(codexProvider, "gpt-6.2-astra", [
+        { id: "reasoningEffort", value: "max" },
+      ]),
+    ).toBe("Max");
+    expect(
+      formatModelEffortLabel(codexProvider, "gpt-6.2-astra", [
+        { id: "reasoningEffort", value: "extra" },
+      ]),
+    ).toBe("Extra");
+
+    const customProvider: Pick<
+      WireProviderStatus,
+      "driver" | "instanceId" | "models" | "workspaceSnapshots"
+    > = {
+      driver: "custom",
+      instanceId: "custom",
+      models: [
+        {
+          slug: "neon-4",
+          name: "4 Neon",
+          isCustom: true,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "thinkingDepth",
+                label: "Depth",
+                type: "select",
+                role: "reasoning",
+                options: [{ id: "turbo", label: "Extra" }],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    expect(
+      formatModelEffortLabel(customProvider, "neon-4", [{ id: "thinkingDepth", value: "turbo" }]),
+    ).toBe("Extra");
+
+    const claudeProvider: Pick<
+      WireProviderStatus,
+      "driver" | "instanceId" | "models" | "workspaceSnapshots"
+    > = {
+      driver: "claudeAgent",
+      instanceId: "claudeAgent",
+      models: [],
+    };
+    expect(
+      formatModelEffortLabel(claudeProvider, "claude-opus-5-5", [
+        { id: "effort", value: "ultracode" },
+      ]),
+    ).toBe("Ultracode");
+    expect(
+      formatModelEffortLabel(claudeProvider, "claude-opus-5-5", [
+        { id: "effort", value: "ultrathink" },
+      ]),
+    ).toBeNull();
+    expect(formatModelEffortLabel(null, null, [{ id: "effort", value: "xhigh" }])).toBe(
+      "Extra High",
+    );
+    expect(
+      formatModelEffortLabel(codexProvider, "gpt-6.2-astra", [
+        { id: "serviceTier", value: "fast" },
+      ]),
+    ).toBeNull();
+    expect(formatModelEffortLabel(codexProvider, "gpt-6.2-astra", undefined)).toBeNull();
+  });
+
+  it("filters built-in and provider slash commands with prefix priority and deduplication", () => {
+    const all = filterSlashCommands("/", [
+      { name: "plan", description: "Provider duplicate plan" },
+      { name: "review", description: "Run code review", input: { hint: "[branch]" } },
+    ]);
+    expect(all.some((cmd) => cmd.name === "clear")).toBe(true);
+    expect(all.some((cmd) => cmd.name === "ultrathink")).toBe(true);
+    expect(all.filter((cmd) => cmd.name === "plan")).toHaveLength(1);
+    expect(all.find((cmd) => cmd.name === "review")).toMatchObject({
+      source: "provider",
+      inputHint: "[branch]",
+    });
+
+    const filtered = filterSlashCommands("/ul", []);
+    expect(filtered.map((cmd) => cmd.name)).toEqual(["ultrathink", "default"]);
+    expect(filterSlashCommands("/ultr", []).map((cmd) => cmd.name)).toEqual(["ultrathink"]);
+  });
+});

@@ -1,0 +1,35 @@
+# Outside agents
+
+Connect external local MCP clients (such as Claude Code or Codex in your terminal) to your running Hobotnica server over loopback `/mcp`, or drive threads directly from host shell scripts using `hobotnica thread`.
+
+## Host scripts (`hobotnica thread`)
+
+On the machine running your Hobotnica server, drive threads directly from the CLI—`hobotnica thread` automatically reads the local owner token from `<hobotnica-home>/userdata/secrets/owner-token` and talks to `/mcp` on the running loopback server:
+
+```sh
+id=$(hobotnica thread start . "Find why the tests are slow")
+hobotnica thread send "$id" "Now fix it" --wait
+hobotnica thread show "$id"
+hobotnica thread list
+```
+
+- Pass `--worktree <base-ref>` (optionally with `--branch <name>`), `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.
+- `--wait` prints the final reply and exits `1` on failure/stop or `2` when waiting for human input (approval, question, or secret). Add `--json` for structured JSON output including `threadId`, `runId`, and `status`.
+- Pass `--base-dir <path>` (or set `HOBOTNICA_HOME`) if your server uses a non-default data directory.
+
+## Connecting local MCP clients to `/mcp`
+
+The server exposes a Streamable HTTP MCP endpoint on loopback (`http://127.0.0.1:3873/mcp` by default, or the live `origin` recorded in `<hobotnica-home>/userdata/server-runtime.json`).
+
+- **Authentication**: Present the durable local owner token stored at `<hobotnica-home>/userdata/secrets/owner-token` (mode `0600`) as an HTTP bearer header:
+  ```text
+  Authorization: Bearer <owner-token>
+  ```
+- **Security boundary**: `/mcp` rejects any request carrying a browser `Origin` header or a session cookie (`403`) before checking bearer credentials, and binds to loopback unless `HOBOTNICA_ALLOW_NON_LOOPBACK=1` is set.
+
+## Available tools and limits
+
+Tools that act on behalf of a running Hobotnica thread (`delegate_task`, `create_threads`, `request_secret`, `html_render`, `html_preview`, `hobotnica_worktree_handoff`) only work for agents running **inside** Hobotnica.
+
+- Outside callers use `hobotnica_thread_launch`, `hobotnica_thread_send`, `hobotnica_thread_wait`, `hobotnica_thread_read`, `hobotnica_thread_list`, and `hobotnica_project_list` to run and inspect work.
+- Pass `projectId` or `threadId` explicitly (or `allProjects: true` on `hobotnica_thread_list`).

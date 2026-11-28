@@ -1,0 +1,332 @@
+import "vite-plus/test/config";
+import { defineConfig } from "vite-plus";
+import * as NodeURL from "node:url";
+import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
+
+const TEST_EXCLUDE = [
+  "**/.repos/**",
+  "**/.t3/**",
+  "**/.hobotnica/**",
+  "**/node_modules/**",
+  "**/dist/**",
+  "**/.{idea,git,cache,output,temp}/**",
+];
+
+const TEST_CONFIG_PACKAGES = ["apps/cockpit", "apps/server"];
+
+const isRepoRootTestRun = process.cwd() === import.meta.dirname;
+
+const taskCacheConfig = {
+  scripts: false,
+};
+
+export default defineConfig({
+  run: {
+    cache: taskCacheConfig,
+    tasks: {
+      ...cachedTestTasks(process.env.T3_CACHED_TESTS),
+      "knip:check:all": {
+        command: 'node -e ""',
+        dependsOn: ["knip:check:files", "knip:check:exports"],
+        cache: false,
+      },
+    },
+  },
+  resolve: {
+    alias: {
+      "~": NodeURL.fileURLToPath(new URL("./apps/cockpit/src", import.meta.url)),
+    },
+  },
+  test: {
+    environment: "node",
+    env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "" },
+    exclude: TEST_EXCLUDE,
+    hookTimeout: 60_000,
+    testTimeout: 60_000,
+    allowOnly: !process.env.CI,
+    retry: 0,
+    fakeTimers: {
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "setImmediate",
+        "clearImmediate",
+        "Date",
+        "performance",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "requestIdleCallback",
+        "cancelIdleCallback",
+      ],
+    },
+    setupFiles: [
+      NodeURL.fileURLToPath(
+        new URL("./packages/shared/src/testing/longTempDir.ts", import.meta.url),
+      ),
+      NodeURL.fileURLToPath(
+        new URL("./packages/shared/src/testing/providerEnv.ts", import.meta.url),
+      ),
+      NodeURL.fileURLToPath(new URL("./packages/shared/src/testing/gitEnv.ts", import.meta.url)),
+    ],
+    ...(isRepoRootTestRun
+      ? {
+          projects: [
+            ...TEST_CONFIG_PACKAGES,
+            {
+              extends: true,
+              test: {
+                name: "root",
+                exclude: [...TEST_EXCLUDE, ...TEST_CONFIG_PACKAGES.map((dir) => `${dir}/**`)],
+              },
+            },
+          ],
+        }
+      : {}),
+  },
+  staged: {
+    "*": ["vp fmt --no-error-on-unmatched-pattern", "vp lint --no-error-on-unmatched-pattern"],
+    "{*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},package.json,knip.jsonc}": () => "vp run knip:check",
+  },
+  fmt: {
+    ignorePatterns: [
+      ".repos/**",
+      "dist",
+      "node_modules",
+      "pnpm-lock.yaml",
+      "*.tsbuildinfo",
+      "**/*.graphql.ts",
+      "packages/source-control-github/schema/**",
+    ],
+    sortPackageJson: {},
+    overrides: [
+      {
+        files: [".devcontainer/devcontainer.json"],
+        options: {
+          trailingComma: "none",
+        },
+      },
+    ],
+  },
+  lint: {
+    ignorePatterns: [
+      ".repos",
+      ".repos/**",
+      "dist",
+      "node_modules",
+      "pnpm-lock.yaml",
+      "*.tsbuildinfo",
+      "**/*.graphql.ts",
+      "packages/source-control-github/schema/**",
+    ],
+    plugins: ["eslint", "oxc", "react", "unicorn", "typescript"],
+    jsPlugins: ["./oxlint-plugin-t3code/index.ts", "@shadcn/lint"],
+    settings: {
+      shadcn: { ui: "~/components/ui" },
+    },
+    categories: {
+      correctness: "warn",
+      suspicious: "warn",
+      perf: "warn",
+    },
+    rules: {
+      "oxc/no-accumulating-spread": "error",
+      "eslint/no-control-regex": "off",
+      "typescript/no-this-alias": "off",
+      "unicorn/prefer-add-event-listener": "off",
+      "unicorn/prefer-string-starts-ends-with": "off",
+      "unicorn/prefer-set-has": "off",
+      "unicorn/prefer-array-find": "off",
+      "unicorn/no-new-array": "off",
+      "unicorn/no-array-reverse": "off",
+      "react/no-object-type-as-default-prop": "off",
+      "react/jsx-no-constructed-context-values": "off",
+      "react/memo-dependencies": "error",
+      "react/purity": "error",
+      "react/refs": "error",
+      "react/exhaustive-effect-dependencies": "error",
+      "react/set-state-in-effect": "error",
+      "react/immutability": "error",
+      "react/no-array-index-key": "error",
+      "react/no-unstable-nested-components": "error",
+      "react/static-components": "error",
+      "react/capitalized-calls": "error",
+      "typescript/no-extraneous-class": "error",
+      "eslint/no-empty-pattern": "error",
+      "eslint/no-new": "error",
+      "unicorn/no-useless-spread": "error",
+      "eslint/no-unused-vars": [
+        "error",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" },
+      ],
+      "eslint/no-unsafe-optional-chaining": "error",
+      "eslint/no-unneeded-ternary": "error",
+      "unicorn/no-useless-fallback-in-spread": "error",
+      "unicorn/require-module-specifiers": "error",
+      "unicorn/no-array-sort": "off",
+      "unicorn/consistent-function-scoping": "off",
+      "oxc/no-map-spread": "off",
+      "react-in-jsx-scope": "off",
+      "react-hooks/exhaustive-deps": "off",
+      "eslint/no-shadow": "off",
+      "eslint/no-await-in-loop": "off",
+      "eslint/no-underscore-dangle": "off",
+      "typescript/consistent-return": "off",
+      "typescript/no-base-to-string": "off",
+      "typescript/no-duplicate-type-constituents": "off",
+      "typescript/no-floating-promises": "off",
+      "typescript/no-implied-eval": "off",
+      "typescript/no-meaningless-void-operator": "off",
+      "typescript/no-redundant-type-constituents": "off",
+      "typescript/no-unnecessary-boolean-literal-compare": "off",
+      "typescript/no-unnecessary-type-conversion": "off",
+      "typescript/no-unnecessary-type-arguments": "off",
+      "typescript/no-unnecessary-type-assertion": "off",
+      "typescript/no-unnecessary-type-parameters": "off",
+      "typescript/no-unsafe-type-assertion": "off",
+      "typescript/await-thenable": "off",
+      "typescript/require-array-sort-compare": "off",
+      "typescript/restrict-template-expressions": "off",
+      "typescript/unbound-method": "off",
+      "t3code/no-global-process-runtime": "error",
+      "t3code/no-inline-schema-compile": "error",
+      "t3code/no-low-value-comments": "error",
+      "t3code/no-manual-effect-runtime-in-tests": "error",
+      "t3code/no-native-title-tooltip": "error",
+      "t3code/no-polling-loop-in-tests": "error",
+      "t3code/no-layout-command-approval-writes": "error",
+      "t3code/no-raw-mcp-registration": "error",
+      "t3code/no-real-time-wait-in-tests": "error",
+      "t3code/no-test-in-loop": "error",
+      "t3code/no-test-timeout-or-unreasoned-skip": "error",
+      "t3code/no-rpc-permission-bypass": ["error", { allowRawClientAccess: true }],
+      "t3code/no-unscoped-has": "error",
+      "t3code/no-wall-clock-in-tests": "error",
+      "t3code/namespace-node-imports": "error",
+      "t3code/prefer-catch-tags": "error",
+      "t3code/prefer-effect-fn": "error",
+      "t3code/require-centered-scroll-gutter": "error",
+      "t3code/require-suppression-reason": "error",
+    },
+    overrides: [
+      {
+        files: [
+          "**/*.{test,spec,testkit}.{ts,tsx}",
+          "**/{test,tests,testkit,testing,fixtures,integration}/**",
+          "packages/provider-testing/**",
+        ],
+        rules: { "t3code/prefer-effect-fn": "off" },
+      },
+      {
+        files: ["apps/**/src/**", "packages/**/src/**"],
+        rules: { "t3code/no-dom-test-environment": "error" },
+      },
+      {
+        files: ["packages/shared/src/HostProcess.ts"],
+        rules: { "t3code/no-global-process-runtime": "off" },
+      },
+      {
+        files: ["apps/server/src/mcp/McpHttpServer.ts"],
+        rules: { "t3code/no-raw-mcp-registration": "off" },
+      },
+      {
+        files: [
+          "apps/server/src/ws.ts",
+          "apps/server/src/server.ts",
+          "apps/server/src/ws.test.ts",
+          "apps/server/src/workspace/TaskFolders.testkit.ts",
+        ],
+        rules: { "t3code/no-layout-command-approval-writes": "off" },
+      },
+      {
+        files: ["packages/source-control-*/src/shared/**"],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                {
+                  group: [
+                    "react",
+                    "react/*",
+                    "react-*",
+                    "lucide-react",
+                    "../client/*",
+                    "../server/*",
+                    "../../client/*",
+                    "../../server/*",
+                    "../../../client/*",
+                    "../../../server/*",
+                    "@hobotnica/source-control-*/client/*",
+                    "@hobotnica/source-control-*/server/*",
+                  ],
+                  message:
+                    "Shared forge definitions load on the server and every client; keep UI and server code out.",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        files: ["apps/server/src/**", "packages/source-control-*/src/server/**"],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                {
+                  group: [
+                    "@hobotnica/source-control-*/client/*",
+                    "../client/*",
+                    "../../client/*",
+                    "../../../client/*",
+                  ],
+                  message:
+                    "A forge's client entry is UI-only; the server reads its `shared/definition`.",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        files: ["apps/*/src/**", "packages/*/src/**"],
+        excludeFiles: [
+          "**/*.{test,spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+          "**/testkit/**",
+          "**/_generated/**",
+        ],
+        rules: { "t3code/no-em-dash-copy": "error" },
+      },
+      {
+        files: ["apps/cockpit/src/**"],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                {
+                  group: ["effect", "effect/*", "@effect/*", "@hobotnica/*"],
+                  allowTypeImports: true,
+                  message:
+                    "apps/cockpit must remain zero-Effect at runtime; only type-only imports from @hobotnica/* are permitted.",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        files: ["apps/cockpit/src/**", "packages/*/src/**"],
+        rules: { "t3code/no-unreasoned-state-sync": "error" },
+      },
+    ],
+    options: {
+      reportUnusedDisableDirectives: "error",
+      typeAware: false,
+      typeCheck: false,
+    },
+  },
+});

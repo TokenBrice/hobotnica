@@ -1,0 +1,121 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import { runSqliteState } from "./t3-sqlite-state.ts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
+
+const createFixtureDatabase = Effect.fn("createSqliteStateFixtureDatabase")(function* (
+  baseDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const stateDir = path.join(baseDir, "userdata");
+  const databasePath = path.join(stateDir, "statev2.sqlite");
+  yield* fs.makeDirectory(stateDir, { recursive: true });
+  yield* Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE fixtures (id INTEGER PRIMARY KEY, label TEXT NOT NULL)`;
+    yield* sql`INSERT INTO fixtures (id, label) VALUES (1, 'existing')`;
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: databasePath })));
+});
+
+it.layer(NodeServices.layer)("t3-sqlite-state", (it) => {
+  it.effect("enables checkpoint_fullfsync on its direct connection", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-fsync-" });
+      yield* createFixtureDatabase(baseDir);
+
+      const result = yield* runSqliteState({
+        operation: "query",
+        baseDir,
+        sql: "PRAGMA checkpoint_fullfsync",
+      });
+
+      assert.equal(result.operation, "query");
+      if (result.operation === "query") {
+        assert.deepStrictEqual(result.rows, [{ checkpoint_fullfsync: 1 }]);
+      }
+    }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "backs up isolated state before writes and refuses the shared home",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-exec-" });
+        yield* createFixtureDatabase(baseDir);
+
+        const mutation = yield* runSqliteState({
+          operation: "exec",
+          baseDir,
+          sql: "INSERT INTO fixtures (id, label) VALUES (2, 'seeded')",
+        });
+        assert.equal(mutation.operation, "exec");
+        if (mutation.operation === "exec" && (yield* HostProcess.Platform) !== "win32") {
+          assert.equal((yield* fs.stat(mutation.backup)).mode & 0o777, 0o600);
+        }
+
+        const error = yield* runSqliteState(
+          {
+            operation: "exec",
+            baseDir,
+            sql: "DELETE FROM fixtures",
+          },
+          { sharedHome: baseDir },
+        ).pipe(Effect.flip);
+        assert.equal(error._tag, "SqliteStateSharedHomeMutationError");
+
+        const aliasParent = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-sqlite-state-alias-",
+        });
+        const aliasBaseDir = path.join(aliasParent, "shared-home-alias");
+        yield* fs.symlink(baseDir, aliasBaseDir);
+        const aliasError = yield* runSqliteState(
+          {
+            operation: "exec",
+            baseDir: aliasBaseDir,
+            sql: "DELETE FROM fixtures",
+          },
+          { sharedHome: baseDir },
+        ).pipe(Effect.flip);
+        assert.equal(aliasError._tag, "SqliteStateSharedHomeMutationError");
+      }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "rejects any stock ~/.t3 path (direct, nested, or symlink) for both query and exec before I/O",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-stock-" });
+        const fakeHome = path.join(root, "home");
+        const stockT3 = path.join(fakeHome, ".t3");
+        yield* fs.makeDirectory(fakeHome, { recursive: true });
+
+        const symlinkToStock = path.join(root, "link-to-stock");
+        yield* fs.symlink(stockT3, symlinkToStock);
+
+        for (const baseDir of [stockT3, path.join(stockT3, "nested"), symlinkToStock]) {
+          for (const operation of ["query", "exec"] as const) {
+            const error = yield* runSqliteState({
+              operation,
+              baseDir,
+              sql: "SELECT 1",
+            }).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.flip);
+            assert.equal(error._tag, "StockT3HomeForbiddenError", `${operation}:${baseDir}`);
+          }
+        }
+        assert.isFalse(yield* fs.exists(stockT3));
+      }),
+  );
+});

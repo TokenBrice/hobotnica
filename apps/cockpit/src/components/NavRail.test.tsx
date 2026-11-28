@@ -1,0 +1,1289 @@
+import type {
+  WireOrchestrationProjectShell,
+  WireOrchestrationV2ThreadShell,
+  WireProviderStatus,
+  WireSubagentTelemetryEntry,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { act, createRef } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { applyOlderSettledThreadsPage, createInitialShellState } from "../state/shellReducer.ts";
+import { CommandPalette } from "./CommandPalette.tsx";
+import { NavRail } from "./NavRail.tsx";
+
+const T0 = "2026-11-28T00:00:00.000Z";
+const T1 = "2026-11-28T00:05:00.000Z";
+const T2 = "2026-11-28T00:10:00.000Z";
+const T3 = "2026-11-28T00:15:00.000Z";
+
+function makeProject(
+  id: string,
+  title: string,
+  overrides: Partial<WireOrchestrationProjectShell> = {},
+): WireOrchestrationProjectShell {
+  return {
+    id,
+    title,
+    workspaceRoot: `/workspace/${id}`,
+    defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+    scripts: [],
+    createdAt: T0,
+    updatedAt: T0,
+    ...overrides,
+  };
+}
+
+function makeThread(
+  id: string,
+  projectId: string,
+  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
+): WireOrchestrationV2ThreadShell {
+  return {
+    createdBy: "user",
+    creationSource: "web",
+    id,
+    projectId,
+    title: `Thread ${id}`,
+    providerInstanceId: "claudeAgent",
+    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: "main",
+    worktreePath: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+    forkedFrom: null,
+    activeProviderThreadId: null,
+    latestRunId: null,
+    activeRunId: null,
+    status: "idle",
+    pendingRuntimeRequest: null,
+    latestVisibleMessage: null,
+    latestUserMessageAt: null,
+    hasActionableProposedPlan: false,
+    itemCount: 0,
+    visibleItemCount: 0,
+    createdAt: T0,
+    updatedAt: T0,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+function makeProvider(
+  instanceId: string,
+  driver: string,
+  displayName: string,
+  status: WireProviderStatus["status"],
+  enabled = true,
+): WireProviderStatus {
+  return {
+    instanceId,
+    driver,
+    displayName,
+    enabled,
+    status,
+    installed: true,
+    version: "1.0.0",
+    checkedAt: T0,
+    auth: { status: status === "ready" ? "authenticated" : "unauthenticated" },
+    models: [],
+    slashCommands: [],
+    skills: [],
+  };
+}
+
+function makeTelemetryEntry(
+  overrides: Partial<Omit<WireSubagentTelemetryEntry, "supersedes">> & {
+    readonly key: string;
+    readonly subagentId: string;
+    readonly owningThreadId: string;
+  },
+): WireSubagentTelemetryEntry {
+  return {
+    origin: "app_owned",
+    childThreadId: overrides.subagentId,
+    parentThreadId: overrides.owningThreadId,
+    waveId: "run-1:wave-0",
+    role: "worker",
+    title: overrides.subagentId,
+    providerInstanceId: "codex",
+    providerDriver: "codex",
+    model: "gpt-5.4",
+    cwd: null,
+    projectName: null,
+    phase: "thinking",
+    activeToolName: null,
+    currentActivityLabel: "Working",
+    latestSnippet: "Inspecting code",
+    planProgress: null,
+    workingSet: [],
+    tokenUsage: null,
+    pendingActions: [],
+    nativeSessionId: null,
+    startedAtMs: Date.parse(T1),
+    updatedAtMs: Date.parse(T2),
+    completedAtMs: null,
+    ...overrides,
+  };
+}
+
+function setNativeInputValue(element: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(element, value);
+  element.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
+  const originalStoreState = useCockpitStore.getState();
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    useCockpitStore.setState(originalStoreState, true);
+    useCockpitStore.getState().reset();
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    useCockpitStore.setState(originalStoreState, true);
+    useCockpitStore.getState().reset();
+    vi.restoreAllMocks();
+  });
+
+  it("renders flat recency-sorted threads (Pinned -> divider -> Active) with zero empty project folders", () => {
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-alpha": makeProject("proj-alpha", "Alpha Repo"),
+        "proj-beta": makeProject("proj-beta", "Beta Repo"),
+        "proj-empty": makeProject("proj-empty", "Empty Project"),
+        "proj-scratch": makeProject("proj-scratch", "No project"),
+      },
+      threadsById: {
+        "t-pin-2": makeThread("t-pin-2", "proj-beta", {
+          title: "Pinned Second",
+          pinnedAt: T0,
+          pinOrderKey: "b",
+          updatedAt: T3,
+        }),
+        "t-pin-1": makeThread("t-pin-1", "proj-alpha", {
+          title: "Pinned First",
+          pinnedAt: T0,
+          pinOrderKey: "a",
+          updatedAt: T1,
+        }),
+        "t-act-old": makeThread("t-act-old", "proj-alpha", {
+          title: "Older Active",
+          updatedAt: T1,
+        }),
+        "t-act-new": makeThread("t-act-new", "proj-beta", {
+          title: "Newest Active",
+          updatedAt: T3,
+        }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "t-act-new",
+      globalNeedsYouCount: 0,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const cards = Array.from(container.querySelectorAll<HTMLElement>("[data-thread-card]"));
+    expect(cards.map((card) => card.dataset.threadCard)).toEqual([
+      "t-pin-1",
+      "t-pin-2",
+      "t-act-new",
+      "t-act-old",
+    ]);
+
+    expect(container.querySelector('[role="separator"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Empty Project");
+    expect(container.textContent).not.toContain("No project");
+    expect(container.querySelector('button[aria-label^="Needs You"]')).toBeNull();
+
+    // Active card uses surface-active fill and borderless card styling.
+    const selectedCard = container.querySelector<HTMLElement>('[data-thread-card="t-act-new"]');
+    expect(selectedCard?.className).toContain("bg-[var(--surface-active)]");
+  });
+
+  it("renders Goal, Working, Approval, Input, Failed statuses with compact elapsed timers and active child counts", () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-11-28T00:15:42.000Z");
+    vi.setSystemTime(now);
+
+    const started42sAgo = "2026-11-28T00:15:00.000Z";
+    const started3mAgo = "2026-11-28T00:12:42.000Z";
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-1": makeProject("proj-1", "Hobotnica"),
+      },
+      threadsById: {
+        "t-goal": makeThread("t-goal", "proj-1", {
+          title: "Goal runner",
+          status: "running",
+          activityRunStatus: "running",
+          activityRunStartedAt: started3mAgo,
+          goal: { objective: "Ship v1.2", status: "active" },
+          updatedAt: T3,
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          providerInstanceHistory: ["claudeAgent", "antigravity"],
+          activeSubagentCount: 2,
+          pullRequests: [
+            {
+              host: "github.com",
+              repository: "acme/hobotnica",
+              number: 123,
+              url: "https://github.com/acme/hobotnica/pull/123",
+              source: "agent",
+              linkedAt: T2,
+              snapshot: {
+                state: "open",
+                title: "v1.2 obsidian",
+                headBranch: "feat/v1.2",
+                baseBranch: "main",
+                isDraft: false,
+                updatedAt: T2,
+                syncedAt: T2,
+                checksState: "passing",
+              },
+              stack: null,
+            },
+          ],
+        }),
+        "t-working": makeThread("t-working", "proj-1", {
+          title: "Working task",
+          status: "running",
+          activityRunStatus: "running",
+          activityRunStartedAt: started42sAgo,
+          updatedAt: T2,
+          branch: "feat/sidebar",
+        }),
+        "t-approval": makeThread("t-approval", "proj-1", {
+          title: "Needs approval",
+          pendingRuntimeRequest: { id: "req-1", kind: "command", createdAt: T2 },
+          pendingOperatorActionCount: 2,
+          updatedAt: T1,
+        }),
+        "t-input": makeThread("t-input", "proj-1", {
+          title: "Needs input",
+          pendingRuntimeRequest: { id: "req-2", kind: "user_input", createdAt: T1 },
+          pendingOperatorActionCount: 1,
+          updatedAt: "2026-11-28T00:04:00.000Z",
+        }),
+        "t-failed": makeThread("t-failed", "proj-1", {
+          title: "Failed build",
+          status: "failed",
+          lastErrorClass: "provider_error",
+          updatedAt: "2026-11-28T00:03:00.000Z",
+        }),
+        "t-child-approval": makeThread("t-child-approval", "proj-1", {
+          title: "Fleet child blocked",
+          activeSubagentCount: 1,
+          updatedAt: "2026-11-28T00:02:00.000Z",
+        }),
+        "sub-blocked": makeThread("sub-blocked", "proj-1", {
+          title: "Subagent",
+          lineage: {
+            parentThreadId: "t-child-approval",
+            relationshipToParent: "subagent",
+            rootThreadId: "t-child-approval",
+          },
+          pendingRuntimeRequest: { id: "req-sub", kind: "command", createdAt: T1 },
+          pendingOperatorActionCount: 1,
+        }),
+      },
+    };
+
+    const telemetry: Record<string, WireSubagentTelemetryEntry> = {
+      "child-1": makeTelemetryEntry({
+        key: "child-1",
+        subagentId: "sub-1",
+        owningThreadId: "t-goal",
+      }),
+      "child-2": makeTelemetryEntry({
+        key: "child-2",
+        subagentId: "sub-2",
+        owningThreadId: "t-goal",
+      }),
+      "child-3": makeTelemetryEntry({
+        key: "child-3",
+        subagentId: "sub-3",
+        owningThreadId: "t-goal",
+      }),
+    };
+
+    useCockpitStore.setState({
+      shell,
+      globalNeedsYouCount: 4,
+      subagentTelemetryByKey: telemetry,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    // Top chrome Needs You pill visible when > 0.
+    const needsYouPill = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Needs You (4)"]',
+    );
+    expect(needsYouPill).not.toBeNull();
+    expect(needsYouPill?.className).toContain("bg-[var(--status-needs-you-surface)]");
+
+    const goalCard = container.querySelector<HTMLElement>('[data-thread-card="t-goal"]')!;
+    expect(goalCard.textContent).toContain("Goal");
+    expect(goalCard.textContent).toContain("3m");
+    expect(goalCard.textContent).toContain("#123");
+    const goalChildBadge = goalCard.querySelector<HTMLElement>('[aria-label="3 active subagents"]');
+    expect(goalChildBadge).not.toBeNull();
+    expect(goalChildBadge?.className).toContain("text-[var(--status-success)]");
+    expect(goalCard.querySelectorAll("[data-provider-icon]").length).toBe(3);
+
+    const workingCard = container.querySelector<HTMLElement>('[data-thread-card="t-working"]')!;
+    expect(workingCard.textContent).toContain("Working");
+    expect(workingCard.textContent).toContain("42s");
+    expect(workingCard.textContent).toContain("feat/sidebar");
+
+    const approvalCard = container.querySelector<HTMLElement>('[data-thread-card="t-approval"]')!;
+    expect(approvalCard.textContent).toContain("Approval · 2");
+
+    const inputCard = container.querySelector<HTMLElement>('[data-thread-card="t-input"]')!;
+    expect(inputCard.textContent).toContain("Input");
+
+    const failedCard = container.querySelector<HTMLElement>('[data-thread-card="t-failed"]')!;
+    expect(failedCard.textContent).toContain("Failed");
+
+    // Child-blocked card: child count badge turns amber when childNeedsApproval is true.
+    const childBlockedCard = container.querySelector<HTMLElement>(
+      '[data-thread-card="t-child-approval"]',
+    )!;
+    expect(childBlockedCard.textContent).toContain("Approval");
+    const amberChildBadge = childBlockedCard.querySelector<HTMLElement>(
+      '[aria-label="1 active subagents"]',
+    );
+    expect(amberChildBadge?.className).toContain("text-[var(--status-needs-you)]");
+  });
+
+  it("filters via project scope popover, triggers Add project, and shows empty Show all projects fallback", () => {
+    const onStartDraft = vi.fn();
+    const openAddProjectModal = vi.fn();
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-alpha": makeProject("proj-alpha", "Alpha Repo"),
+        "proj-beta": makeProject("proj-beta", "Beta Repo"),
+      },
+      threadsById: {
+        "t-a1": makeThread("t-a1", "proj-alpha", {
+          title: "Alpha Thread",
+          updatedAt: T2,
+        }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      selectedProjectFilterId: null,
+      openAddProjectModal,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={onStartDraft} />);
+    });
+
+    const scopeBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Filter by project"]',
+    );
+    expect(scopeBtn).not.toBeNull();
+    expect(scopeBtn?.getAttribute("aria-expanded")).toBe("false");
+
+    // Open popover -> select Beta Repo (which has 0 active threads).
+    act(() => {
+      scopeBtn!.click();
+    });
+    expect(scopeBtn?.getAttribute("aria-expanded")).toBe("true");
+    const betaOption = Array.from(container.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes("Beta Repo"),
+    ) as HTMLButtonElement | undefined;
+    expect(betaOption).toBeDefined();
+
+    act(() => {
+      betaOption!.click();
+    });
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBe("proj-beta");
+    expect(scopeBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.textContent).toContain("No active threads in Beta Repo");
+
+    // New thread compose button forwards the scoped project id.
+    const composeBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New thread"]',
+    );
+    act(() => {
+      composeBtn!.click();
+    });
+    expect(onStartDraft).toHaveBeenCalledWith("proj-beta");
+
+    // Clicking "Show all projects" clears filter and restores Alpha Thread.
+    const showAllBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Show all projects",
+    );
+    expect(showAllBtn).toBeDefined();
+    act(() => {
+      showAllBtn!.click();
+    });
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBeNull();
+    expect(container.textContent).toContain("Alpha Thread");
+
+    // Escape closes popover and restores focus to trigger; Add project opens modal.
+    act(() => {
+      scopeBtn!.click();
+    });
+    expect(
+      container.querySelector('[role="dialog"][aria-label="Filter by project"]'),
+    ).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(container.querySelector('[role="dialog"][aria-label="Filter by project"]')).toBeNull();
+    expect(document.activeElement).toBe(scopeBtn);
+
+    act(() => {
+      scopeBtn!.click();
+    });
+    const addProjectBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Add project"),
+    );
+    expect(addProjectBtn).toBeDefined();
+    act(() => {
+      addProjectBtn!.click();
+    });
+    expect(openAddProjectModal).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="dialog"][aria-label="Filter by project"]')).toBeNull();
+  });
+
+  it("manages collapsible Settled shelf, Show 25 more pagination, and active settled thread visibility", () => {
+    const loadOlderSettledThreads = vi.fn().mockResolvedValue(undefined);
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-1": makeProject("proj-1", "Hobotnica"),
+      },
+      threadsById: {
+        "t-active": makeThread("t-active", "proj-1", {
+          title: "Active Work",
+          updatedAt: T3,
+        }),
+        "t-settled-1": makeThread("t-settled-1", "proj-1", {
+          title: "Settled Selected",
+          settledAt: T2,
+          updatedAt: T2,
+        }),
+        "t-settled-2": makeThread("t-settled-2", "proj-1", {
+          title: "Settled Hidden Until Expanded",
+          settledAt: T1,
+          updatedAt: T1,
+        }),
+      },
+      olderSettled: {
+        before: T1,
+        asOfSequence: 10,
+        counts: [{ projectId: "proj-1", count: 5 }],
+      },
+      olderSettledCursor: { settledAt: T1 },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "t-settled-1",
+      uiPrefs: {
+        showRawDelegationTools: false,
+        streamWidth: "comfortable",
+        sidebarCollapsed: false,
+        settledShelfExpanded: false,
+      },
+      loadOlderSettledThreads,
+      dispatchCommand,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const settledShelf = container.querySelector<HTMLElement>('[data-settled-shelf="true"]')!;
+    const settledToggle = settledShelf.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(settledToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(settledToggle.textContent).toContain("Settled");
+    expect(settledToggle.textContent).toContain("7"); // 2 loaded + 5 older
+
+    // Even while collapsed, the currently active settled thread stays cleanly visible.
+    expect(container.querySelector('[data-settled-thread-row="t-settled-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-settled-thread-row="t-settled-2"]')).toBeNull();
+
+    // Expand shelf -> all settled rows and "Show 25 more" become visible.
+    act(() => {
+      settledToggle.click();
+    });
+    expect(useCockpitStore.getState().uiPrefs.settledShelfExpanded).toBe(true);
+    expect(settledToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector('[data-settled-thread-row="t-settled-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-settled-thread-row="t-settled-2"]')).not.toBeNull();
+
+    const showMoreBtn = Array.from(settledShelf.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Show 25 more",
+    );
+    expect(showMoreBtn).toBeDefined();
+    act(() => {
+      showMoreBtn!.click();
+    });
+    expect(loadOlderSettledThreads).toHaveBeenCalledTimes(1);
+
+    // Unsettle action on settled row dispatches thread.unsettle.
+    const settledRow2 = container.querySelector<HTMLElement>(
+      '[data-settled-thread-row="t-settled-2"]',
+    )!;
+    const unsettleBtn = settledRow2.querySelector<HTMLButtonElement>(
+      'button[aria-label="Move thread to active"]',
+    )!;
+    act(() => {
+      unsettleBtn.click();
+    });
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "thread.unsettle",
+        threadId: "t-settled-2",
+        reason: "user",
+      }),
+    );
+
+    // Collapse shelf and search for "Hidden Until" -> search auto-expands matching settled thread.
+    act(() => {
+      settledToggle.click();
+    });
+    expect(container.querySelector('[data-settled-thread-row="t-settled-2"]')).toBeNull();
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search threads"]',
+    )!;
+    act(() => {
+      setNativeInputValue(searchInput, "Hidden Until");
+    });
+    expect(container.querySelector('[data-settled-thread-row="t-settled-2"]')).not.toBeNull();
+    const clearBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Clear search"]',
+    );
+    expect(clearBtn).not.toBeNull();
+    act(() => {
+      clearBtn!.click();
+    });
+    expect(searchInput.value).toBe("");
+  });
+
+  it("preserves focus on Delete confirmation, cancels on Escape, and dispatches thread.delete on confirm", () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 2 });
+    const selectThread = vi.fn();
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      threadsById: {
+        "t-del": makeThread("t-del", "proj-1", { title: "Delete Me", updatedAt: T2 }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "t-del",
+      dispatchCommand,
+      selectThread,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const trashBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delete thread"]',
+    )!;
+    act(() => {
+      trashBtn.focus();
+      trashBtn.click();
+    });
+
+    const confirmStrip = container.querySelector<HTMLDivElement>(
+      '[data-thread-delete-confirm="true"]',
+    );
+    expect(confirmStrip).not.toBeNull();
+    expect(confirmStrip?.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.textContent?.trim()).toBe("No");
+
+    // Escape cancels and restores focus cleanly to the Delete trigger.
+    act(() => {
+      confirmStrip!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(container.querySelector('[data-thread-delete-confirm="true"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Delete thread");
+
+    // Re-open and confirm Del dispatches thread.delete.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Delete thread"]')!.click();
+    });
+    const delBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-thread-delete-confirm="true"] button'),
+    ).find((btn) => btn.textContent?.trim() === "Del")!;
+    act(() => {
+      delBtn.click();
+    });
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "thread.delete", threadId: "t-del" }),
+    );
+  });
+
+  it("wires borderless footer dock buttons and sidebar collapse / overlay close controls", () => {
+    const openSettingsModal = vi.fn();
+    const setCommandPaletteOpen = vi.fn();
+    const toggleSidebarCollapsed = vi.fn();
+    const onCloseOverlay = vi.fn();
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      threadsById: {},
+    };
+
+    useCockpitStore.setState({
+      shell,
+      providers: [
+        makeProvider("codex", "codex", "Codex", "ready"),
+        makeProvider("claudeAgent", "claudeAgent", "Claude", "ready"),
+        makeProvider("antigravity", "antigravity", "Antigravity", "warning"),
+        makeProvider("glm-acp", "acpRegistry", "GLM", "disabled", false),
+      ],
+      openSettingsModal,
+      setCommandPaletteOpen,
+      toggleSidebarCollapsed,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    // Inline desktop collapse button.
+    const collapseBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Collapse sidebar"]',
+    );
+    expect(collapseBtn).not.toBeNull();
+    act(() => {
+      collapseBtn!.click();
+    });
+    expect(toggleSidebarCollapsed).toHaveBeenCalledTimes(1);
+
+    // Footer dock buttons: Settings, Providers (with warning dot), Shortcuts, Command Palette.
+    const settingsBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open settings"]',
+    )!;
+    const providersBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Providers (2/4 ready)"]',
+    )!;
+    const shortcutsBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Keyboard shortcuts"]',
+    )!;
+    const paletteBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open command palette"]',
+    )!;
+
+    expect(providersBtn.querySelector('[data-provider-health-dot="warning"]')).not.toBeNull();
+
+    act(() => {
+      settingsBtn.click();
+      providersBtn.click();
+      shortcutsBtn.click();
+      paletteBtn.click();
+    });
+
+    expect(openSettingsModal).toHaveBeenNthCalledWith(1, "general");
+    expect(openSettingsModal).toHaveBeenNthCalledWith(2, "providers");
+    expect(openSettingsModal).toHaveBeenNthCalledWith(3, "keybindings");
+    expect(setCommandPaletteOpen).toHaveBeenCalledWith(true);
+
+    // Overlay mode renders Close navigation button instead of Collapse sidebar.
+    act(() => {
+      root.render(
+        <NavRail
+          searchInputRef={searchRef}
+          onStartDraft={vi.fn()}
+          isOverlay={true}
+          onCloseOverlay={onCloseOverlay}
+        />,
+      );
+    });
+    expect(container.querySelector('button[aria-label="Collapse sidebar"]')).toBeNull();
+    const closeOverlayBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close navigation"]',
+    );
+    expect(closeOverlayBtn).not.toBeNull();
+    act(() => {
+      closeOverlayBtn!.click();
+    });
+    expect(onCloseOverlay).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders polished obsidian CommandPalette with ProjectFavicon thread rows and borderless kbd badges", () => {
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-1": makeProject("proj-1", "Hobotnica"),
+      },
+      threadsById: {
+        "t-1": makeThread("t-1", "proj-1", { title: "Obsidian Polish", updatedAt: T2 }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "t-1",
+      commandPaletteOpen: true,
+    });
+
+    act(() => {
+      root.render(<CommandPalette onStartDraft={vi.fn()} />);
+    });
+
+    const backdrop = container.firstElementChild as HTMLElement;
+    expect(backdrop.className).toContain("bg-black/72");
+
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.className).toContain("rounded-2xl");
+    expect(dialog.className).toContain("bg-[var(--surface-popover)]");
+    expect(dialog.className).toContain("shadow-[var(--shadow-dialog)]");
+
+    // Thread result renders ProjectFavicon.
+    const threadOption = Array.from(container.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes("Obsidian Polish"),
+    );
+    expect(threadOption).toBeDefined();
+    expect(threadOption?.querySelector('[data-slot="project-favicon"]')).not.toBeNull();
+
+    // First active option uses surface-active and rounded-md.
+    const activeOption = container.querySelector<HTMLElement>(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(activeOption?.className).toContain("bg-[var(--surface-active)]");
+    expect(activeOption?.className).toContain("rounded-md");
+
+    // Borderless kbd badges use bg-white/[0.07] with no border class.
+    const kbd = container.querySelector("kbd");
+    expect(kbd?.className).toContain("bg-white/[0.07]");
+    expect(kbd?.className).not.toContain("border-");
+  });
+
+  it("pages older settled threads per project scope so exhausting Project A keeps Show 25 more available for Project B", async () => {
+    const cut = T1;
+    const projA = makeProject("proj-a", "Alpha Repo");
+    const projB = makeProject("proj-b", "Beta Repo");
+
+    const loadOlderSettledThreads = vi.fn(async (projectIds?: ReadonlyArray<string>) => {
+      const current = useCockpitStore.getState().shell;
+      if (projectIds?.[0] === "proj-a") {
+        const nextShell = applyOlderSettledThreadsPage(
+          current,
+          {
+            snapshotSequence: 20,
+            threads: [
+              makeThread("old-a1", "proj-a", {
+                title: "Alpha Settled 1",
+                settledOverride: "settled",
+                settledAt: "2026-11-27T20:00:00.000Z",
+              }),
+              makeThread("old-a2", "proj-a", {
+                title: "Alpha Settled 2",
+                settledOverride: "settled",
+                settledAt: "2026-11-27T19:00:00.000Z",
+              }),
+              makeThread("old-a3", "proj-a", {
+                title: "Alpha Settled 3",
+                settledOverride: "settled",
+                settledAt: "2026-11-27T18:00:00.000Z",
+              }),
+            ],
+            counts: [],
+          },
+          25,
+          projectIds,
+        );
+        useCockpitStore.setState({ shell: nextShell });
+      } else if (projectIds?.[0] === "proj-b") {
+        const nextShell = applyOlderSettledThreadsPage(
+          current,
+          {
+            snapshotSequence: 21,
+            threads: [
+              makeThread("old-b1", "proj-b", {
+                title: "Beta Settled 1",
+                settledOverride: "settled",
+                settledAt: "2026-11-27T17:00:00.000Z",
+              }),
+              makeThread("old-b2", "proj-b", {
+                title: "Beta Settled 2",
+                settledOverride: "settled",
+                settledAt: "2026-11-27T16:00:00.000Z",
+              }),
+            ],
+            counts: [],
+          },
+          25,
+          projectIds,
+        );
+        useCockpitStore.setState({ shell: nextShell });
+      }
+    });
+
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-a": projA, "proj-b": projB },
+        threadsById: {},
+        olderSettled: {
+          before: cut,
+          asOfSequence: 10,
+          counts: [
+            { projectId: "proj-a", count: 3 },
+            { projectId: "proj-b", count: 2 },
+          ],
+        },
+        olderSettledCursor: { settledAt: cut },
+      },
+      selectedProjectFilterId: "proj-a",
+      uiPrefs: {
+        showRawDelegationTools: false,
+        streamWidth: "comfortable",
+        sidebarCollapsed: false,
+        settledShelfExpanded: true,
+      },
+      loadOlderSettledThreads,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const findShowMore = () =>
+      Array.from(container.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.trim() === "Show 25 more",
+      );
+
+    expect(findShowMore()).toBeDefined();
+    await act(async () => {
+      findShowMore()!.click();
+      await Promise.resolve();
+    });
+    expect(loadOlderSettledThreads).toHaveBeenCalledWith(["proj-a"]);
+    expect(container.querySelector('[data-settled-thread-row="old-a1"]')).not.toBeNull();
+    expect(findShowMore()).toBeUndefined();
+
+    // Switch to Project B -> "Show 25 more" MUST still be visible and load B's 2 threads!
+    act(() => {
+      useCockpitStore.setState({ selectedProjectFilterId: "proj-b" });
+    });
+    expect(findShowMore()).toBeDefined();
+    await act(async () => {
+      findShowMore()!.click();
+      await Promise.resolve();
+    });
+    expect(loadOlderSettledThreads).toHaveBeenCalledWith(["proj-b"]);
+    expect(container.querySelector('[data-settled-thread-row="old-b1"]')).not.toBeNull();
+    expect(container.querySelector('[data-settled-thread-row="old-b2"]')).not.toBeNull();
+    expect(findShowMore()).toBeUndefined();
+
+    // Switching to "All projects" after both A and B are loaded must NOT show a dead button.
+    act(() => {
+      useCockpitStore.setState({ selectedProjectFilterId: null });
+    });
+    expect(findShowMore()).toBeUndefined();
+  });
+
+  it("searches older settled history remotely from the sidebar and retains selected remote settled threads under the collapsed shelf", async () => {
+    vi.useFakeTimers();
+    const selectThread = vi.fn();
+    const remoteSettledThread = makeThread("t-remote-settled", "proj-1", {
+      title: "Ancient Migration Plan",
+      settledOverride: "settled",
+      settledAt: "2026-11-20T00:00:00.000Z",
+      updatedAt: "2026-11-20T00:00:00.000Z",
+    });
+    const searchThreads = vi.fn().mockResolvedValue({
+      matches: [
+        {
+          threadId: "t-remote-settled",
+          projectId: "proj-1",
+          source: "user" as const,
+          snippet: "Ancient Migration Plan details",
+          messageCreatedAt: "2026-11-20T00:00:00.000Z",
+        },
+      ],
+      threads: [remoteSettledThread],
+    });
+
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        threadsById: {
+          "t-act": makeThread("t-act", "proj-1", { title: "Current Work", updatedAt: T2 }),
+        },
+        olderSettled: {
+          before: T0,
+          asOfSequence: 5,
+          counts: [{ projectId: "proj-1", count: 1 }],
+        },
+        olderSettledCursor: { settledAt: T0 },
+      },
+      uiPrefs: {
+        showRawDelegationTools: false,
+        streamWidth: "comfortable",
+        sidebarCollapsed: false,
+        settledShelfExpanded: false,
+      },
+      searchThreads,
+      selectThread,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search threads"]',
+    )!;
+    act(() => {
+      setNativeInputValue(searchInput, "Ancient");
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(searchThreads).toHaveBeenCalledWith({
+      query: "Ancient",
+      limit: 25,
+      olderSettledBefore: T0,
+    });
+    expect(container.textContent).not.toContain("No matching threads.");
+
+    const remoteRow = container.querySelector<HTMLButtonElement>(
+      '[data-remote-settled-row="t-remote-settled"]',
+    );
+    expect(remoteRow).not.toBeNull();
+    expect(remoteRow?.textContent).toContain("Ancient Migration Plan");
+
+    act(() => {
+      remoteRow!.click();
+    });
+    expect(selectThread).toHaveBeenCalledWith("t-remote-settled");
+
+    // Clear search and simulate selecting that older settled thread whose projection loaded while absent from shell.threadsById.
+    act(() => {
+      setNativeInputValue(searchInput, "");
+      useCockpitStore.setState({
+        activeThreadId: "t-remote-settled",
+        activeThread: {
+          ...useCockpitStore.getState().activeThread,
+          threadId: "t-remote-settled",
+          projection: {
+            thread: {
+              createdBy: "user",
+              creationSource: "web",
+              id: "t-remote-settled",
+              projectId: "proj-1",
+              title: "Ancient Migration Plan",
+              providerInstanceId: "claudeAgent",
+              modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: "main",
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: "t-remote-settled",
+              },
+              forkedFrom: null,
+              createdAt: "2026-11-20T00:00:00.000Z",
+              updatedAt: "2026-11-20T00:00:00.000Z",
+              archivedAt: null,
+              settledOverride: "settled",
+              settledAt: "2026-11-20T00:00:00.000Z",
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+            runs: [],
+            attempts: [],
+            nodes: [],
+            subagents: [],
+            providerSessions: [],
+            providerThreads: [],
+            providerTurns: [],
+            runtimeRequests: [],
+            messages: [],
+            plans: [],
+            turnItems: [],
+            checkpointScopes: [],
+            contextHandoffs: [],
+            contextTransfers: [],
+            visibleTurnItems: [],
+            updatedAt: "2026-11-20T00:00:00.000Z",
+          },
+        },
+      });
+    });
+
+    const selectedSettledRow = container.querySelector<HTMLElement>(
+      '[data-settled-thread-row="t-remote-settled"]',
+    );
+    expect(selectedSettledRow).not.toBeNull();
+    expect(selectedSettledRow?.textContent).toContain("Ancient Migration Plan");
+  });
+
+  it("distinguishes child operator Approval vs shell-level user_input vs parent-audience telemetry questions", () => {
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      threadsById: {
+        "t-parent-only": makeThread("t-parent-only", "proj-1", {
+          title: "Parent Audience Only",
+          status: "running",
+          activityRunStatus: "running",
+          activityRunStartedAt: T2,
+          updatedAt: T3,
+        }),
+        "t-child-input": makeThread("t-child-input", "proj-1", {
+          title: "Shell User Input Child",
+          status: "running",
+          activityRunStatus: "running",
+          activityRunStartedAt: T2,
+          updatedAt: T2,
+        }),
+        "sub-child-input": makeThread("sub-child-input", "proj-1", {
+          title: "Secret Request Subagent",
+          lineage: {
+            parentThreadId: "t-child-input",
+            relationshipToParent: "subagent",
+            rootThreadId: "t-child-input",
+          },
+          pendingRuntimeRequest: {
+            id: "req-user-input-1",
+            kind: "user_input",
+            createdAt: T2,
+          },
+          pendingOperatorActionCount: 1,
+        }),
+        "t-child-approval": makeThread("t-child-approval", "proj-1", {
+          title: "Operator Approval Child",
+          status: "running",
+          activityRunStatus: "running",
+          activityRunStartedAt: T2,
+          updatedAt: T1,
+        }),
+      },
+    };
+
+    const telemetry: Record<string, WireSubagentTelemetryEntry> = {
+      "parent-q": makeTelemetryEntry({
+        key: "parent-q",
+        subagentId: "sub-parent-q",
+        owningThreadId: "t-parent-only",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "question",
+            targetThreadId: "sub-parent-q",
+            audience: "parent",
+            summary: "Asking parent orchestrator",
+            awaitingSinceMs: Date.parse(T2),
+          },
+        ],
+      }),
+      "op-app": makeTelemetryEntry({
+        key: "op-app",
+        subagentId: "sub-op-app",
+        owningThreadId: "t-child-approval",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "approval",
+            targetThreadId: "sub-op-app",
+            audience: "operator",
+            summary: "Run shell command",
+            awaitingSinceMs: Date.parse(T2),
+          },
+        ],
+      }),
+    };
+
+    useCockpitStore.setState({
+      shell,
+      subagentTelemetryByKey: telemetry,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const parentOnlyCard = container.querySelector<HTMLElement>(
+      '[data-thread-card="t-parent-only"]',
+    )!;
+    expect(parentOnlyCard.textContent).toContain("Working");
+    expect(parentOnlyCard.textContent).not.toContain("Approval");
+    expect(parentOnlyCard.textContent).not.toContain("Input");
+
+    const inputCard = container.querySelector<HTMLElement>('[data-thread-card="t-child-input"]')!;
+    expect(inputCard.textContent).toContain("Input");
+    expect(inputCard.textContent).not.toContain("Approval");
+
+    const approvalCard = container.querySelector<HTMLElement>(
+      '[data-thread-card="t-child-approval"]',
+    )!;
+    expect(approvalCard.textContent).toContain("Approval");
+  });
+
+  it("renders remotely matched active threads under Active (not Settled) and drops remote matches without a known thread shell", async () => {
+    vi.useFakeTimers();
+    const activeBodyMatch = makeThread("t-active-body", "proj-1", {
+      title: "Deploy Pipeline",
+      updatedAt: T2,
+    });
+    const settledMatch = makeThread("t-settled-body", "proj-1", {
+      title: "Old Cluster Notes",
+      settledOverride: "settled",
+      settledAt: T0,
+      updatedAt: T0,
+    });
+    const searchThreads = vi.fn().mockResolvedValue({
+      matches: [
+        {
+          threadId: "t-active-body",
+          projectId: "proj-1",
+          source: "user" as const,
+          snippet: "Check redis sentinel failover",
+          messageCreatedAt: T2,
+        },
+        {
+          threadId: "thread_orphan_no_shell",
+          projectId: "proj-1",
+          source: "user" as const,
+          snippet: "Ghost redis match without shell",
+          messageCreatedAt: T1,
+        },
+        {
+          threadId: "t-settled-body",
+          projectId: "proj-1",
+          source: "user" as const,
+          snippet: "Legacy redis config",
+          messageCreatedAt: T0,
+        },
+      ],
+      threads: [settledMatch],
+    });
+
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        threadsById: {
+          "t-active-body": activeBodyMatch,
+        },
+      },
+      uiPrefs: {
+        showRawDelegationTools: false,
+        streamWidth: "comfortable",
+        sidebarCollapsed: false,
+        settledShelfExpanded: false,
+      },
+      searchThreads,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search threads"]',
+    )!;
+    act(() => {
+      setNativeInputValue(searchInput, "redis");
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).not.toContain("No matching threads.");
+    // Unknown remote match without a shell must NEVER render as a raw thread_... ID.
+    expect(container.textContent).not.toContain("thread_orphan_no_shell");
+
+    // Active message match renders inside the Active section, NOT under Settled.
+    const activeSection = container.querySelector('[data-thread-section="active"]');
+    const settledShelf = container.querySelector('[data-settled-shelf="true"]');
+    expect(activeSection?.querySelector('[data-remote-active-row="t-active-body"]')).not.toBeNull();
+    expect(settledShelf?.querySelector('[data-remote-active-row="t-active-body"]')).toBeNull();
+    expect(settledShelf?.querySelector('[data-remote-settled-row="t-active-body"]')).toBeNull();
+
+    // Settled shelf contains and counts ONLY the settled remote match (1, not 2).
+    expect(
+      settledShelf?.querySelector('[data-remote-settled-row="t-settled-body"]'),
+    ).not.toBeNull();
+    const settledToggle = settledShelf?.querySelector("button[aria-expanded]");
+    expect(settledToggle?.textContent).toContain("Settled");
+    expect(settledToggle?.textContent).toContain("1");
+  });
+});

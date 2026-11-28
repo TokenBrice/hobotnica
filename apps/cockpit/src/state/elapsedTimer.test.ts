@@ -1,0 +1,187 @@
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { ElapsedTimer } from "../components/ElapsedTimer.tsx";
+import {
+  formatCompactDuration,
+  formatElapsedDuration,
+  getActiveElapsedTimerCount,
+  registerElapsedElement,
+} from "./elapsedTimer.ts";
+
+function makeConnectedSpan(): HTMLSpanElement {
+  const el = document.createElement("span");
+  document.body.appendChild(el);
+  return el;
+}
+
+const FIXED_NOW_MS = Date.parse("2026-11-27T12:00:00.000Z");
+
+describe("elapsedTimer", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(FIXED_NOW_MS);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+    vi.useRealTimers();
+  });
+
+  it("formats compact tabular-nums durations across seconds, minutes, hours, and clamps negative diffs", () => {
+    const start = FIXED_NOW_MS;
+    expect(formatElapsedDuration(start, start - 5_000)).toBe("0s");
+    expect(formatElapsedDuration(start, start)).toBe("0s");
+    expect(formatElapsedDuration(start, start + 42_900)).toBe("42s");
+    expect(formatElapsedDuration(start, start + 65_000)).toBe("1m 05s");
+    expect(formatElapsedDuration(start, start + 750_000)).toBe("12m 30s");
+    expect(formatElapsedDuration(start, start + 3_840_000)).toBe("1h 04m");
+    expect(formatElapsedDuration(Number.NaN, null, start)).toBe("0s");
+  });
+
+  it("writes terminal duration immediately without starting any interval", () => {
+    const start = FIXED_NOW_MS - 95_000;
+    const end = start + 65_000;
+    const el = makeConnectedSpan();
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+
+    const cleanup = registerElapsedElement(el, start, end);
+    expect(el.textContent).toBe("1m 05s");
+    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(5_000);
+    expect(el.textContent).toBe("1m 05s");
+    cleanup();
+    expect(getActiveElapsedTimerCount()).toBe(0);
+  });
+
+  it("uses a single shared 1s interval for multiple active elements and clears it immediately when idle", () => {
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+
+    const t0 = FIXED_NOW_MS;
+    const elA = makeConnectedSpan();
+    const elB = makeConnectedSpan();
+
+    const cleanupA = registerElapsedElement(elA, t0, null);
+    const cleanupB = registerElapsedElement(elB, t0 - 59_000, null);
+
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(getActiveElapsedTimerCount()).toBe(2);
+    expect(elA.textContent).toBe("0s");
+    expect(elB.textContent).toBe("59s");
+
+    vi.advanceTimersByTime(2_000);
+    expect(elA.textContent).toBe("2s");
+    expect(elB.textContent).toBe("1m 01s");
+
+    cleanupA();
+    expect(getActiveElapsedTimerCount()).toBe(1);
+    expect(clearIntervalSpy).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(3_000);
+    expect(elA.textContent).toBe("2s");
+    expect(elB.textContent).toBe("1m 04s");
+
+    cleanupB();
+    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("prunes disconnected elements on tick and stops the shared interval when empty", () => {
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+    const el = makeConnectedSpan();
+    const t0 = FIXED_NOW_MS;
+
+    registerElapsedElement(el, t0, null);
+    expect(getActiveElapsedTimerCount()).toBe(1);
+
+    el.remove();
+    expect(el.isConnected).toBe(false);
+
+    vi.advanceTimersByTime(1_000);
+    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not allow a stale cleanup callback to evict a newer registration on the same element", () => {
+    const el = makeConnectedSpan();
+    const t0 = FIXED_NOW_MS;
+
+    const cleanupOld = registerElapsedElement(el, t0 - 10_000, null);
+    const cleanupNew = registerElapsedElement(el, t0, null);
+
+    cleanupOld();
+    expect(getActiveElapsedTimerCount()).toBe(1);
+    vi.advanceTimersByTime(2_000);
+    expect(el.textContent).toBe("2s");
+
+    // Re-registering as completed immediately drops it from the active registry.
+    registerElapsedElement(el, t0, t0 + 5_000);
+    expect(el.textContent).toBe("5s");
+    expect(getActiveElapsedTimerCount()).toBe(0);
+
+    cleanupNew();
+    expect(getActiveElapsedTimerCount()).toBe(0);
+  });
+
+  it("formats compact durations (<1s, <60s, <60m, >=60m) and updates ElapsedTimer in compact mode via the shared 1Hz timer", () => {
+    expect(formatCompactDuration(-5_000)).toBe("0s");
+    expect(formatCompactDuration(0)).toBe("0s");
+    expect(formatCompactDuration(999)).toBe("0s");
+    expect(formatCompactDuration(1_000)).toBe("1s");
+    expect(formatCompactDuration(42_900)).toBe("42s");
+    expect(formatCompactDuration(59_999)).toBe("59s");
+    expect(formatCompactDuration(60_000)).toBe("1m");
+    expect(formatCompactDuration(52 * 60_000 + 45_000)).toBe("52m");
+    expect(formatCompactDuration(3_600_000)).toBe("1h");
+    expect(formatCompactDuration(71 * 60_000 + 20_000)).toBe("1h 11m");
+    expect(formatCompactDuration(Number.NaN)).toBe("0s");
+
+    expect(
+      formatElapsedDuration(FIXED_NOW_MS, FIXED_NOW_MS + 52 * 60_000, FIXED_NOW_MS, "compact"),
+    ).toBe("52m");
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            "div",
+            null,
+            createElement(ElapsedTimer, {
+              startedAtMs: FIXED_NOW_MS - 58_000,
+              completedAtMs: null,
+            }),
+            createElement(ElapsedTimer, {
+              startedAtMs: FIXED_NOW_MS - 58_000,
+              completedAtMs: null,
+              format: "compact",
+            }),
+          ),
+        );
+      });
+
+      const spans = Array.from(host.querySelectorAll("span"));
+      expect(spans[0]?.textContent).toBe("58s");
+      expect(spans[1]?.textContent).toBe("58s");
+      expect(getActiveElapsedTimerCount()).toBe(2);
+
+      vi.advanceTimersByTime(3_000);
+      expect(spans[0]?.textContent).toBe("1m 01s");
+      expect(spans[1]?.textContent).toBe("1m");
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      host.remove();
+      expect(getActiveElapsedTimerCount()).toBe(0);
+    }
+  });
+});

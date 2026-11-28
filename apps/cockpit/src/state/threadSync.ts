@@ -1,0 +1,857 @@
+import type {
+  WireOrchestrationV2ApprovalRequestTurnItem,
+  WireOrchestrationV2DomainEvent,
+  WireOrchestrationV2PlanStep,
+  WireOrchestrationV2ProjectedTurnItem,
+  WireOrchestrationV2RawThreadStreamItem,
+  WireOrchestrationV2Run,
+  WireOrchestrationV2RuntimeRequest,
+  WireOrchestrationV2SecretRequestTurnItem,
+  WireOrchestrationV2Subagent,
+  WireOrchestrationV2ThreadHistoryPage,
+  WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2TurnItem,
+  WireOrchestrationV2UserInputRequestTurnItem,
+} from "@hobotnica/contracts/cockpitWireTypes";
+
+import { restoreSnapshotBodies } from "./dedupedBodies.ts";
+import {
+  applyOrchestrationV2ProjectionEvent,
+  type ApplyOrchestrationV2ProjectionEventOptions,
+} from "./orchestrationV2Projection.ts";
+
+export interface ActiveThreadState {
+  readonly threadId: string | null;
+  readonly snapshotGeneration: number;
+  readonly lastSequence: number | null;
+  readonly synchronized: boolean;
+  readonly projection: WireOrchestrationV2ThreadProjection | null;
+  readonly historyCursor: string | null;
+  readonly hasMoreHistory: boolean;
+  readonly latestLocalTurnOrdinal: number | null;
+  readonly loadingOlderHistory: boolean;
+  readonly expandedDeferredWorkAnchors: Readonly<Record<string, boolean>>;
+  readonly loadingDeferredWorkCursors: Readonly<Record<string, boolean>>;
+  readonly error: string | null;
+}
+
+export interface StickyTodoPlan {
+  readonly planId: string;
+  readonly steps: ReadonlyArray<WireOrchestrationV2PlanStep>;
+  readonly explanation?: string;
+  readonly completed: number;
+  readonly total: number;
+  readonly currentStep: string | null;
+  readonly summaryLabel: string;
+}
+
+export type ThreadPendingOperatorAction =
+  | {
+      readonly kind: "approval";
+      readonly id: string;
+      readonly requestId: string;
+      readonly runtimeRequest: WireOrchestrationV2RuntimeRequest;
+      readonly item: WireOrchestrationV2ApprovalRequestTurnItem | null;
+    }
+  | {
+      readonly kind: "question";
+      readonly id: string;
+      readonly requestId: string;
+      readonly runtimeRequest: WireOrchestrationV2RuntimeRequest;
+      readonly item: WireOrchestrationV2UserInputRequestTurnItem | null;
+    }
+  | {
+      readonly kind: "secret";
+      readonly id: string;
+      readonly turnItemId: string;
+      readonly item: WireOrchestrationV2SecretRequestTurnItem;
+    };
+
+export interface ThreadContextWindowUsage {
+  readonly usedTokens: number;
+  readonly maxTokens: number | null;
+  readonly percent: number | null;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cachedInputTokens?: number;
+  readonly autoCompactThreshold?: number;
+}
+
+const ACTIVE_RUN_STATUSES = new Set<WireOrchestrationV2Run["status"]>([
+  "preparing",
+  "starting",
+  "running",
+  "waiting",
+]);
+
+const KNOWN_TURN_ITEM_TYPES = new Set<string>([
+  "notification",
+  "user_message",
+  "assistant_message",
+  "reasoning",
+  "proposed_plan",
+  "todo_list",
+  "user_input_request",
+  "file_change",
+  "command_execution",
+  "file_search",
+  "web_search",
+  "approval_request",
+  "run_interrupt_request",
+  "run_interrupt_result",
+  "system_notice",
+  "error",
+  "compaction",
+  "handoff",
+  "fork",
+  "thread_created",
+  "secret_request",
+  "link_request",
+  "feedback_request",
+  "subagent",
+  "dynamic_tool",
+]);
+
+const KNOWN_DOMAIN_EVENT_TYPES = new Set<string>([
+  "thread.created",
+  "thread.deleted",
+  "thread.settled",
+  "thread.unsettled",
+  "thread.snoozed",
+  "thread.unsnoozed",
+  "thread.pinned",
+  "thread.auto-settle-set",
+  "thread.unpinned",
+  "thread.pin-reordered",
+  "thread.active-reordered",
+  "thread.tags-updated",
+  "thread.visited",
+  "thread.marked-unread",
+  "thread.metadata-updated",
+  "thread.pull-request-synced",
+  "thread.issue-synced",
+  "thread.runtime-mode-updated",
+  "thread.interaction-mode-updated",
+  "thread.model-selection-updated",
+  "thread.provider-switched",
+  "thread.guest-share-updated",
+  "thread.pull-request-link-updated",
+  "thread.visit-recorded",
+  "run.created",
+  "run.updated",
+  "run.background-work-cancelled",
+  "run.output-submitted",
+  "run-attempt.created",
+  "run-attempt.updated",
+  "node.updated",
+  "subagent.updated",
+  "provider-session.attached",
+  "provider-session.updated",
+  "provider-session.detached",
+  "provider-thread.updated",
+  "provider-turn.updated",
+  "runtime-request.updated",
+  "message.updated",
+  "turn-item.updated",
+  "plan.updated",
+  "checkpoint-scope.created",
+  "context-handoff.updated",
+  "context-transfer.created",
+  "context-transfer.updated",
+]);
+
+export function createInitialActiveThreadState(): ActiveThreadState {
+  return {
+    threadId: null,
+    snapshotGeneration: 0,
+    lastSequence: null,
+    synchronized: false,
+    projection: null,
+    historyCursor: null,
+    hasMoreHistory: false,
+    latestLocalTurnOrdinal: null,
+    loadingOlderHistory: false,
+    expandedDeferredWorkAnchors: {},
+    loadingDeferredWorkCursors: {},
+    error: null,
+  };
+}
+
+export function selectActiveThreadState(
+  state: ActiveThreadState,
+  threadId: string | null,
+): ActiveThreadState {
+  return {
+    threadId,
+    snapshotGeneration: state.snapshotGeneration + 1,
+    lastSequence: null,
+    synchronized: false,
+    projection: null,
+    historyCursor: null,
+    hasMoreHistory: false,
+    latestLocalTurnOrdinal: null,
+    loadingOlderHistory: false,
+    expandedDeferredWorkAnchors: {},
+    loadingDeferredWorkCursors: {},
+    error: null,
+  };
+}
+
+function isKnownTurnItem(item: unknown): item is WireOrchestrationV2TurnItem {
+  return (
+    typeof item === "object" &&
+    item !== null &&
+    "type" in item &&
+    typeof (item as { readonly type?: unknown }).type === "string" &&
+    KNOWN_TURN_ITEM_TYPES.has((item as { readonly type: string }).type)
+  );
+}
+
+function applyWireProjectionEvent(
+  projection: WireOrchestrationV2ThreadProjection | null,
+  event: WireOrchestrationV2DomainEvent,
+  options?: ApplyOrchestrationV2ProjectionEventOptions,
+): WireOrchestrationV2ThreadProjection | null {
+  type ProjectionArg = Parameters<typeof applyOrchestrationV2ProjectionEvent>[0];
+  type EventArg = Parameters<typeof applyOrchestrationV2ProjectionEvent>[1];
+  return applyOrchestrationV2ProjectionEvent(
+    projection as unknown as ProjectionArg,
+    event as unknown as EventArg,
+    options,
+  ) as unknown as WireOrchestrationV2ThreadProjection | null;
+}
+
+function restoreWireSnapshotBodies(
+  projection: WireOrchestrationV2ThreadProjection,
+): WireOrchestrationV2ThreadProjection {
+  type ProjectionArg = Parameters<typeof restoreSnapshotBodies>[0];
+  return restoreSnapshotBodies(
+    projection as unknown as ProjectionArg,
+  ) as unknown as WireOrchestrationV2ThreadProjection;
+}
+
+function normalizeSnapshotProjection(
+  rawProjection: WireOrchestrationV2ThreadProjection,
+  turnItemsOmitLocalVisible?: true,
+): WireOrchestrationV2ThreadProjection {
+  const rawTurnItems = (rawProjection.turnItems ?? []).filter(isKnownTurnItem);
+  const rawVisible = (rawProjection.visibleTurnItems ?? []).filter((row) =>
+    isKnownTurnItem(row.item),
+  );
+  let turnItems = rawTurnItems;
+  if (turnItemsOmitLocalVisible === true) {
+    const byId = new Map<string, WireOrchestrationV2TurnItem>();
+    for (const item of rawTurnItems) {
+      byId.set(item.id, item);
+    }
+    for (const row of rawVisible) {
+      if (row.visibility === "local" || row.sourceThreadId === rawProjection.thread.id) {
+        if (!byId.has(row.item.id)) {
+          byId.set(row.item.id, row.item);
+        }
+      }
+    }
+    turnItems = [...byId.values()];
+  }
+  const normalized: WireOrchestrationV2ThreadProjection = {
+    ...rawProjection,
+    turnItems,
+    visibleTurnItems: rawVisible.map((row, position) =>
+      row.position === position ? row : { ...row, position },
+    ),
+  };
+  return restoreWireSnapshotBodies(normalized);
+}
+
+function rowIdentity(
+  row: Pick<WireOrchestrationV2ProjectedTurnItem, "sourceThreadId" | "sourceItemId">,
+): string {
+  return `${row.sourceThreadId}:${row.sourceItemId}`;
+}
+
+function renumberRows(
+  rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
+): ReadonlyArray<WireOrchestrationV2ProjectedTurnItem> {
+  return rows.map((row, position) => (row.position === position ? row : { ...row, position }));
+}
+
+function mergeLocalTurnItems(
+  existing: ReadonlyArray<WireOrchestrationV2TurnItem>,
+  incomingRows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
+  threadId: string,
+  overwriteExisting: boolean,
+): ReadonlyArray<WireOrchestrationV2TurnItem> {
+  const byId = new Map<string, WireOrchestrationV2TurnItem>();
+  for (const item of existing) {
+    byId.set(item.id, item);
+  }
+  for (const row of incomingRows) {
+    if (row.visibility !== "local" && row.sourceThreadId !== threadId) continue;
+    if (overwriteExisting || !byId.has(row.item.id)) {
+      byId.set(row.item.id, row.item);
+    }
+  }
+  return [...byId.values()];
+}
+
+function mergeSubagents(
+  existing: ReadonlyArray<WireOrchestrationV2Subagent>,
+  incoming: ReadonlyArray<WireOrchestrationV2Subagent> | undefined,
+): ReadonlyArray<WireOrchestrationV2Subagent> {
+  if (!incoming || incoming.length === 0) return existing;
+  const byId = new Map<string, WireOrchestrationV2Subagent>();
+  for (const subagent of existing) {
+    byId.set(subagent.id, subagent);
+  }
+  for (const subagent of incoming) {
+    if (!byId.has(subagent.id)) {
+      byId.set(subagent.id, subagent);
+    }
+  }
+  return [...byId.values()];
+}
+
+export function applyThreadStreamItem(
+  state: ActiveThreadState,
+  threadId: string,
+  item: WireOrchestrationV2RawThreadStreamItem,
+): ActiveThreadState {
+  if (state.threadId !== threadId) return state;
+
+  if (item.kind === "synchronized") {
+    return { ...state, synchronized: true, error: null };
+  }
+
+  if (item.kind === "unknown-event") {
+    const nextSequence = Math.max(state.lastSequence ?? 0, item.sequence);
+    return nextSequence === state.lastSequence ? state : { ...state, lastSequence: nextSequence };
+  }
+
+  if (item.kind === "snapshot") {
+    const rawProjection = item.projection as unknown as WireOrchestrationV2ThreadProjection;
+    const projection = normalizeSnapshotProjection(rawProjection, item.turnItemsOmitLocalVisible);
+    return {
+      ...state,
+      snapshotGeneration: state.snapshotGeneration + 1,
+      lastSequence: item.snapshotSequence,
+      projection,
+      historyCursor: item.historyCursor ?? null,
+      hasMoreHistory: item.hasMoreHistory ?? false,
+      latestLocalTurnOrdinal: item.latestLocalTurnOrdinal ?? null,
+      loadingOlderHistory: false,
+      expandedDeferredWorkAnchors: {},
+      loadingDeferredWorkCursors: {},
+      error: null,
+    };
+  }
+
+  if (item.kind === "event") {
+    if (state.lastSequence !== null && item.sequence <= state.lastSequence) {
+      return state;
+    }
+    const eventType = item.event.type;
+    if (!KNOWN_DOMAIN_EVENT_TYPES.has(eventType)) {
+      return { ...state, lastSequence: item.sequence };
+    }
+    if (
+      eventType === "turn-item.updated" &&
+      !isKnownTurnItem((item.event as { readonly payload?: unknown }).payload)
+    ) {
+      return { ...state, lastSequence: item.sequence };
+    }
+    const nextProjection = applyWireProjectionEvent(
+      state.projection,
+      item.event as WireOrchestrationV2DomainEvent,
+      {
+        partialTimeline: state.hasMoreHistory,
+        latestLocalTurnOrdinal: state.latestLocalTurnOrdinal,
+      },
+    );
+    return {
+      ...state,
+      lastSequence: item.sequence,
+      projection: nextProjection,
+    };
+  }
+
+  return state;
+}
+
+export function mergeOlderHistoryPage(
+  state: ActiveThreadState,
+  expectedGeneration: number,
+  page: WireOrchestrationV2ThreadHistoryPage,
+): ActiveThreadState {
+  if (state.snapshotGeneration !== expectedGeneration || state.projection === null) {
+    return state;
+  }
+
+  const existingRows = state.projection.visibleTurnItems;
+  const existingKeys = new Set<string>(existingRows.map(rowIdentity));
+  const existingIds = new Set<string>(existingRows.map((row) => row.sourceItemId));
+  const prepended: WireOrchestrationV2ProjectedTurnItem[] = [];
+
+  for (const row of page.items) {
+    if (!isKnownTurnItem(row.item)) continue;
+    const key = rowIdentity(row);
+    if (existingKeys.has(key) || existingIds.has(row.sourceItemId)) continue;
+    existingKeys.add(key);
+    existingIds.add(row.sourceItemId);
+    prepended.push(row);
+  }
+
+  const visibleTurnItems = renumberRows([...prepended, ...existingRows]);
+  const turnItems = mergeLocalTurnItems(
+    state.projection.turnItems,
+    prepended,
+    state.projection.thread.id,
+    false,
+  );
+  const subagents = mergeSubagents(state.projection.subagents, page.subagents);
+
+  return {
+    ...state,
+    projection: {
+      ...state.projection,
+      turnItems,
+      visibleTurnItems,
+      subagents,
+    },
+    historyCursor: page.nextCursor,
+    hasMoreHistory: page.hasMoreHistory,
+    loadingOlderHistory: false,
+  };
+}
+
+function clearOrUpdateDeferredAnchorItem(
+  item: WireOrchestrationV2TurnItem,
+  page: WireOrchestrationV2ThreadHistoryPage,
+): WireOrchestrationV2TurnItem {
+  if (item.deferredWork === undefined) return item;
+  if (page.hasMoreHistory && page.nextCursor !== null) {
+    return {
+      ...item,
+      deferredWork: {
+        ...item.deferredWork,
+        cursor: page.nextCursor,
+      },
+    };
+  }
+  const { deferredWork: _cleared, ...rest } = item;
+  return rest as WireOrchestrationV2TurnItem;
+}
+
+export function mergeDeferredWorkPage(
+  state: ActiveThreadState,
+  expectedGeneration: number,
+  anchorItemId: string,
+  page: WireOrchestrationV2ThreadHistoryPage,
+  requestedCursor?: string,
+): ActiveThreadState {
+  if (state.snapshotGeneration !== expectedGeneration || state.projection === null) {
+    return state;
+  }
+
+  const existingRows = state.projection.visibleTurnItems;
+  const anchorIndex = existingRows.findIndex((row) => row.sourceItemId === anchorItemId);
+  if (anchorIndex === -1) {
+    if (requestedCursor !== undefined && requestedCursor in state.loadingDeferredWorkCursors) {
+      const { [requestedCursor]: _removed, ...restLoading } = state.loadingDeferredWorkCursors;
+      return { ...state, loadingDeferredWorkCursors: restLoading };
+    }
+    return state;
+  }
+
+  const anchorRow = existingRows[anchorIndex]!;
+  const updatedAnchorItem = clearOrUpdateDeferredAnchorItem(anchorRow.item, page);
+  const updatedAnchorRow: WireOrchestrationV2ProjectedTurnItem = {
+    ...anchorRow,
+    item: updatedAnchorItem,
+  };
+
+  const existingOtherKeys = new Set<string>();
+  const existingOtherIds = new Set<string>();
+  for (let index = 0; index < existingRows.length; index += 1) {
+    if (index === anchorIndex) continue;
+    const row = existingRows[index]!;
+    existingOtherKeys.add(rowIdentity(row));
+    existingOtherIds.add(row.sourceItemId);
+  }
+
+  const insertedWork: WireOrchestrationV2ProjectedTurnItem[] = [];
+  const seenInserted = new Set<string>([rowIdentity(anchorRow)]);
+  const seenInsertedIds = new Set<string>([anchorRow.sourceItemId]);
+
+  for (const row of page.items) {
+    if (!isKnownTurnItem(row.item)) continue;
+    if (row.sourceItemId === anchorItemId) continue;
+    const key = rowIdentity(row);
+    if (
+      existingOtherKeys.has(key) ||
+      existingOtherIds.has(row.sourceItemId) ||
+      seenInserted.has(key) ||
+      seenInsertedIds.has(row.sourceItemId)
+    ) {
+      continue;
+    }
+    seenInserted.add(key);
+    seenInsertedIds.add(row.sourceItemId);
+    insertedWork.push(row);
+  }
+
+  const merged: WireOrchestrationV2ProjectedTurnItem[] = existingRows.map((row, index) =>
+    index === anchorIndex ? updatedAnchorRow : row,
+  );
+
+  for (const workRow of insertedWork) {
+    let firstHigherInSource = -1;
+    let lastInSource = -1;
+    for (let index = 0; index < merged.length; index += 1) {
+      const candidate = merged[index]!;
+      if (candidate.sourceThreadId !== workRow.sourceThreadId) continue;
+      lastInSource = index;
+      if (firstHigherInSource === -1 && candidate.item.ordinal > workRow.item.ordinal) {
+        firstHigherInSource = index;
+      }
+    }
+    if (firstHigherInSource !== -1) {
+      merged.splice(firstHigherInSource, 0, workRow);
+    } else if (lastInSource !== -1) {
+      merged.splice(lastInSource + 1, 0, workRow);
+    } else {
+      const currentAnchorIdx = merged.findIndex((row) => row.sourceItemId === anchorItemId);
+      const insertAt =
+        currentAnchorIdx === -1
+          ? merged.length
+          : workRow.item.ordinal < updatedAnchorItem.ordinal
+            ? currentAnchorIdx
+            : currentAnchorIdx + 1;
+      merged.splice(insertAt, 0, workRow);
+    }
+  }
+
+  const mergedVisible = renumberRows(merged);
+
+  const turnItemsWithAnchor = state.projection.turnItems.map((item) =>
+    item.id === updatedAnchorItem.id ? updatedAnchorItem : item,
+  );
+  const turnItems = mergeLocalTurnItems(
+    turnItemsWithAnchor,
+    insertedWork,
+    state.projection.thread.id,
+    false,
+  );
+  const subagents = mergeSubagents(state.projection.subagents, page.subagents);
+
+  const nextLoading = { ...state.loadingDeferredWorkCursors };
+  if (requestedCursor !== undefined) {
+    delete nextLoading[requestedCursor];
+  }
+
+  const nextExpanded = !page.hasMoreHistory
+    ? { ...state.expandedDeferredWorkAnchors, [anchorItemId]: true }
+    : state.expandedDeferredWorkAnchors;
+
+  return {
+    ...state,
+    projection: {
+      ...state.projection,
+      turnItems,
+      visibleTurnItems: mergedVisible,
+      subagents,
+    },
+    expandedDeferredWorkAnchors: nextExpanded,
+    loadingDeferredWorkCursors: nextLoading,
+  };
+}
+
+export interface ExpectedTurnItemRevision {
+  readonly updatedAt?: string | null;
+  readonly revision?: number | null;
+}
+
+function compareIsoTimestamps(left: string, right: string): number {
+  const leftMs = Date.parse(left);
+  const rightMs = Date.parse(right);
+  if (Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs !== rightMs) {
+    return leftMs - rightMs;
+  }
+  return left.localeCompare(right);
+}
+
+export function applyFetchedTurnItem(
+  state: ActiveThreadState,
+  expectedGeneration: number,
+  fetchedItem: WireOrchestrationV2TurnItem,
+  expectedItemRevision?: string | null | ExpectedTurnItemRevision,
+): ActiveThreadState {
+  if (state.snapshotGeneration !== expectedGeneration || state.projection === null) {
+    return state;
+  }
+
+  const existingLocalItem = state.projection.turnItems.find((item) => item.id === fetchedItem.id);
+  const existingVisibleRow = state.projection.visibleTurnItems.find(
+    (row) => row.sourceItemId === fetchedItem.id,
+  );
+  const existingItem = existingLocalItem ?? existingVisibleRow?.item;
+
+  const expectedUpdatedAt =
+    typeof expectedItemRevision === "string"
+      ? expectedItemRevision
+      : (expectedItemRevision?.updatedAt ?? null);
+  const expectedRevision =
+    typeof expectedItemRevision === "object" && expectedItemRevision !== null
+      ? (expectedItemRevision.revision ?? null)
+      : null;
+
+  if (existingItem !== undefined) {
+    if (
+      expectedUpdatedAt !== null &&
+      compareIsoTimestamps(existingItem.updatedAt, expectedUpdatedAt) > 0
+    ) {
+      return state;
+    }
+    if (compareIsoTimestamps(existingItem.updatedAt, fetchedItem.updatedAt) > 0) {
+      return state;
+    }
+    if (expectedRevision !== null) {
+      const currentRevision = (existingItem as { readonly revision?: unknown }).revision;
+      if (typeof currentRevision === "number" && currentRevision > expectedRevision) {
+        return state;
+      }
+    }
+  }
+
+  const mergedItem: WireOrchestrationV2TurnItem =
+    existingItem?.deferredWork !== undefined && fetchedItem.deferredWork === undefined
+      ? { ...fetchedItem, deferredWork: existingItem.deferredWork }
+      : fetchedItem;
+
+  const isLocalItem =
+    existingLocalItem !== undefined || fetchedItem.threadId === state.projection.thread.id;
+  const turnItems =
+    existingLocalItem !== undefined
+      ? state.projection.turnItems.map((item) => (item.id === mergedItem.id ? mergedItem : item))
+      : isLocalItem
+        ? [...state.projection.turnItems, mergedItem]
+        : state.projection.turnItems;
+
+  const visibleTurnItems = state.projection.visibleTurnItems.map((row) =>
+    row.sourceItemId === mergedItem.id ? { ...row, item: mergedItem } : row,
+  );
+
+  return {
+    ...state,
+    projection: {
+      ...state.projection,
+      turnItems,
+      visibleTurnItems,
+    },
+  };
+}
+
+export function selectActiveRun(
+  projection: WireOrchestrationV2ThreadProjection | null,
+): WireOrchestrationV2Run | null {
+  if (projection === null) return null;
+  let active: WireOrchestrationV2Run | null = null;
+  for (const run of projection.runs) {
+    if (!ACTIVE_RUN_STATUSES.has(run.status)) continue;
+    if (active === null || run.ordinal >= active.ordinal) {
+      active = run;
+    }
+  }
+  return active;
+}
+
+export function selectQueuedRuns(
+  projection: WireOrchestrationV2ThreadProjection | null,
+): ReadonlyArray<WireOrchestrationV2Run> {
+  if (projection === null) return [];
+  return projection.runs
+    .filter((run) => run.status === "queued")
+    .toSorted((left, right) => {
+      const leftPos = left.queuePosition ?? Number.MAX_SAFE_INTEGER;
+      const rightPos = right.queuePosition ?? Number.MAX_SAFE_INTEGER;
+      if (leftPos !== rightPos) return leftPos - rightPos;
+      return left.ordinal - right.ordinal;
+    });
+}
+
+export function selectStickyTodoPlan(
+  projection: WireOrchestrationV2ThreadProjection | null,
+): StickyTodoPlan | null {
+  if (projection === null) return null;
+  const runOrdinals = new Map<string, number>();
+  for (const run of projection.runs) {
+    runOrdinals.set(run.id, run.ordinal);
+  }
+  const activeRun = selectActiveRun(projection);
+
+  let chosen: Extract<
+    WireOrchestrationV2ThreadProjection["plans"][number],
+    { readonly kind: "todo_list" }
+  > | null = null;
+  let chosenScore = -1;
+
+  for (const plan of projection.plans) {
+    if (plan.kind !== "todo_list" || plan.status === "superseded" || plan.steps.length === 0) {
+      continue;
+    }
+    const runOrdinal = plan.runId === null ? 0 : (runOrdinals.get(plan.runId) ?? 0);
+    const activeBonus = activeRun !== null && plan.runId === activeRun.id ? 1_000_000 : 0;
+    const score = activeBonus + runOrdinal;
+    if (score >= chosenScore) {
+      chosen = plan;
+      chosenScore = score;
+    }
+  }
+
+  if (chosen === null) return null;
+  const total = chosen.steps.length;
+  const completed = chosen.steps.filter((step) => step.status === "completed").length;
+  const runningStep = chosen.steps.find((step) => step.status === "running");
+  const nextPendingStep = chosen.steps.find((step) => step.status === "pending");
+  const currentStep = runningStep?.text ?? nextPendingStep?.text ?? null;
+  const summaryLabel =
+    currentStep !== null ? `${completed} / ${total} · ${currentStep}` : `${completed} / ${total}`;
+
+  return {
+    planId: chosen.id,
+    steps: chosen.steps,
+    ...(chosen.explanation === undefined ? {} : { explanation: chosen.explanation }),
+    completed,
+    total,
+    currentStep,
+    summaryLabel,
+  };
+}
+
+export function selectPendingOperatorActions(
+  projection: WireOrchestrationV2ThreadProjection | null,
+): ReadonlyArray<ThreadPendingOperatorAction> {
+  if (projection === null) return [];
+  const actions: ThreadPendingOperatorAction[] = [];
+
+  const approvalItemsByRequestId = new Map<string, WireOrchestrationV2ApprovalRequestTurnItem>();
+  const questionItemsByRequestId = new Map<string, WireOrchestrationV2UserInputRequestTurnItem>();
+
+  for (const item of projection.turnItems) {
+    if (item.type === "approval_request") {
+      approvalItemsByRequestId.set(item.requestId, item);
+    } else if (item.type === "user_input_request") {
+      questionItemsByRequestId.set(item.requestId, item);
+    }
+  }
+
+  for (const request of projection.runtimeRequests) {
+    if (request.status !== "pending") continue;
+    if (request.kind === "user_input") {
+      actions.push({
+        kind: "question",
+        id: `question:${request.id}`,
+        requestId: request.id,
+        runtimeRequest: request,
+        item: questionItemsByRequestId.get(request.id) ?? null,
+      });
+    } else {
+      actions.push({
+        kind: "approval",
+        id: `approval:${request.id}`,
+        requestId: request.id,
+        runtimeRequest: request,
+        item: approvalItemsByRequestId.get(request.id) ?? null,
+      });
+    }
+  }
+
+  for (const item of projection.turnItems) {
+    if (
+      item.type === "secret_request" &&
+      item.secretStatus === "pending" &&
+      item.status === "waiting"
+    ) {
+      actions.push({
+        kind: "secret",
+        id: `secret:${item.id}`,
+        turnItemId: item.id,
+        item,
+      });
+    }
+  }
+
+  return actions;
+}
+
+export function selectContextWindowUsage(
+  projection: WireOrchestrationV2ThreadProjection | null,
+): ThreadContextWindowUsage | null {
+  if (projection === null) return null;
+
+  const activeProviderThread =
+    projection.thread.activeProviderThreadId === null
+      ? projection.providerThreads.at(-1)
+      : projection.providerThreads.find(
+          (providerThread) => providerThread.id === projection.thread.activeProviderThreadId,
+        );
+
+  const contextUsage = activeProviderThread?.contextUsage;
+  if (contextUsage != null) {
+    const maxTokens = contextUsage.maxTokens ?? null;
+    const percent =
+      maxTokens !== null && maxTokens > 0
+        ? Math.min(100, Math.max(0, (contextUsage.usedTokens / maxTokens) * 100))
+        : null;
+    return {
+      usedTokens: contextUsage.usedTokens,
+      maxTokens,
+      percent,
+      ...(contextUsage.inputTokens === undefined ? {} : { inputTokens: contextUsage.inputTokens }),
+      ...(contextUsage.outputTokens === undefined
+        ? {}
+        : { outputTokens: contextUsage.outputTokens }),
+      ...(contextUsage.cachedInputTokens === undefined
+        ? {}
+        : { cachedInputTokens: contextUsage.cachedInputTokens }),
+      ...(contextUsage.autoCompactThreshold === undefined
+        ? {}
+        : { autoCompactThreshold: contextUsage.autoCompactThreshold }),
+    };
+  }
+
+  let latestTurnUsage: NonNullable<
+    WireOrchestrationV2ThreadProjection["providerTurns"][number]["tokenUsage"]
+  > | null = null;
+  let latestOrdinal = -1;
+  for (const turn of projection.providerTurns) {
+    if (turn.tokenUsage === undefined) continue;
+    if (turn.ordinal >= latestOrdinal) {
+      latestOrdinal = turn.ordinal;
+      latestTurnUsage = turn.tokenUsage;
+    }
+  }
+
+  if (latestTurnUsage === null) return null;
+  const maxTokens = latestTurnUsage.maxTokens ?? null;
+  const percent =
+    maxTokens !== null && maxTokens > 0
+      ? Math.min(100, Math.max(0, (latestTurnUsage.usedTokens / maxTokens) * 100))
+      : null;
+  return {
+    usedTokens: latestTurnUsage.usedTokens,
+    maxTokens,
+    percent,
+    ...(latestTurnUsage.inputTokens === undefined
+      ? {}
+      : { inputTokens: latestTurnUsage.inputTokens }),
+    ...(latestTurnUsage.outputTokens === undefined
+      ? {}
+      : { outputTokens: latestTurnUsage.outputTokens }),
+    ...(latestTurnUsage.cachedInputTokens === undefined
+      ? {}
+      : { cachedInputTokens: latestTurnUsage.cachedInputTokens }),
+    ...(latestTurnUsage.autoCompactThreshold === undefined
+      ? {}
+      : { autoCompactThreshold: latestTurnUsage.autoCompactThreshold }),
+  };
+}

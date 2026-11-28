@@ -1,0 +1,1428 @@
+import type {
+  WireProviderAuthState,
+  WireProviderStatus,
+  WireServerConfig,
+  WireServerSettings,
+  WireSubagentTelemetryEntry,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { act, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { useCockpitStore, type SettingsModalTab } from "../state/cockpitStore.ts";
+import {
+  applyServerConfigEvent,
+  createInitialServerConfigState,
+  type ServerConfigState,
+} from "../state/serverConfigReducer.ts";
+import { SettingsModal } from "./SettingsModal.tsx";
+
+const T0 = "2026-11-27T12:00:00.000Z";
+
+function makeProvider(overrides: Partial<WireProviderStatus>): WireProviderStatus {
+  return {
+    instanceId: "codex",
+    driver: "codex",
+    displayName: "Codex",
+    enabled: true,
+    installed: true,
+    version: "0.42.0",
+    status: "ready",
+    auth: { status: "authenticated", email: "dev@example.com" },
+    checkedAt: T0,
+    models: [
+      {
+        slug: "gpt-5.4",
+        name: "GPT-5.4",
+        isCustom: false,
+        isDefault: true,
+        capabilities: null,
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+    ...overrides,
+  };
+}
+
+function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSettings {
+  return {
+    favorites: [],
+    providerModelPreferences: {},
+    worktreeCleanup: null,
+    storageCleanup: {
+      worktreeKeepWhen: "uncommitted-changes",
+      worktreeAfterDays: null,
+      worktreeSettledAfterDays: null,
+      worktreeOnMerge: false,
+      worktreeOnDelete: false,
+      worktreeUnchanged: false,
+      browserArtifactsAfterDays: null,
+      logsAfterDays: null,
+    },
+    worktreesDirectory: "/home/dev/.hobotnica/worktrees",
+    fastWorktreeCheckout: true,
+    previousWorktreesDirectories: [],
+    responseStreamingMode: "turn",
+    agentFeedback: { mode: "off" },
+    enableProviderUpdateChecks: true,
+    continueThreadsAfterServerUpdate: true,
+    keepAwakeWhileAgentsWork: false,
+    requireConnectDeviceApproval: true,
+    enableAgentBrowserAccess: false,
+    enablePreviewTunnel: false,
+    projectAgentBrowserAccessOverrides: {},
+    defaultAutoPull: false,
+    defaultProjectScripts: [],
+    projectScriptOverrides: {},
+    projectAutoPullOverrides: {},
+    defaultModelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    fallbackModelSelection: null,
+    defaultRuntimeMode: "auto",
+    projectSettingsOverrides: {},
+    projectSettingsFolded: false,
+    enableAgentDeviceAccess: false,
+    enableDeviceSupport: false,
+    deviceOnboardingCompleted: false,
+    sidebarAutoSettleAfterDays: 7,
+    compactIdleThreads: false,
+    snoozeLimitedThreads: false,
+    autoResumeLimitedThreads: false,
+    snoozePresets: [],
+    hiddenThreadTags: [],
+    hideTaggedThreads: false,
+    guestSharingEnabled: false,
+    linkedEnvironmentsEnabled: false,
+    workflowsEnabled: false,
+    workflowSkippedRunsKept: 5,
+    promptSuggestionsEnabled: true,
+    sidebarAutoSettleKeepPullRequests: true,
+    sidebarAutoSettleOnMerge: true,
+    backgroundActivity: {
+      schemaVersion: 1,
+      profile: "balanced",
+      overrides: {},
+    },
+    automaticGitFetchInterval: 300_000,
+    providerHealthRefreshInterval: 300_000,
+    backgroundActivityProfile: "balanced",
+    defaultTheme: "default",
+    defaultThemeSetAt: T0,
+    defaultAppearance: "dark",
+    defaultAppearanceSetAt: T0,
+    environmentIcon: null,
+    defaultThreadEnvMode: "local",
+    newWorktreesStartFromOrigin: true,
+    worktreeSubmodules: null,
+    addProjectBaseDirectory: "/home/dev/git",
+    ghqCloneLayout: false,
+    textGenerationModelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    threadTitleInstructions: "",
+    branchNamingMode: "semantic",
+    branchNamePrefix: "",
+    branchNameInstructions: "",
+    removeAgentCreditsOnMerge: false,
+    sourceControlWritingStyle: "conventional_commits",
+    sourceControlWriterModelSelection: null,
+    reviewGuidesEnabled: false,
+    reviewGuideModelSelection: null,
+    reviewGuideInstructions: "",
+    pullRequestMergeMethod: null,
+    providerInstances: {
+      "glm-acp": {
+        driver: "acpRegistry",
+        displayName: "GLM",
+        enabled: true,
+        config: {
+          source: "local",
+          commandPath: "/opt/bin/glm-acp-agent",
+          commandArgs: ["--stdio"],
+        },
+      },
+    },
+    observability: {
+      otlpTracesUrl: "",
+      otlpMetricsUrl: "",
+      otlpLogsUrl: "",
+    },
+    sourceControlHosts: {},
+    offeredSourceControlProviders: {},
+    textGenerators: {},
+    secretProviders: {},
+    usageHistoryRetentionDays: 30,
+    usagePriceOverrides: {},
+    usageModelAliases: {},
+    ...overrides,
+  };
+}
+
+function makeServerConfig(
+  settings: WireServerSettings,
+  providers: ReadonlyArray<WireProviderStatus>,
+  overrides: Partial<WireServerConfig> = {},
+): WireServerConfig {
+  return {
+    environment: {
+      environmentId: "env-local",
+      label: "Local",
+      platform: { os: "linux", arch: "x64" },
+      serverVersion: "1.1.0",
+      capabilities: { repositoryIdentity: true },
+    },
+    auth: {
+      policy: "loopback-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie"],
+      sessionCookieName: "t3_session",
+    },
+    cwd: "/home/dev/git/hobotnica",
+    keybindingsConfigPath: "/home/dev/.hobotnica/userdata/keybindings.json",
+    keybindings: [],
+    issues: [],
+    providers,
+    availableEditors: ["vscode", "file-manager"],
+    observability: {
+      logsDirectoryPath: "/home/dev/.hobotnica/logs",
+      localTracingEnabled: false,
+      otlpTracesEnabled: false,
+      otlpMetricsEnabled: false,
+      otlpLogsEnabled: false,
+    },
+    settings,
+    newProjectsRoot: "/home/dev/projects",
+    ...overrides,
+  };
+}
+
+function makeServerConfigState(
+  settings: WireServerSettings,
+  providers: ReadonlyArray<WireProviderStatus>,
+  overrides: Partial<WireServerConfig> = {},
+): ServerConfigState {
+  const config = makeServerConfig(settings, providers, overrides);
+  return applyServerConfigEvent(createInitialServerConfigState(), {
+    version: 1,
+    type: "snapshot",
+    config,
+  });
+}
+
+function makeTelemetryEntry(
+  overrides: Partial<WireSubagentTelemetryEntry>,
+): WireSubagentTelemetryEntry {
+  return {
+    key: "sub-1",
+    subagentId: "sub-1",
+    owningThreadId: "thread-1",
+    parentThreadId: "thread-1",
+    childThreadId: "child-1",
+    origin: "app_owned",
+    waveId: null,
+    role: "worker",
+    title: "Worker 1",
+    providerDriver: "codex",
+    providerInstanceId: "codex",
+    model: "gpt-5.4",
+    nativeSessionId: null,
+    cwd: "/home/dev/git/hobotnica",
+    projectName: "hobotnica",
+    phase: "thinking",
+    activeToolName: null,
+    currentActivityLabel: null,
+    latestSnippet: null,
+    workingSet: [],
+    planProgress: null,
+    tokenUsage: null,
+    pendingActions: [],
+    startedAtMs: 1_000,
+    updatedAtMs: 2_000,
+    completedAtMs: null,
+    ...overrides,
+  };
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function setSelectValue(select: HTMLSelectElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  setter?.call(select, value);
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function findButtonByText(root: ParentNode, text: string | RegExp): HTMLButtonElement | null {
+  const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>("button"));
+  return (
+    buttons.find((button) => {
+      const content = button.textContent?.trim() ?? "";
+      return typeof text === "string" ? content.includes(text) : text.test(content);
+    }) ?? null
+  );
+}
+
+describe("SettingsModal", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const originalStoreState = useCockpitStore.getState();
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    useCockpitStore.getState().reset();
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    useCockpitStore.setState(originalStoreState, true);
+    useCockpitStore.getState().reset();
+    vi.restoreAllMocks();
+  });
+
+  it("renders all 4 tabs, switches cleanly, and subscribes/unsubscribes Antigravity auth on tab switch and close", () => {
+    const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
+    const claude = makeProvider({
+      instanceId: "claudeAgent",
+      driver: "claudeAgent",
+      displayName: "Claude",
+      auth: { status: "unauthenticated" },
+      status: "warning",
+    });
+    const antigravity = makeProvider({
+      instanceId: "antigravity",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      auth: { status: "unauthenticated" },
+      status: "warning",
+      models: [],
+    });
+    const glm = makeProvider({
+      instanceId: "glm-acp",
+      driver: "acpRegistry",
+      displayName: "GLM",
+      auth: { status: "unauthenticated" },
+      status: "warning",
+      models: [],
+    });
+    const providers = [codex, claude, antigravity, glm];
+    const settings = makeSettings();
+    const subscribeProviderAuth = vi.fn();
+    const unsubscribeProviderAuth = vi.fn();
+
+    useCockpitStore.setState({
+      providers,
+      settings,
+      serverConfig: makeServerConfigState(settings, providers),
+      subscribeProviderAuth,
+      unsubscribeProviderAuth,
+    });
+
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      const [tab, setTab] = useState<SettingsModalTab>("providers");
+      return (
+        <SettingsModal open={open} tab={tab} onTabChange={setTab} onClose={() => setOpen(false)} />
+      );
+    }
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    expect(container.textContent).toContain("Providers · 1/4 ready");
+    expect(subscribeProviderAuth).toHaveBeenCalledWith("antigravity");
+    expect(unsubscribeProviderAuth).not.toHaveBeenCalled();
+
+    // Switch to General tab -> unsubscribes Antigravity auth
+    const generalTab = findButtonByText(container, "General")!;
+    act(() => {
+      generalTab.click();
+    });
+    expect(unsubscribeProviderAuth).toHaveBeenCalledWith("antigravity");
+    expect(container.textContent).toContain("Default permissions");
+
+    // Switch to Keybindings tab
+    const keybindingsTab = findButtonByText(container, "Keybindings")!;
+    act(() => {
+      keybindingsTab.click();
+    });
+    expect(container.textContent).toContain("Ctrl+K");
+    expect(container.textContent).toContain("Alt+M");
+    expect(container.textContent).toContain("Alt+U");
+
+    // Switch to Bridge tab
+    const bridgeTab = findButtonByText(container, "ClaudeVille Bridge")!;
+    act(() => {
+      bridgeTab.click();
+    });
+    expect(container.textContent).toContain("Loopback default (127.0.0.1:4000)");
+    expect(container.textContent).toContain("hobotnica-telemetry.v1");
+    expect(container.textContent).toContain("chrome-127.0.0.1__-Hobotnica");
+
+    // Switch back to Providers -> re-subscribes
+    const providersTab = findButtonByText(container, "Providers & Auth")!;
+    act(() => {
+      providersTab.click();
+    });
+    expect(subscribeProviderAuth).toHaveBeenCalledTimes(2);
+
+    // Close -> unsubscribes again
+    const closeBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close settings"]',
+    )!;
+    act(() => {
+      closeBtn.click();
+    });
+    expect(unsubscribeProviderAuth).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("renders Antigravity 3-part status, agy CLI import, Google OAuth code-paste, Cancel, Sign out, and never renders agy auth login", async () => {
+    const antigravity = makeProvider({
+      instanceId: "antigravity",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      installed: true,
+      version: "0.9.4",
+      status: "warning",
+      auth: { status: "unauthenticated", label: "Not signed in" },
+      models: [],
+    });
+    const providers = [antigravity];
+    const settings = makeSettings();
+
+    const startProviderAuth = vi.fn().mockResolvedValue({
+      instanceId: "antigravity",
+      phase: "starting",
+      flowId: "flow-agy-1",
+      authorizationUrl: null,
+      expiresAt: null,
+      message: "Starting sign-in",
+    } satisfies WireProviderAuthState);
+    const respondProviderAuth = vi.fn().mockResolvedValue({
+      instanceId: "antigravity",
+      phase: "verifying",
+      flowId: "flow-agy-1",
+      authorizationUrl: null,
+      expiresAt: null,
+      message: "Verifying sign-in",
+    } satisfies WireProviderAuthState);
+    const cancelProviderAuth = vi.fn().mockResolvedValue({
+      instanceId: "antigravity",
+      phase: "cancelled",
+      flowId: null,
+      authorizationUrl: null,
+      expiresAt: null,
+      message: "Cancelled",
+    } satisfies WireProviderAuthState);
+    const logoutProviderAuth = vi.fn().mockResolvedValue({
+      instanceId: "antigravity",
+      phase: "idle",
+      flowId: null,
+      authorizationUrl: null,
+      expiresAt: null,
+      message: "Signed out",
+    } satisfies WireProviderAuthState);
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+
+    useCockpitStore.setState({
+      providers,
+      settings,
+      serverConfig: makeServerConfigState(settings, providers),
+      providerAuthByInstanceId: {
+        antigravity: {
+          instanceId: "antigravity",
+          phase: "idle",
+          flowId: null,
+          authorizationUrl: null,
+          expiresAt: null,
+          message: null,
+          methods: [
+            { id: "oauth-personal", name: "Sign in with Google", description: null, type: "agent" },
+            {
+              id: "agy-cli-import",
+              name: "Use agy CLI sign-in",
+              description: "Import local CLI sign-in",
+              type: "agent",
+              accountEmail: "dev@example.com",
+            },
+          ],
+        },
+      },
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+      startProviderAuth,
+      respondProviderAuth,
+      cancelProviderAuth,
+      logoutProviderAuth,
+      openExternal,
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const card = container.querySelector('[data-provider-card="gemini"]')!;
+    expect(card).not.toBeNull();
+    // 3-part status labels and values
+    expect(card.textContent).toContain("Binary");
+    expect(card.textContent).toContain("Installed");
+    expect(card.textContent).toContain("Account");
+    expect(card.textContent).toContain("Unauthenticated");
+    expect(card.textContent).toContain("Models");
+    expect(card.textContent).toContain("0 models");
+    // NEVER renders bogus agy auth login command
+    expect(container.textContent).not.toContain("agy auth login");
+
+    // 1-click agy CLI import button shows accountEmail and calls startProviderAuth
+    const importBtn = findButtonByText(card, "Use agy CLI sign-in")!;
+    expect(importBtn).not.toBeNull();
+    expect(importBtn.textContent).toContain("dev@example.com");
+
+    await act(async () => {
+      importBtn.click();
+    });
+    expect(startProviderAuth).toHaveBeenCalledWith({
+      instanceId: "antigravity",
+      methodId: "agy-cli-import",
+    });
+
+    // Google sign-in button triggers oauth-personal
+    const googleBtn = findButtonByText(card, "Sign in with Google")!;
+    await act(async () => {
+      googleBtn.click();
+    });
+    expect(startProviderAuth).toHaveBeenCalledWith({
+      instanceId: "antigravity",
+      methodId: "oauth-personal",
+    });
+
+    // Transition to waiting state with code-paste interaction
+    act(() => {
+      useCockpitStore.setState({
+        providerAuthByInstanceId: {
+          antigravity: {
+            instanceId: "antigravity",
+            phase: "waiting",
+            flowId: "flow-google-42",
+            authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
+            expiresAt: T0,
+            message: "Open the Google sign-in link, then paste the code.",
+            interaction: {
+              type: "credentials",
+              id: "flow-google-42",
+              fields: [{ name: "code", label: "Code from the Antigravity page", secret: false }],
+            },
+          },
+        },
+      });
+    });
+
+    const openLinkBtn = findButtonByText(card, "Open Google sign-in")!;
+    expect(openLinkBtn).not.toBeNull();
+    await act(async () => {
+      openLinkBtn.click();
+    });
+    expect(openExternal).toHaveBeenCalledWith(
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
+    );
+
+    const codeInput = card.querySelector<HTMLInputElement>(
+      'input[aria-label="Antigravity authorization code"]',
+    )!;
+    act(() => {
+      setInputValue(codeInput, "4/0A-sample-code");
+    });
+
+    const submitBtn = findButtonByText(card, "Submit code")!;
+    await act(async () => {
+      submitBtn.click();
+    });
+    expect(respondProviderAuth).toHaveBeenCalledWith({
+      instanceId: "antigravity",
+      flowId: "flow-google-42",
+      interactionId: "flow-google-42",
+      response: {
+        type: "credentials",
+        values: { code: "4/0A-sample-code" },
+      },
+    });
+
+    // Cancel during waiting
+    const cancelBtn = findButtonByText(card, "Cancel")!;
+    await act(async () => {
+      cancelBtn.click();
+    });
+    expect(cancelProviderAuth).toHaveBeenCalledWith({
+      instanceId: "antigravity",
+      flowId: "flow-google-42",
+    });
+
+    // Authenticated state shows Sign out (and zero-models catalog warning when 0 models)
+    act(() => {
+      useCockpitStore.setState({
+        providers: [
+          makeProvider({
+            instanceId: "antigravity",
+            driver: "antigravity",
+            displayName: "Antigravity",
+            status: "warning",
+            auth: { status: "authenticated", email: "dev@example.com" },
+            models: [],
+          }),
+        ],
+        providerAuthByInstanceId: {
+          antigravity: {
+            instanceId: "antigravity",
+            phase: "succeeded",
+            flowId: null,
+            authorizationUrl: null,
+            expiresAt: null,
+            message: "Signed in.",
+          },
+        },
+      });
+    });
+
+    expect(card.textContent).toContain("Catalog empty");
+    const signOutBtn = findButtonByText(card, "Sign out")!;
+    expect(signOutBtn).not.toBeNull();
+    await act(async () => {
+      signOutBtn.click();
+    });
+    expect(logoutProviderAuth).toHaveBeenCalledWith("antigravity");
+  });
+
+  it("saves custom GLM commandPath via updateSettings and refreshes provider without glm-acp-agent --help", async () => {
+    const glm = makeProvider({
+      instanceId: "glm-acp",
+      driver: "acpRegistry",
+      displayName: "GLM",
+      status: "warning",
+      auth: { status: "unauthenticated" },
+      models: [],
+    });
+    const settings = makeSettings();
+    const updateSettings = vi.fn().mockResolvedValue(settings);
+    const refreshProviders = vi.fn().mockResolvedValue([glm]);
+
+    useCockpitStore.setState({
+      providers: [glm],
+      settings,
+      serverConfig: makeServerConfigState(settings, [glm]),
+      updateSettings,
+      refreshProviders,
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const glmCard = container.querySelector('[data-provider-card="glm"]')!;
+    expect(glmCard).not.toBeNull();
+    expect(glmCard.textContent).toContain(
+      "Requires Z_AI_API_KEY (or ZAI_API_KEY) in the Hobotnica systemd user environment.",
+    );
+    expect(container.textContent).not.toContain("glm-acp-agent --help");
+
+    const pathInput = glmCard.querySelector<HTMLInputElement>(
+      'input[aria-label="GLM executable path"]',
+    )!;
+    expect(pathInput.value).toBe("/opt/bin/glm-acp-agent");
+
+    act(() => {
+      setInputValue(pathInput, "/usr/local/bin/custom-glm-acp");
+    });
+
+    const saveBtn = findButtonByText(glmCard, "Save & Test")!;
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: {},
+      providerInstanceMutation: {
+        operation: "upsert",
+        instanceId: "glm-acp",
+        instance: {
+          driver: "acpRegistry",
+          displayName: "GLM",
+          enabled: true,
+          config: {
+            source: "local",
+            commandPath: "/usr/local/bin/custom-glm-acp",
+            commandArgs: ["--stdio"],
+          },
+        },
+      },
+    });
+    expect(refreshProviders).toHaveBeenCalledWith({
+      instanceId: "glm-acp",
+      fresh: true,
+      refreshModels: true,
+    });
+  });
+
+  it("updates defaultRuntimeMode and toggles showRawDelegationTools in the General tab", async () => {
+    const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
+    const settings = makeSettings({ defaultRuntimeMode: "auto" });
+    const updateSettings = vi
+      .fn()
+      .mockImplementation(async (input: { readonly patch: Partial<WireServerSettings> }) => {
+        const merged = { ...settings, ...input.patch };
+        useCockpitStore.setState({ settings: merged });
+        return merged;
+      });
+    const setShowRawDelegationTools = vi.fn((show: boolean) => {
+      useCockpitStore.setState((state) => ({
+        uiPrefs: { ...state.uiPrefs, showRawDelegationTools: show },
+      }));
+    });
+
+    useCockpitStore.setState({
+      providers: [codex],
+      settings,
+      serverConfig: makeServerConfigState(settings, [codex]),
+      uiPrefs: { showRawDelegationTools: false },
+      updateSettings,
+      setShowRawDelegationTools,
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const permissionsSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Default permissions"]',
+    )!;
+    expect(permissionsSelect.value).toBe("auto");
+
+    await act(async () => {
+      setSelectValue(permissionsSelect, "full-access");
+    });
+
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: { defaultRuntimeMode: "full-access" },
+    });
+
+    const rawToggleLabel = Array.from(container.querySelectorAll("label")).find((el) =>
+      el.textContent?.includes("Show raw delegation tool calls in timeline"),
+    )!;
+    const rawCheckbox = rawToggleLabel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(rawCheckbox.checked).toBe(false);
+
+    act(() => {
+      rawCheckbox.click();
+    });
+    expect(setShowRawDelegationTools).toHaveBeenCalledWith(true);
+  });
+
+  it("tests ClaudeVille Bridge connection, counts only non-provider-native telemetry, and shows Connected and Offline states", async () => {
+    const focusInClaudeVille = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: "focused", detail: "Window raised" })
+      .mockResolvedValueOnce({ ok: false, status: "unreachable" });
+
+    useCockpitStore.setState({
+      subagentTelemetryByKey: {
+        "sub-1": makeTelemetryEntry({ key: "sub-1", origin: "app_owned" }),
+        "sub-2": makeTelemetryEntry({ key: "sub-2", origin: "provider_native" }),
+        "sub-3": makeTelemetryEntry({ key: "sub-3", origin: "app_owned" }),
+      },
+      focusInClaudeVille,
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="bridge" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    expect(container.textContent).toContain("Loopback default (127.0.0.1:4000)");
+    expect(container.textContent).toContain("hobotnica-telemetry.v1");
+    expect(container.textContent).toContain("chrome-127.0.0.1__-Hobotnica");
+    expect(container.textContent).toContain("$HOBOTNICA_HOME/userdata/claudeville-bridge-token");
+    expect(container.textContent).toContain("2");
+    expect(container.textContent).toContain("3 total tracked");
+
+    const testBtn = findButtonByText(container, "Test Connection / Focus ClaudeVille")!;
+    await act(async () => {
+      testBtn.click();
+    });
+    expect(focusInClaudeVille).toHaveBeenCalledWith({});
+    expect(container.textContent).toContain("Connected / Focused");
+
+    await act(async () => {
+      testBtn.click();
+    });
+    expect(container.textContent).toContain(
+      "Offline / Unreachable: start ClaudeVille on 127.0.0.1:4000",
+    );
+  });
+
+  it("handles Antigravity starting/verifying/failed states, openExternal fallback, Codex/Claude login chips, and custom providers", async () => {
+    const codex = makeProvider({
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+      auth: { status: "unauthenticated" },
+      status: "warning",
+    });
+    const claude = makeProvider({
+      instanceId: "claudeAgent",
+      driver: "claudeAgent",
+      displayName: "Claude",
+      auth: { status: "unauthenticated" },
+      status: "warning",
+    });
+    const antigravity = makeProvider({
+      instanceId: "antigravity",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      auth: { status: "unauthenticated" },
+      status: "warning",
+      models: [],
+    });
+    const custom = makeProvider({
+      instanceId: "custom-acp",
+      driver: "acpRegistry",
+      displayName: "Custom ACP",
+      status: "ready",
+    });
+    const providers = [codex, claude, antigravity, custom];
+    const settings = makeSettings();
+    const openExternal = vi.fn().mockRejectedValue(new Error("RPC openExternal unavailable"));
+    const windowOpenSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const refreshProviders = vi.fn().mockResolvedValue(providers);
+
+    useCockpitStore.setState({
+      providers,
+      settings,
+      serverConfig: makeServerConfigState(settings, providers),
+      providerAuthByInstanceId: {
+        antigravity: {
+          instanceId: "antigravity",
+          phase: "starting",
+          flowId: "flow-1",
+          authorizationUrl: null,
+          expiresAt: null,
+          message: "Starting Google sign-in.",
+        },
+      },
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+      openExternal,
+      refreshProviders,
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    expect(container.textContent).toContain("Providers · 1/5 ready");
+    expect(container.textContent).toContain("codex login");
+    expect(container.textContent).toContain("claude /login");
+    expect(container.textContent).toContain("Additional Providers");
+    expect(container.textContent).toContain("Custom ACP");
+    expect(container.textContent).toContain("Connecting to Antigravity...");
+
+    act(() => {
+      useCockpitStore.setState({
+        providerAuthByInstanceId: {
+          antigravity: {
+            instanceId: "antigravity",
+            phase: "verifying",
+            flowId: "flow-1",
+            authorizationUrl: null,
+            expiresAt: null,
+            message: "Checking access",
+          },
+        },
+      });
+    });
+    expect(container.textContent).toContain("Verifying sign-in & loading models...");
+
+    act(() => {
+      useCockpitStore.setState({
+        providerAuthByInstanceId: {
+          antigravity: {
+            instanceId: "antigravity",
+            phase: "waiting",
+            flowId: "flow-1",
+            authorizationUrl: "https://accounts.google.com/o/oauth2/fallback",
+            expiresAt: null,
+            message: null,
+          },
+        },
+      });
+    });
+    const openLinkBtn = findButtonByText(container, "Open Google sign-in")!;
+    await act(async () => {
+      openLinkBtn.click();
+    });
+    expect(openExternal).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/fallback");
+    expect(windowOpenSpy).toHaveBeenCalledWith(
+      "https://accounts.google.com/o/oauth2/fallback",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    act(() => {
+      useCockpitStore.setState({
+        providerAuthByInstanceId: {
+          antigravity: {
+            instanceId: "antigravity",
+            phase: "failed",
+            flowId: null,
+            authorizationUrl: null,
+            expiresAt: null,
+            message: "OAuth code rejected.",
+          },
+        },
+      });
+    });
+    expect(container.textContent).toContain("OAuth code rejected.");
+
+    const refreshAllBtn = findButtonByText(container, "Refresh All")!;
+    await act(async () => {
+      refreshAllBtn.click();
+    });
+    expect(refreshProviders).toHaveBeenCalledWith({ fresh: true, refreshModels: true });
+  });
+
+  it("opens settings.json and keybindings.json in editor and surfaces keybinding issues", async () => {
+    const settings = makeSettings();
+    const openInEditor = vi.fn().mockResolvedValue(undefined);
+    useCockpitStore.setState({
+      providers: [],
+      settings,
+      serverConfig: makeServerConfigState(settings, [], {
+        issues: [
+          {
+            kind: "keybindings.invalid-entry",
+            index: 2,
+            message: "Unknown command 'foo.bar'",
+          },
+        ],
+      }),
+      openInEditor,
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const openSettingsBtn = findButtonByText(container, "Open settings.json in editor")!;
+    await act(async () => {
+      openSettingsBtn.click();
+    });
+    expect(openInEditor).toHaveBeenCalledWith({
+      editor: "vscode",
+      cwd: "/home/dev/.hobotnica/userdata/settings.json",
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="keybindings" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    expect(container.textContent).toContain("Unknown command 'foo.bar'");
+    const openKeybindingsBtn = findButtonByText(container, "Open keybindings.json")!;
+    await act(async () => {
+      openKeybindingsBtn.click();
+    });
+    expect(openInEditor).toHaveBeenCalledWith({
+      editor: "vscode",
+      cwd: "/home/dev/.hobotnica/userdata/keybindings.json",
+    });
+  });
+
+  it("closes on capture-phase Escape without bubbling and restores focus to the previously focused element", () => {
+    const triggerButton = document.createElement("button");
+    triggerButton.textContent = "Open Settings Trigger";
+    document.body.appendChild(triggerButton);
+
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Launch
+          </button>
+          <SettingsModal
+            open={open}
+            tab="general"
+            onTabChange={vi.fn()}
+            onClose={() => setOpen(false)}
+          />
+        </>
+      );
+    }
+
+    try {
+      act(() => {
+        root.render(<Harness />);
+      });
+
+      triggerButton.focus();
+      expect(document.activeElement).toBe(triggerButton);
+
+      const launchBtn = findButtonByText(container, "Launch")!;
+      // Open modal while triggerButton holds focus by simulating external open (e.g. Ctrl+,)
+      act(() => {
+        launchBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+
+      const dialog = container.querySelector('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      expect(document.activeElement).toBe(dialog);
+
+      const bubbleSpy = vi.fn();
+      window.addEventListener("keydown", bubbleSpy);
+      try {
+        act(() => {
+          window.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+          );
+        });
+        expect(container.querySelector('[role="dialog"]')).toBeNull();
+        expect(bubbleSpy).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(triggerButton);
+      } finally {
+        window.removeEventListener("keydown", bubbleSpy);
+      }
+    } finally {
+      triggerButton.remove();
+    }
+  });
+
+  it("opens remote Google sign-in once via window.open without calling openExternal, rejects non-https URLs, hardens code input, and hides agy CLI import when authenticated", async () => {
+    const antigravityUnauth = makeProvider({
+      instanceId: "antigravity",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      status: "warning",
+      auth: { status: "unauthenticated" },
+      models: [],
+    });
+    const settings = makeSettings();
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    const startProviderAuth = vi.fn().mockResolvedValue(undefined);
+    const windowOpenSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    useCockpitStore.setState({
+      providers: [antigravityUnauth],
+      settings,
+      serverConfig: makeServerConfigState(settings, [antigravityUnauth]),
+      providerAuthByInstanceId: {
+        antigravity: {
+          instanceId: "antigravity",
+          phase: "waiting",
+          flowId: "flow-remote-1",
+          authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?client_id=remote",
+          expiresAt: T0,
+          message: "Open Google sign-in.",
+          interaction: {
+            type: "credentials",
+            id: "flow-remote-1",
+            fields: [{ name: "code", label: "Authorization code", secret: false }],
+          },
+        },
+      },
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+      startProviderAuth,
+      openExternal,
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const card = container.querySelector('[data-provider-card="gemini"]')!;
+    const codeInput = card.querySelector<HTMLInputElement>(
+      'input[aria-label="Antigravity authorization code"]',
+    )!;
+    expect(codeInput.getAttribute("autocomplete")).toBe("off");
+    expect(codeInput.getAttribute("spellcheck")).toBe("false");
+
+    // Remote client hostname: window.open(..., "noopener,noreferrer") returns null per spec;
+    // must be called ONCE and NEVER fall through to server-host openExternal.
+    const originalLocation = window.location;
+    vi.stubGlobal("location", {
+      ...originalLocation,
+      hostname: "cockpit.example.com",
+    });
+    try {
+      const openLinkBtn = findButtonByText(card, "Open Google sign-in")!;
+      await act(async () => {
+        openLinkBtn.click();
+      });
+      expect(windowOpenSpy).toHaveBeenCalledTimes(1);
+      expect(windowOpenSpy).toHaveBeenCalledWith(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id=remote",
+        "_blank",
+        "noopener,noreferrer",
+      );
+      expect(openExternal).not.toHaveBeenCalled();
+
+      // Reject non-https URLs cleanly without calling window.open or openExternal.
+      windowOpenSpy.mockClear();
+      act(() => {
+        useCockpitStore.setState({
+          providerAuthByInstanceId: {
+            antigravity: {
+              instanceId: "antigravity",
+              phase: "waiting",
+              flowId: "flow-remote-1",
+              authorizationUrl: "javascript:alert(1)",
+              expiresAt: T0,
+              message: "Open Google sign-in.",
+            },
+          },
+        });
+      });
+
+      const badLinkBtn = findButtonByText(card, "Open Google sign-in")!;
+      await act(async () => {
+        badLinkBtn.click();
+      });
+      expect(windowOpenSpy).not.toHaveBeenCalled();
+      expect(openExternal).not.toHaveBeenCalled();
+      expect(card.textContent).toContain("only https:// URLs are allowed");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Authenticated state hides "Use agy CLI sign-in" even when agy-cli-import method is advertised.
+    act(() => {
+      useCockpitStore.setState({
+        providers: [
+          makeProvider({
+            instanceId: "antigravity",
+            driver: "antigravity",
+            displayName: "Antigravity",
+            status: "ready",
+            auth: { status: "authenticated", email: "dev@example.com" },
+          }),
+        ],
+        providerAuthByInstanceId: {
+          antigravity: {
+            instanceId: "antigravity",
+            phase: "idle",
+            flowId: null,
+            authorizationUrl: null,
+            expiresAt: null,
+            message: null,
+            methods: [
+              {
+                id: "agy-cli-import",
+                name: "Use agy CLI sign-in",
+                description: null,
+                type: "agent",
+                accountEmail: "dev@example.com",
+              },
+            ],
+          },
+        },
+      });
+    });
+    expect(findButtonByText(card, "Use agy CLI sign-in")).toBeNull();
+    expect(findButtonByText(card, "Switch to agy CLI sign-in")).toBeNull();
+
+    // Authenticated on a DIFFERENT account shows 1-click "Switch to agy CLI sign-in (other@example.com)".
+    startProviderAuth.mockClear();
+    act(() => {
+      useCockpitStore.setState({
+        providerAuthByInstanceId: {
+          antigravity: {
+            instanceId: "antigravity",
+            phase: "idle",
+            flowId: null,
+            authorizationUrl: null,
+            expiresAt: null,
+            message: null,
+            methods: [
+              {
+                id: "agy-cli-import",
+                name: "Use agy CLI sign-in",
+                description: null,
+                type: "agent",
+                accountEmail: "other@example.com",
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    const switchBtn = findButtonByText(card, "Switch to agy CLI sign-in");
+    expect(switchBtn).not.toBeNull();
+    expect(switchBtn?.textContent).toContain("(other@example.com)");
+    await act(async () => {
+      switchBtn!.click();
+    });
+    expect(startProviderAuth).toHaveBeenCalledWith({
+      instanceId: "antigravity",
+      methodId: "agy-cli-import",
+    });
+  });
+
+  it("preserves GLM commandArgs with spaces when only commandPath changes and quote-parses edited args", async () => {
+    const glm = makeProvider({
+      instanceId: "glm-acp",
+      driver: "acpRegistry",
+      displayName: "GLM",
+      status: "ready",
+      auth: { status: "authenticated" },
+    });
+    const settings = makeSettings({
+      providerInstances: {
+        "glm-acp": {
+          driver: "acpRegistry",
+          displayName: "GLM",
+          enabled: true,
+          config: {
+            source: "local",
+            commandPath: "/opt/bin/glm-acp-agent",
+            commandArgs: ["--config", "/tmp/profile one"],
+          },
+        },
+      },
+    });
+    const updateSettings = vi.fn().mockResolvedValue(settings);
+    const refreshProviders = vi.fn().mockResolvedValue([glm]);
+
+    useCockpitStore.setState({
+      providers: [glm],
+      settings,
+      serverConfig: makeServerConfigState(settings, [glm]),
+      updateSettings,
+      refreshProviders,
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const glmCard = container.querySelector('[data-provider-card="glm"]')!;
+    const pathInput = glmCard.querySelector<HTMLInputElement>(
+      'input[aria-label="GLM executable path"]',
+    )!;
+    const argsInput = glmCard.querySelector<HTMLInputElement>(
+      'input[aria-label="GLM extra args"]',
+    )!;
+    expect(argsInput.value).toBe('--config "/tmp/profile one"');
+
+    // Editing ONLY commandPath preserves original commandArgs verbatim.
+    act(() => {
+      setInputValue(pathInput, "/usr/local/bin/glm-v2");
+    });
+    await act(async () => {
+      findButtonByText(glmCard, "Save & Test")!.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerInstanceMutation: expect.objectContaining({
+          instance: expect.objectContaining({
+            config: expect.objectContaining({
+              commandPath: "/usr/local/bin/glm-v2",
+              commandArgs: ["--config", "/tmp/profile one"],
+            }),
+          }),
+        }),
+      }),
+    );
+
+    // Editing args parses both double-quoted and single-quoted arguments cleanly.
+    act(() => {
+      setInputValue(argsInput, `--config "/tmp/profile two" --tag 'team alpha' --stdio`);
+    });
+    await act(async () => {
+      findButtonByText(glmCard, "Save & Test")!.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerInstanceMutation: expect.objectContaining({
+          instance: expect.objectContaining({
+            config: expect.objectContaining({
+              commandArgs: ["--config", "/tmp/profile two", "--tag", "team alpha", "--stdio"],
+            }),
+          }),
+        }),
+      }),
+    );
+  });
+
+  it("traps Tab focus inside dialog, supports arrow/Home/End tab navigation with aria-controls, and shows updated Ctrl+1..9 wording", () => {
+    const settings = makeSettings();
+    useCockpitStore.setState({
+      providers: [],
+      settings,
+      serverConfig: makeServerConfigState(settings, []),
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    function Harness() {
+      const [tab, setTab] = useState<SettingsModalTab>("providers");
+      return <SettingsModal open tab={tab} onTabChange={setTab} onClose={vi.fn()} />;
+    }
+
+    const outsideButton = document.createElement("button");
+    outsideButton.textContent = "Outside Settings";
+    document.body.appendChild(outsideButton);
+
+    try {
+      act(() => {
+        root.render(<Harness />);
+      });
+
+      const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
+      const tabs = Array.from(dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      expect(tabs).toHaveLength(4);
+      expect(tabs[0]!.getAttribute("aria-controls")).toBe("settings-tabpanel-providers");
+      expect(dialog.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-providers");
+
+      // ArrowDown, End, Home, ArrowUp navigate tabs and update aria-controls/tabpanel.
+      tabs[0]!.focus();
+      act(() => {
+        tabs[0]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tabs[1]);
+      expect(dialog.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-general");
+
+      act(() => {
+        tabs[1]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
+      expect(dialog.textContent).toContain("Select numbered visible model in Model Picker");
+      expect(dialog.textContent).not.toContain("Select favorite model inside Model Picker");
+
+      act(() => {
+        tabs[2]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(tabs[3]!.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tabs[3]);
+
+      act(() => {
+        tabs[3]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tabs[0]);
+
+      // Tab / Shift+Tab focus trap stays inside the dialog.
+      const tabbable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href]:not([tabindex="-1"]), button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([type="hidden"]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      const first = tabbable[0]!;
+      const last = tabbable[tabbable.length - 1]!;
+
+      last.focus();
+      const tabForward = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        last.dispatchEvent(tabForward);
+      });
+      expect(tabForward.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(first);
+
+      const tabBackward = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        first.dispatchEvent(tabBackward);
+      });
+      expect(tabBackward.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(last);
+    } finally {
+      outsideButton.remove();
+    }
+  });
+
+  it("renders Stream width selector (Comfortable/Wide/Full) and registered projects with ProjectFavicon in General tab", () => {
+    const settings = makeSettings();
+    const setStreamWidth = vi.fn();
+    useCockpitStore.setState({
+      providers: [],
+      settings,
+      serverConfig: makeServerConfigState(settings, []),
+      shell: {
+        ...useCockpitStore.getState().shell,
+        projectsById: {
+          "proj-1": {
+            id: "proj-1",
+            title: "hobotnica",
+            workspaceRoot: "/home/dev/git/hobotnica",
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: T0,
+            updatedAt: T0,
+          },
+        },
+      },
+      uiPrefs: {
+        ...useCockpitStore.getState().uiPrefs,
+        streamWidth: "comfortable",
+      },
+      setStreamWidth,
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const widthGroup = container.querySelector('[role="group"][aria-label="Stream width"]');
+    expect(widthGroup).not.toBeNull();
+    const comfortableBtn = findButtonByText(widthGroup!, "Comfortable")!;
+    const wideBtn = findButtonByText(widthGroup!, "Wide")!;
+    const fullBtn = findButtonByText(widthGroup!, "Full")!;
+    expect(comfortableBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(wideBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(fullBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(comfortableBtn.textContent).toContain("744px");
+    expect(wideBtn.textContent).toContain("1152px");
+    expect(fullBtn.textContent).toContain("100%");
+
+    act(() => {
+      wideBtn.click();
+    });
+    expect(setStreamWidth).toHaveBeenCalledWith("wide");
+
+    act(() => {
+      fullBtn.click();
+    });
+    expect(setStreamWidth).toHaveBeenCalledWith("full");
+
+    expect(container.querySelector('[data-slot="project-favicon"]')).not.toBeNull();
+    expect(container.textContent).toContain("hobotnica");
+  });
+});

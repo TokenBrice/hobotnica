@@ -1,0 +1,378 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Inspects 0600 secret file permissions directly on disk.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import { AuthSessionId, EnvironmentHttpApi, EnvironmentId } from "@hobotnica/contracts";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
+import { HttpBody, HttpClient, HttpRouter, HttpServer } from "effect/http";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as NetAddress from "effect/net/NetAddress";
+
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
+import * as ProjectHttp from "../project/http.ts";
+import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
+import * as LocalAuth from "./LocalAuth.ts";
+import * as LocalAuthHttp from "./localAuthHttp.ts";
+import * as LoopbackGuard from "./LoopbackGuard.ts";
+import * as ServerSecretStore from "./ServerSecretStore.ts";
+import { SESSION_COOKIE_NAME, sessionCookieName } from "./utils.ts";
+
+class LocalAuthTestApi extends HttpApi.make("environment")
+  .add(EnvironmentHttpApi.groups.auth)
+  .add(EnvironmentHttpApi.groups.projects) {}
+
+const environmentId = EnvironmentId.make("env-local-auth-test");
+
+const makeAuthTestLayer = (baseDir: string) => {
+  const layerConfig = ServerConfig.layerTest(process.cwd(), baseDir).pipe(
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  const layerSecrets = ServerSecretStore.layer.pipe(Layer.provideMerge(layerConfig));
+  const layerEnv = Layer.mock(ServerEnvironment.ServerEnvironment)({
+    getEnvironmentId: Effect.succeed(environmentId),
+  });
+  return LocalAuth.layer.pipe(Layer.provideMerge(layerSecrets), Layer.provide(layerEnv));
+};
+
+const makeServedHttpLayer = (baseDir: string) => {
+  const layerAuth = makeAuthTestLayer(baseDir);
+  const layerRoutes = HttpApiBuilder.layer(LocalAuthTestApi).pipe(
+    Layer.provide(LocalAuthHttp.layer),
+    Layer.provide(ProjectHttp.layer),
+    Layer.provide(LocalAuthHttp.layerAuthenticatedAuth),
+    Layer.provide(
+      Layer.mock(ProjectService.ProjectService)({
+        snapshot: Effect.succeed({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" }),
+      }),
+    ),
+    Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
+    Layer.provide(Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({})),
+    Layer.provide(LoopbackGuard.layer),
+  );
+  return HttpRouter.serve(layerRoutes, { disableListenLog: true, disableLogger: true }).pipe(
+    Layer.provideMerge(layerAuth),
+    Layer.provideMerge(NodeHttpServer.layerTest),
+  );
+};
+
+describe("LocalAuth", () => {
+  it.effect(
+    "persists a durable owner token in secrets/ with 0600 permissions and never in process.env",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-local-auth-" });
+          const token1 = yield* LocalAuth.readOwnerToken().pipe(
+            Effect.provide(makeAuthTestLayer(baseDir)),
+          );
+          const token2 = yield* LocalAuth.readOwnerToken().pipe(
+            Effect.provide(makeAuthTestLayer(baseDir)),
+          );
+
+          expect(token1.length).toBeGreaterThanOrEqual(40);
+          expect(token2).toBe(token1);
+
+          const secretPath = NodePath.join(
+            baseDir,
+            "userdata",
+            "secrets",
+            `${LocalAuth.OWNER_TOKEN_SECRET_NAME}.bin`,
+          );
+          const stat = NodeFS.statSync(secretPath);
+          expect(stat.mode & 0o777).toBe(0o600);
+
+          for (const [key, value] of Object.entries(process.env)) {
+            expect(value, `env var ${key} must not hold the owner token`).not.toContain(token1);
+          }
+
+          const localAuth = yield* LocalAuth.LocalAuth.pipe(
+            Effect.provide(makeAuthTestLayer(baseDir)),
+          );
+          expect(yield* localAuth.verifyOwnerToken(token1)).toBe(true);
+          expect(yield* localAuth.verifyOwnerToken("wrong-token")).toBe(false);
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("puts single-use launch nonces in the URL fragment, never in query parameters", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-launch-url-" });
+        const localAuth = yield* LocalAuth.LocalAuth.pipe(
+          Effect.provide(makeAuthTestLayer(baseDir)),
+        );
+
+        const launchUrl = yield* localAuth.buildLaunchUrl("http://127.0.0.1:3873/?nonce=old");
+        const parsed = new URL(launchUrl);
+        expect(parsed.searchParams.get("nonce")).toBeNull();
+        expect(parsed.search).toBe("");
+        const nonce = new URLSearchParams(parsed.hash.slice(1)).get("nonce");
+        expect(nonce).toBeTruthy();
+
+        expect(yield* localAuth.exchangeLaunchNonce(nonce!)).toBe(true);
+        expect(yield* localAuth.exchangeLaunchNonce(nonce!)).toBe(false);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "exchanges single-use nonces atomically, mints independent HttpOnly SameSite=Strict session cookies, and enforces bearer/cookie auth over HTTP",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-auth-http-" });
+
+          yield* Effect.gen(function* () {
+            const server = yield* HttpServer.HttpServer;
+            if (!NetAddress.isInetAddress(server.address)) {
+              throw new Error("Expected TCP server address");
+            }
+            const port = server.address.port;
+            const expectedCookieName = sessionCookieName(port);
+            const origin = `http://127.0.0.1:${port}`;
+            const httpClient = yield* HttpClient.HttpClient;
+            const localAuth = yield* LocalAuth.LocalAuth;
+            const ownerToken = yield* LocalAuth.readOwnerToken();
+            expect((yield* localAuth.getDescriptor()).sessionCookieName).toBe(expectedCookieName);
+
+            // 1. Unauthenticated session state returns 200 { authenticated: false, mode: "local" } without leaking secrets.
+            const unauthSession = yield* httpClient.get("/api/auth/session");
+            expect(unauthSession.status).toBe(200);
+            const unauthBody = (yield* unauthSession.json) as Record<string, unknown>;
+            expect(unauthBody).toEqual({
+              authenticated: false,
+              mode: "local",
+              environmentId,
+            });
+            expect(JSON.stringify(unauthBody)).not.toContain(ownerToken);
+
+            // 2. Protected route without credentials or with invalid credentials returns 401.
+            expect((yield* httpClient.get("/api/projects")).status).toBe(401);
+            expect(
+              (yield* httpClient.get("/api/projects", {
+                headers: { authorization: "Bearer wrong-owner-token" },
+              })).status,
+            ).toBe(401);
+            expect(
+              (yield* httpClient.get("/api/projects", {
+                headers: { cookie: `${SESSION_COOKIE_NAME}=forged-session` },
+              })).status,
+            ).toBe(401);
+
+            // 3. Bearer owner token authenticates both /api/auth/session and protected routes.
+            const bearerSession = yield* httpClient.get("/api/auth/session", {
+              headers: { authorization: `Bearer ${ownerToken}` },
+            });
+            expect(bearerSession.status).toBe(200);
+            expect(yield* bearerSession.json).toEqual({
+              authenticated: true,
+              mode: "local",
+              environmentId,
+            });
+            expect(
+              (yield* httpClient.get("/api/projects", {
+                headers: { authorization: `Bearer ${ownerToken}` },
+              })).status,
+            ).toBe(200);
+
+            // 4. Single-use launch nonce succeeds once even under concurrent exchange and fails on replay.
+            const { nonce } = yield* localAuth.issueLaunchNonce();
+            const postNonce = () =>
+              httpClient.post("/api/auth/session", {
+                headers: { origin },
+                body: HttpBody.jsonUnsafe({ nonce }),
+              });
+            const [first, second] = yield* Effect.all([postNonce(), postNonce()], {
+              concurrency: "unbounded",
+            });
+            const statuses = [first.status, second.status].toSorted((a, b) => a - b);
+            expect(statuses).toEqual([200, 401]);
+
+            const winner = first.status === 200 ? first : second;
+            const setCookie = winner.headers["set-cookie"];
+            expect(setCookie).toBeDefined();
+            expect(setCookie).toContain(`${expectedCookieName}=`);
+            expect(setCookie).toMatch(/HttpOnly/i);
+            expect(setCookie).toMatch(/SameSite=Strict/i);
+            expect(setCookie).toMatch(/Path=\//i);
+
+            const cookiePair = setCookie!.split(";", 1)[0]!;
+            const sessionToken = cookiePair.slice(`${expectedCookieName}=`.length);
+            expect(sessionToken.length).toBeGreaterThanOrEqual(40);
+            expect(sessionToken).not.toBe(ownerToken);
+
+            // Cookies scoped to another port or without port suffix do not authenticate this port.
+            expect(
+              (yield* httpClient.get("/api/projects", {
+                headers: { cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
+              })).status,
+            ).toBe(401);
+            expect(
+              (yield* httpClient.get("/api/projects", {
+                headers: {
+                  cookie: `${sessionCookieName(port === 65535 ? 65534 : port + 1)}=${sessionToken}`,
+                },
+              })).status,
+            ).toBe(401);
+
+            // Replay fails.
+            expect((yield* postNonce()).status).toBe(401);
+
+            // 5. Independent browser session cookie authenticates subsequent requests.
+            const authedByCookie = yield* httpClient.get("/api/auth/session", {
+              headers: { cookie: cookiePair },
+            });
+            expect(authedByCookie.status).toBe(200);
+            expect(yield* authedByCookie.json).toEqual({
+              authenticated: true,
+              mode: "local",
+              environmentId,
+            });
+            expect(
+              (yield* httpClient.get("/api/projects", { headers: { cookie: cookiePair } })).status,
+            ).toBe(200);
+
+            // 5b. POST /api/auth/launch-nonce requires owner bearer ONLY (never cookies or unauth).
+            expect((yield* httpClient.post("/api/auth/launch-nonce")).status).toBe(401);
+            expect(
+              (yield* httpClient.post("/api/auth/launch-nonce", {
+                headers: { authorization: "Bearer wrong-owner-token" },
+              })).status,
+            ).toBe(401);
+            expect(
+              (yield* httpClient.post("/api/auth/launch-nonce", {
+                headers: { origin, cookie: cookiePair },
+              })).status,
+            ).toBe(401);
+            const mintedRes = yield* httpClient.post("/api/auth/launch-nonce", {
+              headers: { authorization: `Bearer ${ownerToken}` },
+            });
+            expect(mintedRes.status).toBe(200);
+            expect(mintedRes.headers["cache-control"]).toContain("no-store");
+            const minted = (yield* mintedRes.json) as {
+              readonly nonce: string;
+              readonly launchUrl: string;
+            };
+            expect(minted.nonce.length).toBeGreaterThanOrEqual(40);
+            expect(minted.launchUrl).toBe(`${origin}/#nonce=${minted.nonce}`);
+            const exchangeMinted = yield* httpClient.post("/api/auth/session", {
+              headers: { origin },
+              body: HttpBody.jsonUnsafe({ nonce: minted.nonce }),
+            });
+            expect(exchangeMinted.status).toBe(200);
+
+            // 6. DELETE /api/auth/session revokes the session and expires the cookie.
+            const logout = yield* httpClient.del("/api/auth/session", {
+              headers: { origin, cookie: cookiePair },
+            });
+            expect(logout.status).toBe(200);
+            expect(logout.headers["set-cookie"]).toContain(`${expectedCookieName}=;`);
+            expect(logout.headers["set-cookie"]).toMatch(/Max-Age=0/i);
+            expect(
+              (yield* httpClient.get("/api/projects", { headers: { cookie: cookiePair } })).status,
+            ).toBe(401);
+
+            // 7. POST /api/auth/session also accepts owner token directly and rejects wrong token with 401.
+            expect(
+              (yield* httpClient.post("/api/auth/session", {
+                headers: { origin },
+                body: HttpBody.jsonUnsafe({ token: "wrong" }),
+              })).status,
+            ).toBe(401);
+            const ownerLogin = yield* httpClient.post("/api/auth/session", {
+              headers: { origin },
+              body: HttpBody.jsonUnsafe({ token: ownerToken }),
+            });
+            expect(ownerLogin.status).toBe(200);
+            const ownerCookie = ownerLogin.headers["set-cookie"]!.split(";", 1)[0]!;
+            expect(ownerCookie.slice(`${expectedCookieName}=`.length)).not.toBe(ownerToken);
+            expect(
+              (yield* httpClient.get("/api/projects", { headers: { cookie: ownerCookie } })).status,
+            ).toBe(200);
+          }).pipe(Effect.provide(makeServedHttpLayer(baseDir)));
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "terminates awaitSessionInvalidation immediately on pre-revoked sessions, on live logout, and on expiry while keeping CLI bearer sessions open",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "hobotnica-auth-invalidation-",
+          });
+          const localAuth = yield* LocalAuth.LocalAuth.pipe(
+            Effect.provide(makeAuthTestLayer(baseDir)),
+          );
+
+          // (a) Logout BEFORE watcher attaches resolves immediately instead of hanging forever.
+          const preRevoked = yield* localAuth.createSession();
+          expect(yield* localAuth.revokeSessionToken(preRevoked.sessionToken)).toBe(true);
+          const preRevokedFiber = yield* Effect.forkChild(
+            localAuth.awaitSessionInvalidation({
+              sessionId: preRevoked.sessionId,
+              method: "browser-session-cookie",
+            }),
+          );
+          yield* Fiber.await(preRevokedFiber);
+          expect(preRevokedFiber.pollUnsafe()).toBeDefined();
+
+          // (b) Logout AFTER watcher attaches resolves the watcher promptly.
+          const liveSession = yield* localAuth.createSession();
+          const liveWatcher = yield* Effect.forkChild(
+            localAuth.awaitSessionInvalidation({
+              sessionId: liveSession.sessionId,
+              method: "browser-session-cookie",
+            }),
+          );
+          yield* Effect.yieldNow;
+          expect(liveWatcher.pollUnsafe()).toBeUndefined();
+          expect(yield* localAuth.revokeSessionToken(liveSession.sessionToken)).toBe(true);
+          yield* Fiber.await(liveWatcher);
+          expect(liveWatcher.pollUnsafe()).toBeDefined();
+
+          // (c) Expiry timer terminates the browser session watcher.
+          const expiringSession = yield* localAuth.createSession();
+          const expiryWatcher = yield* Effect.forkChild(
+            localAuth.awaitSessionInvalidation({
+              sessionId: expiringSession.sessionId,
+              method: "browser-session-cookie",
+            }),
+          );
+          yield* Effect.yieldNow;
+          expect(expiryWatcher.pollUnsafe()).toBeUndefined();
+          yield* TestClock.adjust("30 days");
+          yield* Fiber.await(expiryWatcher);
+          expect(expiryWatcher.pollUnsafe()).toBeDefined();
+
+          // (d) Durable CLI owner-bearer sessions never expire via awaitSessionInvalidation.
+          const cliWatcher = yield* Effect.forkChild(
+            localAuth.awaitSessionInvalidation({
+              sessionId: AuthSessionId.make("owner-token"),
+              method: "bearer-access-token",
+            }),
+          );
+          yield* TestClock.adjust("60 days");
+          expect(cliWatcher.pollUnsafe()).toBeUndefined();
+          yield* Fiber.interrupt(cliWatcher);
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+});

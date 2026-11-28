@@ -1,0 +1,801 @@
+import type {
+  WireOrchestrationV2DispatchCommandResult,
+  WirePublicOrchestrationV2Command,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import {
+  COCKPIT_WS_PING_INTERVAL_MS,
+  COCKPIT_WS_WATCHDOG_TIMEOUT_MS,
+  CockpitRpcClient,
+  CockpitRpcError,
+  computeReconnectDelayMs,
+  decodeRpcExitFailure,
+  resolveCockpitWsUrl,
+  type CockpitRpcConnectionState,
+  type WebSocketLike,
+} from "./rpcClient.ts";
+
+class FakeWebSocket implements WebSocketLike {
+  readyState = 0;
+  readonly url: string;
+  readonly sentFrames: Array<Record<string, unknown>> = [];
+  readonly closeCalls: Array<{ readonly code?: number; readonly reason?: string }> = [];
+  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  addEventListener(type: string, listener: (event: never) => void): void {
+    let set = this.listeners.get(type);
+    if (set === undefined) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener as (event: unknown) => void);
+  }
+
+  removeEventListener(type: string, listener: (event: never) => void): void {
+    this.listeners.get(type)?.delete(listener as (event: unknown) => void);
+  }
+
+  send(data: string): void {
+    this.sentFrames.push(JSON.parse(data) as Record<string, unknown>);
+  }
+
+  close(code = 1000, reason = ""): void {
+    this.closeCalls.push({ code, reason });
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.emit("close", { code, reason, wasClean: code === 1000 });
+  }
+
+  open(): void {
+    this.readyState = 1;
+    this.emit("open", undefined);
+  }
+
+  receiveJson(payload: unknown): void {
+    this.emit("message", { data: JSON.stringify(payload) });
+  }
+
+  dropConnection(code = 1006, reason = "Network dropped"): void {
+    this.readyState = 3;
+    this.emit("close", { code, reason, wasClean: false });
+  }
+
+  private emit(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(event);
+    }
+  }
+}
+
+describe("rpcClient", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("derives single-origin WebSocket URLs matching http/https protocol with orchestrationProtocol=2", () => {
+    expect(resolveCockpitWsUrl({ protocol: "http:", host: "127.0.0.1:13873" })).toBe(
+      "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+    );
+    expect(resolveCockpitWsUrl({ protocol: "https:", host: "cockpit.local:8443" })).toBe(
+      "wss://cockpit.local:8443/ws?orchestrationProtocol=2",
+    );
+  });
+
+  it("handles single-envelope and array-batched Chunk frames and sends 1 Ack strictly after folding", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    client.connect();
+    const ws = sockets[0]!;
+    ws.open();
+
+    const trace: string[] = [];
+    let releaseFirstAsyncFold!: () => void;
+    const sub = client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      {
+        onValue: (item) => {
+          trace.push(`fold:${item.kind}`);
+          if (item.kind === "synchronized") {
+            return new Promise<void>((resolve) => {
+              releaseFirstAsyncFold = () => {
+                trace.push("fold:synchronized:done");
+                resolve();
+              };
+            });
+          }
+          // Verify no Ack was emitted while still inside the sync consumer callback.
+          const ackCount = ws.sentFrames.filter((frame) => frame._tag === "Ack").length;
+          trace.push(`acksDuringFold:${ackCount}`);
+        },
+      },
+    );
+
+    const requestId = sub.requestId;
+    expect(ws.sentFrames[0]).toMatchObject({
+      _tag: "Request",
+      id: requestId,
+      tag: "orchestration.subscribeShell",
+      headers: [],
+    });
+
+    // Single-envelope multi-value Chunk (sync consumer): Ack must fire once AFTER both values fold.
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId,
+      values: [{ kind: "snapshot-required" }, { kind: "snapshot-required" }],
+    });
+    expect(trace).toEqual([
+      "fold:snapshot-required",
+      "acksDuringFold:0",
+      "fold:snapshot-required",
+      "acksDuringFold:0",
+    ]);
+    expect(ws.sentFrames.filter((f) => f._tag === "Ack")).toEqual([{ _tag: "Ack", requestId }]);
+
+    // Array-batched frame with async fold: Ack must NOT fire until promise resolves.
+    ws.receiveJson([
+      { _tag: "Pong" },
+      { _tag: "Chunk", requestId, values: [{ kind: "synchronized" }] },
+    ]);
+    expect(ws.sentFrames.filter((f) => f._tag === "Ack")).toHaveLength(1);
+
+    releaseFirstAsyncFold();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(trace).toContain("fold:synchronized:done");
+    expect(ws.sentFrames.filter((f) => f._tag === "Ack")).toEqual([
+      { _tag: "Ack", requestId },
+      { _tag: "Ack", requestId },
+    ]);
+
+    sub.unsubscribe();
+    expect(ws.sentFrames.at(-1)).toEqual({ _tag: "Interrupt", requestId });
+    client.close();
+  });
+
+  it("decodes Exit Success and Exit Failure (Fail, Die, Interrupt) and socket-level Defect frames", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const defects: CockpitRpcError[] = [];
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      onDefect: (error) => defects.push(error),
+    });
+
+    client.connect();
+    const ws = sockets[0]!;
+    ws.open();
+
+    const okCall = client.callUnary("projects.ensureScratch", {});
+    const okId = String(ws.sentFrames.at(-1)!.id);
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: okId,
+      exit: { _tag: "Success", value: { projectId: "proj-scratch" } },
+    });
+    await expect(okCall).resolves.toEqual({ projectId: "proj-scratch" });
+
+    const failCall = client.callUnary("projects.ensureScratch", {});
+    const failId = String(ws.sentFrames.at(-1)!.id);
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: failId,
+      exit: {
+        _tag: "Failure",
+        cause: [{ _tag: "Fail", error: { _tag: "ProjectInvalidError", message: "Bad project" } }],
+      },
+    });
+    await expect(failCall).rejects.toMatchObject({
+      name: "CockpitRpcError",
+      kind: "fail",
+      tag: "ProjectInvalidError",
+      message: "Bad project",
+      retryable: false,
+    });
+
+    const dieErr = decodeRpcExitFailure(
+      { _tag: "Failure", cause: [{ _tag: "Die", defect: { message: "Unhandled boom" } }] },
+      "server.refreshProviders",
+    );
+    expect(dieErr.kind).toBe("die");
+    expect(dieErr.message).toBe("Unhandled boom");
+
+    const interruptErr = decodeRpcExitFailure(
+      { _tag: "Failure", cause: [{ _tag: "Interrupt", fiberId: 42 }] },
+      "server.refreshProviders",
+    );
+    expect(interruptErr.kind).toBe("interrupt");
+
+    const defectVictim = client.callUnary("projects.ensureScratch", {});
+    ws.receiveJson({ _tag: "Defect", defect: { message: "Fatal codec defect" } });
+    await expect(defectVictim).rejects.toMatchObject({
+      kind: "defect",
+      message: "Fatal codec defect",
+    });
+    expect(defects).toHaveLength(1);
+    expect(defects[0]?.kind).toBe("defect");
+
+    client.close();
+  });
+
+  it("sends 5s Ping frames, tolerates 20s server heartbeat gaps, resets 45s watchdog on Pong, and closes stalled sockets at 45s to reconnect", () => {
+    const sockets: FakeWebSocket[] = [];
+    const states: CockpitRpcConnectionState[] = [];
+    const reconnects: number[] = [];
+
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      reconnectJitterRatio: 0,
+      onStateChange: (next) => states.push(next),
+      onReconnect: (attempt) => reconnects.push(attempt),
+    });
+
+    expect(COCKPIT_WS_WATCHDOG_TIMEOUT_MS).toBe(45_000);
+    client.connect();
+    const ws1 = sockets[0]!;
+    ws1.open();
+
+    vi.advanceTimersByTime(COCKPIT_WS_PING_INTERVAL_MS);
+    expect(ws1.sentFrames).toEqual([{ _tag: "Ping" }]);
+
+    // Server heartbeats arrive every 20s and reset the 45s watchdog.
+    vi.advanceTimersByTime(15_000);
+    expect(ws1.readyState).toBe(1);
+    ws1.receiveJson({ _tag: "Pong" });
+
+    // 30s later (well past the old 15s timeout and 20s heartbeat) socket must still be alive.
+    vi.advanceTimersByTime(30_000);
+    expect(ws1.readyState).toBe(1);
+
+    // 15s later (45s after last Pong) watchdog fires and closes stalled socket.
+    vi.advanceTimersByTime(COCKPIT_WS_WATCHDOG_TIMEOUT_MS - 30_000);
+    expect(ws1.closeCalls).toEqual([{ code: 4000, reason: "Heartbeat watchdog timeout" }]);
+    expect(client.connectionState).toBe("reconnecting");
+
+    // Reconnects after initial 250ms backoff.
+    vi.advanceTimersByTime(250);
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.open();
+    expect(client.connectionState).toBe("connected");
+    expect(reconnects).toEqual([1]);
+    expect(states).toEqual(["connecting", "connected", "reconnecting", "connected"]);
+
+    client.close();
+  });
+
+  it("applies capped exponential backoff (250ms to 5000ms) and rejects in-flight unary calls on disconnect", async () => {
+    expect(computeReconnectDelayMs(1, { jitterRatio: 0 })).toBe(250);
+    expect(computeReconnectDelayMs(2, { jitterRatio: 0 })).toBe(500);
+    expect(computeReconnectDelayMs(3, { jitterRatio: 0 })).toBe(1_000);
+    expect(computeReconnectDelayMs(4, { jitterRatio: 0 })).toBe(2_000);
+    expect(computeReconnectDelayMs(5, { jitterRatio: 0 })).toBe(4_000);
+    expect(computeReconnectDelayMs(6, { jitterRatio: 0 })).toBe(5_000);
+
+    const sockets: FakeWebSocket[] = [];
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      reconnectJitterRatio: 0,
+    });
+
+    client.connect();
+    const ws = sockets[0]!;
+    ws.open();
+
+    const inFlight = client.callUnary("projects.ensureScratch", {});
+    ws.dropConnection(1006, "Connection lost");
+    await expect(inFlight).rejects.toMatchObject({
+      kind: "disconnected",
+      retryable: true,
+    });
+
+    // Unauthenticated close code stops reconnect loop.
+    vi.advanceTimersByTime(250);
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.dropConnection(4401, "Session expired");
+    expect(client.connectionState).toBe("unauthenticated");
+    vi.advanceTimersByTime(10_000);
+    expect(sockets).toHaveLength(2);
+
+    client.close();
+  });
+
+  it("retries dispatchCommand with the exact same commandId across transient disconnect/reconnect", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      reconnectJitterRatio: 0,
+    });
+
+    client.connect();
+    sockets[0]!.open();
+
+    const command: WirePublicOrchestrationV2Command = {
+      type: "thread.pin",
+      commandId: "cmd-idempotent-42",
+      threadId: "thread-main-1",
+    };
+
+    const dispatchPromise = client.dispatchCommandWithRetry(command);
+
+    const firstSent = sockets[0]!.sentFrames[0] as {
+      readonly payload: WirePublicOrchestrationV2Command;
+    };
+    expect(firstSent.payload.commandId).toBe("cmd-idempotent-42");
+
+    // Transient disconnect before server answers.
+    sockets[0]!.dropConnection(1006, "Transient drop");
+    await Promise.resolve();
+
+    // Advance backoff so reconnect socket opens.
+    vi.advanceTimersByTime(250);
+    const ws2 = sockets[1]!;
+    ws2.open();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(ws2.sentFrames).toHaveLength(1);
+    const secondSent = ws2.sentFrames[0] as {
+      readonly id: string;
+      readonly payload: WirePublicOrchestrationV2Command;
+    };
+    expect(secondSent.payload.commandId).toBe("cmd-idempotent-42");
+
+    const result: WireOrchestrationV2DispatchCommandResult = { sequence: 99 };
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: secondSent.id,
+      exit: { _tag: "Success", value: result },
+    });
+
+    await expect(dispatchPromise).resolves.toEqual({ sequence: 99 });
+
+    // Non-retryable domain Fail must not retry.
+    const domainFailPromise = client.dispatchCommandWithRetry({
+      type: "thread.unpin",
+      commandId: "cmd-fail-1",
+      threadId: "thread-main-1",
+    });
+    const failReqId = String(ws2.sentFrames.at(-1)!.id);
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: failReqId,
+      exit: {
+        _tag: "Failure",
+        cause: [
+          {
+            _tag: "Fail",
+            error: { _tag: "OrchestrationV2DispatchCommandError", message: "Invalid thread" },
+          },
+        ],
+      },
+    });
+    await expect(domainFailPromise).rejects.toMatchObject({
+      kind: "fail",
+      message: "Invalid thread",
+    });
+    expect(ws2.sentFrames).toHaveLength(2);
+
+    client.close();
+  });
+
+  it("checks session on pre-open 1006 close and server-revoked 1000 close, stops reconnects when unauthenticated, and reopens cleanly on connect()", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const states: CockpitRpcConnectionState[] = [];
+    let sessionValid = false;
+    const checkSession = vi.fn(async () => sessionValid);
+
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      checkSession,
+      reconnectJitterRatio: 0,
+      onStateChange: (next) => states.push(next),
+    });
+
+    // 1. Close before open (HTTP 401 upgrade rejection -> browser close code 1006).
+    client.connect();
+    expect(sockets).toHaveLength(1);
+    sockets[0]!.dropConnection(1006, "");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(checkSession).toHaveBeenCalledTimes(1);
+    expect(client.connectionState).toBe("unauthenticated");
+    vi.advanceTimersByTime(10_000);
+    expect(sockets).toHaveLength(1);
+
+    // 2. Reopening connect() after unauthenticated must work cleanly.
+    sessionValid = true;
+    client.connect();
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.open();
+    expect(client.connectionState).toBe("connected");
+
+    // 3. Server-initiated DELETE /api/auth/session close (code 1000) with revoked session -> unauthenticated.
+    sessionValid = false;
+    sockets[1]!.close(1000, "Session revoked");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(checkSession).toHaveBeenCalledTimes(2);
+    expect(client.connectionState).toBe("unauthenticated");
+    vi.advanceTimersByTime(10_000);
+    expect(sockets).toHaveLength(2);
+    expect(states).toContain("unauthenticated");
+
+    // 4. Network error in checkSession falls back to normal exponential backoff reconnect.
+    checkSession.mockRejectedValueOnce(new Error("Network offline"));
+    client.connect();
+    expect(sockets).toHaveLength(3);
+    sockets[2]!.dropConnection(1006, "Server restarting");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(client.connectionState).toBe("reconnecting");
+    vi.advanceTimersByTime(250);
+    expect(sockets).toHaveLength(4);
+
+    client.close();
+  });
+
+  it("closes orphaned CONNECTING socket when connect() is called again before open", () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      reconnectJitterRatio: 0,
+    });
+
+    client.connect();
+    const ws1 = sockets[0]!;
+    expect(ws1.readyState).toBe(0);
+
+    client.connect();
+    expect(sockets).toHaveLength(2);
+    expect(ws1.closeCalls).toEqual([{ code: 1000, reason: "Replacing connection" }]);
+    expect(ws1.readyState).toBe(3);
+
+    const ws2 = sockets[1]!;
+    ws2.open();
+    expect(client.connectionState).toBe("connected");
+
+    client.close();
+  });
+
+  it("preserves strict v1 -> v2 -> Ack -> onEnd ordering for batched async Chunk followed by Exit", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    client.connect();
+    const ws = sockets[0]!;
+    ws.open();
+
+    const events: string[] = [];
+    let releaseV1!: () => void;
+    let releaseV2!: () => void;
+    let callIndex = 0;
+
+    const sub = client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      {
+        onValue: (value) => {
+          callIndex += 1;
+          if (callIndex === 1) {
+            events.push(`start:v1:${value.kind}`);
+            return new Promise<void>((resolve) => {
+              releaseV1 = () => {
+                events.push("done:v1");
+                resolve();
+              };
+            });
+          }
+          events.push(`start:v2:${value.kind}`);
+          return new Promise<void>((resolve) => {
+            releaseV2 = () => {
+              events.push("done:v2");
+              resolve();
+            };
+          });
+        },
+        onEnd: () => {
+          events.push(`end:acks=${ws.sentFrames.filter((f) => f._tag === "Ack").length}`);
+        },
+      },
+    );
+
+    ws.receiveJson([
+      {
+        _tag: "Chunk",
+        requestId: sub.requestId,
+        values: [{ kind: "snapshot-required" }, { kind: "synchronized" }],
+      },
+      {
+        _tag: "Exit",
+        requestId: sub.requestId,
+        exit: { _tag: "Success", value: null },
+      },
+    ]);
+
+    expect(events).toEqual(["start:v1:snapshot-required"]);
+    expect(ws.sentFrames.filter((f) => f._tag === "Ack")).toHaveLength(0);
+
+    releaseV1();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toEqual(["start:v1:snapshot-required", "done:v1", "start:v2:synchronized"]);
+    expect(ws.sentFrames.filter((f) => f._tag === "Ack")).toHaveLength(0);
+
+    releaseV2();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toEqual([
+      "start:v1:snapshot-required",
+      "done:v1",
+      "start:v2:synchronized",
+      "done:v2",
+      "end:acks=1",
+    ]);
+
+    client.close();
+  });
+
+  it("isolates synchronous and async onValue throws, sends Interrupt, calls onError, and delivers co-batched frames to sibling streams", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    client.connect();
+    const ws = sockets[0]!;
+    ws.open();
+
+    const syncErrors: CockpitRpcError[] = [];
+    const siblingValues: string[] = [];
+
+    const badSub = client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      {
+        onValue: () => {
+          throw new Error("boom sync");
+        },
+        onError: (err) => syncErrors.push(err),
+      },
+    );
+    const siblingSub = client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      {
+        onValue: (item) => {
+          siblingValues.push(item.kind);
+        },
+      },
+    );
+
+    ws.receiveJson([
+      { _tag: "Chunk", requestId: badSub.requestId, values: [{ kind: "synchronized" }] },
+      { _tag: "Chunk", requestId: siblingSub.requestId, values: [{ kind: "synchronized" }] },
+    ]);
+
+    expect(syncErrors).toHaveLength(1);
+    expect(syncErrors[0]?.message).toBe("boom sync");
+    expect(ws.sentFrames).toContainEqual({ _tag: "Interrupt", requestId: badSub.requestId });
+    expect(siblingValues).toEqual(["synchronized"]);
+
+    // Async rejection in onValue also sends Interrupt and triggers onError.
+    const asyncErrors: CockpitRpcError[] = [];
+    let asyncEndCalled = false;
+    const asyncBadSub = client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      {
+        onValue: async () => {
+          throw new Error("boom async");
+        },
+        onError: (err) => asyncErrors.push(err),
+        onEnd: () => {
+          asyncEndCalled = true;
+        },
+      },
+    );
+    ws.receiveJson([
+      { _tag: "Chunk", requestId: asyncBadSub.requestId, values: [{ kind: "synchronized" }] },
+      { _tag: "Exit", requestId: asyncBadSub.requestId, exit: { _tag: "Success", value: null } },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(asyncErrors).toHaveLength(1);
+    expect(asyncErrors[0]?.message).toBe("boom async");
+    expect(asyncEndCalled).toBe(false);
+    expect(ws.sentFrames).toContainEqual({ _tag: "Interrupt", requestId: asyncBadSub.requestId });
+
+    client.close();
+  });
+
+  it("closes the socket and schedules reconnect upon receiving a socket-level Defect frame", () => {
+    const sockets: FakeWebSocket[] = [];
+    const reconnects: number[] = [];
+    const defects: CockpitRpcError[] = [];
+
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      reconnectJitterRatio: 0,
+      onDefect: (err) => defects.push(err),
+      onReconnect: (attempt) => reconnects.push(attempt),
+    });
+
+    client.connect();
+    const ws1 = sockets[0]!;
+    ws1.open();
+
+    const streamErrors: CockpitRpcError[] = [];
+    client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      {
+        onValue: () => undefined,
+        onError: (err) => streamErrors.push(err),
+      },
+    );
+
+    ws1.receiveJson({ _tag: "Defect", defect: { message: "Protocol frame defect" } });
+    expect(defects).toHaveLength(1);
+    expect(streamErrors).toHaveLength(1);
+    expect(ws1.closeCalls).toEqual([{ code: 1011, reason: "RPC defect" }]);
+    expect(client.connectionState).toBe("reconnecting");
+
+    vi.advanceTimersByTime(250);
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.open();
+    expect(client.connectionState).toBe("connected");
+    expect(reconnects).toEqual([1]);
+
+    client.close();
+  });
+
+  it("transitions out of connected before closing on watchdog timeout so subscribe() during async CLOSING never reports 'WebSocket is connected' or double-fires disconnect", async () => {
+    class AsyncClosingWebSocket extends FakeWebSocket {
+      private pendingClose: { readonly code: number; readonly reason: string } | null = null;
+
+      override close(code = 1000, reason = ""): void {
+        this.closeCalls.push({ code, reason });
+        if (this.readyState === 3) return;
+        // Simulate browser WebSocket entering CLOSING (readyState = 2) before async close event fires.
+        this.readyState = 2;
+        this.pendingClose = { code, reason };
+      }
+
+      finishClose(): void {
+        if (this.pendingClose === null || this.readyState === 3) return;
+        const { code, reason } = this.pendingClose;
+        this.pendingClose = null;
+        this.readyState = 3;
+        this.dropConnection(code, reason);
+      }
+    }
+
+    const sockets: AsyncClosingWebSocket[] = [];
+    const disconnects: Array<{ readonly code: number; readonly reason: string }> = [];
+
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        const ws = new AsyncClosingWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      reconnectJitterRatio: 0,
+      onDisconnect: (info) => disconnects.push({ code: info.code, reason: info.reason }),
+    });
+
+    client.connect();
+    const ws1 = sockets[0]!;
+    ws1.open();
+
+    const inFlight = client.callUnary(
+      "projects.ensureScratch",
+      {},
+      { timeoutMs: COCKPIT_WS_WATCHDOG_TIMEOUT_MS + 10_000 },
+    );
+
+    // Trigger watchdog timeout while browser socket stays in readyState=2 (CLOSING).
+    vi.advanceTimersByTime(COCKPIT_WS_WATCHDOG_TIMEOUT_MS);
+    expect(ws1.readyState).toBe(2);
+    expect(ws1.closeCalls).toEqual([{ code: 4000, reason: "Heartbeat watchdog timeout" }]);
+    expect(client.connectionState).toBe("reconnecting");
+    expect(disconnects).toEqual([{ code: 4000, reason: "Heartbeat watchdog timeout" }]);
+
+    // Subscribe during the CLOSING window must reflect reconnecting, never "WebSocket is connected".
+    let caughtError: unknown = null;
+    try {
+      client.subscribe("orchestration.subscribeShell", {}, { onValue: () => undefined });
+    } catch (error) {
+      caughtError = error;
+    }
+    expect(caughtError).toBeInstanceOf(CockpitRpcError);
+    expect((caughtError as CockpitRpcError).message).toContain("WebSocket is reconnecting");
+    expect((caughtError as CockpitRpcError).message).not.toContain("WebSocket is connected");
+
+    await expect(inFlight).rejects.toMatchObject({
+      kind: "disconnected",
+      retryable: true,
+    });
+
+    // Delayed browser close event must not double-fire onDisconnect or schedule a second reconnect.
+    ws1.finishClose();
+    expect(disconnects).toHaveLength(1);
+
+    vi.advanceTimersByTime(250);
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.open();
+    expect(client.connectionState).toBe("connected");
+
+    client.close();
+  });
+});

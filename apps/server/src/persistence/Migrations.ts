@@ -1,0 +1,137 @@
+import * as Migrator from "effect/sql/Migrator";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
+import {
+  DATABASE_MIGRATION_PROGRESS_MESSAGE,
+  DATABASE_MIGRATIONS_FINISHED_MESSAGE,
+  DATABASE_MIGRATIONS_STARTED_MESSAGE,
+} from "@hobotnica/shared/databaseMigrationLog";
+
+import Migration0001 from "./Migrations/001_HobotnicaInitial.ts";
+import Migration0002 from "./Migrations/002_ActiveShellIndexDelegatedAndWorkflowStep.ts";
+
+const migrationEntries = [
+  [1, "HobotnicaInitial", Migration0001],
+  [2, "ActiveShellIndexDelegatedAndWorkflowStep", Migration0002],
+] as const;
+
+export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
+
+const makeMigrationLoader = (throughId?: number) =>
+  Migrator.fromRecord(
+    Object.fromEntries(
+      migrationEntries
+        .filter(([id]) => throughId === undefined || id <= throughId)
+        .map(([id, name, migration]) => [`${id}_${name}`, migration]),
+    ),
+  );
+
+const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
+
+// Mirrors the Migrator, which runs only ids above the highest recorded.
+export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (tables.length === 0) return true;
+  const rows = yield* sql<{ readonly latestId: number | null }>`
+    SELECT MAX(migration_id) AS latestId
+    FROM effect_sql_migrations
+  `;
+  return (rows[0]?.latestId ?? 0) < latestMigrationId;
+});
+
+const run = Migrator.make({});
+
+export interface RunMigrationsOptions {
+  readonly toMigrationInclusive?: number | undefined;
+}
+
+export const runMigrations = Effect.fn("runMigrations")(function* ({
+  toMigrationInclusive,
+}: RunMigrationsOptions = {}) {
+  const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
+  // The desktop waits past its readiness budget until the finished line follows this one.
+  const hasPending = yield* hasPendingMigrations();
+  if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+  const sql = yield* SqlClient.SqlClient;
+  const ledger = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  const verifyRecordedHistory = Effect.gen(function* () {
+    const recorded = yield* sql<{
+      readonly migration_id: number;
+      readonly name: string;
+    }>`SELECT migration_id, name FROM effect_sql_migrations`;
+    const manifestNames = new Map<number, string>(migrationEntries.map(([id, name]) => [id, name]));
+    const divergent = recorded.flatMap((row) => {
+      const expected = manifestNames.get(row.migration_id);
+      if (expected === undefined) {
+        return [`${row.migration_id}:${row.name} (unknown to this build)`];
+      }
+      return expected === row.name
+        ? []
+        : [`${row.migration_id}:${row.name} (this build: ${expected})`];
+    });
+    if (divergent.length > 0) {
+      return yield* new Migrator.MigrationError({
+        kind: "BadState",
+        message: `Database migration history diverges from Hobotnica's clean-break schema (${divergent.join(", ")}). Refusing to open an incompatible or legacy database; use a fresh Hobotnica database directory instead.`,
+      });
+    }
+  });
+
+  if (ledger.length > 0) {
+    yield* verifyRecordedHistory;
+  }
+
+  const [latest] =
+    ledger.length === 0
+      ? []
+      : yield* sql<{
+          readonly id: number | null;
+        }>`SELECT MAX(migration_id) AS id FROM effect_sql_migrations`;
+  const latestRecordedId = latest?.id ?? 0;
+  const pending = migrationEntries.filter(
+    ([id]) =>
+      id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
+  );
+  // One transaction per migration: an index build on a large database can take minutes, and a
+  // restart then resumes after the last finished migration instead of rolling all of them back.
+  const executedMigrations: Array<readonly [id: number, name: string]> = [];
+  yield* Effect.gen(function* () {
+    for (const [index, [id, name]] of pending.entries()) {
+      if (Option.isSome(progress)) {
+        yield* Ref.set(progress.value.current, { current: index + 1, total: pending.length });
+      }
+      if (latestRecordedId > 0) {
+        yield* Effect.log(
+          `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${index + 1} of ${pending.length})`,
+        ).pipe(
+          Effect.annotateLogs({
+            migration: `${id}_${name}`,
+            progress: `${index + 1} of ${pending.length}`,
+          }),
+        );
+      }
+      executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
+    }
+  }).pipe(
+    Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
+  );
+  const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
+  yield* migrations.length === 0
+    ? Effect.logDebug("Database schema is current")
+    : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
+
+  if (ledger.length === 0 && executedMigrations.length === 0) {
+    return executedMigrations;
+  }
+
+  yield* verifyRecordedHistory;
+  return executedMigrations;
+});

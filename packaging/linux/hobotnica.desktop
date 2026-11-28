@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Хоботница (Hobotnica)
+Comment=Minimal multi-provider coding agent cockpit
+Exec="@HOBOTNICA_OPEN_BIN@"
+Icon=@HOBOTNICA_ICON@
+Terminal=false
+Categories=Development;IDE;
+StartupNotify=true
+StartupWMClass=chrome-127.0.0.1__-Hobotnica

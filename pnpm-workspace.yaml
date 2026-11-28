@@ -1,0 +1,140 @@
+packages:
+  - apps/*
+  - oxlint-plugin-t3code
+  - packages/*
+  - scripts
+
+allowBuilds:
+  bufferutil: false
+  esbuild: true
+  utf-8-validate: false
+
+catalog:
+  "@effect/graphql-generator": 4.1.5
+  "@effect/openapi-generator": 4.1.5
+  "@effect/platform-node": 4.1.5
+  "@effect/platform-node-shared": 4.1.5
+  "@effect/vitest": 4.1.5
+  "@noble/curves": 1.9.1
+  "@noble/hashes": 1.8.0
+  "@pierre/highlights": 0.5.1
+  "@tailwindcss/node": 4.3.3
+  "@tailwindcss/oxide": 4.3.3
+  "@tailwindcss/vite": 4.3.3
+  "@types/node": 24.12.4
+  "@types/react": ~19.3.0
+  "@types/react-dom": ~19.3.0
+  "@types/ws": 8.18.2
+  effect: 4.1.5
+  jose: 6.2.2
+  lightningcss: 1.33.0
+  pele: ^1.8.0
+  react: 19.3.0
+  react-dom: 19.3.0
+  tailwindcss: 4.3.3
+  tldts: 7.4.2
+  undici: 8.12.4
+  vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
+  vite-plus: 1.8.0
+  ws: 8.22.0
+  yaml: ^2.9.0
+  mdast-util-directive: 3.1.0
+  micromark-extension-directive: 4.0.0
+  micromark-util-character: 2.1.1
+  micromark-util-decode-string: 2.0.1
+  micromark-util-types: 2.0.2
+  rehype-raw: 7.0.0
+  rehype-sanitize: 6.0.0
+  remark-breaks: 4.0.0
+  remark-gfm: 4.0.1
+  remark-parse: 11.0.0
+  remark-rehype: 11.1.2
+  unified: 11.0.5
+
+overrides:
+  "@exodus/bytes": 1.15.1
+  mdast-util-math: 3.0.0
+  micromark-extension-llm-math: 3.1.0
+  micromark: 4.0.2
+  mdast-util-to-hast: 13.2.1
+  "@exodus/bytes>@noble/hashes": "1.8.0"
+  "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-darwin-arm64": "-"
+  "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-darwin-x64": "-"
+  "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-linux-arm64": "-"
+  "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "-"
+  "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-linux-x64": "-"
+  "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-linux-x64-musl": "-"
+  "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-win32-arm64": "-"
+  "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-win32-x64": "-"
+  "@effect/platform-node": "catalog:"
+  "@effect/platform-node-shared": "catalog:"
+  "@effect/vitest": "catalog:"
+  "@effect/vitest>vitest": "-"
+  "remark-math>micromark-extension-math": npm:micromark-extension-llm-math@3.1.0
+  micromark-extension-gfm-table: 2.1.1
+  "@tailwindcss/node": "catalog:"
+  "@tailwindcss/oxide": "catalog:"
+  "@tailwindcss/vite": "catalog:"
+  "@types/node": "catalog:"
+  effect: "catalog:"
+  lightningcss: "catalog:"
+  tailwindcss: "catalog:"
+  "@types/ws@^8": "catalog:"
+  "undici@^8": "catalog:"
+  "ws@^8": "catalog:"
+  vite: "catalog:"
+  vite-plus: "catalog:"
+  yaml: "catalog:"
+
+packageExtensions:
+  "@effect/vitest@*":
+    dependencies:
+      vite-plus: "catalog:"
+
+patchedDependencies:
+  "@exodus/bytes@1.15.1": patches/@exodus__bytes@1.15.1.patch
+  mdast-util-math@3.0.0: patches/mdast-util-math@3.0.0.patch
+  micromark-extension-llm-math@3.1.0: patches/micromark-extension-llm-math@3.1.0.patch
+  micromark-extension-gfm-table@2.1.1: patches/micromark-extension-gfm-table@2.1.1.patch
+  micromark@4.0.2: patches/micromark@4.0.2.patch
+  mdast-util-to-hast@13.2.1: patches/mdast-util-to-hast@13.2.1.patch
+  "@effect/vitest@4.1.5": patches/@effect__vitest@4.1.5.patch
+  "@effect/platform-node-shared@4.1.5": patches/@effect__platform-node-shared@4.1.5.patch
+  effect@4.1.5: patches/effect@4.1.5.patch
+
+strictPeerDependencies: true
+
+peerDependencyRules:
+  allowAny:
+    - typescript
+    - vite
+  allowedVersions:
+    vite: "*"
+
+minimumReleaseAgeExclude:
+  - "@effect/tsgo-darwin-arm64@0.67.1"
+  - "@effect/tsgo-darwin-x64@0.67.1"
+  - "@effect/tsgo-linux-arm64@0.67.1"
+  - "@effect/tsgo-linux-arm@0.67.1"
+  - "@effect/tsgo-linux-x64@0.67.1"
+  - "@effect/tsgo-win32-arm64@0.67.1"
+  - "@effect/tsgo-win32-x64@0.67.1"
+  - "@effect/tsgo@0.67.1"
+  - "@anthropic-ai/claude-agent-sdk@0.3.321"
+  - "@pierre/highlights@0.5.1"
+  - "@effect/graphql-generator@4.1.5"
+  - "@effect/openapi-generator@4.1.5"
+  - "@effect/platform-node-shared@4.1.5"
+  - "@effect/platform-node@4.1.5"
+  - "@effect/vitest@4.1.5"
+  - effect@4.1.5
+  - "@voidzero-dev/vite-plus-core@8.3.8001"
+  - "@voidzero-dev/vite-plus-darwin-arm64@1.8.0"
+  - "@voidzero-dev/vite-plus-darwin-x64@1.8.0"
+  - "@voidzero-dev/vite-plus-linux-arm64-gnu@1.8.0"
+  - "@voidzero-dev/vite-plus-linux-arm64-musl@1.8.0"
+  - "@voidzero-dev/vite-plus-linux-x64-gnu@1.8.0"
+  - "@voidzero-dev/vite-plus-linux-x64-musl@1.8.0"
+  - "@voidzero-dev/vite-plus-win32-arm64-msvc@1.8.0"
+  - "@voidzero-dev/vite-plus-win32-x64-msvc@1.8.0"
+  - vite-plus@1.8.0

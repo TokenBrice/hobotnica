@@ -1,0 +1,1045 @@
+import type {
+  WireOrchestrationProjectShell,
+  WireOrchestrationV2AppThread,
+  WireOrchestrationV2OlderSettledCursor,
+  WireOrchestrationV2OlderSettledThreads,
+  WireOrchestrationV2OlderSettledThreadsPage,
+  WireOrchestrationV2PendingRuntimeRequestSummary,
+  WireOrchestrationV2ShellHttpSnapshot,
+  WireOrchestrationV2ShellSnapshot,
+  WireOrchestrationV2ShellStreamItem,
+  WireOrchestrationV2ThreadShell,
+  WireThreadPullRequestLink,
+} from "@hobotnica/contracts/cockpitWireTypes";
+
+export type NavTab = "active" | "settled";
+
+export interface ShellState {
+  readonly cursor: number | null;
+  readonly synchronized: boolean;
+  readonly snapshotRequired: boolean;
+  readonly projectIdentities: string | null;
+  readonly projectsById: Readonly<Record<string, WireOrchestrationProjectShell>>;
+  readonly threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>;
+  readonly archivedThreadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>;
+  readonly olderSettled: WireOrchestrationV2OlderSettledThreads | null;
+  readonly olderSettledCursor: WireOrchestrationV2OlderSettledCursor | null;
+  readonly olderSettledCursorsByProjectId: Readonly<
+    Record<string, WireOrchestrationV2OlderSettledCursor | null>
+  >;
+  readonly olderSettledGeneration: number;
+  readonly olderSettledLoading: boolean;
+}
+
+export interface NavThreadSummary {
+  readonly thread: WireOrchestrationV2ThreadShell;
+  readonly settled: boolean;
+  readonly activeSubagentCount: number;
+  readonly pendingOperatorActionCount: number;
+  readonly primaryPullRequest: WireThreadPullRequestLink | null;
+  readonly pullRequestCount: number;
+}
+
+export interface NavProjectGroup {
+  readonly project: WireOrchestrationProjectShell;
+  readonly threads: ReadonlyArray<NavThreadSummary>;
+  readonly olderSettledCount: number;
+}
+
+export function createInitialShellState(): ShellState {
+  return {
+    cursor: null,
+    synchronized: false,
+    snapshotRequired: false,
+    projectIdentities: null,
+    projectsById: {},
+    threadsById: {},
+    archivedThreadsById: {},
+    olderSettled: null,
+    olderSettledCursor: null,
+    olderSettledCursorsByProjectId: {},
+    olderSettledGeneration: 0,
+    olderSettledLoading: false,
+  };
+}
+
+function indexById<T extends { readonly id: string }>(items: ReadonlyArray<T>): Record<string, T> {
+  const map: Record<string, T> = {};
+  for (const item of items) {
+    map[item.id] = item;
+  }
+  return map;
+}
+
+function totalOlderSettledCount(
+  counts: ReadonlyArray<{ readonly projectId: string; readonly count: number }> | undefined,
+): number {
+  if (!counts) return 0;
+  let total = 0;
+  for (const entry of counts) {
+    total += entry.count;
+  }
+  return total;
+}
+
+export function olderSettledScopeKey(projectIds?: ReadonlyArray<string>): string | null {
+  if (!projectIds || projectIds.length === 0) return null;
+  return JSON.stringify([...new Set(projectIds)].toSorted());
+}
+
+export function selectOlderSettledCursorForScope(
+  state: ShellState,
+  scope: string | ReadonlyArray<string> | null | undefined,
+): WireOrchestrationV2OlderSettledCursor | null {
+  const scopeIds =
+    typeof scope === "string" ? (scope ? [scope] : null) : scope?.length ? scope : null;
+  const scopeKey = scopeIds ? olderSettledScopeKey(scopeIds) : null;
+  if (scopeKey === null) return state.olderSettledCursor;
+  if (scopeKey in state.olderSettledCursorsByProjectId) {
+    return state.olderSettledCursorsByProjectId[scopeKey] ?? null;
+  }
+  if (state.olderSettled === null) return state.olderSettledCursor;
+  if (
+    scopeIds!.some(
+      (id) =>
+        state.olderSettledCursorsByProjectId[olderSettledScopeKey([id])!] !== null &&
+        state.olderSettled!.counts.some((entry) => entry.projectId === id && entry.count > 0),
+    )
+  ) {
+    return (
+      state.olderSettledCursor ??
+      (state.olderSettled.before.length > 0 ? { settledAt: state.olderSettled.before } : null)
+    );
+  }
+  return null;
+}
+
+function applyAuthoritativeShellSnapshot(
+  state: ShellState,
+  snapshot: WireOrchestrationV2ShellSnapshot,
+  projectIdentities?: string | null,
+): ShellState {
+  const nextThreadsById = indexById(snapshot.threads);
+  const nextArchivedById = indexById(snapshot.archivedThreads);
+
+  // Preserve already-paged-in settled threads that an authoritative active snapshot omits.
+  for (const [id, existing] of Object.entries(state.threadsById)) {
+    if (id in nextThreadsById || id in nextArchivedById) continue;
+    if (existing.deletedAt !== null || existing.archivedAt !== null) continue;
+    if (!isThreadSettled(existing)) continue;
+    nextThreadsById[id] = existing;
+  }
+
+  const olderSettled = snapshot.olderSettled ?? null;
+  const hasOlder = olderSettled !== null && totalOlderSettledCount(olderSettled.counts) > 0;
+  const sameBefore = hasOlder && state.olderSettled?.before === olderSettled.before;
+  const nextCountByProject = sameBefore
+    ? new Map(olderSettled.counts.map((entry) => [entry.projectId, entry.count]))
+    : null;
+  const prevCountByProject = sameBefore
+    ? new Map((state.olderSettled?.counts ?? []).map((entry) => [entry.projectId, entry.count]))
+    : null;
+  const anyCountIncreased =
+    sameBefore &&
+    olderSettled.counts.some(
+      (entry) => entry.count > (prevCountByProject!.get(entry.projectId) ?? 0),
+    );
+
+  const nextOlderSettledCursor: WireOrchestrationV2OlderSettledCursor | null = !hasOlder
+    ? null
+    : sameBefore &&
+        !anyCountIncreased &&
+        (state.olderSettledCursor === null ||
+          isBeforeIso(state.olderSettledCursor.settledAt, olderSettled.before))
+      ? state.olderSettledCursor
+      : { settledAt: olderSettled.before };
+
+  const nextOlderSettledCursorsByProjectId: Record<
+    string,
+    WireOrchestrationV2OlderSettledCursor | null
+  > = {};
+  if (sameBefore) {
+    for (const [scopeKey, cursor] of Object.entries(state.olderSettledCursorsByProjectId)) {
+      const scopeIds = JSON.parse(scopeKey) as ReadonlyArray<string>;
+      if (
+        !scopeIds.some((id) => (nextCountByProject!.get(id) ?? 0) > 0) ||
+        scopeIds.some(
+          (id) => (nextCountByProject!.get(id) ?? 0) > (prevCountByProject!.get(id) ?? 0),
+        )
+      ) {
+        continue;
+      }
+      if (cursor === null || isBeforeIso(cursor.settledAt, olderSettled.before)) {
+        nextOlderSettledCursorsByProjectId[scopeKey] = cursor;
+      }
+    }
+  }
+
+  const paginationReset = !hasOlder || !sameBefore || anyCountIncreased;
+
+  return {
+    ...state,
+    cursor: snapshot.snapshotSequence,
+    snapshotRequired: false,
+    projectIdentities:
+      projectIdentities === undefined ? state.projectIdentities : projectIdentities,
+    projectsById: indexById(snapshot.projects),
+    threadsById: nextThreadsById,
+    archivedThreadsById: nextArchivedById,
+    olderSettled,
+    olderSettledCursor: nextOlderSettledCursor,
+    olderSettledCursorsByProjectId: nextOlderSettledCursorsByProjectId,
+    olderSettledGeneration: paginationReset
+      ? state.olderSettledGeneration + 1
+      : state.olderSettledGeneration,
+    olderSettledLoading: false,
+  };
+}
+
+export function applyShellHttpSnapshot(
+  state: ShellState,
+  snapshot: WireOrchestrationV2ShellHttpSnapshot,
+): ShellState {
+  return applyAuthoritativeShellSnapshot(state, snapshot, snapshot.projectIdentities ?? null);
+}
+
+export function applyOlderSettledThreadsPage(
+  state: ShellState,
+  page: WireOrchestrationV2OlderSettledThreadsPage,
+  limit = 25,
+  projectIds?: ReadonlyArray<string>,
+): ShellState {
+  const nextThreadsById: Record<string, WireOrchestrationV2ThreadShell> = { ...state.threadsById };
+  for (const thread of page.threads) {
+    nextThreadsById[thread.id] = thread;
+  }
+
+  const scopeKey = olderSettledScopeKey(projectIds);
+  const hasPageCounts = Array.isArray(page.counts) && page.counts.length > 0;
+
+  if (limit === 0) {
+    const counts = page.counts ?? [];
+    if (scopeKey !== null) {
+      const scopeSet = new Set(projectIds!);
+      const remainingForScope = counts.reduce(
+        (sum, entry) => sum + (scopeSet.has(entry.projectId) ? entry.count : 0),
+        0,
+      );
+      const nextScopeCursor =
+        remainingForScope > 0 ? selectOlderSettledCursorForScope(state, projectIds) : null;
+      return {
+        ...state,
+        threadsById: nextThreadsById,
+        olderSettledCursorsByProjectId: {
+          ...state.olderSettledCursorsByProjectId,
+          [scopeKey]: nextScopeCursor,
+        },
+        olderSettledLoading: false,
+      };
+    }
+
+    const remainingTotal = totalOlderSettledCount(counts);
+    const nextCursor = remainingTotal > 0 ? state.olderSettledCursor : null;
+    const nextOlderSettled: WireOrchestrationV2OlderSettledThreads | null =
+      state.olderSettled === null
+        ? remainingTotal > 0 && nextCursor !== null
+          ? {
+              before: nextCursor.settledAt,
+              asOfSequence: page.snapshotSequence,
+              counts,
+            }
+          : null
+        : {
+            ...state.olderSettled,
+            asOfSequence: page.snapshotSequence,
+            counts,
+          };
+    const nextCursorsByProject =
+      nextCursor === null
+        ? Object.fromEntries([
+            ...Object.keys(state.olderSettledCursorsByProjectId).map((key) => [key, null] as const),
+            ...(state.olderSettled?.counts ?? []).map(
+              (entry) => [olderSettledScopeKey([entry.projectId])!, null] as const,
+            ),
+          ])
+        : state.olderSettledCursorsByProjectId;
+    return {
+      ...state,
+      threadsById: nextThreadsById,
+      olderSettled: nextOlderSettled,
+      olderSettledCursor: nextCursor,
+      olderSettledCursorsByProjectId: nextCursorsByProject,
+      olderSettledLoading: false,
+    };
+  }
+
+  // Server returns counts only when limit === 0; gate paging on returned page size and keep counts.
+  const lastThread = page.threads.at(-1);
+  const hasMore =
+    page.threads.length >= limit && lastThread !== undefined && lastThread.settledAt !== null;
+  const nextCursor: WireOrchestrationV2OlderSettledCursor | null = hasMore
+    ? { settledAt: lastThread.settledAt!, threadId: lastThread.id }
+    : null;
+  const preservedCounts = hasPageCounts ? page.counts : (state.olderSettled?.counts ?? []);
+
+  if (scopeKey !== null) {
+    const nextOlderSettled: WireOrchestrationV2OlderSettledThreads | null =
+      state.olderSettled === null
+        ? hasPageCounts
+          ? {
+              before: nextCursor?.settledAt ?? lastThread?.settledAt ?? "",
+              asOfSequence: page.snapshotSequence,
+              counts: preservedCounts,
+            }
+          : null
+        : {
+            ...state.olderSettled,
+            asOfSequence: page.snapshotSequence,
+            counts: preservedCounts,
+          };
+    return {
+      ...state,
+      threadsById: nextThreadsById,
+      olderSettled: nextOlderSettled,
+      olderSettledCursorsByProjectId: {
+        ...state.olderSettledCursorsByProjectId,
+        [scopeKey]: nextCursor,
+      },
+      olderSettledLoading: false,
+    };
+  }
+
+  const nextOlderSettled: WireOrchestrationV2OlderSettledThreads | null =
+    state.olderSettled === null
+      ? nextCursor !== null || preservedCounts.length > 0
+        ? {
+            before: nextCursor?.settledAt ?? lastThread?.settledAt ?? "",
+            asOfSequence: page.snapshotSequence,
+            counts: preservedCounts,
+          }
+        : null
+      : {
+          ...state.olderSettled,
+          // Keep original `before` watermark whenever counts are preserved so selectors can subtract newly paged-in threads cleanly.
+          ...(hasPageCounts && nextCursor !== null ? { before: nextCursor.settledAt } : {}),
+          asOfSequence: page.snapshotSequence,
+          counts: preservedCounts,
+        };
+
+  let nextCursorsByProject = state.olderSettledCursorsByProjectId;
+  if (nextCursor === null) {
+    const exhausted: Record<string, WireOrchestrationV2OlderSettledCursor | null> = {
+      ...state.olderSettledCursorsByProjectId,
+    };
+    for (const key of Object.keys(exhausted)) {
+      exhausted[key] = null;
+    }
+    for (const entry of preservedCounts) {
+      exhausted[olderSettledScopeKey([entry.projectId])!] = null;
+    }
+    nextCursorsByProject = exhausted;
+  } else if (Object.keys(state.olderSettledCursorsByProjectId).length > 0) {
+    const advanced: Record<string, WireOrchestrationV2OlderSettledCursor | null> = {
+      ...state.olderSettledCursorsByProjectId,
+    };
+    for (const [projectId, existingCursor] of Object.entries(advanced)) {
+      if (existingCursor !== null && isBeforeIso(nextCursor.settledAt, existingCursor.settledAt)) {
+        advanced[projectId] = nextCursor;
+      }
+    }
+    nextCursorsByProject = advanced;
+  }
+
+  return {
+    ...state,
+    threadsById: nextThreadsById,
+    olderSettled: nextOlderSettled,
+    olderSettledCursor: nextCursor,
+    olderSettledCursorsByProjectId: nextCursorsByProject,
+    olderSettledLoading: false,
+  };
+}
+
+export function applyShellStreamItem(
+  state: ShellState,
+  item: WireOrchestrationV2ShellStreamItem,
+): ShellState {
+  switch (item.kind) {
+    case "synchronized":
+      return { ...state, synchronized: true, snapshotRequired: false };
+    case "snapshot-required":
+      return { ...state, snapshotRequired: true };
+    case "snapshot": {
+      // Enrichment snapshots carry resolved repository identities with empty thread lists and must not wipe threads.
+      const isEnrichmentRefresh =
+        item.resolvedRepositoryIdentityRoots !== undefined &&
+        item.snapshot.threads.length === 0 &&
+        item.snapshot.archivedThreads.length === 0;
+      if (isEnrichmentRefresh) {
+        if (item.snapshot.projects.length === 0) return state;
+        const projectsById: Record<string, WireOrchestrationProjectShell> = {
+          ...state.projectsById,
+        };
+        for (const project of item.snapshot.projects) {
+          projectsById[project.id] = project;
+        }
+        return {
+          ...state,
+          projectsById,
+        };
+      }
+      return applyAuthoritativeShellSnapshot(state, item.snapshot);
+    }
+    case "project.updated": {
+      const nextCursor = Math.max(state.cursor ?? 0, item.sequence);
+      return {
+        ...state,
+        cursor: nextCursor,
+        projectsById: {
+          ...state.projectsById,
+          [item.project.id]: item.project,
+        },
+      };
+    }
+    case "project.removed": {
+      const nextCursor = Math.max(state.cursor ?? 0, item.sequence);
+      if (!(item.projectId in state.projectsById)) {
+        return nextCursor === state.cursor ? state : { ...state, cursor: nextCursor };
+      }
+      const { [item.projectId]: _removed, ...rest } = state.projectsById;
+      return {
+        ...state,
+        cursor: nextCursor,
+        projectsById: rest,
+      };
+    }
+    case "thread.updated": {
+      const nextCursor = Math.max(state.cursor ?? 0, item.sequence);
+      if (item.location === "archive") {
+        const { [item.thread.id]: _fromActive, ...activeRest } = state.threadsById;
+        return {
+          ...state,
+          cursor: nextCursor,
+          threadsById: activeRest,
+          archivedThreadsById: {
+            ...state.archivedThreadsById,
+            [item.thread.id]: item.thread,
+          },
+        };
+      }
+      const { [item.thread.id]: _fromArchive, ...archiveRest } = state.archivedThreadsById;
+      return {
+        ...state,
+        cursor: nextCursor,
+        threadsById: {
+          ...state.threadsById,
+          [item.thread.id]: item.thread,
+        },
+        archivedThreadsById: archiveRest,
+      };
+    }
+    case "thread.removed": {
+      const nextCursor = Math.max(state.cursor ?? 0, item.sequence);
+      if (item.location === "archive") {
+        if (!(item.threadId in state.archivedThreadsById)) {
+          return nextCursor === state.cursor ? state : { ...state, cursor: nextCursor };
+        }
+        const { [item.threadId]: _removed, ...rest } = state.archivedThreadsById;
+        return {
+          ...state,
+          cursor: nextCursor,
+          archivedThreadsById: rest,
+        };
+      }
+      if (!(item.threadId in state.threadsById)) {
+        return nextCursor === state.cursor ? state : { ...state, cursor: nextCursor };
+      }
+      const { [item.threadId]: _removed, ...rest } = state.threadsById;
+      return {
+        ...state,
+        cursor: nextCursor,
+        threadsById: rest,
+      };
+    }
+    default:
+      return state;
+  }
+}
+
+export function isListedOrchestratorThread(
+  thread: Pick<
+    WireOrchestrationV2ThreadShell,
+    "lineage" | "deletedAt" | "archivedAt" | "delegatedFrom"
+  >,
+): boolean {
+  if (thread.deletedAt !== null || thread.archivedAt !== null) return false;
+  if (thread.delegatedFrom != null) return false;
+  return (
+    thread.lineage.relationshipToParent !== "subagent" &&
+    thread.lineage.sideChat !== true &&
+    thread.lineage.workflowStep !== true
+  );
+}
+
+export function isThreadSettled(
+  thread: Pick<WireOrchestrationV2ThreadShell, "settledOverride" | "settledAt">,
+): boolean {
+  if (thread.settledOverride === "settled") return true;
+  if (thread.settledOverride === "active") return false;
+  return thread.settledAt !== null;
+}
+
+function ownPendingOperatorActionCount(thread: WireOrchestrationV2ThreadShell): number {
+  if (typeof thread.pendingOperatorActionCount === "number") {
+    return Math.max(0, thread.pendingOperatorActionCount);
+  }
+  return thread.pendingRuntimeRequest !== null ? 1 : 0;
+}
+
+export interface ChildPendingRuntimeRequest {
+  readonly threadId: string;
+  readonly title: string;
+  readonly request: WireOrchestrationV2PendingRuntimeRequestSummary;
+}
+
+export function selectChildPendingRuntimeRequestsForRoot(
+  state: ShellState,
+  rootThreadId: string,
+): ReadonlyArray<ChildPendingRuntimeRequest> {
+  const results: ChildPendingRuntimeRequest[] = [];
+  for (const thread of Object.values(state.threadsById)) {
+    if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
+    if (thread.lineage.relationshipToParent !== "subagent") continue;
+    if (thread.lineage.rootThreadId !== rootThreadId) continue;
+    if (thread.pendingRuntimeRequest === null) continue;
+    results.push({
+      threadId: thread.id,
+      title: thread.title,
+      request: thread.pendingRuntimeRequest,
+    });
+  }
+  return results.toSorted((left, right) => {
+    const timeCmp = left.request.createdAt.localeCompare(right.request.createdAt);
+    if (timeCmp !== 0) return timeCmp;
+    return left.threadId.localeCompare(right.threadId);
+  });
+}
+
+export function selectGlobalNeedsYouCount(state: ShellState): number {
+  let total = 0;
+  for (const thread of Object.values(state.threadsById)) {
+    if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
+    total += ownPendingOperatorActionCount(thread);
+  }
+  return total;
+}
+
+export function formatCockpitDocumentTitle(needsYouCount: number): string {
+  return needsYouCount > 0 ? `(${needsYouCount}) Хоботница` : "Хоботница";
+}
+
+function resolvePrimaryPullRequest(thread: WireOrchestrationV2ThreadShell): {
+  readonly primary: WireThreadPullRequestLink | null;
+  readonly count: number;
+} {
+  const links = thread.pullRequests ?? [];
+  if (links.length > 0) {
+    const open = links.find((link) => link.snapshot?.state === "open");
+    return { primary: open ?? links[0] ?? null, count: links.length };
+  }
+  const legacy = thread.linkedPullRequest ?? thread.branchPullRequest ?? null;
+  if (legacy === null) return { primary: null, count: 0 };
+  let host = "unknown";
+  try {
+    host = new URL(legacy.url).hostname.toLowerCase();
+  } catch {
+    host = "unknown";
+  }
+  return {
+    primary: {
+      host,
+      repository: legacy.repository,
+      number: legacy.number,
+      url: legacy.url,
+      source: "manual",
+      linkedAt: thread.updatedAt,
+      snapshot: null,
+      stack: null,
+    },
+    count: 1,
+  };
+}
+
+function compareProjects(
+  left: WireOrchestrationProjectShell,
+  right: WireOrchestrationProjectShell,
+): number {
+  const leftPinned = left.pinnedAt != null ? 1 : 0;
+  const rightPinned = right.pinnedAt != null ? 1 : 0;
+  if (leftPinned !== rightPinned) return rightPinned - leftPinned;
+  return left.title.localeCompare(right.title);
+}
+
+function compareNavThreads(left: NavThreadSummary, right: NavThreadSummary): number {
+  const leftNeeds = left.pendingOperatorActionCount > 0 ? 1 : 0;
+  const rightNeeds = right.pendingOperatorActionCount > 0 ? 1 : 0;
+  if (leftNeeds !== rightNeeds) return rightNeeds - leftNeeds;
+
+  const leftPinned = left.thread.pinnedAt != null ? 1 : 0;
+  const rightPinned = right.thread.pinnedAt != null ? 1 : 0;
+  if (leftPinned !== rightPinned) return rightPinned - leftPinned;
+
+  if (leftPinned === 1 && left.thread.pinOrderKey && right.thread.pinOrderKey) {
+    const orderCmp = left.thread.pinOrderKey.localeCompare(right.thread.pinOrderKey);
+    if (orderCmp !== 0) return orderCmp;
+  }
+
+  const leftTime = left.settled
+    ? (left.thread.settledAt ?? left.thread.updatedAt)
+    : left.thread.updatedAt;
+  const rightTime = right.settled
+    ? (right.thread.settledAt ?? right.thread.updatedAt)
+    : right.thread.updatedAt;
+  const timeCmp = rightTime.localeCompare(leftTime);
+  if (timeCmp !== 0) return timeCmp;
+  return left.thread.id.localeCompare(right.thread.id);
+}
+
+export function selectNavProjectsWithThreads(
+  state: ShellState,
+  tab: NavTab,
+): ReadonlyArray<NavProjectGroup> {
+  const allThreads = Object.values(state.threadsById);
+  const childPendingByRootId = new Map<string, number>();
+
+  for (const thread of allThreads) {
+    if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
+    if (thread.lineage.relationshipToParent !== "subagent") continue;
+    const pending = ownPendingOperatorActionCount(thread);
+    if (pending <= 0) continue;
+    const rootId = thread.lineage.rootThreadId;
+    childPendingByRootId.set(rootId, (childPendingByRootId.get(rootId) ?? 0) + pending);
+  }
+
+  const threadsByProject = new Map<string, NavThreadSummary[]>();
+  for (const thread of allThreads) {
+    if (!isListedOrchestratorThread(thread)) continue;
+    const settled = isThreadSettled(thread);
+    if ((tab === "settled") !== settled) continue;
+    const pr = resolvePrimaryPullRequest(thread);
+    const summary: NavThreadSummary = {
+      thread,
+      settled,
+      activeSubagentCount: thread.activeSubagentCount ?? 0,
+      pendingOperatorActionCount:
+        ownPendingOperatorActionCount(thread) + (childPendingByRootId.get(thread.id) ?? 0),
+      primaryPullRequest: pr.primary,
+      pullRequestCount: pr.count,
+    };
+    const list = threadsByProject.get(thread.projectId) ?? [];
+    list.push(summary);
+    threadsByProject.set(thread.projectId, list);
+  }
+
+  const olderCountsByProject = new Map<string, number>();
+  for (const entry of state.olderSettled?.counts ?? []) {
+    olderCountsByProject.set(entry.projectId, entry.count);
+  }
+
+  const projects = Object.values(state.projectsById)
+    .filter((project) => project.archivedAt == null)
+    .toSorted(compareProjects);
+
+  return projects.map((project) => ({
+    project,
+    threads: (threadsByProject.get(project.id) ?? []).toSorted(compareNavThreads),
+    olderSettledCount: tab === "settled" ? (olderCountsByProject.get(project.id) ?? 0) : 0,
+  }));
+}
+
+export type ThreadCardStatusKind =
+  | "approval"
+  | "input"
+  | "preparing"
+  | "goal"
+  | "working"
+  | "waiting"
+  | "limited"
+  | "failed"
+  | "done"
+  | "idle";
+
+export interface ResolveThreadCardStatusOptions {
+  readonly activeChildCount?: number;
+  readonly childNeedsApproval?: boolean;
+  readonly childNeedsInput?: boolean;
+  readonly childPendingCount?: number;
+  readonly lastVisitedAt?: string | null;
+}
+
+export interface ThreadCardStatus {
+  readonly kind: ThreadCardStatusKind;
+  readonly label: string | null;
+  readonly startedAtMs: number | null;
+  readonly attentionCount: number;
+}
+
+function parseIsoMs(value: string | null | undefined): number | null {
+  if (typeof value !== "string" || value.length === 0) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function isBeforeIso(ts: string, before: string): boolean {
+  const tsMs = Date.parse(ts);
+  const beforeMs = Date.parse(before);
+  if (Number.isFinite(tsMs) && Number.isFinite(beforeMs)) {
+    return tsMs < beforeMs;
+  }
+  return ts < before;
+}
+
+function compareIsoDesc(left: string, right: string): number {
+  const leftMs = Date.parse(left);
+  const rightMs = Date.parse(right);
+  if (Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs !== rightMs) {
+    return rightMs - leftMs;
+  }
+  return right.localeCompare(left);
+}
+
+export function resolveThreadCardStatus(
+  thread: WireOrchestrationV2ThreadShell,
+  options?: ResolveThreadCardStatusOptions,
+): ThreadCardStatus {
+  const ownPending = ownPendingOperatorActionCount(thread);
+  const childPending =
+    options?.childPendingCount !== undefined
+      ? Math.max(0, options.childPendingCount)
+      : options?.childNeedsApproval === true || options?.childNeedsInput === true
+        ? 1
+        : 0;
+  const totalAttentionCount = ownPending + childPending;
+  const runStartedAtMs = parseIsoMs(
+    thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? thread.latestRunRequestedAt,
+  );
+
+  const pendingKind = thread.pendingRuntimeRequest?.kind ?? null;
+  const hasApprovalRequest = pendingKind !== null && pendingKind !== "user_input";
+  const hasUnexplainedOperatorAction = ownPending > 0 && pendingKind !== "user_input";
+
+  if (hasApprovalRequest || options?.childNeedsApproval === true || hasUnexplainedOperatorAction) {
+    return {
+      kind: "approval",
+      label: "Approval",
+      startedAtMs: runStartedAtMs,
+      attentionCount: Math.max(1, totalAttentionCount),
+    };
+  }
+
+  if (pendingKind === "user_input" || options?.childNeedsInput === true) {
+    return {
+      kind: "input",
+      label: "Input",
+      startedAtMs: runStartedAtMs,
+      attentionCount: Math.max(1, totalAttentionCount),
+    };
+  }
+
+  if (thread.activityRunStatus === "preparing" || thread.status === "preparing") {
+    return {
+      kind: "preparing",
+      label: "Preparing",
+      startedAtMs: runStartedAtMs,
+      attentionCount: 0,
+    };
+  }
+
+  const isBlockedOnWait = thread.blockedOnThreadWait === true;
+  const hasPendingBackgroundTasks = (thread.pendingBackgroundTasks?.length ?? 0) > 0;
+  const hasActiveRun =
+    thread.activityRunStatus === "starting" ||
+    thread.activityRunStatus === "running" ||
+    (thread.activityRunStatus === "waiting" && !hasPendingBackgroundTasks) ||
+    thread.status === "starting" ||
+    thread.status === "running";
+  const isActivelyWorking = hasActiveRun && !isBlockedOnWait;
+
+  if (isActivelyWorking && thread.goal?.status === "active") {
+    return {
+      kind: "goal",
+      label: "Goal",
+      startedAtMs: runStartedAtMs,
+      attentionCount: 0,
+    };
+  }
+
+  if (isActivelyWorking) {
+    return {
+      kind: "working",
+      label: "Working",
+      startedAtMs: runStartedAtMs,
+      attentionCount: 0,
+    };
+  }
+
+  const isWaitingOnBackgroundTasks =
+    hasPendingBackgroundTasks &&
+    (thread.activityRunStatus === null ||
+      thread.activityRunStatus === undefined ||
+      thread.activityRunStatus === "waiting");
+  const hasActiveChildren = (options?.activeChildCount ?? 0) > 0;
+  if (
+    isBlockedOnWait ||
+    isWaitingOnBackgroundTasks ||
+    hasActiveChildren ||
+    thread.status === "waiting"
+  ) {
+    return {
+      kind: "waiting",
+      label: "Waiting",
+      startedAtMs: parseIsoMs(
+        thread.latestRunCompletedAt ?? thread.activityRunStartedAt ?? thread.latestRunStartedAt,
+      ),
+      attentionCount: 0,
+    };
+  }
+
+  if (thread.status === "failed" && thread.lastErrorClass === "usage_limit") {
+    return {
+      kind: "limited",
+      label: "Limited",
+      startedAtMs: null,
+      attentionCount: 0,
+    };
+  }
+
+  if (thread.status === "failed") {
+    return {
+      kind: "failed",
+      label: "Failed",
+      startedAtMs: null,
+      attentionCount: 0,
+    };
+  }
+
+  const completedAtMs = parseIsoMs(thread.latestRunCompletedAt);
+  const visitedAtMs = parseIsoMs(options?.lastVisitedAt ?? thread.lastVisitedAt);
+  if (completedAtMs !== null && visitedAtMs !== null && completedAtMs > visitedAtMs) {
+    return {
+      kind: "done",
+      label: "Done",
+      startedAtMs: null,
+      attentionCount: 0,
+    };
+  }
+
+  return {
+    kind: "idle",
+    label: null,
+    startedAtMs: null,
+    attentionCount: 0,
+  };
+}
+
+export interface FlatNavThreadSummary extends NavThreadSummary {
+  readonly project: WireOrchestrationProjectShell | null;
+  readonly childNeedsApproval: boolean;
+  readonly childNeedsInput: boolean;
+}
+
+export interface SelectFlatNavThreadsOptions {
+  readonly projectFilterId?: string | null;
+  readonly query?: string;
+}
+
+export interface FlatNavThreadsResult {
+  readonly pinned: ReadonlyArray<FlatNavThreadSummary>;
+  readonly active: ReadonlyArray<FlatNavThreadSummary>;
+  readonly settled: ReadonlyArray<FlatNavThreadSummary>;
+  readonly settledTotalCount: number;
+  readonly unloadedSettledCount: number;
+}
+
+function comparePinnedFlatThreads(left: FlatNavThreadSummary, right: FlatNavThreadSummary): number {
+  if (left.thread.pinOrderKey && right.thread.pinOrderKey) {
+    const orderCmp = left.thread.pinOrderKey.localeCompare(right.thread.pinOrderKey);
+    if (orderCmp !== 0) return orderCmp;
+  }
+  const timeCmp = compareIsoDesc(left.thread.updatedAt, right.thread.updatedAt);
+  if (timeCmp !== 0) return timeCmp;
+  return left.thread.id.localeCompare(right.thread.id);
+}
+
+function compareActiveFlatThreads(left: FlatNavThreadSummary, right: FlatNavThreadSummary): number {
+  const timeCmp = compareIsoDesc(left.thread.updatedAt, right.thread.updatedAt);
+  if (timeCmp !== 0) return timeCmp;
+  return left.thread.id.localeCompare(right.thread.id);
+}
+
+function compareSettledFlatThreads(
+  left: FlatNavThreadSummary,
+  right: FlatNavThreadSummary,
+): number {
+  const leftTime = left.thread.settledAt ?? left.thread.updatedAt;
+  const rightTime = right.thread.settledAt ?? right.thread.updatedAt;
+  const timeCmp = compareIsoDesc(leftTime, rightTime);
+  if (timeCmp !== 0) return timeCmp;
+  return left.thread.id.localeCompare(right.thread.id);
+}
+
+export function matchesFlatNavQuery(
+  summary: Pick<FlatNavThreadSummary, "thread" | "project">,
+  normalizedQuery: string,
+): boolean {
+  if (normalizedQuery.length === 0) return true;
+  if (summary.thread.title.toLowerCase().includes(normalizedQuery)) return true;
+  if ((summary.project?.title ?? "").toLowerCase().includes(normalizedQuery)) return true;
+  if ((summary.thread.branch ?? "").toLowerCase().includes(normalizedQuery)) return true;
+  return false;
+}
+
+export function createSettledNavSummaryFromAppThread(
+  thread: WireOrchestrationV2AppThread,
+  project: WireOrchestrationProjectShell | null,
+): FlatNavThreadSummary {
+  const shellThread: WireOrchestrationV2ThreadShell = {
+    ...thread,
+    latestRunId: null,
+    activeRunId: null,
+    status: "idle",
+    pendingRuntimeRequest: null,
+    latestVisibleMessage: null,
+    latestUserMessageAt: null,
+    hasActionableProposedPlan: false,
+    itemCount: 0,
+    visibleItemCount: 0,
+  };
+  const pr = resolvePrimaryPullRequest(shellThread);
+  return {
+    thread: shellThread,
+    project,
+    settled: true,
+    activeSubagentCount: 0,
+    pendingOperatorActionCount: 0,
+    childNeedsApproval: false,
+    childNeedsInput: false,
+    primaryPullRequest: pr.primary,
+    pullRequestCount: pr.count,
+  };
+}
+
+export function selectFlatNavThreads(
+  state: ShellState,
+  options: SelectFlatNavThreadsOptions = {},
+): FlatNavThreadsResult {
+  const projectFilterId = options.projectFilterId ?? null;
+  const normalizedQuery = options.query?.trim().toLowerCase() ?? "";
+  const allThreads = Object.values(state.threadsById);
+
+  const childPendingByRootId = new Map<string, number>();
+  const childNeedsApprovalByRootId = new Set<string>();
+  const childNeedsInputByRootId = new Set<string>();
+
+  for (const thread of allThreads) {
+    if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
+    if (thread.lineage.relationshipToParent !== "subagent") continue;
+    const pending = ownPendingOperatorActionCount(thread);
+    if (pending <= 0) continue;
+    const rootId = thread.lineage.rootThreadId;
+    childPendingByRootId.set(rootId, (childPendingByRootId.get(rootId) ?? 0) + pending);
+    if (thread.pendingRuntimeRequest?.kind === "user_input") {
+      childNeedsInputByRootId.add(rootId);
+    } else {
+      childNeedsApprovalByRootId.add(rootId);
+    }
+  }
+
+  const pinned: FlatNavThreadSummary[] = [];
+  const active: FlatNavThreadSummary[] = [];
+  const loadedSettledInScope: FlatNavThreadSummary[] = [];
+  const settled: FlatNavThreadSummary[] = [];
+
+  for (const thread of allThreads) {
+    if (!isListedOrchestratorThread(thread)) continue;
+    if (projectFilterId !== null && thread.projectId !== projectFilterId) continue;
+    const project = state.projectsById[thread.projectId] ?? null;
+    if (project?.archivedAt != null) continue;
+
+    const isSettled = isThreadSettled(thread);
+    const pr = resolvePrimaryPullRequest(thread);
+    const summary: FlatNavThreadSummary = {
+      thread,
+      project,
+      settled: isSettled,
+      activeSubagentCount: thread.activeSubagentCount ?? 0,
+      pendingOperatorActionCount:
+        ownPendingOperatorActionCount(thread) + (childPendingByRootId.get(thread.id) ?? 0),
+      childNeedsApproval: childNeedsApprovalByRootId.has(thread.id),
+      childNeedsInput: childNeedsInputByRootId.has(thread.id),
+      primaryPullRequest: pr.primary,
+      pullRequestCount: pr.count,
+    };
+
+    if (isSettled) {
+      loadedSettledInScope.push(summary);
+      if (matchesFlatNavQuery(summary, normalizedQuery)) {
+        settled.push(summary);
+      }
+      continue;
+    }
+
+    if (!matchesFlatNavQuery(summary, normalizedQuery)) continue;
+    if (thread.pinnedAt != null) {
+      pinned.push(summary);
+    } else {
+      active.push(summary);
+    }
+  }
+
+  let unloadedSettledCount = 0;
+  const olderSettled = state.olderSettled;
+  if (olderSettled !== null && olderSettled.before.length > 0) {
+    const loadedOlderByProject = new Map<string, number>();
+    for (const item of loadedSettledInScope) {
+      if (
+        item.thread.settledOverride === "settled" &&
+        item.thread.settledAt !== null &&
+        isBeforeIso(item.thread.settledAt, olderSettled.before)
+      ) {
+        loadedOlderByProject.set(
+          item.thread.projectId,
+          (loadedOlderByProject.get(item.thread.projectId) ?? 0) + 1,
+        );
+      }
+    }
+    for (const entry of olderSettled.counts) {
+      if (projectFilterId !== null && entry.projectId !== projectFilterId) continue;
+      const project = state.projectsById[entry.projectId];
+      if (project?.archivedAt != null) continue;
+      if (
+        state.olderSettledCursor === null ||
+        state.olderSettledCursorsByProjectId[olderSettledScopeKey([entry.projectId])!] === null
+      ) {
+        continue;
+      }
+      const alreadyLoaded = loadedOlderByProject.get(entry.projectId) ?? 0;
+      unloadedSettledCount += Math.max(0, entry.count - alreadyLoaded);
+    }
+  }
+
+  const sortedPinned = pinned.toSorted(comparePinnedFlatThreads);
+  const sortedActive = active.toSorted(compareActiveFlatThreads);
+  const sortedSettled = settled.toSorted(compareSettledFlatThreads);
+
+  return {
+    pinned: sortedPinned,
+    active: sortedActive,
+    settled: sortedSettled,
+    settledTotalCount:
+      normalizedQuery.length > 0
+        ? sortedSettled.length
+        : sortedSettled.length + unloadedSettledCount,
+    unloadedSettledCount,
+  };
+}

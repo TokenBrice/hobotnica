@@ -1,0 +1,83 @@
+# Architecture
+
+Hobotnica keeps all execution on the local host server (`apps/server`). The browser-based cockpit
+(`apps/cockpit`) controls the server over authenticated loopback HTTP and WebSocket RPC without
+importing Effect or duplicating server domain logic.
+
+## Ownership boundaries
+
+- **Server (`apps/server`).** Owns provider processes, Git worktrees, checkpoints, durable SQLite
+  state (`statev2.sqlite`), MCP tools (`/mcp`), GitHub integration, and loopback authentication.
+- **Cockpit (`apps/cockpit`).** A zero-Effect React + Zustand single-page app served statically by
+  `apps/server` (or via Vite proxy in dev). It maintains a lightweight client store fed by typed
+  WebSocket subscriptions and HTTP endpoints.
+- **Contracts (`packages/contracts`).** The typed wire boundary between server and cockpit
+  (including browser-safe `cockpitWireTypes`). Subscriptions send only the state the cockpit needs.
+- **Shared utilities (`packages/shared`).** Subpath-exported helpers, including runtime home
+  isolation (`devHome.ts`), observability primitives, and settings normalization.
+- **Providers (`packages/provider-*` and `apps/server/src/provider/Drivers`).** Provider-specific
+  protocols and quirks stay behind an adapter. Orchestration and clients read declared capabilities,
+  never provider names. See [providers](./03_providers.md).
+- **Linux packaging (`packaging/linux`).** Opt-in `systemd --user` unit, native Wayland Chromium
+  app launcher (`hobotnica-open`), XDG desktop entry, and Hyprland Lua rules.
+
+## Runtime home isolation and loopback boundary
+
+- **Strict `~/.t3` isolation.** Production state lives under `~/.local/share/hobotnica/userdata`
+  and development runs default to `<repo>/.hobotnica/dev`. `assertNotStockT3Home` and
+  `assertNoStockSqliteHardlink` in [`devHome.ts`](../../packages/shared/src/devHome.ts) reject any
+  path, symlink traversal, or SQLite hardlink pointing into stock `~/.t3` before creating directories
+  or locks.
+- **Loopback-first networking.** The server binds `127.0.0.1` (default port `3873`) and enforces
+  loopback peer, `Host`, and `Origin` checks via [`LoopbackGuard`](../../apps/server/src/security/LoopbackGuard.ts).
+  Binding a non-loopback address requires explicitly setting `HOBOTNICA_ALLOW_NON_LOOPBACK=1`.
+- **Environment ID stability.** [`ServerEnvironment.ts`](../../apps/server/src/environment/ServerEnvironment.ts)
+  publishes the environment ID atomically and retains repair state so concurrent initializers choose
+  the same winner; do not sweep that recovery state as temp cleanup.
+
+## Settings ownership
+
+Cockpit UI preferences (stream width, sidebar collapse, fleet/compare layout) live in browser
+storage; server settings (providers, worktree defaults, auto-settlement, GitHub credentials) live on
+the server in `userdata/settings.json` (with checked-in repo defaults in `hobotnica.json`, falling
+back to `t3.json`).
+
+## Durable intent and side effects
+
+Orchestration state is decided as events, and persisted projections are the source of truth once
+applied. The [orchestrator](../../apps/server/src/orchestration-v2/Orchestrator.ts) serializes
+commands and decides events without doing I/O.
+[EventSink](../../apps/server/src/orchestration-v2/EventSink.ts) commits events, persisted
+projections, command receipts, and outbox effects in one database transaction, then notifies
+subscribers.
+
+The [effect worker](../../apps/server/src/orchestration-v2/EffectWorker.ts) runs side effects after
+commit and feeds results back as commands. A command acknowledgement therefore means intent
+committed, not that provider, checkpoint, or follow-up work finished. Never put external I/O in
+command decisions or the database transaction. Effects tied to a lost provider process are retired
+on recovery rather than replayed.
+
+The event log retains only a bounded replay window, so projections cannot be rebuilt from scratch
+from the log. Retained events must remain decodable across upgrades: schema changes affect stored
+history at startup, not just live RPC traffic.
+
+## Turn completion and checkpoints
+
+A provider turn ending and follow-up work settling (checkpoints, diffs, PR sync) are separate
+milestones. Late finalization must not keep the client showing provider work as active or extend
+recorded provider duration.
+
+A run is `completed` when its provider turn ends; the turn-end checkpoint is captured afterwards as
+an outbox effect on the thread's effect lane. Until that capture commits, readers treat the missing
+checkpoint as pending, and command decisions still see the run as `waiting`, so steers, queued
+turns, rollback, and restore line up behind the capture.
+
+Checkpoints use hidden Git refs so workspace snapshots never add commits to the user's branch.
+Reverting a checkpoint must coordinate workspace state with the provider conversation: if the
+provider cannot roll back its conversation, reject the revert before touching the filesystem.
+
+Thread settlement is server-owned. Clients render persisted settlement state rather than deriving it
+from local clocks or PR caches.
+
+See the [glossary](./00_glossary.md) for shared terms and the
+[development runbook](../operations/00_development.md) for setup and checks.

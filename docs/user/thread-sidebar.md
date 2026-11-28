@@ -1,0 +1,46 @@
+# Working with threads
+
+Use a separate thread for each task. Choose **New worktree** when a task needs its own Git branch and working directory so parallel agents do not collide; threads sharing a checkout share its branch, so Hobotnica blocks branch switches while one is running.
+
+## Start a thread
+
+- Click **New thread** in the Navigation Rail or run **New thread** from the Command Palette (`Ctrl+K`) to open a new thread draft.
+- Pick a registered project (or add/clone one via **Add project**), choose **Local checkout** or **New worktree** (with base branch), select a model (`Alt+M`), and set [permission mode](./permission-modes.md).
+- New threads inherit your configured defaults in **Settings → General** (unless overridden by `hobotnica.json` / `t3.json` or project settings).
+- While a new worktree is being created or running `runOnWorktreeCreate` scripts, the **Worktree Setup Strip** reports progress and lets you retry if preparation fails.
+
+## Navigation Rail and thread status
+
+The Navigation Rail on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus search) organizes your projects and threads:
+
+- **Project switcher**: Filter the rail to a single project or view all projects.
+- **Status badges**: Each thread row shows live state—**Approval** or **Input** (needs attention), **Setting up**, **Goal**, **Working**, **Waiting**, **Limited** (quota exhausted), **Failed**, or **Done**—along with elapsed run time, active subagent count, provider icons, and linked GitHub PR status.
+- **Needs You jump**: Press `Alt+U` to jump directly to the next thread with a pending approval, question, or secret request.
+- **Pin, settle, and archive**:
+  - **Pin**: Keep important threads at the top of the rail.
+  - **Settle**: Move finished work to the **Settled** section (remains searchable; sending a new message reactivates it, and any `runOnSettle` / `stopOnSettle` project scripts run). You can also send `/settle` in the composer.
+  - **Archive**: Hide threads from the active rail while preserving history.
+- **Fork**: Fork an existing thread from the latest stable run via the stream header or `/fork` in the composer.
+
+### Automatic settlement
+
+Configure automatic settlement in **Settings → General** (`Ctrl+,`):
+
+- **Auto-settle inactive threads after (days)**: Automatically settles idle threads after the configured number of days (leave blank to disable).
+- **Auto-settle thread on PR merge**: Moves a thread to **Settled** automatically once its linked GitHub pull request merges. Active work, pending approvals/questions, and watched PRs block auto-settlement.
+
+## Search threads and messages
+
+- Use the Navigation Rail search box (`Alt+1`) or the Command Palette (`Ctrl+K`) to search threads by title, branch, project, and message contents across active and settled threads.
+- Open the active thread's workspace directory in your preferred local editor from the stream header.
+
+## Parallel subagents and spatial layout
+
+When a thread spawns delegated or native subagents, Hobotnica adapts its spatial grid automatically:
+
+- **Fleet Rail (`Alt+3`)**: Shows all subagents grouped by delegation wave, with live status, activity snippets, token counts, and quick review/stop actions.
+- **Live Child Inspector (`Alt+4`)**: Opens a subagent's live stream beside your main thread (and lets you message interactive delegated children).
+- **Council Compare (`Alt+C`)**: Compares 2+ subagent outputs side-by-side (pin agents with `Alt+P` and insert a compare digest into your composer).
+- **Half-tile split (`Alt+]`)**: Designed for side-by-side tiling window managers (such as Hyprland half-screen tiles), toggling smoothly between Orchestrate and Inspect views.
+
+See [Subagents and Fleet Rail](./subagents.md) for full details.

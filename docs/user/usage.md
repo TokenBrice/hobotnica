@@ -1,0 +1,20 @@
+# Usage and quotas
+
+Hobotnica tracks per-provider subscription quota windows (when reported by the provider, such as Claude Code and Codex) and handles mid-turn usage-limit pauses cleanly.
+
+## Quota micro-bars
+
+When a provider reports active allowance windows (such as 5-hour session, 7-day weekly, or 30-day monthly limits):
+
+- **Model Picker (`Alt+M`)**: Displays compact quota micro-bars (`5h`, `7d`, `30d`) with remaining percentage and a pace indicator tick.
+- **Composer warning**: When any quota window drops into the warning threshold, a low-quota indicator highlights the tightest window right in the composer.
+
+Pure API-key accounts generally do not report subscription quota windows.
+
+## Usage-limit pauses and recovery
+
+When a provider hits a rate or subscription limit mid-turn:
+
+- The thread displays a **Limited** status badge in the Navigation Rail along with the exhausted window and reset time when reported by the provider.
+- Once the limit resets, Hobotnica's usage-limit recovery worker can resume eligible waiting work automatically, or you can send a follow-up message once your allowance replenishes.
+- Token counts for active threads and subagents also appear in the **Fleet Rail** (`Alt+3`).
