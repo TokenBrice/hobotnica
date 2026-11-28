@@ -22,7 +22,13 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
@@ -165,6 +171,7 @@ export function PullRequestPopover({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const mergeMethodRefs = useRef<Map<WirePullRequestMergeMethod, HTMLButtonElement>>(new Map());
   const fetchIdRef = useRef(0);
   const actionSeqRef = useRef(0);
   const activePrKeyRef = useRef<string | null>(null);
@@ -386,6 +393,30 @@ export function PullRequestPopover({
     });
   };
 
+  const handleMergeMethodKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    currentIndex: number,
+  ) => {
+    if (busyAction !== null) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (currentIndex + 1) % MERGE_METHOD_OPTIONS.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (currentIndex - 1 + MERGE_METHOD_OPTIONS.length) % MERGE_METHOD_OPTIONS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = MERGE_METHOD_OPTIONS.length - 1;
+    }
+    if (nextIndex === null) return;
+    const nextOption = MERGE_METHOD_OPTIONS[nextIndex];
+    if (!nextOption) return;
+    event.preventDefault();
+    setMergeMethod(nextOption.id);
+    setConfirmingMerge(null);
+    mergeMethodRefs.current.get(nextOption.id)?.focus();
+  };
+
   return (
     <div
       ref={popoverRef}
@@ -523,7 +554,7 @@ export function PullRequestPopover({
             </span>
           </div>
           {activeChecks && activeChecks.checks.length > 0 ? (
-            <ul className="max-h-44 space-y-0.5 overflow-y-auto rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]/70 p-1">
+            <ul className="max-h-44 space-y-0.5 overflow-x-hidden overflow-y-auto rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]/70 p-1">
               {activeChecks.checks.map((check) => (
                 <li
                   key={`${check.name}:${check.url ?? ""}`}
@@ -619,13 +650,21 @@ export function PullRequestPopover({
                 aria-label="Merge method"
                 className="inline-flex items-center gap-0.5 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-0.5"
               >
-                {MERGE_METHOD_OPTIONS.map((option) => {
+                {MERGE_METHOD_OPTIONS.map((option, index) => {
                   const selected = mergeMethod === option.id;
                   return (
                     <button
                       key={option.id}
+                      ref={(node) => {
+                        if (node) {
+                          mergeMethodRefs.current.set(option.id, node);
+                        } else {
+                          mergeMethodRefs.current.delete(option.id);
+                        }
+                      }}
                       type="button"
                       role="radio"
+                      tabIndex={selected ? 0 : -1}
                       aria-checked={selected}
                       aria-label={option.label}
                       disabled={busyAction !== null}
@@ -633,6 +672,7 @@ export function PullRequestPopover({
                         setMergeMethod(option.id);
                         setConfirmingMerge(null);
                       }}
+                      onKeyDown={(event) => handleMergeMethodKeyDown(event, index)}
                       className={`cursor-pointer rounded-[var(--radius-chip)] px-1.5 py-0.5 text-2xs font-medium transition-colors disabled:opacity-40 ${
                         selected
                           ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"

@@ -1894,12 +1894,15 @@ function sortAndCapPendingOperatorActions(
 } {
   if (actions.length === 0) return { count: 0, actions: [] };
   const sorted = actions.toSorted((left, right) => {
+    // Approvals take priority over questions/secrets to align with pendingRuntimeRequest selection.
+    const priorityDiff = Number(left.kind !== "approval") - Number(right.kind !== "approval");
+    if (priorityDiff !== 0) return priorityDiff;
     const leftMs = Date.parse(left.createdAt);
     const rightMs = Date.parse(right.createdAt);
     const timeDiff =
       Number.isFinite(leftMs) && Number.isFinite(rightMs)
-        ? rightMs - leftMs
-        : right.createdAt.localeCompare(left.createdAt);
+        ? leftMs - rightMs
+        : left.createdAt.localeCompare(right.createdAt);
     return timeDiff !== 0 ? timeDiff : left.id.localeCompare(right.id);
   });
   return {
@@ -2001,7 +2004,8 @@ export function threadShellFromProjection(
       .toSorted(
         (left, right) =>
           Number(left.kind === "user_input") - Number(right.kind === "user_input") ||
-          DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt),
+          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt) ||
+          left.id.localeCompare(right.id),
       )[0] ?? null,
   );
 
@@ -6967,71 +6971,119 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 [] as ReadonlyArray<{ readonly thread_id: string; readonly payload_json: string }>,
               )
             : sql<{ readonly thread_id: string; readonly payload_json: string }>`
-                SELECT thread_id, payload_json
-                FROM orchestration_v2_projection_plans
-                WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(childThreadIds)}))
-                  AND kind = 'todo_list'
-                ORDER BY rowid DESC
+                WITH ranked AS (
+                  SELECT
+                    rowid AS row_id,
+                    ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY rowid DESC) AS rn
+                  FROM orchestration_v2_projection_plans
+                  WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(childThreadIds)}))
+                    AND kind = 'todo_list'
+                )
+                SELECT p.thread_id, p.payload_json
+                FROM ranked
+                JOIN orchestration_v2_projection_plans p ON p.rowid = ranked.row_id
+                WHERE ranked.rn = 1
               `,
           nativeNodeIds.length === 0
             ? Effect.succeed(
                 [] as ReadonlyArray<{ readonly node_id: string; readonly payload_json: string }>,
               )
             : sql<{ readonly node_id: string; readonly payload_json: string }>`
-                SELECT node_id, payload_json
-                FROM orchestration_v2_projection_plans
-                WHERE thread_id = ${input.threadId}
-                  AND node_id IN (SELECT value FROM json_each(${encodeIdList(nativeNodeIds)}))
-                  AND kind = 'todo_list'
-                ORDER BY rowid DESC
+                WITH ranked AS (
+                  SELECT
+                    rowid AS row_id,
+                    ROW_NUMBER() OVER (PARTITION BY node_id ORDER BY rowid DESC) AS rn
+                  FROM orchestration_v2_projection_plans
+                  WHERE thread_id = ${input.threadId}
+                    AND node_id IN (SELECT value FROM json_each(${encodeIdList(nativeNodeIds)}))
+                    AND kind = 'todo_list'
+                )
+                SELECT p.node_id, p.payload_json
+                FROM ranked
+                JOIN orchestration_v2_projection_plans p ON p.rowid = ranked.row_id
+                WHERE ranked.rn = 1
               `,
           childThreadIds.length === 0
             ? Effect.succeed(
                 [] as ReadonlyArray<{ readonly thread_id: string; readonly payload_json: string }>,
               )
             : sql<{ readonly thread_id: string; readonly payload_json: string }>`
-                SELECT thread_id, payload_json
-                FROM orchestration_v2_projection_provider_turns
-                WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(childThreadIds)}))
-                  AND json_valid(payload_json)
-                  AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
-                ORDER BY ordinal DESC, rowid DESC
+                WITH ranked AS (
+                  SELECT
+                    rowid AS row_id,
+                    ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY ordinal DESC, rowid DESC) AS rn
+                  FROM orchestration_v2_projection_provider_turns
+                  WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(childThreadIds)}))
+                    AND json_valid(payload_json)
+                    AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
+                )
+                SELECT t.thread_id, t.payload_json
+                FROM ranked
+                JOIN orchestration_v2_projection_provider_turns t ON t.rowid = ranked.row_id
+                WHERE ranked.rn = 1
               `,
           nativeNodeIds.length === 0
             ? Effect.succeed(
                 [] as ReadonlyArray<{ readonly node_id: string; readonly payload_json: string }>,
               )
             : sql<{ readonly node_id: string; readonly payload_json: string }>`
-                SELECT node_id, payload_json
-                FROM orchestration_v2_projection_provider_turns
-                WHERE thread_id = ${input.threadId}
-                  AND node_id IN (SELECT value FROM json_each(${encodeIdList(nativeNodeIds)}))
-                  AND json_valid(payload_json)
-                  AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
-                ORDER BY ordinal DESC, rowid DESC
+                WITH ranked AS (
+                  SELECT
+                    rowid AS row_id,
+                    ROW_NUMBER() OVER (PARTITION BY node_id ORDER BY ordinal DESC, rowid DESC) AS rn
+                  FROM orchestration_v2_projection_provider_turns
+                  WHERE thread_id = ${input.threadId}
+                    AND node_id IN (SELECT value FROM json_each(${encodeIdList(nativeNodeIds)}))
+                    AND json_valid(payload_json)
+                    AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
+                )
+                SELECT t.node_id, t.payload_json
+                FROM ranked
+                JOIN orchestration_v2_projection_provider_turns t ON t.rowid = ranked.row_id
+                WHERE ranked.rn = 1
               `,
           failedChildThreadIds.length === 0
             ? Effect.succeed(
                 [] as ReadonlyArray<{ readonly thread_id: string; readonly payload_json: string }>,
               )
             : sql<{ readonly thread_id: string; readonly payload_json: string }>`
-                SELECT thread_id, payload_json
-                FROM orchestration_v2_projection_turn_items
-                WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(failedChildThreadIds)}))
-                  AND type = 'error'
-                ORDER BY updated_at DESC, ordinal DESC, turn_item_id DESC
+                WITH ranked AS (
+                  SELECT
+                    rowid AS row_id,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY thread_id
+                      ORDER BY updated_at DESC, ordinal DESC, turn_item_id DESC
+                    ) AS rn
+                  FROM orchestration_v2_projection_turn_items
+                  WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(failedChildThreadIds)}))
+                    AND type = 'error'
+                )
+                SELECT ti.thread_id, ti.payload_json
+                FROM ranked
+                JOIN orchestration_v2_projection_turn_items ti ON ti.rowid = ranked.row_id
+                WHERE ranked.rn = 1
               `,
           failedNativeNodeIds.length === 0
             ? Effect.succeed(
                 [] as ReadonlyArray<{ readonly node_id: string; readonly payload_json: string }>,
               )
             : sql<{ readonly node_id: string; readonly payload_json: string }>`
-                SELECT node_id, payload_json
-                FROM orchestration_v2_projection_turn_items
-                WHERE thread_id = ${input.threadId}
-                  AND node_id IN (SELECT value FROM json_each(${encodeIdList(failedNativeNodeIds)}))
-                  AND type = 'error'
-                ORDER BY updated_at DESC, ordinal DESC, turn_item_id DESC
+                WITH ranked AS (
+                  SELECT
+                    rowid AS row_id,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY node_id
+                      ORDER BY updated_at DESC, ordinal DESC, turn_item_id DESC
+                    ) AS rn
+                  FROM orchestration_v2_projection_turn_items
+                  WHERE thread_id = ${input.threadId}
+                    AND node_id IN (SELECT value FROM json_each(${encodeIdList(failedNativeNodeIds)}))
+                    AND type = 'error'
+                )
+                SELECT ti.node_id, ti.payload_json
+                FROM ranked
+                JOIN orchestration_v2_projection_turn_items ti ON ti.rowid = ranked.row_id
+                WHERE ranked.rn = 1
               `,
         ]);
 
@@ -8960,7 +9012,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE request.thread_id = t.thread_id
                   AND request.status = 'pending'
                 ORDER BY (request.kind = 'user_input') ASC,
-                  request.created_at DESC, request.runtime_request_id DESC
+                  request.created_at ASC, request.runtime_request_id ASC
                 LIMIT 1
               ) AS pending_request_payload_json,
               (

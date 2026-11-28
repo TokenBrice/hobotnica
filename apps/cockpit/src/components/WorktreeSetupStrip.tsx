@@ -239,7 +239,7 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
               </span>
             </button>
             {logsExpanded ? (
-              <pre className="max-h-24 overflow-y-auto rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs leading-snug text-[var(--ink-secondary)]">
+              <pre className="max-h-24 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs leading-snug text-[var(--ink-secondary)]">
                 {tailLines.join("\n")}
               </pre>
             ) : null}

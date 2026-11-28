@@ -26,16 +26,18 @@ export function AuthGate({ children }: AuthGateProps) {
 
   if (authStatus === "unknown") {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-[var(--surface-canvas)] px-6 text-[var(--ink-primary)]">
-        <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-6 py-8 text-center shadow-[var(--shadow-dialog)]">
-          <img src="/favicon.svg" alt="" className="h-9 w-9" />
-          <div className="space-y-1">
-            <h1 className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
-              Хоботница
-            </h1>
-            <p className="text-xs text-[var(--ink-secondary)]">
-              Connecting to local orchestration server...
-            </p>
+      <div className="h-full w-full overflow-x-hidden overflow-y-auto bg-[var(--surface-canvas)] px-6 text-[var(--ink-primary)]">
+        <div className="flex min-h-full w-full items-center justify-center py-6">
+          <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-6 py-8 text-center shadow-[var(--shadow-dialog)]">
+            <img src="/favicon.svg" alt="" className="h-9 w-9" />
+            <div className="space-y-1">
+              <h1 className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+                Хоботница
+              </h1>
+              <p className="text-xs text-[var(--ink-secondary)]">
+                Connecting to local orchestration server...
+              </p>
+            </div>
           </div>
         </div>
       </div>

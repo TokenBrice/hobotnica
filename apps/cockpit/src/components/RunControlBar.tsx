@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDashed,
-  Minus,
   X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from "react";
@@ -30,8 +29,13 @@ import {
   selectStickyTodoPlan,
   type StickyTodoPlan,
 } from "../state/threadSync.ts";
-import { FOUR_ZONE_INSPECT_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
+import {
+  FOUR_ZONE_INSPECT_BREAKPOINT_PX,
+  readViewportWidth,
+  resolveEffectiveFleetOpen,
+} from "../state/workspaceLayout.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { PlanStepIcon } from "./PlanStepIcon.tsx";
 
 export interface RunControlBarProps {
   readonly threadId: string;
@@ -57,26 +61,6 @@ function PlanStateIcon({ state }: { readonly state: StickyTodoPlan["overallState
         <span
           aria-hidden="true"
           className="inline-block h-3.5 w-3.5 shrink-0 rounded-full border-[1.5px] border-[var(--ink-muted)]"
-        />
-      );
-  }
-}
-
-function StepStatusIcon({ status }: { readonly status: WireOrchestrationV2PlanStep["status"] }) {
-  switch (status) {
-    case "completed":
-      return <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />;
-    case "running":
-      return <CircleDashed className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-working)]" />;
-    case "failed":
-      return <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-failed)]" />;
-    case "skipped":
-      return <Minus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />;
-    case "pending":
-      return (
-        <span
-          aria-hidden="true"
-          className="mt-0.5 inline-block h-3 w-3 shrink-0 rounded-full border-[1.5px] border-[var(--hairline-strong)]"
         />
       );
   }
@@ -159,6 +143,7 @@ export const RunControlBar = memo(function RunControlBar({
   threadId,
   fleetAgents: providedFleetAgents,
   fleetWaves: providedFleetWaves,
+  fleetVisible,
 }: RunControlBarProps) {
   const projection = useCockpitStore((state) => state.activeThread.projection);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
@@ -172,6 +157,9 @@ export const RunControlBar = memo(function RunControlBar({
   const dismissedPlanKey = useCockpitStore(
     (state) => state.dismissedCompletedPlanKeyByThreadId[threadId] ?? null,
   );
+  const fleetOpenOverride = useCockpitStore((state) => state.fleetOpenByThreadId[threadId]);
+  const hasInspectedChild = useCockpitStore((state) => state.inspectedChild.target !== null);
+  const halfTileMode = useCockpitStore((state) => state.halfTileMode);
 
   const toggleRunControlBar = useCockpitStore((state) => state.toggleRunControlBar);
   const setRunControlBarExpanded = useCockpitStore((state) => state.setRunControlBarExpanded);
@@ -196,8 +184,8 @@ export const RunControlBar = memo(function RunControlBar({
   );
 
   const computedFleetWaves = useMemo(
-    () => providedFleetWaves ?? groupFleetAgentsByWave(computedFleetAgents, "all"),
-    [computedFleetAgents, providedFleetWaves],
+    () => providedFleetWaves ?? groupFleetAgentsByWave(computedFleetAgents, "all", threadsById),
+    [computedFleetAgents, providedFleetWaves, threadsById],
   );
 
   const stickyTodo = useMemo(() => selectStickyTodoPlan(projection), [projection]);
@@ -563,6 +551,16 @@ export const RunControlBar = memo(function RunControlBar({
     if (visiblePlan.skipped > 0) drawerCountParts.push(`${visiblePlan.skipped} skipped`);
   }
 
+  const renderViewportWidth = readViewportWidth();
+  const effectiveFleetVisible =
+    fleetVisible ??
+    resolveEffectiveFleetOpen(renderViewportWidth, fleetSummary.total, fleetOpenOverride);
+  const canFleetCoexistWithInspector =
+    renderViewportWidth >= FOUR_ZONE_INSPECT_BREAKPOINT_PX && halfTileMode !== "inspect";
+  const willReplaceInspector = hasInspectedChild && !canFleetCoexistWithInspector;
+  const fleetPulseAriaLabel =
+    willReplaceInspector || !effectiveFleetVisible ? "Open fleet rail" : "Close fleet rail";
+
   return (
     <section
       ref={sectionRef}
@@ -664,18 +662,30 @@ export const RunControlBar = memo(function RunControlBar({
               type="button"
               onClick={() => {
                 const current = useCockpitStore.getState();
-                if (
-                  current.inspectedChild.target !== null &&
-                  readViewportWidth() < FOUR_ZONE_INSPECT_BREAKPOINT_PX
-                ) {
-                  current.inspectSubagent(null);
+                const viewportWidth = readViewportWidth();
+                const isFleetCurrentlyVisible =
+                  fleetVisible ??
+                  resolveEffectiveFleetOpen(
+                    viewportWidth,
+                    fleetSummary.total,
+                    current.fleetOpenByThreadId[threadId],
+                  );
+                const inspectorOpen = current.inspectedChild.target !== null;
+                const canCoexist =
+                  viewportWidth >= FOUR_ZONE_INSPECT_BREAKPOINT_PX &&
+                  current.halfTileMode !== "inspect";
+                if (inspectorOpen && !canCoexist) {
+                  inspectSubagent(null);
                   if (current.halfTileMode === "inspect") {
                     current.setHalfTileMode("orchestrate");
                   }
+                  setFleetRailOpen(threadId, true);
+                  return;
                 }
-                setFleetRailOpen(threadId, true);
+                setFleetRailOpen(threadId, !isFleetCurrentlyVisible);
               }}
-              aria-label="Open fleet rail"
+              aria-label={fleetPulseAriaLabel}
+              aria-pressed={effectiveFleetVisible && !willReplaceInspector}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <span className="flex items-center gap-0.5" aria-hidden="true">
@@ -752,7 +762,7 @@ export const RunControlBar = memo(function RunControlBar({
             {visiblePlan !== null ? (
               <ol
                 id="sticky-todo-drawer"
-                className="max-h-[min(42vh,320px)] divide-y divide-[var(--hairline-subtle)]/50 overflow-y-auto p-1.5"
+                className="max-h-[min(42vh,320px)] divide-y divide-[var(--hairline-subtle)]/50 overflow-x-hidden overflow-y-auto p-1.5"
               >
                 {visiblePlan.steps.map((step) => {
                   const anchorMs = parseOptionalIsoMs(step.durationAnchorAt);
@@ -780,7 +790,7 @@ export const RunControlBar = memo(function RunControlBar({
                       className={`rounded-[var(--radius-control)] px-2 py-1.5 text-xs ${rowHighlight}`}
                     >
                       <div className="flex items-start gap-2">
-                        <StepStatusIcon status={step.status} />
+                        <PlanStepIcon status={step.status} className="mt-0.5" />
                         <span className={`min-w-0 flex-1 break-words ${textTone}`}>
                           {step.text}
                         </span>
@@ -835,7 +845,7 @@ export const RunControlBar = memo(function RunControlBar({
                 id={visiblePlan === null ? "sticky-todo-drawer" : undefined}
                 className={`${
                   visiblePlan !== null ? "border-t border-[var(--hairline-subtle)]" : ""
-                } max-h-48 overflow-y-auto p-1.5`}
+                } max-h-48 overflow-x-hidden overflow-y-auto p-1.5`}
               >
                 <p className="px-2 py-1 text-2xs font-medium text-[var(--ink-muted)]">Agents</p>
                 <div className="space-y-0.5">

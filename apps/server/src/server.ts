@@ -556,6 +556,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     ServerHttp.layerCockpitFocusRoute,
+    ServerHttp.layerClaudeVillePortraitRoutes,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
   ),

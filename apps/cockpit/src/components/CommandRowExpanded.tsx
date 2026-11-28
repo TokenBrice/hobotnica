@@ -3,22 +3,11 @@ import type {
   WireOrchestrationV2DynamicToolTurnItem,
   WireOrchestrationV2FileChangeTurnItem,
   WireOrchestrationV2FileSearchTurnItem,
-  WireOrchestrationV2PlanStep,
   WireOrchestrationV2SubagentTurnItem,
   WireOrchestrationV2TodoListTurnItem,
   WireOrchestrationV2WebSearchTurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import {
-  AlertCircle,
-  Check,
-  CheckCircle2,
-  CircleDashed,
-  Copy,
-  ExternalLink,
-  Minus,
-  RefreshCw,
-  WrapText,
-} from "lucide-react";
+import { Check, Copy, ExternalLink, RefreshCw, WrapText } from "lucide-react";
 import {
   Suspense,
   useCallback,
@@ -40,6 +29,7 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { formatElapsedDuration } from "../state/elapsedTimer.ts";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { retryableLazy } from "./PanelErrorBoundary.tsx";
+import { PlanStepIcon } from "./PlanStepIcon.tsx";
 
 const UnifiedDiffView = retryableLazy(() =>
   import("./UnifiedDiffView.tsx").then((mod) => ({ default: mod.UnifiedDiffView })),
@@ -232,26 +222,6 @@ function formatOperationBadge(operation: string): {
   };
 }
 
-function TodoStepIcon({ status }: { readonly status: WireOrchestrationV2PlanStep["status"] }) {
-  switch (status) {
-    case "completed":
-      return <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />;
-    case "running":
-      return <CircleDashed className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-working)]" />;
-    case "failed":
-      return <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-failed)]" />;
-    case "skipped":
-      return <Minus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />;
-    case "pending":
-      return (
-        <span
-          aria-hidden="true"
-          className="mt-0.5 inline-block h-3 w-3 shrink-0 rounded-full border-[1.5px] border-[var(--hairline-strong)]"
-        />
-      );
-  }
-}
-
 function ViewedImagePreview({
   threadId,
   path,
@@ -332,7 +302,7 @@ function ViewedImagePreview({
     <button
       type="button"
       onClick={() => onOpenImage([{ src: url, name: fileName, sourcePath: path }], 0)}
-      className="block cursor-pointer overflow-hidden rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] hover:border-[var(--hairline-strong)]"
+      className="block cursor-pointer overflow-hidden rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-transparent hover:border-[var(--hairline-strong)]"
     >
       <img
         src={url}
@@ -493,7 +463,9 @@ function CommandExecutionExpanded({
       <div
         ref={bodyRef}
         onScroll={handleBodyScroll}
-        className="max-h-[360px] overflow-auto px-3 py-2 font-mono text-xs leading-[18px] text-[var(--ink-secondary)]"
+        className={`max-h-[360px] ${
+          wrapped ? "overflow-x-hidden overflow-y-auto" : "overflow-auto"
+        } px-3 py-2 font-mono text-xs leading-[18px] text-[var(--ink-secondary)]`}
       >
         {text.length > 0 ? (
           ansiHtml !== null ? (
@@ -603,7 +575,11 @@ function DynamicToolExpanded({
         />
       ) : null}
       {formattedInput ? (
-        <div>
+        <div
+          className={
+            item.viewedImagePath ? "border-t border-[var(--hairline-subtle)] pt-2" : undefined
+          }
+        >
           <div className="mb-1 flex items-center justify-between gap-2">
             <p className="text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
               Input
@@ -622,7 +598,7 @@ function DynamicToolExpanded({
               {inputCopy.copied ? "Copied" : "Copy"}
             </button>
           </div>
-          <pre className="max-h-48 overflow-auto rounded-[var(--radius-control)] bg-[var(--surface-canvas)] p-2 font-mono text-2xs text-[var(--ink-secondary)]">
+          <pre className="max-h-48 overflow-auto bg-transparent px-1 py-1 font-mono text-2xs text-[var(--ink-secondary)]">
             {formattedInput}
           </pre>
         </div>
@@ -649,7 +625,13 @@ function DynamicToolExpanded({
           </button>
         </div>
       ) : formattedOutput ? (
-        <div>
+        <div
+          className={
+            formattedInput || item.viewedImagePath
+              ? "border-t border-[var(--hairline-subtle)] pt-2"
+              : undefined
+          }
+        >
           <div className="mb-1 flex items-center justify-between gap-2">
             <p className="text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
               Output
@@ -668,7 +650,7 @@ function DynamicToolExpanded({
               {outputCopy.copied ? "Copied" : "Copy"}
             </button>
           </div>
-          <pre className="max-h-56 overflow-auto rounded-[var(--radius-control)] bg-[var(--surface-canvas)] p-2 font-mono text-2xs text-[var(--ink-secondary)]">
+          <pre className="max-h-56 overflow-auto bg-transparent px-1 py-1 font-mono text-2xs text-[var(--ink-secondary)]">
             {formattedOutput}
           </pre>
         </div>
@@ -702,11 +684,13 @@ function SubagentExpanded({
         <p className="font-mono text-2xs text-[var(--ink-secondary)]">{item.progress}</p>
       ) : null}
       {item.prompt ? (
-        <div>
+        <div
+          className={item.progress ? "border-t border-[var(--hairline-subtle)] pt-2" : undefined}
+        >
           <p className="mb-1 text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
             Brief
           </p>
-          <div className="rounded-[var(--radius-control)] bg-[var(--surface-canvas)] p-2 text-xs text-[var(--ink-secondary)]">
+          <div className="bg-transparent text-xs text-[var(--ink-secondary)]">
             <MarkdownContent
               markdown={item.prompt}
               compact={true}
@@ -717,11 +701,17 @@ function SubagentExpanded({
         </div>
       ) : null}
       {item.result ? (
-        <div>
+        <div
+          className={
+            item.progress || item.prompt
+              ? "border-t border-[var(--hairline-subtle)] pt-2"
+              : undefined
+          }
+        >
           <p className="mb-1 text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
             Result
           </p>
-          <div className="rounded-[var(--radius-control)] bg-[var(--surface-canvas)] p-2 text-xs text-[var(--ink-primary)]">
+          <div className="bg-transparent text-xs text-[var(--ink-primary)]">
             <MarkdownContent
               markdown={item.result}
               compact={true}
@@ -791,7 +781,7 @@ function FileChangeExpanded({
                 key={`${change.operation}:${change.oldPath ?? ""}:${change.path}`}
                 type="button"
                 onClick={() => openPath(change.path)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--surface-canvas)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] hover:border-[var(--hairline-strong)] hover:text-[var(--ink-primary)]"
               >
                 <span className={`rounded-[2px] px-1 font-semibold ${badge.className}`}>
                   {badge.code}
@@ -838,7 +828,7 @@ function FileSearchExpanded({
 
   return (
     <div
-      className={`${EXPANDED_PANEL_CLASS} max-h-72 space-y-0.5 overflow-y-auto font-mono text-2xs`}
+      className={`${EXPANDED_PANEL_CLASS} max-h-72 space-y-0.5 overflow-x-hidden overflow-y-auto font-mono text-2xs`}
     >
       {visibleResults.length === 0 ? (
         <p className="px-1.5 py-1 text-[var(--ink-muted)]">No matches found.</p>
@@ -895,7 +885,9 @@ function WebSearchExpanded({ item }: { readonly item: WireOrchestrationV2WebSear
   const results = item.results ?? [];
 
   return (
-    <div className={`${EXPANDED_PANEL_CLASS} max-h-72 space-y-1.5 overflow-y-auto text-xs`}>
+    <div
+      className={`${EXPANDED_PANEL_CLASS} max-h-72 divide-y divide-[var(--hairline-subtle)] overflow-x-hidden overflow-y-auto text-xs`}
+    >
       {results.length === 0 ? (
         <p className="px-1 py-0.5 text-2xs text-[var(--ink-muted)]">No web results.</p>
       ) : (
@@ -904,7 +896,7 @@ function WebSearchExpanded({ item }: { readonly item: WireOrchestrationV2WebSear
           return (
             <div
               key={`${result.url ?? ""}:${result.title ?? ""}`}
-              className="rounded-[var(--radius-control)] bg-[var(--surface-canvas)] p-2"
+              className="bg-transparent py-2 first:pt-0 last:pb-0"
             >
               <div className="flex items-baseline justify-between gap-2">
                 {result.url ? (
@@ -948,7 +940,7 @@ function TodoListExpanded({
       <ul className="space-y-1">
         {item.steps.map((step) => (
           <li key={step.id} className="flex items-start gap-2">
-            <TodoStepIcon status={step.status} />
+            <PlanStepIcon status={step.status} className="mt-0.5" />
             <span
               className={
                 step.status === "completed"

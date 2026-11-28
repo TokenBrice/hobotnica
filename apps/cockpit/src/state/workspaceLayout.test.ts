@@ -4,6 +4,7 @@ import {
   FOUR_ZONE_INSPECT_BREAKPOINT_PX,
   HALF_TILE_BREAKPOINT_PX,
   INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX,
+  MIN_MAIN_WIDTH_PX,
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
   readViewportWidth,
@@ -136,12 +137,31 @@ function resolveMainStreamWidthPx(layout: SpatialLayoutState, viewportWidth: num
   return sizes[mainTrackIndex]!;
 }
 
+function resolveTotalGridWidthPx(layout: SpatialLayoutState, viewportWidth: number): number {
+  const tracks = splitCssGridTracks(layout.gridTemplateColumns);
+  const parsed = tracks.map((track) => {
+    if (track.startsWith("minmax(") && track.endsWith(")")) {
+      const [minArg, maxArg] = splitTopLevelArgs(track.slice(7, -1));
+      const min = evalCssLength(minArg!, viewportWidth);
+      if (maxArg!.trim().endsWith("fr")) {
+        return { min, max: Number.POSITIVE_INFINITY, isFr: true };
+      }
+      const max = Math.max(min, evalCssLength(maxArg!, viewportWidth));
+      return { min, max, isFr: false };
+    }
+    const fixed = evalCssLength(track, viewportWidth);
+    return { min: fixed, max: fixed, isFr: false };
+  });
+  return parsed.reduce((sum, track) => sum + track.min, 0);
+}
+
 describe("workspaceLayout", () => {
   it("exports the v1.2 two-threshold breakpoints, HALF_TILE_BREAKPOINT_PX alias, and updated inline thresholds", () => {
+    expect(MIN_MAIN_WIDTH_PX).toBe(480);
     expect(SIDEBAR_OVERLAY_BREAKPOINT_PX).toBe(768);
-    expect(RIGHT_PANEL_OVERLAY_BREAKPOINT_PX).toBe(980);
-    expect(HALF_TILE_BREAKPOINT_PX).toBe(980);
-    expect(INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX).toBe(1080);
+    expect(RIGHT_PANEL_OVERLAY_BREAKPOINT_PX).toBe(992);
+    expect(HALF_TILE_BREAKPOINT_PX).toBe(992);
+    expect(INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX).toBe(1120);
     expect(FOUR_ZONE_INSPECT_BREAKPOINT_PX).toBe(1680);
   });
 
@@ -207,7 +227,7 @@ describe("workspaceLayout", () => {
     expect(compare.gridTemplateColumns).toBe("minmax(0, 1fr)");
   });
 
-  it("keeps sidebar inline (collapsible) and right panel as overlay in 768px..980px band (900px)", () => {
+  it("keeps sidebar inline (collapsible) and right panel as overlay in 768px..992px band (900px)", () => {
     const base: SpatialLayoutInput = {
       viewportWidth: 900,
       hasActiveThread: true,
@@ -246,7 +266,7 @@ describe("workspaceLayout", () => {
     expect(compareInlineNav.gridTemplateColumns).toBe("minmax(224px, 252px) minmax(0, 1fr)");
   });
 
-  it("renders inline right panels with >=440px main stream across 981px..2508px and promotes to 4-zone at 1680px", () => {
+  it("renders inline right panels with >=480px main stream across 993px..2508px and promotes to 4-zone at 1680px", () => {
     const base1250: SpatialLayoutInput = {
       viewportWidth: 1250,
       hasActiveThread: true,
@@ -279,7 +299,7 @@ describe("workspaceLayout", () => {
     expect(fleet1250.showRightColumn).toBe(true);
     expect(fleet1250.rightPanelAsOverlay).toBe(false);
     expect(fleet1250.gridTemplateColumns).toBe(
-      "minmax(236px, 268px) minmax(440px, 1fr) minmax(276px, 320px)",
+      "minmax(236px, 268px) minmax(480px, 1fr) minmax(276px, 320px)",
     );
 
     const inspect1250 = resolveSpatialGridPreset({
@@ -295,7 +315,7 @@ describe("workspaceLayout", () => {
     expect(inspect1250.showRightColumn).toBe(true);
     expect(inspect1250.rightPanelAsOverlay).toBe(false);
     expect(inspect1250.gridTemplateColumns).toBe(
-      "minmax(236px, 268px) minmax(440px, 1fr) clamp(340px, 34vw, 500px)",
+      "minmax(236px, 268px) minmax(480px, 1fr) clamp(340px, 34vw, 500px)",
     );
 
     const inspect1250Collapsed = resolveSpatialGridPreset({
@@ -306,23 +326,23 @@ describe("workspaceLayout", () => {
     expect(inspect1250Collapsed.showNavInline).toBe(false);
     expect(inspect1250Collapsed.showRightColumn).toBe(true);
     expect(inspect1250Collapsed.gridTemplateColumns).toBe(
-      "minmax(440px, 1fr) clamp(340px, 34vw, 500px)",
+      "minmax(480px, 1fr) clamp(340px, 34vw, 500px)",
     );
 
-    // At 981px with inline nav + Inspector, auto-switches Inspector to overlay so main stream stays >= 440px.
-    const inspect981 = resolveSpatialGridPreset({
+    // At 993px with inline nav + Inspector, auto-switches Inspector to overlay so main stream stays >= 480px.
+    const inspect993 = resolveSpatialGridPreset({
       ...base1250,
-      viewportWidth: 981,
+      viewportWidth: 993,
       fleetVisible: true,
       hasInspectedChild: true,
     });
-    expect(inspect981.preset).toBe("inspect");
-    expect(inspect981.isHalfTile).toBe(false);
-    expect(inspect981.showInspector).toBe(true);
-    expect(inspect981.showFleet).toBe(false);
-    expect(inspect981.showRightColumn).toBe(true);
-    expect(inspect981.rightPanelAsOverlay).toBe(true);
-    expect(resolveMainStreamWidthPx(inspect981, 981)).toBeGreaterThanOrEqual(440);
+    expect(inspect993.preset).toBe("inspect");
+    expect(inspect993.isHalfTile).toBe(false);
+    expect(inspect993.showInspector).toBe(true);
+    expect(inspect993.showFleet).toBe(false);
+    expect(inspect993.showRightColumn).toBe(true);
+    expect(inspect993.rightPanelAsOverlay).toBe(true);
+    expect(resolveMainStreamWidthPx(inspect993, 993)).toBeGreaterThanOrEqual(480);
 
     // At 1600px (< 1680px), Inspector stays in 3-zone mode (no 508px squeeze!).
     const inspect1600 = resolveSpatialGridPreset({
@@ -352,7 +372,7 @@ describe("workspaceLayout", () => {
       expect(fourZone.showRightColumn).toBe(true);
       expect(fourZone.rightPanelAsOverlay).toBe(false);
       expect(fourZone.gridTemplateColumns).toBe(
-        "minmax(236px, 268px) minmax(440px, 1fr) minmax(276px, 320px) minmax(340px, min(500px, 30vw))",
+        "minmax(236px, 268px) minmax(480px, 1fr) minmax(276px, 320px) minmax(340px, min(500px, 30vw))",
       );
 
       const compareWide = resolveSpatialGridPreset({
@@ -377,8 +397,8 @@ describe("workspaceLayout", () => {
     }
   });
 
-  it("guarantees mainWidth >= 440px across 981px, 1080px, 1280px, 1440px, 1600px, 1680px, and 1920px in all active layouts", () => {
-    const widths = [981, 1080, 1280, 1440, 1600, 1680, 1920];
+  it("guarantees mainWidth >= 480px and zero horizontal overflow across 993px, 1080px, 1120px, 1280px, 1440px, 1600px, 1680px, and 1920px in all active layouts", () => {
+    const widths = [993, 1080, 1120, 1280, 1440, 1600, 1680, 1920];
     const booleans = [false, true];
     for (const viewportWidth of widths) {
       for (const fleetVisible of booleans) {
@@ -395,7 +415,10 @@ describe("workspaceLayout", () => {
               sidebarCollapsed,
             });
             const mainWidth = resolveMainStreamWidthPx(layout, viewportWidth);
-            expect(mainWidth).toBeGreaterThanOrEqual(440);
+            expect(mainWidth).toBeGreaterThanOrEqual(MIN_MAIN_WIDTH_PX);
+            expect(resolveTotalGridWidthPx(layout, viewportWidth)).toBeLessThanOrEqual(
+              viewportWidth,
+            );
             expect(layout.showRightColumn).toBe(layout.showFleet || layout.showInspector);
           }
         }
@@ -405,7 +428,7 @@ describe("workspaceLayout", () => {
 
   it("keeps grid track counts equal to visible inline zones across all input combinations", () => {
     const widths = [
-      640, 750, 767, 768, 900, 980, 981, 1079, 1080, 1250, 1440, 1600, 1679, 1680, 1920, 2508,
+      640, 750, 767, 768, 900, 992, 993, 1119, 1120, 1250, 1440, 1600, 1679, 1680, 1920, 2508,
     ];
     const booleans = [false, true];
     const modes: ReadonlyArray<"orchestrate" | "inspect"> = ["orchestrate", "inspect"];
@@ -448,15 +471,15 @@ describe("workspaceLayout", () => {
   });
 
   it("resolveEffectiveFleetOpen shares one default visibility rule across overlay and desktop breakpoints", () => {
-    // At <= 980px, Fleet stays closed by default even when agents are active unless explicitly opened.
+    // At <= 992px, Fleet stays closed by default even when agents are active unless explicitly opened.
     expect(resolveEffectiveFleetOpen(900, 2, undefined)).toBe(false);
-    expect(resolveEffectiveFleetOpen(980, 2, undefined)).toBe(false);
+    expect(resolveEffectiveFleetOpen(992, 2, undefined)).toBe(false);
     expect(resolveEffectiveFleetOpen(900, 2, true)).toBe(true);
     expect(resolveEffectiveFleetOpen(900, 2, false)).toBe(false);
 
-    // Above 980px, Fleet auto-opens only when at least one agent exists, and respects explicit overrides.
-    expect(resolveEffectiveFleetOpen(981, 0, undefined)).toBe(false);
-    expect(resolveEffectiveFleetOpen(981, 1, undefined)).toBe(true);
+    // Above 992px, Fleet auto-opens only when at least one agent exists, and respects explicit overrides.
+    expect(resolveEffectiveFleetOpen(993, 0, undefined)).toBe(false);
+    expect(resolveEffectiveFleetOpen(993, 1, undefined)).toBe(true);
     expect(resolveEffectiveFleetOpen(1280, 3, undefined)).toBe(true);
     expect(resolveEffectiveFleetOpen(1280, 3, false)).toBe(false);
     expect(resolveEffectiveFleetOpen(1280, 0, true)).toBe(true);

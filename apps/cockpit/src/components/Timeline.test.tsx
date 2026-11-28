@@ -1990,5 +1990,125 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       await Promise.resolve();
     });
     expect(container.textContent).toContain("Input");
+    // Expanded dynamic tool sections flatten nested --surface-canvas wells inside --surface-panel drawers.
+    expect(container.innerHTML).not.toContain("bg-[var(--surface-canvas)]");
+  });
+
+  it("hardens Timeline main scroller with overflow-x-hidden and closes active Inspector when clicking RunControlBar fleet pulse", async () => {
+    const { RunControlBar } = await import("./RunControlBar.tsx");
+    const threadId = "thread-rcb-inspect";
+    const inspectSubagent = vi.fn();
+    const setFleetRailOpen = vi.fn();
+
+    const projection = makeProjection(threadId, [makeUserRow(threadId, "u-1", 1, "Launch fleet")]);
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection,
+      },
+      inspectedChild: {
+        ...useCockpitStore.getState().inspectedChild,
+        target: {
+          key: "child-1",
+          owningThreadId: threadId,
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+        },
+      },
+      subagentTelemetryByKey: {
+        "child-1": {
+          key: "child-1",
+          subagentId: "sub-1",
+          owningThreadId: threadId,
+          parentThreadId: threadId,
+          childThreadId: "child-1",
+          origin: "app_owned",
+          waveId: "run-1:wave-0",
+          role: "reviewer",
+          title: "Reviewer",
+          providerDriver: "codex",
+          providerInstanceId: "codex",
+          model: "gpt-5.4",
+          nativeSessionId: null,
+          cwd: "/repo",
+          projectName: "Repo",
+          phase: "thinking",
+          activeToolName: null,
+          currentActivityLabel: "Reviewing",
+          latestSnippet: null,
+          workingSet: [],
+          planProgress: null,
+          tokenUsage: null,
+          pendingActions: [],
+          startedAtMs: Date.parse(T0),
+          updatedAtMs: Date.parse(T0) + 1_000,
+          completedAtMs: null,
+        },
+      },
+      inspectSubagent,
+      setFleetRailOpen,
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} fleetVisible={false} onOpenImage={vi.fn()} />);
+    });
+
+    const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+    expect(scroller).not.toBeNull();
+    expect(scroller.className).toContain("overflow-x-hidden");
+    expect(scroller.className).toContain("overflow-y-auto");
+
+    act(() => {
+      root.render(<RunControlBar threadId={threadId} fleetVisible={false} />);
+    });
+
+    const fleetPulseBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open fleet rail"]',
+    )!;
+    expect(fleetPulseBtn).not.toBeNull();
+    act(() => {
+      fleetPulseBtn.click();
+    });
+    expect(inspectSubagent).toHaveBeenCalledWith(null);
+    expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, true);
+
+    // At >= 1680px (4-zone), clicking fleet pulse while inspecting opens Fleet alongside Inspector WITHOUT calling inspectSubagent(null), and toggles closed when Fleet is open.
+    inspectSubagent.mockClear();
+    setFleetRailOpen.mockClear();
+    Object.defineProperty(window, "innerWidth", {
+      value: 1800,
+      configurable: true,
+      writable: true,
+    });
+    act(() => {
+      root.render(<RunControlBar threadId={threadId} fleetVisible={false} />);
+    });
+    const openBtnWide = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open fleet rail"]',
+    )!;
+    expect(openBtnWide).not.toBeNull();
+    act(() => {
+      openBtnWide.click();
+    });
+    expect(inspectSubagent).not.toHaveBeenCalled();
+    expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, true);
+
+    setFleetRailOpen.mockClear();
+    act(() => {
+      root.render(<RunControlBar threadId={threadId} fleetVisible={true} />);
+    });
+    const closeBtnWide = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close fleet rail"]',
+    )!;
+    expect(closeBtnWide).not.toBeNull();
+    act(() => {
+      closeBtnWide.click();
+    });
+    expect(inspectSubagent).not.toHaveBeenCalled();
+    expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, false);
   });
 });

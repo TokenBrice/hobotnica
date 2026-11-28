@@ -15,12 +15,9 @@ import {
   ArrowUp,
   ArrowUpRight,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Circle,
-  CircleDot,
   Copy,
   CornerDownRight,
   ExternalLink,
@@ -28,7 +25,6 @@ import {
   History,
   Layers,
   ListPlus,
-  Minus,
   MoreHorizontal,
   PanelLeft,
   Pin,
@@ -60,7 +56,6 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectFleetAgentsForThread, type FleetAgentEntry } from "../state/fleetReducer.ts";
-import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import {
   describeAgentStatus,
   formatCompactModelEffort,
@@ -74,10 +69,11 @@ import {
 } from "../state/threadSync.ts";
 import { useFollowBottom } from "../state/useFollowBottom.ts";
 import { HALF_TILE_BREAKPOINT_PX } from "../state/workspaceLayout.ts";
+import { AgentPortrait } from "./AgentPortrait.tsx";
 import { CommandRow } from "./CommandRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
-import { ProviderIcon } from "./ProviderIcons.tsx";
+import { PlanStepIcon } from "./PlanStepIcon.tsx";
 
 export interface LiveChildInspectorProps {
   readonly inspectorRef?: RefObject<HTMLElement | null> | undefined;
@@ -210,21 +206,6 @@ function shortFileName(rawPath: string): string {
   return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 
-function PlanStepIcon({ status }: { readonly status: WireOrchestrationV2PlanStep["status"] }) {
-  switch (status) {
-    case "completed":
-      return <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-success)]" />;
-    case "running":
-      return <CircleDot className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-working)]" />;
-    case "failed":
-      return <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-failed)]" />;
-    case "skipped":
-      return <Minus className="mt-0.5 h-3 w-3 shrink-0 text-[var(--ink-muted)]" />;
-    case "pending":
-      return <Circle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--ink-faint)]" />;
-  }
-}
-
 const DelegationBriefCard = memo(function DelegationBriefCard({
   text,
   updatedAt,
@@ -353,7 +334,7 @@ const NativeToolCallRow = memo(function NativeToolCallRow({
       </button>
       {expanded ? (
         <div className="border-t border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2">
-          <pre className="max-h-56 overflow-auto rounded-md bg-[var(--surface-code)] p-2 font-mono text-2xs break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
+          <pre className="max-h-56 overflow-x-hidden overflow-y-auto rounded-md bg-[var(--surface-code)] p-2 font-mono text-2xs break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
             {input || "(no input)"}
           </pre>
         </div>
@@ -738,7 +719,17 @@ function LiveChildInspectorBody({
     matchedEntry?.providerDriver ||
     matchedEntry?.providerInstanceId ||
     childProjection?.thread.providerInstanceId;
-  const providerMeta = resolveProviderVisualMeta(provider);
+  const headerDotColorVar =
+    status?.dotColorVar ??
+    (hasPendingAttention
+      ? "var(--status-needs-you)"
+      : isActive
+        ? "var(--status-working)"
+        : "var(--status-success)");
+  const headerStatusActive = status
+    ? status.isActive && !status.needsOperatorAttention
+    : isActive && !hasPendingAttention;
+  const headerDimmed = status ? status.isTerminal : !isActive;
   const modelEffort = formatCompactModelEffort(
     matchedEntry?.model ?? childProjection?.thread.modelSelection.model,
     matchedEntry?.effort,
@@ -852,7 +843,7 @@ function LiveChildInspectorBody({
   } | null = (() => {
     if (stickyTodo !== null) {
       return {
-        completed: stickyTodo.completed,
+        completed: stickyTodo.completed + stickyTodo.skipped,
         total: stickyTodo.total,
         currentStep: stickyTodo.currentStep,
         steps: stickyTodo.steps.map((step) => ({
@@ -1148,9 +1139,21 @@ function LiveChildInspectorBody({
                 <span>{resolvedBackLabel}</span>
               </button>
             ) : null}
-            <span className="inline-flex shrink-0 items-center" aria-label={providerMeta.label}>
-              <ProviderIcon provider={provider} size={15} colored />
-            </span>
+            <AgentPortrait
+              provider={provider}
+              model={matchedEntry?.model ?? childProjection?.thread.modelSelection.model}
+              effort={matchedEntry?.effort}
+              threadId={target.childThreadId ?? target.owningThreadId}
+              nativeSessionId={matchedEntry?.nativeSessionId}
+              subagentId={target.subagentId}
+              size={28}
+              fallbackIconSize={15}
+              framed={true}
+              dimmed={headerDimmed}
+              statusDotColorVar={headerDotColorVar}
+              statusActive={headerStatusActive}
+              statusRingClass="ring-[var(--surface-canvas)]"
+            />
             <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--ink-primary)]">
               {title}
             </h2>
@@ -1350,7 +1353,7 @@ function LiveChildInspectorBody({
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
 
-            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden py-0.5">
               {siblingEntries.map((sibling) => {
                 const isCurrent =
                   sibling.key === target.key || sibling.subagentId === target.subagentId;
@@ -1366,24 +1369,29 @@ function LiveChildInspectorBody({
                     aria-current={isCurrent ? "true" : undefined}
                     data-sibling-key={sibling.key}
                     onClick={() => switchToSibling(sibling)}
-                    className={`inline-flex max-w-[144px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-0.5 text-2xs ${
+                    className={`inline-flex max-w-[144px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-2xs ${
                       isCurrent
                         ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
                         : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
                     }`}
                   >
-                    <span className="relative inline-flex shrink-0 items-center">
-                      <ProviderIcon
-                        provider={sibling.providerDriver || sibling.providerInstanceId}
-                        size={12}
-                        colored
-                      />
-                      <span
-                        aria-hidden="true"
-                        className="absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-[var(--surface-canvas)]"
-                        style={{ backgroundColor: siblingStatus.dotColorVar }}
-                      />
-                    </span>
+                    <AgentPortrait
+                      provider={sibling.providerDriver || sibling.providerInstanceId}
+                      model={sibling.model}
+                      effort={sibling.effort}
+                      threadId={sibling.childThreadId ?? sibling.owningThreadId}
+                      nativeSessionId={sibling.nativeSessionId}
+                      subagentId={sibling.subagentId}
+                      size={18}
+                      fallbackIconSize={11}
+                      framed={true}
+                      dimmed={siblingStatus.isTerminal}
+                      statusDotColorVar={siblingStatus.dotColorVar}
+                      statusActive={siblingStatus.isActive && !siblingStatus.needsOperatorAttention}
+                      statusRingClass={
+                        isCurrent ? "ring-[var(--surface-active)]" : "ring-[var(--surface-canvas)]"
+                      }
+                    />
                     <span className="truncate">{sibling.title}</span>
                   </button>
                 );
@@ -1495,7 +1503,7 @@ function LiveChildInspectorBody({
             <ul className="mt-1.5 space-y-1 border-t border-[var(--hairline-subtle)] pt-1.5 text-2xs">
               {pinnedPlan.steps.map((step) => (
                 <li key={step.id} className="flex items-start gap-1.5">
-                  <PlanStepIcon status={step.status} />
+                  <PlanStepIcon status={step.status} className="mt-0.5" />
                   <span
                     className={
                       step.status === "completed"
@@ -1568,7 +1576,7 @@ function LiveChildInspectorBody({
           ref={scrollerRef}
           onScroll={handleScroll}
           data-inspector-scroller="true"
-          className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3"
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-3"
         >
           <div ref={contentRef} className="space-y-2.5">
             {status?.kind === "failed" && status.detail ? (
@@ -1950,7 +1958,7 @@ function LiveChildInspectorBody({
                   ? "Enter queues · Ctrl+Enter steers child"
                   : "Send follow-up to child agent..."
               }
-              className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+              className="block w-full min-w-0 resize-none overflow-x-hidden overflow-y-auto bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed break-words text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
             />
             <div className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-2">
               <span className="font-mono text-2xs text-[var(--ink-muted)]">

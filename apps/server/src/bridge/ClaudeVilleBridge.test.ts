@@ -20,6 +20,7 @@ import {
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -366,19 +367,28 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           baseUrl: redirectServer.url,
           pushEnabled: false,
           focusTimeoutMs: 1_000,
+          portraitTimeoutMs: 1_000,
         });
         const redirectResult = yield* redirectBridge.focus({
           threadId: ThreadId.make("t-redirect"),
         });
         assert.equal(redirectResult.ok, false);
         assert.equal(redirectResult.status, "unreachable");
+        const redirectStatus = yield* redirectBridge.getPortraitStatus();
+        assert.deepStrictEqual(redirectStatus, {
+          available: false,
+          assetVersion: null,
+          bridgeConfigured: false,
+        });
+        const redirectPortrait = yield* redirectBridge.fetchPortrait({ provider: "claude" });
+        assert.deepStrictEqual(redirectPortrait, { status: "unreachable" });
         assert.equal(targetHits, 0);
 
         // Server sends 200 headers immediately then stalls response body forever -> must timeout cleanly!
         const stalledServer = yield* Effect.acquireRelease(
           Effect.promise(() =>
             listenLoopback((_req, res) => {
-              res.writeHead(200, { "content-type": "application/json" });
+              res.writeHead(200, { "content-type": "image/png" });
               res.flushHeaders();
             }),
           ),
@@ -389,12 +399,15 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           baseUrl: stalledServer.url,
           pushEnabled: false,
           focusTimeoutMs: 120,
+          portraitTimeoutMs: 120,
         });
         const stalledResult = yield* stalledBridge.focus({
           threadId: ThreadId.make("t-stalled"),
         });
         assert.equal(stalledResult.ok, false);
         assert.equal(stalledResult.status, "unreachable");
+        const stalledPortrait = yield* stalledBridge.fetchPortrait({ provider: "claude" });
+        assert.deepStrictEqual(stalledPortrait, { status: "unreachable" });
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -1633,5 +1646,620 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
         );
         assert.equal(asyncCount, 2);
       }),
+  );
+
+  it.effect(
+    "probes portrait status with TTL/backoff, updates live status from ingest ack, validates PNG responses, and caches portraits in a bounded LRU",
+    () =>
+      Effect.gen(function* () {
+        const makePng = (fill: number, totalBytes = 32): Uint8Array => {
+          const bytes = new Uint8Array(totalBytes).fill(fill);
+          bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+          return bytes;
+        };
+
+        const seenRequests: Array<{
+          readonly pathname: string;
+          readonly searchParams: URLSearchParams;
+          readonly auth: string | undefined;
+        }> = [];
+        let statusMode: "ok" | "unreachable" = "ok";
+        let currentAssetVersion = "v1";
+        let portraitHandler: (url: URL) => Response = (url) =>
+          new Response(makePng(url.searchParams.get("size") === "32" ? 0x20 : 0x40), {
+            status: 200,
+            headers: {
+              "content-type": "image/png",
+              etag: `"etag-${currentAssetVersion}-${url.searchParams.get("provider") ?? "any"}-${url.searchParams.get("agentId") ?? "none"}"`,
+              "x-claudeville-asset-version": currentAssetVersion,
+              "x-claudeville-sprite-id": `sprite-${url.searchParams.get("provider") ?? "default"}`,
+            },
+          });
+
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const url = new URL(request.url);
+            seenRequests.push({
+              pathname: url.pathname,
+              searchParams: url.searchParams,
+              auth: request.headers.authorization,
+            });
+            if (url.pathname === "/api/portrait/status") {
+              if (statusMode === "unreachable") {
+                return yield* new HttpClientError.HttpClientError({
+                  reason: new HttpClientError.TransportError({ request }),
+                });
+              }
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({ available: true, assetVersion: currentAssetVersion }),
+                  {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  },
+                ),
+              );
+            }
+            if (url.pathname === "/api/portrait") {
+              return HttpClientResponse.fromWeb(request, portraitHandler(url));
+            }
+            if (url.pathname === "/api/ingest/hobotnica") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    ok: true,
+                    claudevilleBootId: "boot-portrait",
+                    wsClients: 1,
+                    portraitApi: true,
+                    assetVersion: "v-from-ingest",
+                  }),
+                  {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  },
+                ),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }));
+          }),
+        );
+
+        // Passive reads work even when pushEnabled: false (bridgeConfigured: false).
+        const bridge = yield* ClaudeVilleBridge.make({ pushEnabled: false }).pipe(
+          Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+        );
+        const diskToken = NodeFS.readFileSync(bridge.tokenPath, "utf8").trim();
+
+        const firstStatus = yield* bridge.getPortraitStatus();
+        assert.deepStrictEqual(firstStatus, {
+          available: true,
+          assetVersion: "v1",
+          bridgeConfigured: false,
+        });
+        assert.equal(seenRequests.length, 1);
+        assert.equal(seenRequests[0]?.pathname, "/api/portrait/status");
+        assert.equal(seenRequests[0]?.auth, undefined);
+
+        // Fresh cache hit within 10s makes zero extra requests; force: true bypasses the cache TTL.
+        yield* TestClock.adjust(9_999);
+        assert.deepStrictEqual(yield* bridge.getPortraitStatus(), firstStatus);
+        assert.equal(seenRequests.length, 1);
+        assert.deepStrictEqual(yield* bridge.getPortraitStatus({ force: true }), firstStatus);
+        assert.equal(seenRequests.length, 2);
+
+        // After 10s TTL expires -> re-probes; simulate unreachable and check 5s -> 10s exponential backoff.
+        statusMode = "unreachable";
+        yield* TestClock.adjust(10_000);
+        assert.deepStrictEqual(yield* bridge.getPortraitStatus(), {
+          available: false,
+          assetVersion: null,
+          bridgeConfigured: false,
+        });
+        assert.equal(seenRequests.length, 3);
+
+        // During 5s unreachable backoff, both getPortraitStatus and fetchPortrait fail fast with 0 network calls.
+        yield* TestClock.adjust(4_999);
+        assert.deepStrictEqual(yield* bridge.getPortraitStatus(), {
+          available: false,
+          assetVersion: null,
+          bridgeConfigured: false,
+        });
+        assert.deepStrictEqual(yield* bridge.fetchPortrait({ provider: "claude" }), {
+          status: "unreachable",
+        });
+        assert.equal(seenRequests.length, 3);
+
+        // At 5s -> probes again, fails, next backoff is 10s.
+        yield* TestClock.adjust(1);
+        assert.deepStrictEqual(yield* bridge.getPortraitStatus(), {
+          available: false,
+          assetVersion: null,
+          bridgeConfigured: false,
+        });
+        assert.equal(seenRequests.length, 4);
+        yield* TestClock.adjust(9_999);
+        assert.deepStrictEqual(yield* bridge.getPortraitStatus(), {
+          available: false,
+          assetVersion: null,
+          bridgeConfigured: false,
+        });
+        assert.equal(seenRequests.length, 4);
+
+        // force: true bypasses the active unreachable backoff window immediately.
+        statusMode = "ok";
+        assert.deepStrictEqual(yield* bridge.getPortraitStatus({ force: true }), {
+          available: true,
+          assetVersion: "v1",
+          bridgeConfigured: false,
+        });
+        assert.equal(seenRequests.length, 5);
+
+        // Query validation: rejects control chars/null bytes without hitting upstream.
+        const countBeforeInvalid = seenRequests.length;
+        assert.deepStrictEqual(yield* bridge.fetchPortrait({ model: "claude\0bad" }), {
+          status: "not_found",
+        });
+        assert.deepStrictEqual(yield* bridge.fetchPortrait({ agentId: "agent\r\nevil" }), {
+          status: "not_found",
+        });
+        assert.equal(seenRequests.length, countBeforeInvalid);
+
+        // Query normalization & bounding: provider normalized, lengths capped, size defaults to 64, NO auth header.
+        const fetched = yield* bridge.fetchPortrait({
+          provider: "claudeAgent",
+          model: `claude-${"m".repeat(200)}`,
+          effort: `high-${"e".repeat(60)}`,
+          agentId: `agent-${"a".repeat(300)}`,
+        });
+        assert.equal(fetched.status, "ok");
+        if (fetched.status === "ok") {
+          assert.equal(fetched.assetVersion, "v1");
+          assert.equal(fetched.spriteId, "sprite-claude");
+          assert.equal(fetched.bytes.byteLength, 32);
+        }
+        const portraitReq = seenRequests.at(-1)!;
+        assert.equal(portraitReq.pathname, "/api/portrait");
+        assert.equal(portraitReq.auth, undefined);
+        assert.equal(portraitReq.searchParams.get("provider"), "claude");
+        assert.equal(portraitReq.searchParams.get("model")?.length, 128);
+        assert.equal(portraitReq.searchParams.get("effort")?.length, 32);
+        assert.equal(portraitReq.searchParams.get("agentId")?.length, 256);
+        assert.equal(portraitReq.searchParams.get("size"), "64");
+
+        // Second call with canonical equivalent params hits LRU cache (0 extra requests) within 60s TTL.
+        const countBeforeCacheHit = seenRequests.length;
+        const cached = yield* bridge.fetchPortrait({
+          provider: "claude",
+          model: `claude-${"m".repeat(200)}`,
+          effort: `high-${"e".repeat(60)}`,
+          agentId: `agent-${"a".repeat(300)}`,
+          size: 64,
+        });
+        assert.equal(cached.status, "ok");
+        assert.equal(seenRequests.length, countBeforeCacheHit);
+
+        // HTTP 500 on fetchPortrait returns unreachable without poisoning the portrait cache or escalating backoff.
+        portraitHandler = () => new Response("internal error", { status: 500 });
+        assert.deepStrictEqual(
+          yield* bridge.fetchPortrait({ provider: "codex", agentId: "err500" }),
+          {
+            status: "unreachable",
+          },
+        );
+        const countAfter500 = seenRequests.length;
+        // Cached portrait still serves without hitting upstream, and another uncached request is NOT blocked by backoff.
+        assert.equal(
+          (yield* bridge.fetchPortrait({
+            provider: "claude",
+            model: `claude-${"m".repeat(200)}`,
+            effort: `high-${"e".repeat(60)}`,
+            agentId: `agent-${"a".repeat(300)}`,
+            size: 64,
+          })).status,
+          "ok",
+        );
+        assert.equal(seenRequests.length, countAfter500);
+        portraitHandler = () =>
+          new Response(makePng(0x33, 32), {
+            status: 200,
+            headers: {
+              "content-type": "image/png",
+              "x-claudeville-asset-version": currentAssetVersion,
+            },
+          });
+        assert.equal(
+          (yield* bridge.fetchPortrait({ provider: "codex", agentId: "after-500" })).status,
+          "ok",
+        );
+        assert.equal(seenRequests.length, countAfter500 + 1);
+
+        // Rejects invalid content-type, bad PNG magic bytes, empty body, and >64 KiB body; returns not_found on 404 without poisoning backoff.
+        portraitHandler = () =>
+          new Response("<svg></svg>", {
+            status: 200,
+            headers: { "content-type": "image/svg+xml" },
+          });
+        assert.deepStrictEqual(yield* bridge.fetchPortrait({ provider: "codex", agentId: "svg" }), {
+          status: "unreachable",
+        });
+
+        portraitHandler = () =>
+          new Response(new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]), {
+            status: 200,
+            headers: { "content-type": "image/png" },
+          });
+        assert.deepStrictEqual(
+          yield* bridge.fetchPortrait({ provider: "codex", agentId: "bad-magic" }),
+          { status: "unreachable" },
+        );
+
+        portraitHandler = () =>
+          new Response(makePng(0x11, 65_537), {
+            status: 200,
+            headers: { "content-type": "image/png" },
+          });
+        assert.deepStrictEqual(
+          yield* bridge.fetchPortrait({ provider: "codex", agentId: "oversized" }),
+          { status: "unreachable" },
+        );
+
+        portraitHandler = () => new Response(null, { status: 404 });
+        assert.deepStrictEqual(
+          yield* bridge.fetchPortrait({ provider: "codex", agentId: "missing" }),
+          { status: "not_found" },
+        );
+
+        // 404 did not trigger unreachable backoff: next valid request succeeds immediately and respects LRU max 256 cap.
+        portraitHandler = () =>
+          new Response(makePng(0x55, 64), {
+            status: 200,
+            headers: {
+              "content-type": "image/png",
+              "x-claudeville-asset-version": currentAssetVersion,
+            },
+          });
+        for (let i = 0; i < 260; i += 1) {
+          const res = yield* bridge.fetchPortrait({ provider: "codex", agentId: `lru-${i}` });
+          assert.equal(res.status, "ok");
+        }
+        // lru-0 was evicted (>256 entries), while lru-259 is still cached.
+        const countBeforeLruCheck = seenRequests.length;
+        assert.equal(
+          (yield* bridge.fetchPortrait({ provider: "codex", agentId: "lru-259" })).status,
+          "ok",
+        );
+        assert.equal(seenRequests.length, countBeforeLruCheck);
+        assert.equal(
+          (yield* bridge.fetchPortrait({ provider: "codex", agentId: "lru-0" })).status,
+          "ok",
+        );
+        assert.equal(seenRequests.length, countBeforeLruCheck + 1);
+
+        // Byte-budget cap (<= 8 MiB): 130 x 64 KiB entries (> 8 MiB) evicts the oldest even below 256 entries.
+        const maxValidPng = makePng(0x77, 65_536);
+        portraitHandler = () =>
+          new Response(maxValidPng, {
+            status: 200,
+            headers: {
+              "content-type": "image/png",
+              "x-claudeville-asset-version": "v2",
+            },
+          });
+        for (let i = 0; i < 130; i += 1) {
+          const res = yield* bridge.fetchPortrait({ provider: "codex", agentId: `big-${i}` });
+          assert.equal(res.status, "ok");
+        }
+        const countBeforeByteCapCheck = seenRequests.length;
+        assert.equal(
+          (yield* bridge.fetchPortrait({ provider: "codex", agentId: "big-129" })).status,
+          "ok",
+        );
+        assert.equal(seenRequests.length, countBeforeByteCapCheck);
+        assert.equal(
+          (yield* bridge.fetchPortrait({ provider: "codex", agentId: "big-0" })).status,
+          "ok",
+        );
+        assert.equal(seenRequests.length, countBeforeByteCapCheck + 1);
+
+        // postIngest 200 ack with portraitApi:true + assetVersion immediately populates live portrait status with 0 /api/portrait/status probe!
+        const hub = yield* SubagentActivityHub.make({ bridgeThrottleMs: 100 });
+        const countBeforePushBridge = seenRequests.length;
+        const pushBridge = yield* ClaudeVilleBridge.make({ pushEnabled: true }).pipe(
+          Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+          Effect.provideService(SubagentActivityHub.SubagentActivityHub, hub),
+        );
+        yield* TestClock.adjust(0);
+        const ingestBackedStatus = yield* pushBridge.getPortraitStatus();
+        assert.deepStrictEqual(ingestBackedStatus, {
+          available: true,
+          assetVersion: "v-from-ingest",
+          bridgeConfigured: true,
+        });
+        assert.equal(
+          seenRequests
+            .slice(countBeforePushBridge)
+            .filter((req) => req.pathname === "/api/portrait/status").length,
+          0,
+        );
+        // Verify zero portrait GETs carried an Authorization header, while ingest carried the bridge token.
+        assert.isTrue(
+          seenRequests
+            .filter((req) => req.pathname.startsWith("/api/portrait"))
+            .every((req) => req.auth === undefined),
+        );
+        assert.isTrue(
+          seenRequests
+            .filter((req) => req.pathname === "/api/ingest/hobotnica")
+            .every((req) => req.auth === `Bearer ${diskToken}`),
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-portrait-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "deduplicates concurrent portrait misses, caps status JSON body size, bounds concurrent backoff escalation, and evicts fallback portraits after TTL or ingest",
+    () =>
+      Effect.gen(function* () {
+        const makePng = (fill: number): Uint8Array => {
+          const bytes = new Uint8Array(32).fill(fill);
+          bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+          return bytes;
+        };
+
+        const gate = yield* Deferred.make<void>();
+        const failGate = yield* Deferred.make<void>();
+        let portraitHits = 0;
+        let statusBody = JSON.stringify({ available: true, assetVersion: "v1" });
+        let identityMode: "fallback" | "matched" = "fallback";
+        let portraitBehavior: "gated_ok" | "gated_transport_error" | "immediate_ok" = "gated_ok";
+
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const url = new URL(request.url);
+            if (url.pathname === "/api/portrait/status") {
+              assert.equal(request.headers.authorization, undefined);
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(statusBody, {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            if (url.pathname === "/api/portrait") {
+              assert.equal(request.headers.authorization, undefined);
+              portraitHits += 1;
+              if (portraitBehavior === "gated_ok") {
+                yield* Deferred.await(gate);
+              } else if (portraitBehavior === "gated_transport_error") {
+                yield* Deferred.await(failGate);
+                return yield* new HttpClientError.HttpClientError({
+                  reason: new HttpClientError.TransportError({ request }),
+                });
+              }
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(makePng(identityMode === "matched" ? 0xaa : 0x55), {
+                  status: 200,
+                  headers: {
+                    "content-type": "image/png",
+                    etag: `"${identityMode}-${portraitHits}"`,
+                    "x-claudeville-asset-version": "v1",
+                    "x-claudeville-identity": identityMode,
+                  },
+                }),
+              );
+            }
+            if (url.pathname === "/api/ingest/hobotnica") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    ok: true,
+                    claudevilleBootId: "boot-dedup",
+                    wsClients: 1,
+                    portraitApi: true,
+                    assetVersion: "v1",
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }));
+          }),
+        );
+
+        const bridge = yield* ClaudeVilleBridge.make({ pushEnabled: false }).pipe(
+          Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+        );
+
+        // 1. Oversized status JSON (>4 KiB) is rejected safely.
+        statusBody = JSON.stringify({
+          available: true,
+          assetVersion: "v1",
+          pad: "x".repeat(5_000),
+        });
+        assert.deepStrictEqual(yield* bridge.getPortraitStatus({ force: true }), {
+          available: false,
+          assetVersion: null,
+          bridgeConfigured: false,
+        });
+        statusBody = JSON.stringify({ available: true, assetVersion: "v1" });
+        assert.deepStrictEqual(yield* bridge.getPortraitStatus({ force: true }), {
+          available: true,
+          assetVersion: "v1",
+          bridgeConfigured: false,
+        });
+
+        // 2. Concurrent identical cache misses deduplicate to 1 upstream request.
+        const dedupFiber = yield* Effect.all(
+          [
+            bridge.fetchPortrait({ provider: "claude", agentId: "shared-agent" }),
+            bridge.fetchPortrait({ provider: "claudeAgent", agentId: "shared-agent" }),
+            bridge.fetchPortrait({ provider: "claude", agentId: "shared-agent", size: 64 }),
+          ],
+          { concurrency: "unbounded" },
+        ).pipe(Effect.forkScoped);
+        yield* TestClock.adjust(0);
+        assert.equal(portraitHits, 1);
+        yield* Deferred.succeed(gate, undefined);
+        const dedupResults = yield* Fiber.join(dedupFiber);
+        assert.equal(portraitHits, 1);
+        for (const res of dedupResults) {
+          assert.equal(res.status, "ok");
+          if (res.status === "ok") {
+            assert.equal(res.etag, '"fallback-1"');
+          }
+        }
+
+        // 3. Fallback identity expires after 5s TTL and upgrades to matched (which stays cached past 5s).
+        portraitBehavior = "immediate_ok";
+        yield* TestClock.adjust(4_999);
+        const stillFallback = yield* bridge.fetchPortrait({
+          provider: "claude",
+          agentId: "shared-agent",
+        });
+        assert.equal(portraitHits, 1);
+        assert.equal(stillFallback.status, "ok");
+
+        identityMode = "matched";
+        yield* TestClock.adjust(1);
+        const upgraded = yield* bridge.fetchPortrait({
+          provider: "claude",
+          agentId: "shared-agent",
+        });
+        assert.equal(portraitHits, 2);
+        assert.equal(upgraded.status, "ok");
+        if (upgraded.status === "ok") {
+          assert.equal(upgraded.etag, '"matched-2"');
+        }
+        // Matched entry remains cached beyond 5s (up to 60s TTL).
+        yield* TestClock.adjust(30_000);
+        assert.equal(
+          (yield* bridge.fetchPortrait({ provider: "claude", agentId: "shared-agent" })).status,
+          "ok",
+        );
+        assert.equal(portraitHits, 2);
+
+        // 4. Concurrent burst of distinct transport failures escalates backoff only once (5s, not 10s/20s).
+        portraitBehavior = "gated_transport_error";
+        const burstFiber = yield* Effect.all(
+          [
+            bridge.fetchPortrait({ provider: "codex", agentId: "burst-1" }),
+            bridge.fetchPortrait({ provider: "codex", agentId: "burst-2" }),
+            bridge.fetchPortrait({ provider: "codex", agentId: "burst-3" }),
+          ],
+          { concurrency: "unbounded" },
+        ).pipe(Effect.forkScoped);
+        yield* TestClock.adjust(0);
+        yield* Deferred.succeed(failGate, undefined);
+        const burstResults = yield* Fiber.join(burstFiber);
+        assert.deepStrictEqual(burstResults, [
+          { status: "unreachable" },
+          { status: "unreachable" },
+          { status: "unreachable" },
+        ]);
+        const hitsAfterBurst = portraitHits;
+        // Still backed off at +4_999ms, but open again at +5_000ms (proving backoff did NOT double to 10s/20s).
+        portraitBehavior = "immediate_ok";
+        yield* TestClock.adjust(4_999);
+        assert.deepStrictEqual(
+          yield* bridge.fetchPortrait({ provider: "codex", agentId: "burst-recover" }),
+          { status: "unreachable" },
+        );
+        assert.equal(portraitHits, hitsAfterBurst);
+        yield* TestClock.adjust(1);
+        assert.equal(
+          (yield* bridge.fetchPortrait({ provider: "codex", agentId: "burst-recover" })).status,
+          "ok",
+        );
+        assert.equal(portraitHits, hitsAfterBurst + 1);
+
+        // 5. Successful postIngest evicts cached fallback portraits immediately.
+        const hub = yield* SubagentActivityHub.make({ bridgeThrottleMs: 100 });
+        const pushBridge = yield* ClaudeVilleBridge.make({
+          pushEnabled: true,
+          heartbeatIntervalMs: 5_000,
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+          Effect.provideService(SubagentActivityHub.SubagentActivityHub, hub),
+        );
+        yield* TestClock.adjust(0);
+        identityMode = "fallback";
+        const hitsBeforeFallback = portraitHits;
+        const prePush = yield* pushBridge.fetchPortrait({
+          provider: "claude",
+          agentId: "evict-on-ingest",
+        });
+        assert.equal(prePush.status, "ok");
+        assert.equal(portraitHits, hitsBeforeFallback + 1);
+
+        // Trigger a heartbeat ingest at +5_000ms? Test within <5s by pushing an upsert event into hub!
+        identityMode = "matched";
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("ps-evict"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          threadId: ThreadId.make("th-evict"),
+          event: {
+            type: "subagent.updated",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            subagent: {
+              id: NodeId.make("sub-evict"),
+              threadId: ThreadId.make("th-evict"),
+              runId: RunId.make("run-evict"),
+              parentNodeId: NodeId.make("root-evict"),
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              providerThreadId: null,
+              childThreadId: ThreadId.make("th-evict-child"),
+              nativeTaskRef: null,
+              prompt: "Evict fallback test",
+              title: "Evict Worker",
+              model: "claude-sonnet-4-5",
+              status: "running",
+              result: null,
+              startedAt: DateTime.makeUnsafe("2026-11-28T00:00:00.000Z"),
+              completedAt: null,
+              updatedAt: DateTime.makeUnsafe("2026-11-28T00:00:00.000Z"),
+            },
+          },
+        });
+        // Advance only 100ms (well below the 5s fallback TTL) so eviction MUST come from postIngest.
+        yield* TestClock.adjust(100);
+        const postPush = yield* pushBridge.fetchPortrait({
+          provider: "claude",
+          agentId: "evict-on-ingest",
+        });
+        assert.equal(portraitHits, hitsBeforeFallback + 2);
+        assert.equal(postPush.status, "ok");
+        if (postPush.status === "ok") {
+          assert.isTrue(postPush.etag?.startsWith('"matched-'));
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-dedup-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
+      ),
   );
 });

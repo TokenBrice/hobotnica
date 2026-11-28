@@ -16,14 +16,16 @@ import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -52,6 +54,22 @@ const LEVEL_05_HOOK_PROVIDERS = new Set(["claude", "codex", "antigravity"]);
 const MAX_TOKEN_FILE_BYTES = 4096;
 const FOCUS_TIMEOUT_MS = 2_000;
 const PUSH_TIMEOUT_MS = 2_000;
+const PORTRAIT_TIMEOUT_MS = 1_500;
+const PORTRAIT_STATUS_FRESH_TTL_MS = 10_000;
+const PORTRAIT_STATUS_MAX_BODY_BYTES = 4_096;
+const PORTRAIT_UNREACHABLE_MIN_BACKOFF_MS = 5_000;
+const PORTRAIT_UNREACHABLE_MAX_BACKOFF_MS = 30_000;
+const PORTRAIT_CACHE_MAX_ENTRIES = 256;
+const PORTRAIT_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const PORTRAIT_CACHE_MATCHED_TTL_MS = 60_000;
+const PORTRAIT_CACHE_FALLBACK_TTL_MS = 5_000;
+const PORTRAIT_MAX_BODY_BYTES = 65_536;
+const PORTRAIT_MODEL_MAX_CHARS = 128;
+const PORTRAIT_PROVIDER_MAX_CHARS = 64;
+const PORTRAIT_EFFORT_MAX_CHARS = 32;
+const PORTRAIT_ID_MAX_CHARS = 256;
+const PORTRAIT_HEADER_MAX_CHARS = 256;
+const PNG_MAGIC_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MIN_BACKOFF_MS = 2_000;
 const MAX_BACKOFF_MS = 30_000;
 const HEARTBEAT_INTERVAL_MS = 5_000;
@@ -122,6 +140,35 @@ export interface ClaudeVilleHeartbeatEnvelope extends ClaudeVilleEnvelopeMeta {
   readonly activeCount: number;
 }
 
+export interface ClaudeVillePortraitQuery {
+  readonly model?: string;
+  readonly provider?: string;
+  readonly effort?: string;
+  readonly agentId?: string;
+  readonly sessionId?: string;
+  readonly nativeSessionId?: string;
+  readonly threadId?: string;
+  readonly subagentId?: string;
+  readonly size?: 32 | 64;
+}
+
+export interface ClaudeVillePortraitStatus {
+  readonly available: boolean;
+  readonly assetVersion: string | null;
+  readonly bridgeConfigured: boolean;
+}
+
+export type ClaudeVillePortraitResult =
+  | {
+      readonly status: "ok";
+      readonly bytes: Uint8Array;
+      readonly etag: string | null;
+      readonly assetVersion: string | null;
+      readonly spriteId: string | null;
+    }
+  | { readonly status: "not_found" }
+  | { readonly status: "unreachable" };
+
 export interface ClaudeVilleBridgeOptions {
   readonly baseUrl?: string;
   readonly tokenPath?: string;
@@ -133,6 +180,7 @@ export interface ClaudeVilleBridgeOptions {
   readonly mode?: ClaudeVilleBridgeMode;
   readonly focusTimeoutMs?: number;
   readonly pushTimeoutMs?: number;
+  readonly portraitTimeoutMs?: number;
 }
 
 export interface ClaudeVilleBridgeShape {
@@ -143,6 +191,12 @@ export interface ClaudeVilleBridgeShape {
   readonly mode: ClaudeVilleBridgeMode;
   readonly verifyBridgeToken: (candidate: string) => Effect.Effect<boolean>;
   readonly focus: (input: ClaudeVilleFocusInput) => Effect.Effect<ClaudeVilleFocusResult>;
+  readonly getPortraitStatus: (options?: {
+    readonly force?: boolean;
+  }) => Effect.Effect<ClaudeVillePortraitStatus>;
+  readonly fetchPortrait: (
+    query: ClaudeVillePortraitQuery,
+  ) => Effect.Effect<ClaudeVillePortraitResult>;
 }
 
 export class ClaudeVilleBridge extends Context.Service<ClaudeVilleBridge, ClaudeVilleBridgeShape>()(
@@ -150,6 +204,8 @@ export class ClaudeVilleBridge extends Context.Service<ClaudeVilleBridge, Claude
 ) {}
 
 const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 function byteLength(value: string): number {
   return textEncoder.encode(value).byteLength;
@@ -163,6 +219,86 @@ function boundString(value: string, maxChars: number): string {
 function boundNullableString(value: string | null | undefined, maxChars: number): string | null {
   if (value == null) return null;
   return boundString(value, maxChars);
+}
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function sanitizePortraitHeaderValue(raw: string | undefined): string | null {
+  if (raw === undefined || hasControlChars(raw)) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > PORTRAIT_HEADER_MAX_CHARS) return null;
+  return trimmed;
+}
+
+function isValidPngBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < PNG_MAGIC_BYTES.byteLength || bytes.byteLength > PORTRAIT_MAX_BODY_BYTES) {
+    return false;
+  }
+  for (let i = 0; i < PNG_MAGIC_BYTES.byteLength; i += 1) {
+    if (bytes[i] !== PNG_MAGIC_BYTES[i]) return false;
+  }
+  return true;
+}
+
+function normalizePortraitQueryField(
+  raw: string | undefined,
+  maxChars: number,
+): { readonly ok: true; readonly value: string | undefined } | { readonly ok: false } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (hasControlChars(raw)) return { ok: false };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: true, value: undefined };
+  return { ok: true, value: trimmed.slice(0, maxChars) };
+}
+
+function normalizePortraitQuery(query: ClaudeVillePortraitQuery): string | null {
+  const model = normalizePortraitQueryField(query.model, PORTRAIT_MODEL_MAX_CHARS);
+  const rawProvider = normalizePortraitQueryField(query.provider, PORTRAIT_PROVIDER_MAX_CHARS);
+  const effort = normalizePortraitQueryField(query.effort, PORTRAIT_EFFORT_MAX_CHARS);
+  const agentId = normalizePortraitQueryField(query.agentId, PORTRAIT_ID_MAX_CHARS);
+  const sessionId = normalizePortraitQueryField(query.sessionId, PORTRAIT_ID_MAX_CHARS);
+  const nativeSessionId = normalizePortraitQueryField(query.nativeSessionId, PORTRAIT_ID_MAX_CHARS);
+  const threadId = normalizePortraitQueryField(query.threadId, PORTRAIT_ID_MAX_CHARS);
+  const subagentId = normalizePortraitQueryField(query.subagentId, PORTRAIT_ID_MAX_CHARS);
+  if (
+    !model.ok ||
+    !rawProvider.ok ||
+    !effort.ok ||
+    !agentId.ok ||
+    !sessionId.ok ||
+    !nativeSessionId.ok ||
+    !threadId.ok ||
+    !subagentId.ok
+  ) {
+    return null;
+  }
+
+  const normalizedProvider =
+    rawProvider.value === undefined
+      ? undefined
+      : (normalizeClaudeVilleProvider(rawProvider.value, model.value)?.slice(
+          0,
+          PORTRAIT_PROVIDER_MAX_CHARS,
+        ) ?? undefined);
+  const size: 32 | 64 = query.size === 32 ? 32 : 64;
+
+  const params = new URLSearchParams();
+  if (model.value !== undefined) params.set("model", model.value);
+  if (normalizedProvider !== undefined) params.set("provider", normalizedProvider);
+  if (effort.value !== undefined) params.set("effort", effort.value);
+  if (agentId.value !== undefined) params.set("agentId", agentId.value);
+  if (sessionId.value !== undefined) params.set("sessionId", sessionId.value);
+  if (nativeSessionId.value !== undefined) params.set("nativeSessionId", nativeSessionId.value);
+  if (threadId.value !== undefined) params.set("threadId", threadId.value);
+  if (subagentId.value !== undefined) params.set("subagentId", subagentId.value);
+  params.set("size", String(size));
+  return params.toString();
 }
 
 /** Rejects any non-loopback or non-HTTP URL so outbound bridge calls never leave loopback. */
@@ -755,6 +891,105 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
   const maxChunkBytes = options.maxChunkBytes ?? CLAUDEVILLE_SNAPSHOT_MAX_BYTES;
   const focusTimeoutMs = options.focusTimeoutMs ?? FOCUS_TIMEOUT_MS;
   const pushTimeoutMs = options.pushTimeoutMs ?? PUSH_TIMEOUT_MS;
+  const portraitTimeoutMs = options.portraitTimeoutMs ?? PORTRAIT_TIMEOUT_MS;
+
+  interface CachedPortraitEntry {
+    readonly bytes: Uint8Array;
+    readonly etag: string | null;
+    readonly assetVersion: string | null;
+    readonly spriteId: string | null;
+    readonly identity: "matched" | "fallback";
+    readonly expiresAtMs: number;
+  }
+
+  let portraitProbed = false;
+  let portraitAvailable = false;
+  let portraitAssetVersion: string | null = null;
+  let portraitCheckedAtMs = 0;
+  let portraitUnreachableUntilMs = 0;
+  let portraitUnreachableBackoffMs = PORTRAIT_UNREACHABLE_MIN_BACKOFF_MS;
+  const portraitCache = new Map<string, CachedPortraitEntry>();
+  const inFlightPortraits = new Map<string, Deferred.Deferred<ClaudeVillePortraitResult | null>>();
+  let portraitCacheBytes = 0;
+
+  const clearPortraitCache = (): void => {
+    portraitCache.clear();
+    portraitCacheBytes = 0;
+  };
+
+  const evictFallbackPortraits = (): void => {
+    for (const [key, entry] of portraitCache.entries()) {
+      if (entry.identity === "fallback") {
+        portraitCache.delete(key);
+        portraitCacheBytes -= entry.bytes.byteLength;
+      }
+    }
+  };
+
+  const portraitCacheKey = (version: string | null, queryString: string): string =>
+    `${version ?? ""}\0${queryString}`;
+
+  const getCachedPortrait = (key: string, nowMs: number): CachedPortraitEntry | undefined => {
+    const existing = portraitCache.get(key);
+    if (existing === undefined) return undefined;
+    if (nowMs >= existing.expiresAtMs) {
+      portraitCache.delete(key);
+      portraitCacheBytes -= existing.bytes.byteLength;
+      return undefined;
+    }
+    portraitCache.delete(key);
+    portraitCache.set(key, existing);
+    return existing;
+  };
+
+  const setCachedPortrait = (key: string, entry: CachedPortraitEntry): void => {
+    const entryBytes = entry.bytes.byteLength;
+    if (entryBytes > PORTRAIT_CACHE_MAX_BYTES) return;
+    const existing = portraitCache.get(key);
+    if (existing !== undefined) {
+      portraitCacheBytes -= existing.bytes.byteLength;
+      portraitCache.delete(key);
+    }
+    while (
+      portraitCache.size >= PORTRAIT_CACHE_MAX_ENTRIES ||
+      portraitCacheBytes + entryBytes > PORTRAIT_CACHE_MAX_BYTES
+    ) {
+      const oldest = portraitCache.entries().next().value;
+      if (oldest === undefined) break;
+      portraitCache.delete(oldest[0]);
+      portraitCacheBytes -= oldest[1].bytes.byteLength;
+    }
+    portraitCache.set(key, entry);
+    portraitCacheBytes += entryBytes;
+  };
+
+  const recordPortraitAvailable = (nowMs: number, nextAssetVersion: string | null): void => {
+    if (nextAssetVersion !== portraitAssetVersion) {
+      clearPortraitCache();
+      portraitAssetVersion = nextAssetVersion;
+    }
+    portraitProbed = true;
+    portraitAvailable = true;
+    portraitCheckedAtMs = nowMs;
+    portraitUnreachableUntilMs = 0;
+    portraitUnreachableBackoffMs = PORTRAIT_UNREACHABLE_MIN_BACKOFF_MS;
+  };
+
+  const recordPortraitUnreachable = (nowMs: number): void => {
+    portraitProbed = true;
+    portraitAvailable = false;
+    portraitAssetVersion = null;
+    portraitCheckedAtMs = nowMs;
+    // Escalate at most once per active backoff window so concurrent misses do not compound.
+    if (nowMs < portraitUnreachableUntilMs) {
+      return;
+    }
+    portraitUnreachableUntilMs = nowMs + portraitUnreachableBackoffMs;
+    portraitUnreachableBackoffMs = Math.min(
+      portraitUnreachableBackoffMs * 2,
+      PORTRAIT_UNREACHABLE_MAX_BACKOFF_MS,
+    );
+  };
 
   const verifyBridgeToken: ClaudeVilleBridgeShape["verifyBridgeToken"] = Effect.fn(
     "ClaudeVilleBridge.verifyBridgeToken",
@@ -810,6 +1045,302 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
       Effect.timeoutOption(Duration.millis(timeoutMs)),
       Effect.map((result) => (Option.isSome(result) ? result.value : null)),
       Effect.orElseSucceed(() => null),
+    );
+  });
+
+  const getJson = Effect.fnUntraced(function* (
+    pathname: string,
+    timeoutMs: number,
+    maxBytes = PORTRAIT_STATUS_MAX_BODY_BYTES,
+  ): Effect.fn.Return<{
+    readonly status: number;
+    readonly json: Record<string, unknown> | null;
+  } | null> {
+    return yield* Effect.gen(function* () {
+      // Portrait status is an unauthenticated loopback GET; never send the bridge token.
+      const request = HttpClientRequest.get(`${baseUrl}${pathname}`);
+      const response = yield* httpClient.execute(request);
+      // Reject every redirect status explicitly in addition to FetchHttpClient redirect:"error".
+      if (response.status >= 300 && response.status < 400) {
+        return null;
+      }
+      const contentLengthHeader = response.headers["content-length"];
+      if (contentLengthHeader !== undefined) {
+        const declaredBytes = Number(contentLengthHeader);
+        if (!Number.isFinite(declaredBytes) || declaredBytes <= 0 || declaredBytes > maxBytes) {
+          return { status: response.status, json: null };
+        }
+      }
+      const bytes = yield* readBoundedBytes(response.stream, maxBytes);
+      if (bytes === null) {
+        return { status: response.status, json: null };
+      }
+      const body = yield* decodeUnknownJson(textDecoder.decode(bytes)).pipe(
+        Effect.map((parsed) =>
+          typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : null,
+        ),
+        Effect.orElseSucceed(() => null),
+      );
+      return { status: response.status, json: body };
+    }).pipe(
+      // Block HTTP redirects so outbound requests never leave loopback.
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      // Timeout covers both the HTTP roundtrip and full response body read.
+      Effect.timeoutOption(Duration.millis(timeoutMs)),
+      Effect.map((result) => (Option.isSome(result) ? result.value : null)),
+      Effect.orElseSucceed(() => null),
+    );
+  });
+
+  // Shared across bounded portrait status and PNG fetches.
+  const readBoundedBytes = Effect.fnUntraced(function* (
+    stream: Stream.Stream<Uint8Array, HttpClientError.HttpClientError>,
+    maxBytes: number,
+  ): Effect.fn.Return<Uint8Array | null, HttpClientError.HttpClientError> {
+    const chunks: Array<Uint8Array> = [];
+    let totalBytes = 0;
+    let exceeded = false;
+    yield* stream.pipe(
+      Stream.takeUntil((chunk) => {
+        if (totalBytes + chunk.byteLength > maxBytes) {
+          exceeded = true;
+          return true;
+        }
+        chunks.push(chunk);
+        totalBytes += chunk.byteLength;
+        return false;
+      }),
+      Stream.runDrain,
+    );
+    if (exceeded || totalBytes === 0) return null;
+    if (chunks.length === 1) return chunks[0]!;
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged;
+  });
+
+  const getPortraitStatus: ClaudeVilleBridgeShape["getPortraitStatus"] = Effect.fn(
+    "ClaudeVilleBridge.getPortraitStatus",
+  )(function* (options?: { readonly force?: boolean }) {
+    const force = options?.force === true;
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (!force && portraitProbed) {
+      if (portraitAvailable && nowMs - portraitCheckedAtMs < PORTRAIT_STATUS_FRESH_TTL_MS) {
+        return {
+          available: true,
+          assetVersion: portraitAssetVersion,
+          bridgeConfigured: pushEnabled,
+        };
+      }
+      if (!portraitAvailable && nowMs < portraitUnreachableUntilMs) {
+        return {
+          available: false,
+          assetVersion: null,
+          bridgeConfigured: pushEnabled,
+        };
+      }
+    }
+
+    const result = yield* getJson(
+      "/api/portrait/status",
+      portraitTimeoutMs,
+      PORTRAIT_STATUS_MAX_BODY_BYTES,
+    );
+    const probeTimeMs = yield* Clock.currentTimeMillis;
+    const isAvailable =
+      result !== null &&
+      result.status === 200 &&
+      result.json !== null &&
+      (result.json.available === true ||
+        (result.json.available !== false && result.json.portraitApi === true));
+    if (isAvailable) {
+      const version =
+        typeof result.json?.assetVersion === "string"
+          ? sanitizePortraitHeaderValue(result.json.assetVersion)
+          : null;
+      recordPortraitAvailable(probeTimeMs, version);
+      return {
+        available: true,
+        assetVersion: portraitAssetVersion,
+        bridgeConfigured: pushEnabled,
+      };
+    }
+
+    recordPortraitUnreachable(probeTimeMs);
+    return {
+      available: false,
+      assetVersion: null,
+      bridgeConfigured: pushEnabled,
+    };
+  });
+
+  const fetchPortrait: ClaudeVilleBridgeShape["fetchPortrait"] = Effect.fn(
+    "ClaudeVilleBridge.fetchPortrait",
+  )(function* (query: ClaudeVillePortraitQuery) {
+    const queryString = normalizePortraitQuery(query);
+    if (queryString === null) {
+      return { status: "not_found" as const };
+    }
+
+    const nowMs = yield* Clock.currentTimeMillis;
+    const dedupKey = portraitCacheKey(portraitAssetVersion, queryString);
+    const cached = getCachedPortrait(dedupKey, nowMs);
+    if (cached !== undefined) {
+      return {
+        status: "ok" as const,
+        bytes: cached.bytes,
+        etag: cached.etag,
+        assetVersion: cached.assetVersion,
+        spriteId: cached.spriteId,
+      };
+    }
+
+    if (portraitProbed && !portraitAvailable && nowMs < portraitUnreachableUntilMs) {
+      return { status: "unreachable" as const };
+    }
+
+    const existingInFlight = inFlightPortraits.get(dedupKey);
+    if (existingInFlight !== undefined) {
+      const shared = yield* Deferred.await(existingInFlight);
+      return shared ?? { status: "unreachable" as const };
+    }
+
+    type PortraitFetchOutcome =
+      | {
+          readonly _tag: "ok";
+          readonly bytes: Uint8Array;
+          readonly etag: string | null;
+          readonly assetVersion: string | null;
+          readonly spriteId: string | null;
+          readonly identity: "matched" | "fallback";
+        }
+      | { readonly _tag: "not_found" }
+      | { readonly _tag: "invalid_response" }
+      | { readonly _tag: "transport_error" };
+
+    const deferred = yield* Deferred.make<ClaudeVillePortraitResult | null>();
+    inFlightPortraits.set(dedupKey, deferred);
+    let finalResult: ClaudeVillePortraitResult | null = null;
+
+    return yield* Effect.gen(function* () {
+      const outcome: PortraitFetchOutcome = yield* Effect.gen(function* () {
+        // Portrait GET is unauthenticated on loopback; never attach the bridge token.
+        const request = HttpClientRequest.get(`${baseUrl}/api/portrait?${queryString}`);
+        const response = yield* httpClient.execute(request);
+        if (response.status >= 300 && response.status < 400) {
+          return { _tag: "invalid_response" as const };
+        }
+        if (response.status === 404) {
+          return { _tag: "not_found" as const };
+        }
+        if (response.status !== 200) {
+          return { _tag: "invalid_response" as const };
+        }
+        const rawContentType = response.headers["content-type"]?.trim().toLowerCase() ?? "";
+        if (rawContentType !== "image/png" && !rawContentType.startsWith("image/png;")) {
+          return { _tag: "invalid_response" as const };
+        }
+        const contentLengthHeader = response.headers["content-length"];
+        if (contentLengthHeader !== undefined) {
+          const declaredBytes = Number(contentLengthHeader);
+          if (
+            !Number.isFinite(declaredBytes) ||
+            declaredBytes <= 0 ||
+            declaredBytes > PORTRAIT_MAX_BODY_BYTES
+          ) {
+            return { _tag: "invalid_response" as const };
+          }
+        }
+        const bytes = yield* readBoundedBytes(response.stream, PORTRAIT_MAX_BODY_BYTES);
+        if (bytes === null || !isValidPngBytes(bytes)) {
+          return { _tag: "invalid_response" as const };
+        }
+        const rawIdentity = sanitizePortraitHeaderValue(
+          response.headers["x-claudeville-identity"],
+        )?.toLowerCase();
+        const identity: "matched" | "fallback" =
+          rawIdentity === "fallback" ? "fallback" : "matched";
+        return {
+          _tag: "ok" as const,
+          bytes,
+          etag: sanitizePortraitHeaderValue(response.headers.etag),
+          assetVersion: sanitizePortraitHeaderValue(
+            response.headers["x-claudeville-asset-version"],
+          ),
+          spriteId: sanitizePortraitHeaderValue(response.headers["x-claudeville-sprite-id"]),
+          identity,
+        };
+      }).pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.timeoutOption(Duration.millis(portraitTimeoutMs)),
+        Effect.map((result) =>
+          Option.isSome(result) ? result.value : ({ _tag: "transport_error" as const } as const),
+        ),
+        Effect.orElseSucceed(() => ({ _tag: "transport_error" as const })),
+      );
+
+      const completedAtMs = yield* Clock.currentTimeMillis;
+      if (outcome._tag === "not_found") {
+        finalResult = { status: "not_found" as const };
+        return finalResult;
+      }
+      if (outcome._tag === "invalid_response") {
+        finalResult = { status: "unreachable" as const };
+        return finalResult;
+      }
+      if (outcome._tag === "transport_error") {
+        recordPortraitUnreachable(completedAtMs);
+        finalResult = { status: "unreachable" as const };
+        return finalResult;
+      }
+
+      if (outcome.assetVersion !== null) {
+        recordPortraitAvailable(completedAtMs, outcome.assetVersion);
+      } else {
+        portraitUnreachableUntilMs = 0;
+        portraitUnreachableBackoffMs = PORTRAIT_UNREACHABLE_MIN_BACKOFF_MS;
+        if (portraitProbed && !portraitAvailable) {
+          portraitProbed = false;
+        }
+      }
+
+      const resolvedAssetVersion = outcome.assetVersion ?? portraitAssetVersion;
+      const ttlMs =
+        outcome.identity === "fallback"
+          ? PORTRAIT_CACHE_FALLBACK_TTL_MS
+          : PORTRAIT_CACHE_MATCHED_TTL_MS;
+      const entry: CachedPortraitEntry = {
+        bytes: outcome.bytes,
+        etag: outcome.etag,
+        assetVersion: resolvedAssetVersion,
+        spriteId: outcome.spriteId,
+        identity: outcome.identity,
+        expiresAtMs: completedAtMs + ttlMs,
+      };
+      setCachedPortrait(portraitCacheKey(portraitAssetVersion, queryString), entry);
+      finalResult = {
+        status: "ok" as const,
+        bytes: entry.bytes,
+        etag: entry.etag,
+        assetVersion: entry.assetVersion,
+        spriteId: entry.spriteId,
+      };
+      return finalResult;
+    }).pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          if (inFlightPortraits.get(dedupKey) === deferred) {
+            inFlightPortraits.delete(dedupKey);
+          }
+          yield* Deferred.succeed(deferred, finalResult);
+        }),
+      ),
     );
   });
 
@@ -890,7 +1421,21 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
         reachable = true;
         backoffMs = MIN_BACKOFF_MS;
         nextRetryAtMs = 0;
+        evictFallbackPortraits();
         const json = response.json;
+        if (
+          response.status === 200 &&
+          json?.portraitApi === true &&
+          typeof json.assetVersion === "string" &&
+          !hasControlChars(json.assetVersion)
+        ) {
+          const trimmedVersion = json.assetVersion.trim();
+          const sanitizedVersion =
+            trimmedVersion.length > 0 && trimmedVersion.length <= PORTRAIT_HEADER_MAX_CHARS
+              ? trimmedVersion
+              : null;
+          recordPortraitAvailable(nowMs, sanitizedVersion);
+        }
         const claudevilleBootId =
           typeof json?.claudevilleBootId === "string" ? json.claudevilleBootId : undefined;
         const wsClients =
@@ -1187,6 +1732,8 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     mode,
     verifyBridgeToken,
     focus,
+    getPortraitStatus,
+    fetchPortrait,
   });
 });
 

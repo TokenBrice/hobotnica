@@ -422,7 +422,7 @@ export function ProjectSwitcher({
               </button>
             ) : null}
 
-            <div className="mt-1 max-h-64 space-y-0.5 overflow-y-auto border-t border-[var(--hairline-subtle)] pt-1">
+            <div className="mt-1 max-h-64 space-y-0.5 overflow-x-hidden overflow-y-auto border-t border-[var(--hairline-subtle)] pt-1">
               {filteredProjects.length === 0 ? (
                 <p className="px-2 py-3 text-center text-2xs text-[var(--ink-muted)]">
                   {selectableProjects.length === 0 ? "No projects yet." : "No matching projects."}

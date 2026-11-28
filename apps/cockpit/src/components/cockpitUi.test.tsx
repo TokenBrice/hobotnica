@@ -14,6 +14,7 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { AuthGate } from "./AuthGate.tsx";
+import { AuthTokenForm } from "./AuthTokenForm.tsx";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { HtmlRenderFrame } from "./HtmlRenderFrame.tsx";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
@@ -1261,5 +1262,112 @@ describe("cockpit core MVP components", () => {
     });
 
     expect(container.textContent).not.toContain("(loading...)");
+  });
+
+  it("gives AuthGate and AuthTokenForm vertical scroll containers for zoomed viewports and re-measures Composer fallback textarea height on ResizeObserver width changes", async () => {
+    useCockpitStore.setState({
+      authStatus: "unknown",
+      initialize: vi.fn().mockResolvedValue(null),
+    });
+    act(() => {
+      root.render(
+        <AuthGate>
+          <div>App</div>
+        </AuthGate>,
+      );
+    });
+    const unknownScroller = container.firstElementChild as HTMLElement;
+    expect(unknownScroller.className).toContain("overflow-y-auto");
+    expect(unknownScroller.className).toContain("overflow-x-hidden");
+    expect(unknownScroller.firstElementChild?.className).toContain("min-h-full");
+
+    act(() => {
+      root.render(<AuthTokenForm />);
+    });
+    const formScroller = container.firstElementChild as HTMLElement;
+    expect(formScroller.className).toContain("overflow-y-auto");
+    expect(formScroller.className).toContain("overflow-x-hidden");
+    expect(formScroller.firstElementChild?.className).toContain("min-h-full");
+
+    // Composer fallback path observes textarea ResizeObserver width changes and re-measures scrollHeight when field-sizing: content is unsupported.
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const originalCssSupports = globalThis.CSS?.supports;
+    let observerCallback: ResizeObserverCallback | null = null;
+    const disconnectSpy = vi.fn();
+    class FakeResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observerCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {
+        disconnectSpy();
+      }
+    }
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true,
+      writable: true,
+      value: FakeResizeObserver,
+    });
+    if (globalThis.CSS) {
+      globalThis.CSS.supports = () => false;
+    }
+    vi.resetModules();
+    try {
+      const [{ Composer: FallbackComposer }, { useCockpitStore: isolatedStore }] =
+        await Promise.all([import("./Composer.tsx"), import("../state/cockpitStore.ts")]);
+      const textareaRef = createRef<HTMLTextAreaElement>();
+      isolatedStore.setState({
+        draftsByThreadId: {
+          "thread-resize": { text: "Line one\nLine two", attachments: [], updatedAtMs: 1 },
+        },
+      });
+      act(() => {
+        root.render(
+          <FallbackComposer
+            draftKey="thread-resize"
+            threadId="thread-resize"
+            modelSelection={null}
+            interactionMode="default"
+            hasActiveRun={false}
+            textareaRef={textareaRef}
+            onSubmitMessage={vi.fn().mockResolvedValue(undefined)}
+          />,
+        );
+      });
+      const textarea = textareaRef.current!;
+      let width = 400;
+      let scrollHeight = 64;
+      Object.defineProperty(textarea, "clientWidth", {
+        configurable: true,
+        get: () => width,
+      });
+      Object.defineProperty(textarea, "scrollHeight", {
+        configurable: true,
+        get: () => scrollHeight,
+      });
+
+      width = 280;
+      scrollHeight = 112;
+      act(() => {
+        observerCallback?.([], {} as ResizeObserver);
+      });
+      expect(textarea.style.height).toBe("112px");
+
+      act(() => {
+        root.render(<div />);
+      });
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (globalThis.CSS && originalCssSupports) {
+        globalThis.CSS.supports = originalCssSupports;
+      }
+      Object.defineProperty(globalThis, "ResizeObserver", {
+        configurable: true,
+        writable: true,
+        value: originalResizeObserver,
+      });
+      vi.resetModules();
+    }
   });
 });

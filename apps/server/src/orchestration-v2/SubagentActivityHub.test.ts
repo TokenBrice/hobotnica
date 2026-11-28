@@ -29,6 +29,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as SubagentActivityHub from "./SubagentActivityHub.ts";
+import { planProgressFromSteps } from "./subagentDiagnostics.ts";
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
@@ -1514,7 +1515,8 @@ describe("SubagentActivityHub", () => {
         assert.equal(entry?.effort, "xhigh");
         assert.equal(entry?.workingSet.length, 16);
         assert.equal(entry?.toolCallCount, 20);
-        assert.equal(entry?.planProgress?.completed, 1);
+        // Counts both completed and skipped steps as finished (1 completed + 1 skipped = 2).
+        assert.equal(entry?.planProgress?.completed, 2);
         assert.equal(entry?.planProgress?.total, 15);
         assert.equal(entry?.planProgress?.steps?.length, 12);
         assert.equal(entry?.planProgress?.steps?.[0]?.status, "completed");
@@ -1524,6 +1526,82 @@ describe("SubagentActivityHub", () => {
         assert.equal(entry?.failureClass, "provider_error");
         assert.isNotNull(entry?.failureSummary);
         assert.isAtMost(entry?.failureSummary?.length ?? 999, 240);
+
+        // When a plan has >12 steps and the running step is step 14 (index 13), the 12-step window slides to include it!
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: childId,
+          event: {
+            type: "plan.updated",
+            driver: CLAUDE_DRIVER,
+            plan: {
+              id: PlanId.make("plan-diag-late-running"),
+              threadId: childId,
+              runId: RunId.make("run-1"),
+              nodeId: NodeId.make("node-child"),
+              status: "active",
+              kind: "todo_list",
+              steps: Array.from({ length: 16 }, (_, idx) => ({
+                id: `late-${idx + 1}`,
+                text: `Step ${idx + 1}`,
+                status:
+                  idx < 12
+                    ? ("completed" as const)
+                    : idx === 12
+                      ? ("skipped" as const)
+                      : idx === 13
+                        ? ("running" as const)
+                        : ("pending" as const),
+              })),
+            },
+          },
+        });
+        const lateRunningEntry = (yield* hub.getSnapshot()).find((e) => e.key === childId);
+        assert.equal(lateRunningEntry?.planProgress?.completed, 13);
+        assert.equal(lateRunningEntry?.planProgress?.total, 16);
+        assert.equal(lateRunningEntry?.planProgress?.currentStep, "Step 14");
+        assert.equal(lateRunningEntry?.planProgress?.steps?.length, 12);
+        assert.isTrue(
+          lateRunningEntry?.planProgress?.steps?.some(
+            (step) => step.text === "Step 14" && step.status === "running",
+          ),
+        );
+        assert.equal(lateRunningEntry?.planProgress?.steps?.[0]?.text, "Step 5");
+        assert.equal(lateRunningEntry?.planProgress?.steps?.at(-1)?.text, "Step 16");
+
+        // When no step is running, the 12-step window slides to include the first incomplete step (step 15).
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: childId,
+          event: {
+            type: "plan.updated",
+            driver: CLAUDE_DRIVER,
+            plan: {
+              id: PlanId.make("plan-diag-late-pending"),
+              threadId: childId,
+              runId: RunId.make("run-1"),
+              nodeId: NodeId.make("node-child"),
+              status: "active",
+              kind: "todo_list",
+              steps: Array.from({ length: 16 }, (_, idx) => ({
+                id: `pend-${idx + 1}`,
+                text: `Task ${idx + 1}`,
+                status: idx < 14 ? ("completed" as const) : ("pending" as const),
+              })),
+            },
+          },
+        });
+        const latePendingEntry = (yield* hub.getSnapshot()).find((e) => e.key === childId);
+        assert.equal(latePendingEntry?.planProgress?.completed, 14);
+        assert.equal(latePendingEntry?.planProgress?.currentStep, "Task 15");
+        assert.equal(latePendingEntry?.planProgress?.steps?.length, 12);
+        assert.isTrue(
+          latePendingEntry?.planProgress?.steps?.some(
+            (step) => step.text === "Task 15" && step.status === "pending",
+          ),
+        );
 
         // Also verify effort extraction for `effort` and `thought_level` options.
         const childEffortId = ThreadId.make("thread-diag-effort-opt");
@@ -1682,6 +1760,38 @@ describe("SubagentActivityHub", () => {
           });
         }
 
+        const earlier = DateTime.makeUnsafe("2026-11-28T01:59:00.000Z");
+        yield* store.apply({
+          id: EventId.make("evt-pd-err-old"),
+          type: "turn-item.updated",
+          threadId: childId,
+          runId: RunId.make("run-child-1"),
+          occurredAt: earlier,
+          payload: {
+            id: TurnItemId.make("ti-pd-err-old"),
+            threadId: childId,
+            runId: RunId.make("run-child-1"),
+            nodeId: NodeId.make("node-child-root"),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 3,
+            status: "failed",
+            title: null,
+            startedAt: earlier,
+            completedAt: earlier,
+            updatedAt: earlier,
+            type: "error",
+            failure: {
+              class: "provider_error",
+              message: "Older transient failure",
+              code: "502",
+              retryable: true,
+            },
+          },
+        });
+
         yield* store.apply({
           id: EventId.make("evt-pd-err"),
           type: "turn-item.updated",
@@ -1714,6 +1824,23 @@ describe("SubagentActivityHub", () => {
         });
 
         yield* store.apply({
+          id: EventId.make("evt-pd-plan-old"),
+          type: "plan.updated",
+          threadId: childId,
+          runId: RunId.make("run-child-1"),
+          occurredAt: earlier,
+          payload: {
+            id: PlanId.make("plan-pd-child-old"),
+            threadId: childId,
+            runId: RunId.make("run-child-1"),
+            nodeId: NodeId.make("node-child-root"),
+            status: "superseded",
+            kind: "todo_list",
+            steps: [{ id: "old-1", text: "Stale step", status: "pending" }],
+          },
+        });
+
+        yield* store.apply({
           id: EventId.make("evt-pd-plan"),
           type: "plan.updated",
           threadId: childId,
@@ -1735,6 +1862,30 @@ describe("SubagentActivityHub", () => {
         });
 
         yield* store.apply({
+          id: EventId.make("evt-pd-pturn-old"),
+          type: "provider-turn.updated",
+          threadId: childId,
+          occurredAt: earlier,
+          payload: {
+            id: ProviderTurnId.make("pturn-pd-0"),
+            providerThreadId: ProviderThreadId.make("pt-pd-1"),
+            nodeId: NodeId.make("node-child-root"),
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "completed",
+            startedAt: earlier,
+            completedAt: earlier,
+            tokenUsage: {
+              usedTokens: 1000,
+              inputTokens: 800,
+              outputTokens: 200,
+              updatedAt: "2026-11-28T01:59:00.000Z",
+            },
+          },
+        });
+
+        yield* store.apply({
           id: EventId.make("evt-pd-pturn"),
           type: "provider-turn.updated",
           threadId: childId,
@@ -1745,7 +1896,7 @@ describe("SubagentActivityHub", () => {
             nodeId: NodeId.make("node-child-root"),
             runAttemptId: null,
             nativeTurnRef: null,
-            ordinal: 1,
+            ordinal: 2,
             status: "failed",
             startedAt: now,
             completedAt: now,
@@ -1767,7 +1918,7 @@ describe("SubagentActivityHub", () => {
         assert.equal(row.failureClass, "usage_limit");
         assert.equal(row.failureSummary, "Quota exhausted on child worker");
         assert.deepStrictEqual(row.planProgress, {
-          completed: 1,
+          completed: 2,
           total: 3,
           currentStep: null,
           steps: [
@@ -1869,9 +2020,112 @@ describe("SubagentActivityHub", () => {
         yield* createRun(rootThreadId, rootRunId);
         yield* createRun(subThreadId, subRunId);
 
-        // Root thread: 8 approvals + 1 operator question + 1 waiting pending secret + 1 already-saved secret = 10 operator actions (capped to 8)
-        for (let i = 1; i <= 8; i += 1) {
-          const ts = DateTime.makeUnsafe(`2026-11-28T01:00:${String(i).padStart(2, "0")}.000Z`);
+        // Root thread: 1 oldest waiting pending secret + 1 operator question + 8 newer approvals + 1 already-saved secret = 10 operator actions (capped to oldest 8)
+        const sTs = DateTime.makeUnsafe("2026-11-28T01:00:01.000Z");
+        yield* store.apply({
+          id: EventId.make("evt-ti-root-secret"),
+          type: "turn-item.updated",
+          threadId: rootThreadId,
+          runId: rootRunId,
+          occurredAt: sTs,
+          payload: {
+            id: TurnItemId.make("ti-root-secret"),
+            threadId: rootThreadId,
+            runId: rootRunId,
+            nodeId: NodeId.make(`node-${rootRunId}`),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "waiting",
+            title: null,
+            startedAt: sTs,
+            completedAt: null,
+            updatedAt: sTs,
+            type: "secret_request",
+            label: "NPM_TOKEN",
+            reason: "Publish package",
+            placeholder: "npm_secret_placeholder",
+            secretStatus: "pending",
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("evt-ti-root-secret-saved"),
+          type: "turn-item.updated",
+          threadId: rootThreadId,
+          runId: rootRunId,
+          occurredAt: sTs,
+          payload: {
+            id: TurnItemId.make("ti-root-secret-saved"),
+            threadId: rootThreadId,
+            runId: rootRunId,
+            nodeId: NodeId.make(`node-${rootRunId}`),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "waiting",
+            title: null,
+            startedAt: sTs,
+            completedAt: null,
+            updatedAt: sTs,
+            type: "secret_request",
+            label: "ALREADY_SAVED",
+            reason: "Already handled",
+            secretStatus: "saved",
+          },
+        });
+        const qTs = DateTime.makeUnsafe("2026-11-28T01:00:02.000Z");
+        yield* store.apply({
+          id: EventId.make("evt-rr-root-q"),
+          type: "runtime-request.updated",
+          threadId: rootThreadId,
+          runId: rootRunId,
+          occurredAt: qTs,
+          payload: {
+            id: RuntimeRequestId.make("rreq-root-q"),
+            nodeId: NodeId.make(`node-${rootRunId}`),
+            providerTurnId: ProviderTurnId.make("pt-1"),
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "live", providerSessionId: SESSION_1 },
+            createdAt: qTs,
+            resolvedAt: null,
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("evt-ti-root-q"),
+          type: "turn-item.updated",
+          threadId: rootThreadId,
+          runId: rootRunId,
+          occurredAt: qTs,
+          payload: {
+            id: TurnItemId.make("ti-root-q"),
+            threadId: rootThreadId,
+            runId: rootRunId,
+            nodeId: NodeId.make(`node-${rootRunId}`),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 3,
+            status: "waiting",
+            title: null,
+            startedAt: qTs,
+            completedAt: null,
+            updatedAt: qTs,
+            type: "user_input_request",
+            requestId: RuntimeRequestId.make("rreq-root-q"),
+            questions: [
+              { id: "q1", header: "Target env", question: "Staging or prod?", options: [] },
+            ],
+          },
+        });
+        for (let i = 1; i <= 6; i += 1) {
+          const ts = DateTime.makeUnsafe(`2026-11-28T01:00:${String(i + 2).padStart(2, "0")}.000Z`);
           const reqId = RuntimeRequestId.make(`rreq-root-${i}`);
           yield* store.apply({
             id: EventId.make(`evt-rr-root-${i}`),
@@ -1906,7 +2160,7 @@ describe("SubagentActivityHub", () => {
               providerTurnId: null,
               nativeItemRef: null,
               parentItemId: null,
-              ordinal: i,
+              ordinal: i + 3,
               status: "waiting",
               title: null,
               startedAt: ts,
@@ -1915,115 +2169,34 @@ describe("SubagentActivityHub", () => {
               type: "approval_request",
               requestId: reqId,
               requestKind: "command",
-              prompt: i === 8 ? `Run ${"long-command-".repeat(20)}` : `Approve command ${i}`,
+              prompt: i === 1 ? `Run ${"long-command-".repeat(20)}` : `Approve command ${i}`,
             },
           });
         }
-        const qTs = DateTime.makeUnsafe("2026-11-28T01:00:09.000Z");
-        yield* store.apply({
-          id: EventId.make("evt-rr-root-q"),
-          type: "runtime-request.updated",
-          threadId: rootThreadId,
-          runId: rootRunId,
-          occurredAt: qTs,
-          payload: {
-            id: RuntimeRequestId.make("rreq-root-q"),
-            nodeId: NodeId.make(`node-${rootRunId}`),
-            providerTurnId: ProviderTurnId.make("pt-1"),
-            nativeRequestRef: null,
-            kind: "user_input",
-            status: "pending",
-            responseCapability: { type: "live", providerSessionId: SESSION_1 },
-            createdAt: qTs,
-            resolvedAt: null,
-          },
-        });
-        yield* store.apply({
-          id: EventId.make("evt-ti-root-q"),
-          type: "turn-item.updated",
-          threadId: rootThreadId,
-          runId: rootRunId,
-          occurredAt: qTs,
-          payload: {
-            id: TurnItemId.make("ti-root-q"),
+        for (let q = 2; q <= 3; q += 1) {
+          const ts = DateTime.makeUnsafe(`2026-11-28T01:00:${String(q + 8).padStart(2, "0")}.000Z`);
+          yield* store.apply({
+            id: EventId.make(`evt-rr-root-q${q}`),
+            type: "runtime-request.updated",
             threadId: rootThreadId,
             runId: rootRunId,
-            nodeId: NodeId.make(`node-${rootRunId}`),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 9,
-            status: "waiting",
-            title: null,
-            startedAt: qTs,
-            completedAt: null,
-            updatedAt: qTs,
-            type: "user_input_request",
-            requestId: RuntimeRequestId.make("rreq-root-q"),
-            questions: [
-              { id: "q1", header: "Target env", question: "Staging or prod?", options: [] },
-            ],
-          },
-        });
-        const sTs = DateTime.makeUnsafe("2026-11-28T01:00:10.000Z");
-        yield* store.apply({
-          id: EventId.make("evt-ti-root-secret"),
-          type: "turn-item.updated",
-          threadId: rootThreadId,
-          runId: rootRunId,
-          occurredAt: sTs,
-          payload: {
-            id: TurnItemId.make("ti-root-secret"),
-            threadId: rootThreadId,
-            runId: rootRunId,
-            nodeId: NodeId.make(`node-${rootRunId}`),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 10,
-            status: "waiting",
-            title: null,
-            startedAt: sTs,
-            completedAt: null,
-            updatedAt: sTs,
-            type: "secret_request",
-            label: "NPM_TOKEN",
-            reason: "Publish package",
-            placeholder: "npm_secret_placeholder",
-            secretStatus: "pending",
-          },
-        });
-        yield* store.apply({
-          id: EventId.make("evt-ti-root-secret-saved"),
-          type: "turn-item.updated",
-          threadId: rootThreadId,
-          runId: rootRunId,
-          occurredAt: sTs,
-          payload: {
-            id: TurnItemId.make("ti-root-secret-saved"),
-            threadId: rootThreadId,
-            runId: rootRunId,
-            nodeId: NodeId.make(`node-${rootRunId}`),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 11,
-            status: "waiting",
-            title: null,
-            startedAt: sTs,
-            completedAt: null,
-            updatedAt: sTs,
-            type: "secret_request",
-            label: "ALREADY_SAVED",
-            reason: "Already handled",
-            secretStatus: "saved",
-          },
-        });
+            occurredAt: ts,
+            payload: {
+              id: RuntimeRequestId.make(`rreq-root-q${q}`),
+              nodeId: NodeId.make(`node-${rootRunId}`),
+              providerTurnId: ProviderTurnId.make("pt-1"),
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "live", providerSessionId: SESSION_1 },
+              createdAt: ts,
+              resolvedAt: null,
+            },
+          });
+        }
 
         // Subagent thread: 1 parent-audience user_input (MUST BE EXCLUDED) + 1 operator approval (INCLUDED)
+        const subApprTs = DateTime.makeUnsafe("2026-11-28T01:00:10.000Z");
         yield* store.apply({
           id: EventId.make("evt-rr-sub-q"),
           type: "runtime-request.updated",
@@ -2047,7 +2220,7 @@ describe("SubagentActivityHub", () => {
           type: "runtime-request.updated",
           threadId: subThreadId,
           runId: subRunId,
-          occurredAt: sTs,
+          occurredAt: subApprTs,
           payload: {
             id: RuntimeRequestId.make("rreq-sub-appr"),
             nodeId: NodeId.make(`node-${subRunId}`),
@@ -2056,7 +2229,7 @@ describe("SubagentActivityHub", () => {
             kind: "file-change",
             status: "pending",
             responseCapability: { type: "live", providerSessionId: SESSION_1 },
-            createdAt: sTs,
+            createdAt: subApprTs,
             resolvedAt: null,
           },
         });
@@ -2071,20 +2244,24 @@ describe("SubagentActivityHub", () => {
         for (const shell of [rootBatch, rootSingle, rootInMem]) {
           assert.equal(shell.pendingOperatorActionCount, 10);
           assert.equal(shell.pendingOperatorActions?.length, 8);
-          assert.deepStrictEqual(shell.pendingOperatorActions?.[0], {
+          assert.equal(shell.pendingRuntimeRequest?.id, "rreq-root-1");
+          // Approvals-first, oldest-first triage order (keeps 6 approvals + oldest secret + oldest question; drops rreq-root-q2 & rreq-root-q3).
+          assert.equal(shell.pendingOperatorActions?.[0]?.id, "rreq-root-1");
+          assert.equal(shell.pendingOperatorActions?.[0]?.kind, "approval");
+          assert.isAtMost(shell.pendingOperatorActions?.[0]?.summary.length ?? 999, 160);
+          assert.equal(shell.pendingOperatorActions?.[5]?.id, "rreq-root-6");
+          assert.deepStrictEqual(shell.pendingOperatorActions?.[6], {
             kind: "secret",
             id: "ti-root-secret",
             summary: "NPM_TOKEN",
-            createdAt: "2026-11-28T01:00:10.000Z",
+            createdAt: "2026-11-28T01:00:01.000Z",
           });
-          assert.deepStrictEqual(shell.pendingOperatorActions?.[1], {
+          assert.deepStrictEqual(shell.pendingOperatorActions?.[7], {
             kind: "question",
             id: "rreq-root-q",
             summary: "Target env",
-            createdAt: "2026-11-28T01:00:09.000Z",
+            createdAt: "2026-11-28T01:00:02.000Z",
           });
-          assert.equal(shell.pendingOperatorActions?.[2]?.kind, "approval");
-          assert.isAtMost(shell.pendingOperatorActions?.[2]?.summary.length ?? 999, 160);
           assert.isFalse(
             JSON.stringify(shell.pendingOperatorActions).includes("npm_secret_placeholder"),
           );
@@ -2109,4 +2286,44 @@ describe("SubagentActivityHub", () => {
       }).pipe(Effect.provide(Layer.mergeAll(layerDb, layerStore)));
     },
   );
+
+  it("planProgressFromSteps handles 0 steps, >12 all-completed steps, and early failed + late pending step", () => {
+    // 1. Empty plan (0 steps)
+    assert.deepStrictEqual(planProgressFromSteps([]), {
+      completed: 0,
+      total: 0,
+      currentStep: null,
+      steps: [],
+    });
+
+    // 2. All-completed >12 steps -> returns last 12 steps with null currentStep
+    const allCompleted = Array.from({ length: 16 }, (_, idx) => ({
+      text: `Step ${idx}`,
+      status: "completed" as const,
+    }));
+    const completedProgress = planProgressFromSteps(allCompleted);
+    assert.equal(completedProgress.completed, 16);
+    assert.equal(completedProgress.total, 16);
+    assert.isNull(completedProgress.currentStep);
+    const completedSteps = completedProgress.steps ?? [];
+    assert.equal(completedSteps.length, 12);
+    assert.equal(completedSteps[0]?.text, "Step 4");
+    assert.equal(completedSteps.at(-1)?.text, "Step 15");
+
+    // 3. 16-step plan with step 0 failed and step 14 pending -> anchors window on active pending step 14
+    const earlyFailLatePending = Array.from({ length: 16 }, (_, idx) => ({
+      text: `Step ${idx}`,
+      status:
+        idx === 0 ? ("failed" as const) : idx >= 14 ? ("pending" as const) : ("completed" as const),
+    }));
+    const anchored = planProgressFromSteps(earlyFailLatePending);
+    assert.equal(anchored.completed, 13);
+    assert.equal(anchored.total, 16);
+    assert.equal(anchored.currentStep, "Step 14");
+    const anchoredSteps = anchored.steps ?? [];
+    assert.equal(anchoredSteps.length, 12);
+    assert.isTrue(
+      anchoredSteps.some((step) => step.text === "Step 14" && step.status === "pending"),
+    );
+  });
 });

@@ -1,5 +1,6 @@
 import type { WireOrchestrationV2SubagentSummary } from "@hobotnica/contracts/cockpitWireTypes";
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   Columns2,
@@ -582,11 +583,20 @@ export function StreamHeader({
                   {contextWarn ? (
                     <span
                       data-context-warn-badge="true"
-                      className="font-mono text-2xs font-medium @[760px]/header:hidden"
+                      className="inline-flex items-center gap-1 font-mono text-2xs font-medium @[760px]/header:hidden"
                     >
-                      {contextPercentRounded !== null
-                        ? `${contextPercentRounded}%`
-                        : formatCompactTokens(contextUsage.usedTokens)}
+                      {contextPercentRounded !== null ? (
+                        `${contextPercentRounded}%`
+                      ) : (
+                        <>
+                          <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>
+                            {Number.isFinite(contextUsage.usedTokens) && contextUsage.usedTokens > 0
+                              ? formatCompactTokens(contextUsage.usedTokens)
+                              : "Warn"}
+                          </span>
+                        </>
+                      )}
                     </span>
                   ) : null}
                   <span

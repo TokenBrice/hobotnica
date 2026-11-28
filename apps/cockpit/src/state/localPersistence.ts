@@ -43,6 +43,7 @@ export interface CockpitUiPrefs {
   readonly streamWidth?: CockpitStreamWidth;
   readonly sidebarCollapsed?: boolean;
   readonly settledShelfExpanded?: boolean;
+  readonly showClaudeVillePortraits?: boolean;
 }
 
 export interface PersistedUiPrefs {
@@ -50,6 +51,7 @@ export interface PersistedUiPrefs {
   readonly streamWidth: CockpitStreamWidth;
   readonly sidebarCollapsed: boolean;
   readonly settledShelfExpanded: boolean;
+  readonly showClaudeVillePortraits: boolean;
 }
 
 export const DEFAULT_COCKPIT_UI_PREFS: CockpitUiPrefs = {
@@ -61,6 +63,7 @@ export const DEFAULT_PERSISTED_UI_PREFS: PersistedUiPrefs = {
   streamWidth: "comfortable",
   sidebarCollapsed: false,
   settledShelfExpanded: false,
+  showClaudeVillePortraits: true,
 };
 
 export const PERSISTENCE_KEYS = {
@@ -245,6 +248,7 @@ export function resolveCockpitUiPrefs(
     streamWidth: isValidStreamWidth(prefs?.streamWidth) ? prefs.streamWidth : "comfortable",
     sidebarCollapsed: prefs?.sidebarCollapsed === true,
     settledShelfExpanded: prefs?.settledShelfExpanded === true,
+    showClaudeVillePortraits: prefs?.showClaudeVillePortraits !== false,
   };
 }
 
@@ -263,6 +267,9 @@ export function readCockpitUiPrefs(storage?: StorageLike | null): CockpitUiPrefs
     ...(typeof record.settledShelfExpanded === "boolean"
       ? { settledShelfExpanded: record.settledShelfExpanded }
       : {}),
+    ...(typeof record.showClaudeVillePortraits === "boolean"
+      ? { showClaudeVillePortraits: record.showClaudeVillePortraits }
+      : {}),
   };
 }
 
@@ -276,6 +283,9 @@ export function writeCockpitUiPrefs(prefs: CockpitUiPrefs, storage?: StorageLike
     ...(typeof prefs.settledShelfExpanded === "boolean"
       ? { settledShelfExpanded: prefs.settledShelfExpanded }
       : {}),
+    ...(typeof prefs.showClaudeVillePortraits === "boolean"
+      ? { showClaudeVillePortraits: prefs.showClaudeVillePortraits }
+      : {}),
   });
 }
 
@@ -284,7 +294,7 @@ export function readPersistedUiPrefs(storage?: StorageLike | null): PersistedUiP
 }
 
 export function writePersistedUiPrefs(
-  prefs: PersistedUiPrefs,
+  prefs: CockpitUiPrefs,
   storage?: StorageLike | null,
 ): boolean {
   return writeCockpitUiPrefs(resolveCockpitUiPrefs(prefs), storage);

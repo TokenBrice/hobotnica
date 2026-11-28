@@ -508,7 +508,15 @@ function isRuntimeRequestExcludedByAudience(thread: WireOrchestrationV2ThreadShe
   const req = thread.pendingRuntimeRequest;
   if (req === null) return true;
   if (Array.isArray(thread.pendingOperatorActions)) {
-    return !thread.pendingOperatorActions.some((action) => action.id === req.id);
+    if (thread.pendingOperatorActions.some((action) => action.id === req.id)) {
+      return false;
+    }
+    const totalCount =
+      typeof thread.pendingOperatorActionCount === "number" ? thread.pendingOperatorActionCount : 0;
+    if (thread.pendingOperatorActions.length < totalCount && req.kind !== "user_input") {
+      return false;
+    }
+    return true;
   }
   if (typeof thread.pendingOperatorActionCount === "number") {
     return thread.pendingOperatorActionCount <= 0 && req.kind === "user_input";

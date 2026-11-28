@@ -1812,4 +1812,302 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
       expect(container.querySelector('[data-runtime-mode="auto"]')).not.toBeNull();
     });
   });
+
+  describe("Wave 3C zoom scrollbar hardening, QueueTray blank-text labels, and NeedsYouTray stepper keyboard navigation", () => {
+    it("hardens Composer textarea and slash menu against phantom horizontal scrollbars and resets inline height on clear", () => {
+      const providers = [makeClaudeProvider()];
+      const textareaRef = createRef<HTMLTextAreaElement>();
+      useCockpitStore.setState({ providers });
+
+      act(() => {
+        root.render(
+          <Composer
+            draftKey="thread-zoom"
+            threadId="thread-zoom"
+            providers={providers}
+            modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+            runtimeMode="auto"
+            interactionMode="default"
+            hasActiveRun={false}
+            textareaRef={textareaRef}
+            onChangeModelSelection={vi.fn()}
+            onSubmitMessage={vi.fn().mockResolvedValue(undefined)}
+          />,
+        );
+      });
+
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      expect(textarea.className).toContain("min-w-0");
+      expect(textarea.className).toContain("overflow-x-hidden");
+      expect(textarea.className).toContain("overflow-y-auto");
+      expect(textarea.className).toContain("break-words");
+
+      act(() => {
+        setNativeInputValue(textarea, "/");
+      });
+      const slashMenu = container.querySelector<HTMLDivElement>(
+        '[role="listbox"][aria-label="Slash commands"]',
+      )!;
+      expect(slashMenu).not.toBeNull();
+      expect(slashMenu.className).toContain("overflow-x-hidden");
+      expect(slashMenu.className).toContain("overflow-y-auto");
+
+      // Clearing draft resets any inline height set by fallback sizing.
+      textarea.style.height = "140px";
+      act(() => {
+        setNativeInputValue(textarea, "");
+      });
+      expect(textarea.style.height).toBe("");
+    });
+
+    it("labels blank queued messages accurately for 0 attachments, images, and non-image files and hardens QueueTray scrollbars", () => {
+      const makeQueuedRun = (
+        id: string,
+        ordinal: number,
+        msgId: string,
+      ): WireOrchestrationV2Run => ({
+        id,
+        threadId: "thread-q-labels",
+        ordinal,
+        providerInstanceId: "claudeAgent",
+        modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+        providerThreadId: null,
+        userMessageId: msgId,
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "queued",
+        queuePosition: ordinal - 1,
+        requestedAt: T0,
+        startedAt: null,
+        completedAt: null,
+        contextHandoffId: null,
+      });
+
+      const runs = [
+        makeQueuedRun("run-empty", 1, "msg-empty"),
+        makeQueuedRun("run-img1", 2, "msg-img1"),
+        makeQueuedRun("run-img2", 3, "msg-img2"),
+        makeQueuedRun("run-file1", 4, "msg-file1"),
+        makeQueuedRun("run-mixed", 5, "msg-mixed"),
+      ];
+
+      const makeUserMsg = (
+        id: string,
+        runId: string,
+        attachments: ReadonlyArray<WireChatAttachment>,
+      ) => ({
+        id,
+        threadId: "thread-q-labels",
+        runId,
+        nodeId: null,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        role: "user" as const,
+        text: "   ",
+        attachments,
+        streaming: false,
+        createdAt: T0,
+        updatedAt: T0,
+      });
+
+      const imgA: WireChatAttachment = {
+        type: "image",
+        id: "img-a",
+        name: "a.png",
+        mimeType: "image/png",
+        sizeBytes: 100,
+      };
+      const imgB: WireChatAttachment = {
+        type: "image",
+        id: "img-b",
+        name: "b.jpg",
+        mimeType: "image/jpeg",
+        sizeBytes: 200,
+      };
+      const pdfFile: WireChatAttachment = {
+        type: "file",
+        id: "file-a",
+        name: "spec.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 512,
+      };
+
+      const projection: WireOrchestrationV2ThreadProjection = {
+        ...makeBaseProjection("thread-q-labels"),
+        runs,
+        messages: [
+          makeUserMsg("msg-empty", "run-empty", []),
+          makeUserMsg("msg-img1", "run-img1", [imgA]),
+          makeUserMsg("msg-img2", "run-img2", [imgA, imgB]),
+          makeUserMsg("msg-file1", "run-file1", [pdfFile]),
+          makeUserMsg("msg-mixed", "run-mixed", [imgA, pdfFile]),
+        ],
+      };
+
+      useCockpitStore.setState({
+        activeThreadId: "thread-q-labels",
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "thread-q-labels",
+          projection,
+        },
+      });
+
+      act(() => {
+        root.render(<QueueTray threadId="thread-q-labels" />);
+      });
+
+      const showMore = findButtonByText(container, "Show 3 more queued")!;
+      act(() => {
+        showMore.click();
+      });
+
+      const list = container.querySelector("ul")!;
+      expect(list.className).toContain("overflow-x-hidden");
+      expect(list.className).toContain("overflow-y-auto");
+
+      const items = Array.from(container.querySelectorAll("li")).map((li) => li.textContent ?? "");
+      expect(items[0]).toContain("(queued message)");
+      expect(items[0]).not.toContain("Image attachment");
+      expect(items[1]).toContain("Image attachment");
+      expect(items[2]).toContain("2 image attachments");
+      expect(items[3]).toContain("Attachment");
+      expect(items[3]).not.toContain("Image attachment");
+      expect(items[4]).toContain("2 attachments");
+
+      // Inline edit textarea carries overflow-x-hidden overflow-y-auto break-words min-w-0.
+      const editBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Edit queued message"]',
+      )!;
+      act(() => {
+        editBtn.click();
+      });
+      const editTextarea = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Edit queued prompt"]',
+      )!;
+      expect(editTextarea.className).toContain("min-w-0");
+      expect(editTextarea.className).toContain("overflow-x-hidden");
+      expect(editTextarea.className).toContain("overflow-y-auto");
+      expect(editTextarea.className).toContain("break-words");
+    });
+
+    it("supports ArrowRight, ArrowLeft, Home, and End keyboard navigation with roving tabIndex on NeedsYouTray stepper tablist", async () => {
+      const projection: WireOrchestrationV2ThreadProjection = {
+        ...makeBaseProjection("thread-1"),
+        runtimeRequests: [
+          {
+            id: "req-root-1",
+            nodeId: "node-1",
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "command",
+            status: "pending",
+            responseCapability: { type: "live", providerSessionId: "sess-1" },
+            createdAt: T0,
+            resolvedAt: null,
+          },
+        ],
+        turnItems: [
+          {
+            id: "item-root-1",
+            type: "approval_request",
+            threadId: "thread-1",
+            runId: "run-1",
+            nodeId: "node-1",
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "waiting",
+            title: "Root build command",
+            startedAt: T0,
+            completedAt: null,
+            updatedAt: T0,
+            requestId: "req-root-1",
+            requestKind: "command",
+            prompt: "vp test run",
+          },
+        ],
+      };
+
+      const shell = {
+        ...createInitialShellState(),
+        threadsById: {
+          "child-a": makeChildPendingThread("child-a", "Worker Alpha", "req-child-a", T0),
+          "child-b": makeChildPendingThread("child-b", "Worker Beta", "req-child-b", T0),
+        },
+      };
+
+      useCockpitStore.setState({
+        shell,
+        activeThreadId: "thread-1",
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "thread-1",
+          projection,
+        },
+        getTurnItem: vi.fn().mockResolvedValue({ item: null }),
+      });
+
+      await act(async () => {
+        root.render(<NeedsYouTray threadId="thread-1" />);
+        await Promise.resolve();
+      });
+
+      const tablist = container.querySelector<HTMLDivElement>(
+        '[role="tablist"][aria-label="Pending actions"]',
+      )!;
+      expect(tablist).not.toBeNull();
+      expect(tablist.className).toContain("overflow-x-auto");
+      expect(tablist.className).toContain("overflow-y-hidden");
+
+      const promptPre = container.querySelector("pre")!;
+      expect(promptPre.className).toContain("overflow-x-hidden");
+      expect(promptPre.className).toContain("overflow-y-auto");
+      expect(promptPre.className).toContain("break-words");
+
+      const tabs = Array.from(tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      expect(tabs).toHaveLength(3);
+      expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+      expect(tabs[0]!.tabIndex).toBe(0);
+      expect(tabs[1]!.tabIndex).toBe(-1);
+      expect(tabs[2]!.tabIndex).toBe(-1);
+
+      tabs[0]!.focus();
+      act(() => {
+        tabs[0]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+      expect(tabs[1]!.tabIndex).toBe(0);
+      expect(tabs[0]!.tabIndex).toBe(-1);
+      expect(document.activeElement).toBe(tabs[1]);
+
+      act(() => {
+        tabs[1]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tabs[2]);
+
+      act(() => {
+        tabs[2]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tabs[0]);
+
+      act(() => {
+        tabs[0]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tabs[2]);
+    });
+  });
 });

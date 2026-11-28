@@ -1315,7 +1315,7 @@ export const CommandRow = memo(function CommandRow({
           <TrailingChevron expanded={expanded} />
         </button>
         {expanded ? (
-          <div className="mt-1 ml-[7px] max-h-80 overflow-y-auto border-l border-[var(--hairline-strong)] pl-4 text-xs text-[var(--ink-secondary)]">
+          <div className="mt-1 ml-[7px] max-h-80 overflow-x-hidden overflow-y-auto border-l border-[var(--hairline-strong)] pl-4 text-xs text-[var(--ink-secondary)]">
             <MarkdownContent
               markdown={item.text}
               compact={true}

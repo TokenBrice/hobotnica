@@ -963,7 +963,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     }`;
 
     return (
-      <div className="scrollbar-gutter-both min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+      <div className="scrollbar-gutter-both min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto p-4">
         <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
@@ -1237,7 +1237,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             <div
               role="listbox"
               aria-label="Project sources"
-              className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2"
+              className="min-h-0 flex-1 space-y-1 overflow-x-hidden overflow-y-auto p-2"
             >
               {filteredSources.length === 0 ? (
                 <p className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">
@@ -1329,7 +1329,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             </div>
 
             {newProjectWarning !== null ? (
-              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+              <div className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto p-4">
                 <div
                   role="status"
                   className="flex items-start gap-2.5 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] p-3 text-xs"
@@ -1364,7 +1364,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             ) : (
               <form
                 onSubmit={handleNewProjectSubmit}
-                className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4"
+                className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
               >
                 <div className="space-y-1">
                   <label
@@ -1454,7 +1454,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 </button>
                 <nav
                   aria-label="Current directory path"
-                  className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto font-mono text-2xs"
+                  className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden font-mono text-2xs"
                 >
                   {breadcrumbs.map((segment, index) => {
                     const isLast = index === breadcrumbs.length - 1;
@@ -1534,7 +1534,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             <div
               role="listbox"
               aria-label="Folders"
-              className="h-[280px] min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1.5"
+              className="h-[280px] min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto p-1.5"
             >
               {browseLoading && visibleEntries.length === 0 ? (
                 <p className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
@@ -1683,7 +1683,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   event.preventDefault();
                   void handleStartClone("git-url");
                 }}
-                className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4"
+                className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
               >
                 <div className="space-y-1">
                   <label
@@ -1838,7 +1838,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     void handleStartClone("github");
                   }
                 }}
-                className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4"
+                className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
               >
                 <div className="space-y-1">
                   <label

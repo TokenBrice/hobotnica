@@ -87,6 +87,11 @@ function isEntryDisabled(entry: PaletteEntry): boolean {
   return entry.kind === "action" && entry.disabled === true;
 }
 
+function findFirstEnabledIndex(entries: ReadonlyArray<PaletteEntry>): number {
+  const index = entries.findIndex((entry) => !isEntryDisabled(entry));
+  return index === -1 ? 0 : index;
+}
+
 export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
   const shell = useCockpitStore((state) => state.shell);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
@@ -587,7 +592,16 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     [filteredActions, isEmptyQuery, primaryEmptyActions, secondaryEmptyActions, threadResults],
   );
 
-  const clampedIndex = allEntries.length === 0 ? 0 : Math.min(selectedIndex, allEntries.length - 1);
+  const firstEnabledIndex = useMemo(() => findFirstEnabledIndex(allEntries), [allEntries]);
+
+  const clampedIndex = useMemo(() => {
+    if (allEntries.length === 0) return 0;
+    const bounded = Math.min(selectedIndex, allEntries.length - 1);
+    if (!isEntryDisabled(allEntries[bounded]!)) {
+      return bounded;
+    }
+    return firstEnabledIndex;
+  }, [allEntries, firstEnabledIndex, selectedIndex]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps keyboard-highlighted palette option scrolled into view inside overflow listbox
   useEffect(() => {
@@ -608,14 +622,15 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
   const moveSelection = (delta: 1 | -1) => {
     if (allEntries.length === 0) return;
     setSelectedIndex((prev) => {
-      const start = Math.min(prev, allEntries.length - 1);
+      const bounded = Math.min(prev, allEntries.length - 1);
+      const start = isEntryDisabled(allEntries[bounded]!) ? firstEnabledIndex : bounded;
       for (let step = 1; step <= allEntries.length; step += 1) {
         const candidate = (start + delta * step + allEntries.length) % allEntries.length;
         if (!isEntryDisabled(allEntries[candidate]!)) {
           return candidate;
         }
       }
-      return (start + delta + allEntries.length) % allEntries.length;
+      return start;
     });
   };
 
@@ -810,7 +825,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         <div
           role="listbox"
           aria-label="Command palette results"
-          className="max-h-[55vh] overflow-y-auto p-1.5"
+          className="max-h-[55vh] overflow-x-hidden overflow-y-auto p-1.5"
         >
           {allEntries.length === 0 ? (
             <div className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">

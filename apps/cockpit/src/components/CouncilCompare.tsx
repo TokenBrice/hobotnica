@@ -4,6 +4,7 @@ import type {
   WireSubagentTokenUsage,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
+  AlertTriangle,
   ArrowDownToLine,
   Check,
   Columns2,
@@ -29,23 +30,26 @@ import {
   extractMarkdownHeadings,
   findMatchingHeadingKey,
   parseCouncilVerdict,
-  resolveCompareCandidateKeys,
-  selectFleetAgentsForThread,
   type CouncilVerdictKind,
   type CouncilVerdictSummary,
-  type FleetAgentEntry,
   type MarkdownHeadingAnchor,
+} from "../state/councilCompareHelpers.ts";
+import {
+  resolveCompareCandidateKeys,
+  selectFleetAgentsForThread,
+  type FleetAgentEntry,
 } from "../state/fleetReducer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import {
   describeAgentStatus,
+  detectWorkingSetCollisions,
   formatCompactModelEffort,
   type AgentStatusDescription,
 } from "../state/subagentFormat.ts";
 import { HALF_TILE_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
+import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
-import { ProviderIcon } from "./ProviderIcons.tsx";
 
 export interface CouncilCompareProps {
   readonly threadId: string;
@@ -517,6 +521,30 @@ export function CouncilCompare({
 
   const sectionSyncPills = useMemo(() => buildSectionSyncPills(openSeats), [openSeats]);
 
+  const workingSetCollisions = useMemo(() => {
+    const visibleAgents = openSeats.map((seat) => seat.entry);
+    const collisionsByAgent = detectWorkingSetCollisions(visibleAgents, {
+      includeCompleted: true,
+    });
+    if (collisionsByAgent.size === 0) return [];
+    const titlesByPath = new Map<string, string[]>();
+    for (const agent of visibleAgents) {
+      const agentCollisions = collisionsByAgent.get(agent.key);
+      if (!agentCollisions) continue;
+      for (const collision of agentCollisions) {
+        const existing = titlesByPath.get(collision.path);
+        if (existing === undefined) {
+          titlesByPath.set(collision.path, [agent.title]);
+        } else {
+          existing.push(agent.title);
+        }
+      }
+    }
+    return [...titlesByPath.entries()]
+      .toSorted(([left], [right]) => left.localeCompare(right))
+      .map(([path, seatTitles]) => ({ path, seatTitles }));
+  }, [openSeats]);
+
   const hasAnyReviewSignals = useMemo(
     () =>
       seats.some(
@@ -711,7 +739,7 @@ export function CouncilCompare({
           {/* Single-row horizontal-scroll Seat Strip */}
           <div
             aria-label="Verdict strip"
-            className="flex flex-nowrap items-stretch gap-1.5 overflow-x-auto pb-0.5"
+            className="flex flex-nowrap items-stretch gap-1.5 overflow-x-auto overflow-y-hidden pb-0.5"
           >
             {seats.map((seat) => {
               const isOpen = openKeySet.has(seat.entry.key);
@@ -745,12 +773,23 @@ export function CouncilCompare({
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <div className="flex items-center justify-between gap-1.5">
                       <span className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          className="inline-flex shrink-0 items-center"
-                          aria-label={providerMeta.label}
-                        >
-                          <ProviderIcon provider={provider} size={13} colored />
-                        </span>
+                        <AgentPortrait
+                          provider={provider}
+                          model={seat.entry.model}
+                          effort={seat.entry.effort}
+                          threadId={seat.entry.childThreadId ?? seat.entry.owningThreadId}
+                          nativeSessionId={seat.entry.nativeSessionId}
+                          subagentId={seat.entry.subagentId}
+                          size={20}
+                          fallbackIconSize={12}
+                          framed={true}
+                          dimmed={seat.status.isTerminal}
+                          statusDotColorVar={seat.status.dotColorVar}
+                          statusActive={seat.status.isActive && !seat.status.needsOperatorAttention}
+                          statusRingClass={
+                            isOpen ? "ring-[var(--surface-active)]" : "ring-[var(--surface-subtle)]"
+                          }
+                        />
                         <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
                           {seat.entry.title}
                         </span>
@@ -816,7 +855,7 @@ export function CouncilCompare({
           {sectionSyncPills.length > 0 ? (
             <div
               aria-label="Heading section sync"
-              className="flex flex-nowrap items-center gap-1 overflow-x-auto border-t border-[var(--hairline-subtle)]/60 pt-1.5"
+              className="flex flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden border-t border-[var(--hairline-subtle)]/60 pt-1.5"
             >
               <span className="mr-1 inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
                 <Link2 className="h-3 w-3" />
@@ -845,6 +884,30 @@ export function CouncilCompare({
               })}
             </div>
           ) : null}
+
+          {workingSetCollisions.length > 0 ? (
+            <div
+              data-compare-working-set-collisions="true"
+              aria-label="Working-set overlaps"
+              className="flex flex-wrap items-center gap-1.5 border-t border-[var(--hairline-subtle)]/60 pt-1.5"
+            >
+              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium text-[var(--status-needs-you)]">
+                <AlertTriangle className="h-3 w-3 shrink-0" />
+                <span>Shared edits:</span>
+              </span>
+              {workingSetCollisions.map((collision) => (
+                <span
+                  key={collision.path}
+                  data-compare-collision-path={collision.path}
+                  className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-needs-you)]"
+                >
+                  <span className="truncate">
+                    {collision.path} · {collision.seatTitles.join(", ")}
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : null}
         </div>
       </header>
 
@@ -856,7 +919,6 @@ export function CouncilCompare({
         <div className={`grid min-h-0 flex-1 gap-2.5 overflow-hidden p-3 ${columnGridClass}`}>
           {openSeats.map((seat) => {
             const provider = seat.entry.providerDriver || seat.entry.providerInstanceId;
-            const providerMeta = resolveProviderVisualMeta(provider);
             const modelEffort = formatCompactModelEffort(seat.entry.model, seat.entry.effort, true);
             const focusedLocalHeading = focusedHeadingBySeat[seat.entry.key] ?? null;
             const outlineOpen = openOutlineBySeatKey[seat.entry.key] === true;
@@ -878,12 +940,21 @@ export function CouncilCompare({
                 <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-panel)]/50 px-3 py-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <span
-                        className="inline-flex shrink-0 items-center"
-                        aria-label={providerMeta.label}
-                      >
-                        <ProviderIcon provider={provider} size={14} colored />
-                      </span>
+                      <AgentPortrait
+                        provider={provider}
+                        model={seat.entry.model}
+                        effort={seat.entry.effort}
+                        threadId={seat.entry.childThreadId ?? seat.entry.owningThreadId}
+                        nativeSessionId={seat.entry.nativeSessionId}
+                        subagentId={seat.entry.subagentId}
+                        size={20}
+                        fallbackIconSize={12}
+                        framed={true}
+                        dimmed={seat.status.isTerminal}
+                        statusDotColorVar={seat.status.dotColorVar}
+                        statusActive={seat.status.isActive && !seat.status.needsOperatorAttention}
+                        statusRingClass="ring-[var(--surface-panel)]"
+                      />
                       <h3 className="truncate text-xs font-medium text-[var(--ink-primary)]">
                         {seat.entry.title}
                       </h3>
@@ -1021,7 +1092,7 @@ export function CouncilCompare({
                     }
                   }}
                   data-compare-scroll-key={seat.entry.key}
-                  className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+                  className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-5 py-4"
                 >
                   {seat.markdown.trim().length > 0 ? (
                     <MarkdownContent

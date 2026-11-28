@@ -896,7 +896,7 @@ export function ModelPickerPopover({
         data-model-row={row.key}
         data-model-index={visibleIndex}
         data-highlighted={isHighlighted ? "true" : "false"}
-        className={`group flex h-8 items-center gap-1.5 rounded-[var(--radius-card)] px-2 transition-colors ${
+        className={`group relative flex h-8 items-center gap-1.5 rounded-[var(--radius-card)] px-2 transition-colors ${
           isHighlighted
             ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
             : row.isSelected
@@ -904,6 +904,13 @@ export function ModelPickerPopover({
               : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         }`}
       >
+        {isHighlighted ? (
+          <span
+            aria-hidden="true"
+            data-highlight-indicator="true"
+            className="pointer-events-none absolute inset-y-1 left-0 w-0.5 rounded-full bg-[var(--accent-primary)]"
+          />
+        ) : null}
         <button
           type="button"
           tabIndex={-1}
@@ -997,7 +1004,7 @@ export function ModelPickerPopover({
           aria-label="Model providers"
           aria-orientation="vertical"
           onKeyDown={handleRailKeyDown}
-          className="flex w-11 shrink-0 flex-col items-center gap-1 rounded-tl-[var(--radius-shell)] border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)] py-2 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:rounded-t-[var(--radius-shell)] max-sm:border-r-0 max-sm:border-b max-sm:px-2"
+          className="flex w-11 shrink-0 flex-col items-center gap-1 rounded-tl-[var(--radius-shell)] border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)] py-2 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:overflow-y-hidden max-sm:rounded-t-[var(--radius-shell)] max-sm:border-r-0 max-sm:border-b max-sm:px-2"
         >
           <button
             ref={(node) => {
@@ -1138,7 +1145,7 @@ export function ModelPickerPopover({
             ref={listContainerRef}
             role="listbox"
             aria-label="Available models"
-            className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-1.5"
+            className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto px-1.5 pb-1.5"
           >
             {!isSearching && activeRailId === UNCONFIGURED_GLM_RAIL_ID ? (
               <div className="flex h-full flex-col items-center justify-center gap-2.5 px-4 text-center">
@@ -1264,7 +1271,7 @@ export function ModelPickerPopover({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2 pb-2">
+          <div className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-2 pb-2">
             {previewRow && (previewOptionDescriptors.length > 0 || previewSupportsUltrathink) ? (
               <>
                 {previewOptionDescriptors.map((descriptor) => {
@@ -1333,7 +1340,7 @@ export function ModelPickerPopover({
                                 choice.description ? "py-1.5" : "h-7"
                               } ${
                                 selected
-                                  ? "bg-[var(--surface-hover)] font-medium text-[var(--ink-primary)]"
+                                  ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
                                   : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                               }`}
                             >
@@ -1451,7 +1458,7 @@ export function ModelPickerPopover({
                         }}
                         className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left transition-colors ${
                           selected
-                            ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                            ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                             : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                         }`}
                       >

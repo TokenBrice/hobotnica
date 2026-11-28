@@ -1,20 +1,14 @@
 import type {
   WireOrchestrationV2DynamicToolTurnItem,
-  WireOrchestrationV2PlanStep,
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
-  AlertCircle,
   AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Circle,
-  CircleDot,
   Columns2,
   Crosshair,
-  Minus,
   Wrench,
 } from "lucide-react";
 import { memo, useMemo, useState } from "react";
@@ -26,17 +20,19 @@ import {
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
-import { selectChildPendingRuntimeRequestsForRoot } from "../state/shellReducer.ts";
+import { selectChildPendingOperatorActionsForRoot } from "../state/shellReducer.ts";
 import {
   describeAgentStatus,
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
   summarizeFleet,
+  type AgentStatusDescription,
 } from "../state/subagentFormat.ts";
 import { selectPendingOperatorActions } from "../state/threadSync.ts";
+import { AgentPortrait } from "./AgentPortrait.tsx";
 import { resolveDynamicToolDisplayLabel } from "./CommandRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
-import { ProviderIcon } from "./ProviderIcons.tsx";
+import { PlanStepIcon } from "./PlanStepIcon.tsx";
 
 export interface DelegationWaveCardProps {
   readonly threadId: string;
@@ -49,6 +45,7 @@ export interface DelegationWaveCardProps {
 
 const EMPTY_FOLDED_TOOLS: ReadonlyArray<WireOrchestrationV2DynamicToolTurnItem> = [];
 const MAX_VISIBLE_AVATARS = 6;
+const MAX_EXPANDED_WAVE_CHILDREN = 4;
 
 function resolveWaveCompletedAtMs(
   wave: FleetWaveGroup,
@@ -111,19 +108,11 @@ function keyPlanSteps<T extends { readonly text: string }>(
   });
 }
 
-function PlanStepIcon({ status }: { readonly status: WireOrchestrationV2PlanStep["status"] }) {
-  switch (status) {
-    case "completed":
-      return <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-success)]" />;
-    case "running":
-      return <CircleDot className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-working)]" />;
-    case "failed":
-      return <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-failed)]" />;
-    case "skipped":
-      return <Minus className="mt-0.5 h-3 w-3 shrink-0 text-[var(--ink-muted)]" />;
-    case "pending":
-      return <Circle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--ink-faint)]" />;
-  }
+function waveChildPriority(status: AgentStatusDescription): number {
+  if (status.needsOperatorAttention) return 0;
+  if (status.isActive) return 1;
+  if (status.kind === "failed") return 2;
+  return 3;
 }
 
 const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
@@ -269,20 +258,22 @@ const WaveAvatarCluster = memo(function WaveAvatarCluster({
             agent.childThreadId !== null ? (threadsById[agent.childThreadId] ?? null) : null;
           const status = describeAgentStatus(agent, childShell);
           return (
-            <span
+            <AgentPortrait
               key={agent.key}
-              className="relative inline-flex h-5 w-5 items-center justify-center rounded-full border border-[var(--surface-canvas)] bg-[var(--surface-elevated)]"
-            >
-              <ProviderIcon
-                provider={agent.providerDriver || agent.providerInstanceId}
-                size={11}
-                colored
-              />
-              <span
-                className="absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-[var(--surface-canvas)]"
-                style={{ backgroundColor: status.dotColorVar }}
-              />
-            </span>
+              provider={agent.providerDriver || agent.providerInstanceId}
+              model={agent.model}
+              effort={agent.effort}
+              threadId={agent.childThreadId ?? agent.owningThreadId}
+              nativeSessionId={agent.nativeSessionId}
+              subagentId={agent.subagentId}
+              size={20}
+              fallbackIconSize={11}
+              framed={true}
+              dimmed={status.isTerminal}
+              statusDotColorVar={status.dotColorVar}
+              statusActive={status.isActive && !status.needsOperatorAttention}
+              statusRingClass="ring-[var(--surface-canvas)]"
+            />
           );
         })}
       </span>
@@ -362,21 +353,21 @@ const SubagentChildRow = memo(function SubagentChildRow({
             onClick={() => onInspect(agent)}
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md text-left"
           >
-            <span
-              className="relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-elevated)]"
-              aria-label={providerMeta.label}
-            >
-              <ProviderIcon provider={provider} size={13} colored />
-              <span
-                aria-hidden="true"
-                className={`absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ${
-                  status.isActive && !status.needsOperatorAttention
-                    ? "ring-2 ring-[var(--status-working)]/25"
-                    : "ring-2 ring-[var(--surface-panel)]"
-                }`}
-                style={{ backgroundColor: status.dotColorVar }}
-              />
-            </span>
+            <AgentPortrait
+              provider={provider}
+              model={agent.model}
+              effort={agent.effort}
+              threadId={agent.childThreadId ?? agent.owningThreadId}
+              nativeSessionId={agent.nativeSessionId}
+              subagentId={agent.subagentId}
+              size={24}
+              fallbackIconSize={13}
+              framed={true}
+              dimmed={status.isTerminal}
+              statusDotColorVar={status.dotColorVar}
+              statusActive={status.isActive && !status.needsOperatorAttention}
+              statusRingClass="ring-[var(--surface-panel)]"
+            />
 
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 items-center gap-1.5">
@@ -495,7 +486,7 @@ const SubagentChildRow = memo(function SubagentChildRow({
               >
                 {keyPlanSteps(planSteps).map(({ key, step }) => (
                   <li key={key} className="flex items-start gap-1.5">
-                    <PlanStepIcon status={step.status} />
+                    <PlanStepIcon status={step.status} className="mt-0.5" />
                     <span
                       className={
                         step.status === "completed"
@@ -540,6 +531,8 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   );
 
   const [toolsDrawerOpen, setToolsDrawerOpen] = useState(false);
+  const [showAllByWaveId, setShowAllByWaveId] = useState<Readonly<Record<string, boolean>>>({});
+  const showAllChildren = showAllByWaveId[wave.waveId] === true;
 
   const foldedTools = foldedDelegationTools ?? EMPTY_FOLDED_TOOLS;
   const threadsById = shell.threadsById;
@@ -576,6 +569,52 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     [threadsById, wave.agents],
   );
 
+  const { visibleAgents, hiddenCount, canToggleShowMore } = useMemo(() => {
+    if (wave.agents.length <= MAX_EXPANDED_WAVE_CHILDREN) {
+      return {
+        visibleAgents: wave.agents,
+        hiddenCount: 0,
+        canToggleShowMore: false,
+      };
+    }
+
+    const prioritized = wave.agents
+      .map((agent, index) => {
+        const childShell =
+          agent.childThreadId !== null ? (threadsById[agent.childThreadId] ?? null) : null;
+        return {
+          agent,
+          index,
+          priority: waveChildPriority(describeAgentStatus(agent, childShell)),
+        };
+      })
+      .toSorted((left, right) => left.priority - right.priority || left.index - right.index)
+      .map((entry) => entry.agent);
+
+    if (showAllChildren) {
+      return {
+        visibleAgents: prioritized,
+        hiddenCount: 0,
+        canToggleShowMore: true,
+      };
+    }
+
+    const topSlice = prioritized.slice(0, MAX_EXPANDED_WAVE_CHILDREN);
+    const inspectedOutside =
+      inspectedKey !== null && !topSlice.some((agent) => agent.key === inspectedKey)
+        ? (prioritized
+            .slice(MAX_EXPANDED_WAVE_CHILDREN)
+            .find((agent) => agent.key === inspectedKey) ?? null)
+        : null;
+    const nextVisible = inspectedOutside !== null ? [...topSlice, inspectedOutside] : topSlice;
+    const remaining = prioritized.length - nextVisible.length;
+    return {
+      visibleAgents: nextVisible,
+      hiddenCount: remaining,
+      canToggleShowMore: remaining > 0,
+    };
+  }, [inspectedKey, showAllChildren, threadsById, wave.agents]);
+
   const handleInspect = (agent: FleetAgentEntry) => {
     inspectSubagent({
       key: agent.key,
@@ -589,7 +628,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   const handleReview = (agent: FleetAgentEntry, requestId: string | null) => {
     const hasLiveTrayCards =
       selectPendingOperatorActions(activeThreadProjection).length > 0 ||
-      selectChildPendingRuntimeRequestsForRoot(shell, threadId).length > 0;
+      selectChildPendingOperatorActionsForRoot(shell, threadId).length > 0;
     if (hasLiveTrayCards || (!shell.synchronized && requestId !== null)) {
       requestFocusNeedsYou({ childKey: agent.key, requestId });
       return;
@@ -800,7 +839,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
 
       {isExpanded ? (
         <div className="mt-1 space-y-0.5 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/70 p-1">
-          {wave.agents.map((agent) => {
+          {visibleAgents.map((agent) => {
             const childShell =
               agent.childThreadId !== null ? (threadsById[agent.childThreadId] ?? null) : null;
             const agentCwd = resolveAgentCwd(agent, subagentTelemetryByKey, threadsById);
@@ -818,6 +857,22 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
               />
             );
           })}
+          {canToggleShowMore ? (
+            <button
+              type="button"
+              data-wave-show-more="true"
+              aria-expanded={showAllChildren}
+              onClick={() =>
+                setShowAllByWaveId((prev) => ({
+                  ...prev,
+                  [wave.waveId]: !showAllChildren,
+                }))
+              }
+              className="flex w-full cursor-pointer items-center justify-center rounded-md px-2 py-1 text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              {showAllChildren ? "Show fewer" : `Show ${hiddenCount} more`}
+            </button>
+          ) : null}
         </div>
       ) : null}
 

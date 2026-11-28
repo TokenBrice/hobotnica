@@ -8,6 +8,10 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  refreshClaudeVillePortraitStatus,
+  resetClaudeVillePortraitCacheForTest,
+} from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { closeContextMenu, useContextMenuState } from "../state/contextMenu.ts";
 import { applyOlderSettledThreadsPage, createInitialShellState } from "../state/shellReducer.ts";
@@ -161,8 +165,14 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    resetClaudeVillePortraitCacheForTest();
+    const offlineFetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }));
+    await refreshClaudeVillePortraitStatus();
+    offlineFetchSpy.mockRestore();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -177,6 +187,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       root.unmount();
     });
     container.remove();
+    resetClaudeVillePortraitCacheForTest();
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     vi.restoreAllMocks();
@@ -1764,5 +1775,341 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(overlay.className).toContain("z-[var(--z-drawer)]");
     const overlayDialog = overlay.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]');
     expect(overlayDialog).not.toBeNull();
+  });
+
+  it("renders classic ProviderIcon layout with zero portrait requests when ClaudeVille is offline", async () => {
+    resetClaudeVillePortraitCacheForTest();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      threadsById: {
+        "t-active": makeThread("t-active", "proj-1", {
+          title: "Active Offline Card",
+          updatedAt: T3,
+          activeProviderThreadId: "sess-1",
+        }),
+        "t-settled": makeThread("t-settled", "proj-1", {
+          title: "Settled Offline Row",
+          settledAt: T2,
+          updatedAt: T2,
+          activeProviderThreadId: "sess-2",
+        }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      uiPrefs: {
+        showRawDelegationTools: false,
+        streamWidth: "comfortable",
+        sidebarCollapsed: false,
+        settledShelfExpanded: true,
+        showClaudeVillePortraits: true,
+      },
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    await act(async () => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    expect(fetchSpy).toHaveBeenCalledWith("/api/claudeville/status", { credentials: "include" });
+    expect(container.querySelectorAll("[data-agent-portrait]")).toHaveLength(0);
+    expect(container.querySelectorAll('img[src*="/api/claudeville/portrait"]')).toHaveLength(0);
+
+    const activeCard = container.querySelector<HTMLElement>('[data-thread-card="t-active"]')!;
+    expect(activeCard.querySelectorAll("[data-provider-icon]")).toHaveLength(1);
+
+    const settledRow = container.querySelector<HTMLElement>(
+      '[data-settled-thread-row="t-settled"]',
+    )!;
+    expect(settledRow.querySelectorAll("[data-provider-icon]")).toHaveLength(1);
+
+    const nav = container.querySelector<HTMLElement>('nav[aria-label="Threads"]')!;
+    expect(nav.className).toContain("overflow-x-hidden");
+    expect(nav.className).toContain("overflow-y-auto");
+  });
+
+  it("renders Option L1 ClaudeVille portraits on active and settled rows with model/effort/session params and preserves right-click context menus", async () => {
+    resetClaudeVillePortraitCacheForTest();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: true, assetVersion: "v9" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      threadsById: {
+        "t-active": makeThread("t-active", "proj-1", {
+          title: "Villager Active Thread",
+          status: "running",
+          activityRunStatus: "running",
+          activityRunStartedAt: T2,
+          providerInstanceId: "claudeAgent",
+          providerInstanceHistory: ["codex"],
+          modelSelection: {
+            instanceId: "claudeAgent",
+            model: "claude-opus-4-6",
+            options: [{ id: "effort", value: "max" }],
+          },
+          activeProviderThreadId: "native-active-1",
+          updatedAt: T3,
+        }),
+        "t-approval": makeThread("t-approval", "proj-1", {
+          title: "Villager Approval Thread",
+          providerInstanceId: "antigravity",
+          modelSelection: {
+            instanceId: "antigravity",
+            model: "gemini-3-pro",
+            options: [{ id: "thought_level", value: "high" }],
+          },
+          pendingRuntimeRequest: { id: "req-1", kind: "command", createdAt: T2 },
+          pendingOperatorActionCount: 1,
+          activeProviderThreadId: "native-approval-3",
+          updatedAt: T2,
+        }),
+        "t-settled": makeThread("t-settled", "proj-1", {
+          title: "Villager Settled Thread",
+          providerInstanceId: "codex-work",
+          modelSelection: {
+            instanceId: "codex-work",
+            model: "gpt-5.4",
+            options: [{ id: "reasoningEffort", value: "xhigh" }],
+          },
+          activeProviderThreadId: "native-settled-2",
+          settledAt: T1,
+          updatedAt: T1,
+        }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "t-approval",
+      providers: [makeProvider("codex-work", "codex", "Codex Work", "ready")],
+      uiPrefs: {
+        showRawDelegationTools: false,
+        streamWidth: "comfortable",
+        sidebarCollapsed: false,
+        settledShelfExpanded: true,
+        showClaudeVillePortraits: true,
+      },
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    await act(async () => {
+      root.render(<NavRailWithContextMenu searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    // Active ThreadCard renders 28x28 left-anchored AgentPortrait with status pip and URL params.
+    const activeCard = container.querySelector<HTMLElement>('[data-thread-card="t-active"]')!;
+    const activePortrait = activeCard.querySelector<HTMLSpanElement>("[data-agent-portrait]")!;
+    expect(activePortrait).not.toBeNull();
+    expect(activePortrait.style.width).toBe("28px");
+    expect(activePortrait.style.height).toBe("28px");
+    const activeStatusDot = activePortrait.querySelector<HTMLSpanElement>(
+      "[data-agent-portrait-status]",
+    )!;
+    expect(activeStatusDot).not.toBeNull();
+    expect(activeStatusDot.getAttribute("data-status-active")).toBe("true");
+    expect(activeStatusDot.className).toContain("ring-[var(--surface-rail)]");
+    expect(activeStatusDot.style.backgroundColor).toBe("var(--status-working)");
+
+    const activePreload = activePortrait.querySelector<HTMLImageElement>("img.hidden")!;
+    expect(activePreload).not.toBeNull();
+    const activeUrl = new URL(activePreload.getAttribute("src")!, "http://127.0.0.1");
+    expect(activeUrl.pathname).toBe("/api/claudeville/portrait");
+    expect(activeUrl.searchParams.get("provider")).toBe("claudeAgent");
+    expect(activeUrl.searchParams.get("model")).toBe("claude-opus-4-6");
+    expect(activeUrl.searchParams.get("effort")).toBe("max");
+    expect(activeUrl.searchParams.get("threadId")).toBe("t-active");
+    expect(activeUrl.searchParams.get("nativeSessionId")).toBe("native-active-1");
+    expect(activeUrl.searchParams.get("size")).toBe("32");
+    expect(activeUrl.searchParams.get("v")).toBe("v9");
+
+    // Redundant bottom-right current ProviderIcon is already hidden while preloading (only portrait fallback + prior provider exist), avoiding duplicate icons & reflow.
+    expect(activeCard.querySelectorAll('svg[data-provider-icon="claude"]')).toHaveLength(1);
+    expect(activePortrait.querySelectorAll('svg[data-provider-icon="claude"]')).toHaveLength(1);
+    expect(activeCard.querySelectorAll('svg[data-provider-icon="codex"]')).toHaveLength(1);
+
+    // Once active portrait loads, portrait swaps to <img> cleanly while prior provider stays.
+    act(() => {
+      activePreload.dispatchEvent(new Event("load"));
+    });
+    expect(activePortrait.getAttribute("data-agent-portrait")).toBe("ready");
+    expect(activeCard.querySelectorAll('svg[data-provider-icon="claude"]')).toHaveLength(0);
+    expect(activeCard.querySelectorAll('svg[data-provider-icon="codex"]')).toHaveLength(1);
+
+    // SettledThreadRow renders 20x20 dimmed AgentPortrait using driver kind (codex-work -> codex) and keeps inline ProjectFavicon on line 2.
+    const settledRow = container.querySelector<HTMLElement>(
+      '[data-settled-thread-row="t-settled"]',
+    )!;
+    const settledPortrait = settledRow.querySelector<HTMLSpanElement>("[data-agent-portrait]")!;
+    expect(settledPortrait).not.toBeNull();
+    expect(settledPortrait.style.width).toBe("20px");
+    expect(settledPortrait.style.height).toBe("20px");
+    expect(settledPortrait.className).toContain("opacity-65");
+    expect(settledRow.querySelector('[data-slot="project-favicon"]')).not.toBeNull();
+
+    const settledPreload = settledPortrait.querySelector<HTMLImageElement>("img.hidden")!;
+    const settledUrl = new URL(settledPreload.getAttribute("src")!, "http://127.0.0.1");
+    expect(settledUrl.searchParams.get("provider")).toBe("codex");
+    expect(settledUrl.searchParams.get("model")).toBe("gpt-5.4");
+    expect(settledUrl.searchParams.get("effort")).toBe("xhigh");
+    expect(settledUrl.searchParams.get("threadId")).toBe("t-settled");
+    expect(settledUrl.searchParams.get("nativeSessionId")).toBe("native-settled-2");
+    expect(settledUrl.searchParams.get("v")).toBe("v9");
+
+    act(() => {
+      settledPreload.dispatchEvent(new Event("load"));
+    });
+    expect(settledPortrait.getAttribute("data-agent-portrait")).toBe("ready");
+    expect(settledRow.querySelectorAll("[data-provider-icon]")).toHaveLength(0);
+
+    // Selected approval card extracts thought_level and renders full-opacity needs-you status pip with selected surface-active ring.
+    const approvalCard = container.querySelector<HTMLElement>('[data-thread-card="t-approval"]')!;
+    const approvalPortrait = approvalCard.querySelector<HTMLSpanElement>("[data-agent-portrait]")!;
+    const approvalDot = approvalPortrait.querySelector<HTMLSpanElement>(
+      "[data-agent-portrait-status]",
+    )!;
+    expect(approvalDot.style.backgroundColor).toBe("var(--status-needs-you)");
+    expect(approvalDot.style.opacity).toBe("1");
+    expect(approvalDot.getAttribute("data-status-active")).toBe("true");
+    expect(approvalDot.className).toContain("ring-[var(--surface-active)]");
+    const approvalPreload = approvalPortrait.querySelector<HTMLImageElement>("img.hidden")!;
+    const approvalUrl = new URL(approvalPreload.getAttribute("src")!, "http://127.0.0.1");
+    expect(approvalUrl.searchParams.get("effort")).toBe("high");
+    expect(approvalUrl.searchParams.get("nativeSessionId")).toBe("native-approval-3");
+
+    // Right-click directly on active portrait opens the identical thread context menu.
+    const ctxEvent = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 48,
+      clientY: 72,
+    });
+    act(() => {
+      activePortrait.dispatchEvent(ctxEvent);
+    });
+    expect(ctxEvent.defaultPrevented).toBe(true);
+    const menu = container.querySelector<HTMLElement>('[data-context-menu="primary"]');
+    expect(menu).not.toBeNull();
+    expect(menu?.textContent).toContain("Rename thread");
+    expect(menu?.textContent).toContain("Settle thread");
+    act(() => {
+      closeContextMenu();
+    });
+
+    // Disabling showClaudeVillePortraits reverts cleanly to classic ProviderIcon layout.
+    act(() => {
+      useCockpitStore.getState().setShowClaudeVillePortraits(false);
+    });
+    expect(container.querySelectorAll("[data-agent-portrait]")).toHaveLength(0);
+    expect(activeCard.querySelectorAll('svg[data-provider-icon="claude"]')).toHaveLength(1);
+    expect(settledRow.querySelectorAll('svg[data-provider-icon="codex"]')).toHaveLength(1);
+  });
+
+  it("initializes CommandPalette selection to the first enabled item on query change and skips disabled rows with Enter and Arrow keys", () => {
+    const selectThread = vi.fn();
+    const setCommandPaletteOpen = vi.fn();
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-1": makeProject("proj-1", "Hobotnica"),
+      },
+      threadsById: {
+        "t-fleet-1": makeThread("t-fleet-1", "proj-1", {
+          title: "Fleet Diagnostics Alpha",
+          updatedAt: T3,
+        }),
+        "t-fleet-2": makeThread("t-fleet-2", "proj-1", {
+          title: "Fleet Diagnostics Beta",
+          updatedAt: T2,
+        }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: null,
+      commandPaletteOpen: true,
+      selectThread,
+      setCommandPaletteOpen,
+    });
+
+    act(() => {
+      root.render(<CommandPalette onStartDraft={vi.fn()} />);
+    });
+
+    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
+    expect(listbox.className).toContain("overflow-x-hidden");
+    expect(listbox.className).toContain("overflow-y-auto");
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search commands and threads"]',
+    )!;
+    // Typing "fleet" puts disabled "Toggle Fleet Rail" at index 0, followed by enabled thread rows.
+    act(() => {
+      setNativeInputValue(input, "fleet");
+    });
+
+    const options = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(options[0]?.disabled).toBe(true);
+    expect(options[0]?.textContent).toContain("Toggle Fleet Rail");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("false");
+    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options[1]?.textContent).toContain("Fleet Diagnostics Alpha");
+
+    // ArrowDown moves immediately to the next enabled item (index 2), and ArrowDown again wraps past disabled index 0 back to index 1.
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(options[2]?.getAttribute("aria-selected")).toBe("true");
+
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+
+    // ArrowUp wraps past disabled index 0 to index 2.
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(options[2]?.getAttribute("aria-selected")).toBe("true");
+
+    // Pressing Enter runs the highlighted enabled item instead of no-oping.
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(selectThread).toHaveBeenCalledWith("t-fleet-2");
+    expect(setCommandPaletteOpen).toHaveBeenCalledWith(false);
   });
 });

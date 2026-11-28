@@ -17,7 +17,13 @@ import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
-import { HttpClient, HttpClientRequest, HttpRouter, HttpServerResponse } from "effect/http";
+import {
+  HttpClient,
+  HttpClientRequest,
+  HttpClientResponse,
+  HttpRouter,
+  HttpServerResponse,
+} from "effect/http";
 import { openMediaFile } from "./assets/MediaFile.ts";
 
 import {
@@ -34,6 +40,8 @@ import * as ServerConfig from "./config.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as HyprlandFocus from "./bridge/HyprlandFocus.ts";
+import * as LocalAuth from "./security/LocalAuth.ts";
+import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -1118,6 +1126,276 @@ describe("layerCockpitFocusRoute Hyprland focus guard", () => {
             Layer.succeed(HostProcess.Platform, "linux"),
             Layer.succeed(HostProcess.Environment, {}),
             ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-http-focus-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
+      ),
+  );
+});
+
+describe("layerClaudeVillePortraitRoutes", () => {
+  it.live(
+    "enforces LoopbackGuard and LocalAuth on /api/claudeville/status and /api/claudeville/portrait, proxies allowlisted PNGs with ETag/304, and maps 404/503",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const portConfig = { ...config, port: 3873 };
+        const validPng = new Uint8Array([
+          0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        ]);
+        const upstreamUrls: Array<URL> = [];
+        let upstreamPortraitMode: "ok" | "not_found" | "unreachable" = "ok";
+
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const url = new URL(request.url);
+            upstreamUrls.push(url);
+            if (url.pathname === "/api/portrait/status") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ available: true, assetVersion: "v42" }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            if (url.pathname === "/api/portrait") {
+              if (upstreamPortraitMode === "not_found") {
+                return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }));
+              }
+              if (upstreamPortraitMode === "unreachable") {
+                return HttpClientResponse.fromWeb(request, new Response(null, { status: 503 }));
+              }
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(validPng, {
+                  status: 200,
+                  headers: {
+                    "content-type": "image/png",
+                    etag: '"portrait-v42-claude-32"',
+                    "x-claudeville-sprite-id": "claude-sonnet-32",
+                    "x-claudeville-asset-version": "v42",
+                  },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }));
+          }),
+        );
+
+        const bridge = yield* ClaudeVilleBridge.make({ pushEnabled: false }).pipe(
+          Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const bridgeToken = (yield* fs.readFileString(bridge.tokenPath)).trim();
+
+        const layerConfig = Layer.succeed(ServerConfig.ServerConfig, portConfig);
+        const layerSecrets = ServerSecretStore.layer.pipe(Layer.provideMerge(layerConfig));
+        const layerAuth = LocalAuth.layer.pipe(Layer.provideMerge(layerSecrets));
+        const authServices = yield* Layer.build(layerAuth);
+        const localAuth = Context.get(authServices, LocalAuth.LocalAuth);
+        const ownerToken = yield* LocalAuth.readOwnerToken().pipe(Effect.provide(layerSecrets));
+        const descriptor = yield* localAuth.getDescriptor();
+        const session = yield* localAuth.createSession();
+        const revokedSession = yield* localAuth.createSession();
+        yield* localAuth.revokeSessionToken(revokedSession.sessionToken);
+
+        const routeLayer = ServerHttp.layerClaudeVillePortraitRoutes.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerConfig,
+              Layer.succeed(ClaudeVilleBridge.ClaudeVilleBridge, bridge),
+              Layer.succeed(LocalAuth.LocalAuth, localAuth),
+            ),
+          ),
+        );
+        const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
+        yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+        const cookieHeader = `${descriptor.sessionCookieName}=${session.sessionToken}`;
+        const revokedCookieHeader = `${descriptor.sessionCookieName}=${revokedSession.sessionToken}`;
+
+        for (const path of [
+          ServerHttp.CLAUDEVILLE_STATUS_PATH,
+          `${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?provider=claude`,
+        ]) {
+          // 1. Non-loopback Host -> 421
+          const badHost = yield* Effect.promise(() =>
+            handler(
+              new Request(`http://evil.example${path}`, {
+                headers: { host: "evil.example:3873", cookie: cookieHeader },
+              }),
+            ),
+          );
+          expect(badHost.status).toBe(421);
+
+          // 2. Foreign / null Origin -> 403
+          for (const badOriginValue of ["https://evil.example", "null"]) {
+            const badOrigin = yield* Effect.promise(() =>
+              handler(
+                new Request(`http://127.0.0.1:3873${path}`, {
+                  headers: {
+                    host: "127.0.0.1:3873",
+                    origin: badOriginValue,
+                    cookie: cookieHeader,
+                  },
+                }),
+              ),
+            );
+            expect(badOrigin.status).toBe(403);
+          }
+
+          // 3. Unauthenticated, revoked cookie, MCP/invalid bearer, and bridge token -> 401
+          for (const headers of [
+            { host: "127.0.0.1:3873" },
+            { host: "127.0.0.1:3873", cookie: revokedCookieHeader },
+            { host: "127.0.0.1:3873", authorization: "Bearer mcp-subagent-token" },
+            { host: "127.0.0.1:3873", authorization: `Bearer ${bridgeToken}` },
+          ]) {
+            const unauth = yield* Effect.promise(() =>
+              handler(new Request(`http://127.0.0.1:3873${path}`, { headers })),
+            );
+            expect(unauth.status).toBe(401);
+            expect(unauth.headers.get("cache-control")).toBe("private, no-store");
+            expect(unauth.headers.get("x-content-type-options")).toBe("nosniff");
+          }
+        }
+        expect(upstreamUrls.length).toBe(0);
+
+        // 4. Authenticated browser cookie GET /api/claudeville/status -> 200 JSON + no-store
+        const statusRes = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_STATUS_PATH}`, {
+              headers: { host: "127.0.0.1:3873", cookie: cookieHeader },
+            }),
+          ),
+        );
+        expect(statusRes.status).toBe(200);
+        expect(statusRes.headers.get("cache-control")).toBe("private, no-store");
+        expect(statusRes.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(yield* Effect.promise(() => statusRes.json())).toEqual({
+          available: true,
+          assetVersion: "v42",
+          bridgeConfigured: false,
+        });
+        expect(upstreamUrls.length).toBe(1);
+
+        // Cached status hits TTL (0 new upstream calls); ?force=1 bypasses TTL immediately.
+        const cachedStatusRes = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_STATUS_PATH}`, {
+              headers: { host: "127.0.0.1:3873", cookie: cookieHeader },
+            }),
+          ),
+        );
+        expect(cachedStatusRes.status).toBe(200);
+        expect(upstreamUrls.length).toBe(1);
+
+        const forcedStatusRes = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_STATUS_PATH}?force=1`, {
+              headers: { host: "127.0.0.1:3873", cookie: cookieHeader },
+            }),
+          ),
+        );
+        expect(forcedStatusRes.status).toBe(200);
+        expect(upstreamUrls.length).toBe(2);
+
+        // 5. Authenticated owner bearer GET /api/claudeville/portrait -> 200 image/png with allowlisted params only
+        const portraitRes = yield* Effect.promise(() =>
+          handler(
+            new Request(
+              `http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?provider=claudeAgent&model=claude-sonnet-4-5&effort=high&size=32&ignored=secret`,
+              {
+                headers: {
+                  host: "127.0.0.1:3873",
+                  authorization: `Bearer ${ownerToken}`,
+                },
+              },
+            ),
+          ),
+        );
+        expect(portraitRes.status).toBe(200);
+        expect(portraitRes.headers.get("content-type")).toBe("image/png");
+        expect(portraitRes.headers.get("cache-control")).toBe("private, no-cache");
+        expect(portraitRes.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(portraitRes.headers.get("etag")).toBe('"portrait-v42-claude-32"');
+        expect(portraitRes.headers.get("x-claudeville-sprite-id")).toBe("claude-sonnet-32");
+        expect(portraitRes.headers.get("x-claudeville-asset-version")).toBe("v42");
+        expect(new Uint8Array(yield* Effect.promise(() => portraitRes.arrayBuffer()))).toEqual(
+          validPng,
+        );
+        const lastUpstream = upstreamUrls.at(-1)!;
+        expect(lastUpstream.searchParams.get("provider")).toBe("claude");
+        expect(lastUpstream.searchParams.get("size")).toBe("32");
+        expect(lastUpstream.searchParams.get("ignored")).toBeNull();
+
+        // 6. If-None-Match -> 304 Not Modified (both exact and weak ETag match)
+        for (const ifNoneMatch of ['"portrait-v42-claude-32"', 'W/"portrait-v42-claude-32"']) {
+          const notModified = yield* Effect.promise(() =>
+            handler(
+              new Request(
+                `http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?provider=claudeAgent&model=claude-sonnet-4-5&effort=high&size=32`,
+                {
+                  headers: {
+                    host: "127.0.0.1:3873",
+                    cookie: cookieHeader,
+                    "if-none-match": ifNoneMatch,
+                  },
+                },
+              ),
+            ),
+          );
+          expect(notModified.status).toBe(304);
+          expect(notModified.headers.get("etag")).toBe('"portrait-v42-claude-32"');
+          expect(yield* Effect.promise(() => notModified.text())).toBe("");
+        }
+
+        // 7. Control chars in query -> 404 without upstream fetch; upstream 404 -> 404; upstream 503 -> 503
+        const upstreamCountBeforeInvalid = upstreamUrls.length;
+        const badQuery = yield* Effect.promise(() =>
+          handler(
+            new Request(
+              `http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?model=bad%00val`,
+              { headers: { host: "127.0.0.1:3873", cookie: cookieHeader } },
+            ),
+          ),
+        );
+        expect(badQuery.status).toBe(404);
+        expect(badQuery.headers.get("cache-control")).toBe("private, no-store");
+        expect(upstreamUrls.length).toBe(upstreamCountBeforeInvalid);
+
+        upstreamPortraitMode = "not_found";
+        const notFoundRes = yield* Effect.promise(() =>
+          handler(
+            new Request(
+              `http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?provider=codex&agentId=missing`,
+              { headers: { host: "127.0.0.1:3873", cookie: cookieHeader } },
+            ),
+          ),
+        );
+        expect(notFoundRes.status).toBe(404);
+        expect(notFoundRes.headers.get("cache-control")).toBe("private, no-store");
+
+        upstreamPortraitMode = "unreachable";
+        const unreachableRes = yield* Effect.promise(() =>
+          handler(
+            new Request(
+              `http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?provider=codex&agentId=down`,
+              { headers: { host: "127.0.0.1:3873", cookie: cookieHeader } },
+            ),
+          ),
+        );
+        expect(unreachableRes.status).toBe(503);
+        expect(unreachableRes.headers.get("cache-control")).toBe("private, no-store");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-http-portrait-" }).pipe(
               Layer.provide(NodeServices.layer),
             ),
           ),

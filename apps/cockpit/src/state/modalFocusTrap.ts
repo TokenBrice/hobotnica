@@ -10,18 +10,36 @@ const FOCUSABLE_SELECTOR = [
 ].join(", ");
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  const containerHasLayout =
+    typeof container.getClientRects === "function" && container.getClientRects().length > 0;
+  const hasComputedStyle = typeof globalThis.getComputedStyle === "function";
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
-    if (el.hasAttribute("disabled") || el.getAttribute("aria-hidden") === "true") return false;
-    if (el.closest("[hidden], [inert]")) return false;
-    if (typeof globalThis.getComputedStyle === "function") {
-      let current: HTMLElement | null = el;
-      while (current !== null && current !== container) {
+    if (el.hidden || el.hasAttribute("disabled") || el.getAttribute("aria-hidden") === "true") {
+      return false;
+    }
+    let current: HTMLElement | null = el;
+    while (current !== null && current !== container) {
+      if (
+        current.hidden ||
+        current.hasAttribute("inert") ||
+        current.getAttribute("aria-hidden") === "true"
+      ) {
+        return false;
+      }
+      if (hasComputedStyle) {
         const style = globalThis.getComputedStyle(current);
         if (style.display === "none" || style.visibility === "hidden") {
           return false;
         }
-        current = current.parentElement;
       }
+      current = current.parentElement;
+    }
+    if (
+      containerHasLayout &&
+      typeof el.getClientRects === "function" &&
+      el.getClientRects().length === 0
+    ) {
+      return false;
     }
     return true;
   });

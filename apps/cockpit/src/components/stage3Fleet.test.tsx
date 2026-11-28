@@ -7,6 +7,7 @@ import type {
   WireOrchestrationV2Subagent,
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, Profiler } from "react";
@@ -14,6 +15,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
+import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { getActiveElapsedTimerCount } from "../state/elapsedTimer.ts";
 import {
@@ -175,6 +177,48 @@ function makeBaseProjection(
   };
 }
 
+function makeThreadShell(
+  id: string,
+  overrides?: Partial<WireOrchestrationV2ThreadShell>,
+): WireOrchestrationV2ThreadShell {
+  return {
+    createdBy: "agent",
+    creationSource: "mcp",
+    id,
+    projectId: "proj-1",
+    title: `Thread ${id}`,
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: "main",
+    worktreePath: "/repo",
+    lineage: {
+      parentThreadId: "thread-1",
+      relationshipToParent: "subagent",
+      rootThreadId: "thread-1",
+    },
+    forkedFrom: null,
+    activeProviderThreadId: null,
+    latestRunId: null,
+    activeRunId: null,
+    status: "running",
+    pendingRuntimeRequest: null,
+    latestVisibleMessage: null,
+    latestUserMessageAt: null,
+    hasActionableProposedPlan: false,
+    itemCount: 0,
+    visibleItemCount: 0,
+    createdAt: T0,
+    updatedAt: T0,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
 function makeActiveRun(threadId: string, runId: string): WireOrchestrationV2Run {
   return {
     id: runId,
@@ -215,6 +259,14 @@ async function flushMarkdownRender(): Promise<void> {
   });
 }
 
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+  });
+}
+
 describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer components", () => {
   const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
@@ -222,11 +274,13 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    resetClaudeVillePortraitCacheForTest();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
+    useCockpitStore.getState().setShowClaudeVillePortraits(false);
     localStorage.clear();
   });
 
@@ -240,6 +294,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
       configurable: true,
       writable: true,
     });
+    resetClaudeVillePortraitCacheForTest();
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     vi.useRealTimers();
@@ -2727,6 +2782,864 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     });
     expect(useCockpitStore.getState().compareOpen).toBe(false);
     expect(inspectSubagent).toHaveBeenCalledWith(expect.objectContaining({ key: "w1-b" }));
+  });
+
+  it("DelegationWaveCard caps expanded waves at 4 priority-sorted children, keeps inspected child visible, and toggles Show N more / Show fewer", () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "done-1": makeTelemetry({
+        key: "done-1",
+        subagentId: "sub-done-1",
+        owningThreadId: "thread-cap",
+        childThreadId: "done-1",
+        waveId: "run-1:wave-0",
+        title: "Done First",
+        phase: "completed",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 10_000,
+        completedAtMs: T0_MS + 10_000,
+      }),
+      "done-2": makeTelemetry({
+        key: "done-2",
+        subagentId: "sub-done-2",
+        owningThreadId: "thread-cap",
+        childThreadId: "done-2",
+        waveId: "run-1:wave-0",
+        title: "Done Second",
+        phase: "completed",
+        startedAtMs: T0_MS + 1_000,
+        updatedAtMs: T0_MS + 11_000,
+        completedAtMs: T0_MS + 11_000,
+      }),
+      "failed-1": makeTelemetry({
+        key: "failed-1",
+        subagentId: "sub-failed-1",
+        owningThreadId: "thread-cap",
+        childThreadId: "failed-1",
+        waveId: "run-1:wave-0",
+        title: "Failed Seat",
+        phase: "failed",
+        failureSummary: "Exit 1",
+        startedAtMs: T0_MS + 2_000,
+        updatedAtMs: T0_MS + 12_000,
+        completedAtMs: T0_MS + 12_000,
+      }),
+      "running-1": makeTelemetry({
+        key: "running-1",
+        subagentId: "sub-running-1",
+        owningThreadId: "thread-cap",
+        childThreadId: "running-1",
+        waveId: "run-1:wave-0",
+        title: "Active Worker",
+        phase: "thinking",
+        startedAtMs: T0_MS + 3_000,
+        updatedAtMs: T0_MS + 13_000,
+      }),
+      "needs-1": makeTelemetry({
+        key: "needs-1",
+        subagentId: "sub-needs-1",
+        owningThreadId: "thread-cap",
+        childThreadId: "needs-1",
+        waveId: "run-1:wave-0",
+        title: "Approval Seat",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "approval",
+            targetThreadId: "needs-1",
+            requestId: "req-cap-1",
+            audience: "operator",
+            summary: "Approve write",
+            awaitingSinceMs: T0_MS + 14_000,
+          },
+        ],
+        startedAtMs: T0_MS + 4_000,
+        updatedAtMs: T0_MS + 14_000,
+      }),
+      "done-3": makeTelemetry({
+        key: "done-3",
+        subagentId: "sub-done-3",
+        owningThreadId: "thread-cap",
+        childThreadId: "done-3",
+        waveId: "run-1:wave-0",
+        title: "Done Third",
+        phase: "completed",
+        startedAtMs: T0_MS + 5_000,
+        updatedAtMs: T0_MS + 15_000,
+        completedAtMs: T0_MS + 15_000,
+      }),
+    };
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-cap",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-cap" wave={wave} fleetVisible={false} />);
+    });
+
+    const visibleKeys = () =>
+      Array.from(container.querySelectorAll("[data-wave-child-key]")).map((el) =>
+        el.getAttribute("data-wave-child-key"),
+      );
+
+    expect(visibleKeys()).toEqual(["needs-1", "running-1", "failed-1", "done-1"]);
+    const showMoreBtn = container.querySelector<HTMLButtonElement>('[data-wave-show-more="true"]');
+    expect(showMoreBtn?.textContent).toBe("Show 2 more");
+    expect(showMoreBtn?.getAttribute("aria-expanded")).toBe("false");
+
+    // Inspecting a hidden child includes it in the visible slice and decrements hidden count.
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        inspectedChild: {
+          ...state.inspectedChild,
+          target: {
+            key: "done-3",
+            owningThreadId: "thread-cap",
+            subagentId: "sub-done-3",
+            childThreadId: "done-3",
+            origin: "app_owned",
+          },
+        },
+      }));
+    });
+    expect(visibleKeys()).toEqual(["needs-1", "running-1", "failed-1", "done-1", "done-3"]);
+    expect(container.querySelector('[data-wave-show-more="true"]')?.textContent).toBe(
+      "Show 1 more",
+    );
+
+    // Clear inspected target, then expand via "Show 2 more" and collapse via "Show fewer".
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        inspectedChild: { ...state.inspectedChild, target: null },
+      }));
+    });
+    const expandBtn = container.querySelector<HTMLButtonElement>('[data-wave-show-more="true"]')!;
+    expect(expandBtn.textContent).toBe("Show 2 more");
+    act(() => {
+      expandBtn.click();
+    });
+    expect(visibleKeys()).toEqual([
+      "needs-1",
+      "running-1",
+      "failed-1",
+      "done-1",
+      "done-2",
+      "done-3",
+    ]);
+    expect(expandBtn.textContent).toBe("Show fewer");
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("true");
+
+    act(() => {
+      expandBtn.click();
+    });
+    expect(visibleKeys()).toEqual(["needs-1", "running-1", "failed-1", "done-1"]);
+    expect(expandBtn.textContent).toBe("Show 2 more");
+  });
+
+  it("CouncilCompare renders amber working-set overlap banner when visible seats edit the same file and hides it when overlap disappears", async () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "seat-a": makeTelemetry({
+        key: "seat-a",
+        subagentId: "seat-a",
+        owningThreadId: "thread-overlap",
+        waveId: "run-1:wave-0",
+        title: "Codex Auth",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        phase: "tool_running",
+        workingSet: [
+          { path: "src/auth.ts", op: "edit", at: T0_MS + 1_000, source: "push" },
+          { path: "src/shared.ts", op: "read", at: T0_MS + 1_500, source: "push" },
+        ],
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 2_000,
+      }),
+      "seat-b": makeTelemetry({
+        key: "seat-b",
+        subagentId: "seat-b",
+        owningThreadId: "thread-overlap",
+        waveId: "run-1:wave-0",
+        title: "Claude Auth",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        phase: "tool_running",
+        workingSet: [
+          { path: "./src/auth.ts", op: "write", at: T0_MS + 2_000, source: "push" },
+          { path: "src/shared.ts", op: "write", at: T0_MS + 2_500, source: "push" },
+        ],
+        startedAtMs: T0_MS + 1_000,
+        updatedAtMs: T0_MS + 3_000,
+      }),
+      "seat-c": makeTelemetry({
+        key: "seat-c",
+        subagentId: "seat-c",
+        owningThreadId: "thread-overlap",
+        waveId: "run-1:wave-0",
+        title: "Gemini Docs",
+        providerDriver: "antigravity",
+        providerInstanceId: "antigravity",
+        phase: "tool_running",
+        workingSet: [{ path: "README.md", op: "edit", at: T0_MS + 3_000, source: "push" }],
+        startedAtMs: T0_MS + 2_000,
+        updatedAtMs: T0_MS + 4_000,
+      }),
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-overlap",
+      compareOpen: true,
+      subagentTelemetryByKey: telemetryByKey,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-overlap",
+        projection: makeBaseProjection("thread-overlap"),
+      },
+    });
+
+    Object.defineProperty(window, "innerWidth", {
+      value: 1100,
+      configurable: true,
+      writable: true,
+    });
+    act(() => {
+      root.render(<CouncilCompare threadId="thread-overlap" />);
+    });
+    await flushMarkdownRender();
+
+    const collisionBanner = container.querySelector('[data-compare-working-set-collisions="true"]');
+    expect(collisionBanner).not.toBeNull();
+    const authChip = collisionBanner?.querySelector('[data-compare-collision-path="src/auth.ts"]');
+    expect(authChip?.textContent).toContain("src/auth.ts");
+    expect(authChip?.textContent).toContain("Codex Auth");
+    expect(authChip?.textContent).toContain("Claude Auth");
+    expect(collisionBanner?.textContent).not.toContain("src/shared.ts");
+    expect(collisionBanner?.textContent).not.toContain("README.md");
+
+    // Track A scrollbar hardening classes on Compare strips & columns.
+    expect(container.querySelector('[aria-label="Verdict strip"]')?.className).toContain(
+      "overflow-y-hidden",
+    );
+    expect(container.querySelector("[data-compare-scroll-key]")?.className).toContain(
+      "overflow-x-hidden",
+    );
+
+    // Hiding Claude Auth leaves only 1 visible editor on src/auth.ts -> banner disappears.
+    const hideClaudeBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Hide Claude Auth column"]',
+    )!;
+    act(() => {
+      hideClaudeBtn.click();
+    });
+    expect(container.querySelector('[data-compare-working-set-collisions="true"]')).toBeNull();
+  });
+
+  it("FleetRail Attention filter tab and count maintain parity with W3 shell pendingOperatorActions", () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-shell-secret": makeTelemetry({
+        key: "child-shell-secret",
+        subagentId: "sub-shell-secret",
+        owningThreadId: "thread-w3",
+        childThreadId: "child-shell-secret",
+        waveId: "run-1:wave-0",
+        title: "Secret Requester",
+        phase: "thinking",
+        pendingActions: [],
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 1_000,
+      }),
+      "child-parent-ask": makeTelemetry({
+        key: "child-parent-ask",
+        subagentId: "sub-parent-ask",
+        owningThreadId: "thread-w3",
+        childThreadId: "child-parent-ask",
+        waveId: "run-1:wave-0",
+        title: "Parent Asker",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "question",
+            targetThreadId: "child-parent-ask",
+            requestId: "req-parent-1",
+            audience: "parent",
+            summary: "Clarify parent scope",
+            awaitingSinceMs: T0_MS + 1_500,
+          },
+        ],
+        startedAtMs: T0_MS + 1_000,
+        updatedAtMs: T0_MS + 2_000,
+      }),
+      "child-failed-w3": makeTelemetry({
+        key: "child-failed-w3",
+        subagentId: "sub-failed-w3",
+        owningThreadId: "thread-w3",
+        childThreadId: "child-failed-w3",
+        waveId: "run-1:wave-0",
+        title: "Failed Worker",
+        phase: "failed",
+        failureSummary: "Build error",
+        startedAtMs: T0_MS + 2_000,
+        updatedAtMs: T0_MS + 3_000,
+        completedAtMs: T0_MS + 3_000,
+      }),
+    };
+
+    const shellThreadsById: Record<string, WireOrchestrationV2ThreadShell> = {
+      "child-shell-secret": makeThreadShell("child-shell-secret", {
+        pendingOperatorActionCount: 1,
+        pendingOperatorActions: [
+          {
+            id: "secret-req-1",
+            kind: "secret",
+            summary: "Provide deploy token",
+            createdAt: T0,
+          },
+        ],
+      }),
+      "child-parent-ask": makeThreadShell("child-parent-ask", {
+        pendingRuntimeRequest: {
+          id: "req-parent-1",
+          kind: "user_input",
+          createdAt: T0,
+        },
+        pendingOperatorActionCount: 0,
+        pendingOperatorActions: [],
+      }),
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-w3",
+      shell: {
+        ...useCockpitStore.getState().shell,
+        threadsById: shellThreadsById,
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-w3",
+        projection: makeBaseProjection("thread-w3"),
+      },
+      subagentTelemetryByKey: telemetryByKey,
+    });
+
+    act(() => {
+      root.render(<FleetRail threadId="thread-w3" />);
+    });
+
+    // Attention banner, wave header, and Attention tab count all include W3 shell secret action.
+    const banner = container.querySelector('[data-fleet-attention-banner="true"]');
+    expect(banner?.textContent).toContain("Secret Requester");
+    expect(banner?.textContent).toContain("Provide deploy token");
+    expect(banner?.textContent).not.toContain("Parent Asker");
+    expect(container.textContent).toContain("1 needs you");
+
+    const attentionTab = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).find((tab) => tab.textContent?.includes("Attention"));
+    expect(attentionTab?.textContent).toContain("2");
+
+    act(() => {
+      attentionTab!.click();
+    });
+
+    const visibleKeys = Array.from(container.querySelectorAll("[data-fleet-agent-key]")).map((el) =>
+      el.getAttribute("data-fleet-agent-key"),
+    );
+    expect(visibleKeys).toEqual(["child-shell-secret", "child-failed-w3"]);
+  });
+
+  it("suppresses quiet stall pill on blocked agents (needs_you, asked_parent, waiting_children) while keeping it on active unblocked agents", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS + 180_000);
+
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "agent-healthy": makeTelemetry({
+        key: "agent-healthy",
+        subagentId: "sub-healthy",
+        owningThreadId: "thread-quiet",
+        childThreadId: "agent-healthy",
+        waveId: "run-1:wave-0",
+        title: "Healthy Thinker",
+        phase: "thinking",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS,
+      }),
+      "agent-needs-you": makeTelemetry({
+        key: "agent-needs-you",
+        subagentId: "sub-needs-you",
+        owningThreadId: "thread-quiet",
+        childThreadId: "agent-needs-you",
+        waveId: "run-1:wave-0",
+        title: "Blocked Approval",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "approval",
+            targetThreadId: "agent-needs-you",
+            requestId: "req-q-1",
+            audience: "operator",
+            summary: "Approve shell command",
+            awaitingSinceMs: T0_MS,
+          },
+        ],
+        startedAtMs: T0_MS + 1_000,
+        updatedAtMs: T0_MS,
+      }),
+      "agent-asked-parent": makeTelemetry({
+        key: "agent-asked-parent",
+        subagentId: "sub-asked-parent",
+        owningThreadId: "thread-quiet",
+        childThreadId: "agent-asked-parent",
+        waveId: "run-1:wave-0",
+        title: "Blocked Parent Question",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "question",
+            targetThreadId: "agent-asked-parent",
+            requestId: "req-q-parent",
+            audience: "parent",
+            summary: "Waiting on coordinator",
+            awaitingSinceMs: T0_MS,
+          },
+        ],
+        startedAtMs: T0_MS + 2_000,
+        updatedAtMs: T0_MS,
+      }),
+      "agent-waiting-children": makeTelemetry({
+        key: "agent-waiting-children",
+        subagentId: "sub-waiting-children",
+        owningThreadId: "thread-quiet",
+        childThreadId: "agent-waiting-children",
+        waveId: "run-1:wave-0",
+        title: "Blocked Coordinator Child",
+        phase: "thinking",
+        startedAtMs: T0_MS + 3_000,
+        updatedAtMs: T0_MS,
+      }),
+    };
+
+    const shellThreadsById: Record<string, WireOrchestrationV2ThreadShell> = {
+      "agent-waiting-children": makeThreadShell("agent-waiting-children", {
+        blockedOnThreadWait: true,
+        activeSubagentCount: 2,
+      }),
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-quiet",
+      shell: {
+        ...useCockpitStore.getState().shell,
+        threadsById: shellThreadsById,
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-quiet",
+        projection: makeBaseProjection("thread-quiet"),
+      },
+      subagentTelemetryByKey: telemetryByKey,
+    });
+
+    // Verify FleetRail quiet pill suppression.
+    act(() => {
+      root.render(<FleetRail threadId="thread-quiet" />);
+    });
+    expect(
+      container.querySelector('[data-fleet-agent-key="agent-healthy"]')?.textContent,
+    ).toContain("quiet 3m");
+    expect(
+      container.querySelector('[data-fleet-agent-key="agent-needs-you"]')?.textContent,
+    ).not.toContain("quiet");
+    expect(
+      container.querySelector('[data-fleet-agent-key="agent-asked-parent"]')?.textContent,
+    ).not.toContain("quiet");
+    expect(
+      container.querySelector('[data-fleet-agent-key="agent-waiting-children"]')?.textContent,
+    ).not.toContain("quiet");
+
+    // Verify DelegationWaveCard quiet pill suppression.
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-quiet",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all", shellThreadsById)[0]!;
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-quiet" wave={wave} fleetVisible={false} />);
+    });
+    expect(container.querySelector('[data-wave-child-key="agent-healthy"]')?.textContent).toContain(
+      "quiet 3m",
+    );
+    expect(
+      container.querySelector('[data-wave-child-key="agent-needs-you"]')?.textContent,
+    ).not.toContain("quiet");
+    expect(
+      container.querySelector('[data-wave-child-key="agent-asked-parent"]')?.textContent,
+    ).not.toContain("quiet");
+    expect(
+      container.querySelector('[data-wave-child-key="agent-waiting-children"]')?.textContent,
+    ).not.toContain("quiet");
+  });
+
+  it("renders AgentPortrait cleanly across FleetRail, DelegationWaveCard, LiveChildInspector, and CouncilCompare in offline fallback and online ready states", async () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-p1": makeTelemetry({
+        key: "child-p1",
+        subagentId: "sub-p1",
+        owningThreadId: "thread-portraits",
+        childThreadId: "child-p1",
+        waveId: "run-1:wave-0",
+        title: "Portrait Codex",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        phase: "thinking",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 1_000,
+      }),
+      "child-p2": makeTelemetry({
+        key: "child-p2",
+        subagentId: "sub-p2",
+        owningThreadId: "thread-portraits",
+        childThreadId: "child-p2",
+        waveId: "run-1:wave-0",
+        title: "Portrait Claude",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        model: "claude-opus-4-6",
+        effort: "max",
+        phase: "completed",
+        startedAtMs: T0_MS + 1_000,
+        updatedAtMs: T0_MS + 2_000,
+        completedAtMs: T0_MS + 2_000,
+      }),
+    };
+
+    const childProjection = makeBaseProjection("child-p1", {
+      runs: [makeActiveRun("child-p1", "run-p1")],
+    });
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-portraits",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-portraits",
+      compareOpen: true,
+      subagentTelemetryByKey: telemetryByKey,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-portraits",
+        projection: makeBaseProjection("thread-portraits"),
+      },
+      inspectedChild: {
+        target: {
+          key: "child-p1",
+          owningThreadId: "thread-portraits",
+          subagentId: "sub-p1",
+          childThreadId: "child-p1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-p1",
+          synchronized: true,
+          projection: childProjection,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+    });
+
+    const renderAllFourSurfaces = () => {
+      act(() => {
+        root.render(
+          <div>
+            <div data-surface="fleet">
+              <FleetRail threadId="thread-portraits" />
+            </div>
+            <div data-surface="wave">
+              <DelegationWaveCard threadId="thread-portraits" wave={wave} fleetVisible={false} />
+            </div>
+            <div data-surface="inspector">
+              <LiveChildInspector />
+            </div>
+            <div data-surface="compare">
+              <CouncilCompare threadId="thread-portraits" />
+            </div>
+          </div>,
+        );
+      });
+    };
+
+    // 1. Offline status -> every surface falls back cleanly to ProviderIcon with zero <img>.
+    useCockpitStore.getState().setShowClaudeVillePortraits(true);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 404 }));
+
+    renderAllFourSurfaces();
+    await flushMicrotasks();
+
+    for (const surface of ["fleet", "wave", "inspector", "compare"]) {
+      const scope = container.querySelector(`[data-surface="${surface}"]`)!;
+      const portraits = Array.from(scope.querySelectorAll("[data-agent-portrait]"));
+      expect(portraits.length).toBeGreaterThanOrEqual(2);
+      expect(portraits.every((el) => el.getAttribute("data-agent-portrait") === "fallback")).toBe(
+        true,
+      );
+      expect(scope.querySelector("svg[data-provider-icon]")).not.toBeNull();
+      expect(scope.querySelector("img")).toBeNull();
+    }
+
+    // Verify Track A scrollbar hardening classes on LiveChildInspector & FleetRail.
+    const inspectorScope = container.querySelector('[data-surface="inspector"]')!;
+    const steerTextarea = inspectorScope.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    expect(steerTextarea.className).toContain("min-w-0");
+    expect(steerTextarea.className).toContain("overflow-x-hidden");
+    expect(steerTextarea.className).toContain("overflow-y-auto");
+    expect(steerTextarea.className).toContain("break-words");
+    expect(inspectorScope.querySelector("[data-inspector-scroller]")?.className).toContain(
+      "overflow-x-hidden",
+    );
+    expect(
+      inspectorScope.querySelector('[data-inspector-sibling-switcher="true"] .overflow-x-auto')
+        ?.className,
+    ).toContain("overflow-y-hidden");
+    expect(
+      inspectorScope.querySelector('[data-inspector-sibling-switcher="true"] .overflow-x-auto')
+        ?.className,
+    ).toContain("py-0.5");
+
+    // 2. Online status -> preloads portrait URLs and transitions cleanly to data-agent-portrait="ready".
+    act(() => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    resetClaudeVillePortraitCacheForTest();
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ available: true, assetVersion: "v9" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    renderAllFourSurfaces();
+    await flushMicrotasks();
+
+    const preloadImages = Array.from(container.querySelectorAll<HTMLImageElement>("img.hidden"));
+    expect(preloadImages.length).toBeGreaterThanOrEqual(10);
+    expect(
+      preloadImages.every((img) =>
+        (img.getAttribute("src") ?? "").includes("/api/claudeville/portrait?"),
+      ),
+    ).toBe(true);
+    expect(preloadImages.every((img) => (img.getAttribute("src") ?? "").includes("v=v9"))).toBe(
+      true,
+    );
+
+    act(() => {
+      for (const img of preloadImages) {
+        img.dispatchEvent(new Event("load"));
+      }
+    });
+
+    for (const surface of ["fleet", "wave", "inspector", "compare"]) {
+      const scope = container.querySelector(`[data-surface="${surface}"]`)!;
+      const portraits = Array.from(scope.querySelectorAll("[data-agent-portrait]"));
+      expect(portraits.length).toBeGreaterThanOrEqual(2);
+      expect(portraits.every((el) => el.getAttribute("data-agent-portrait") === "ready")).toBe(
+        true,
+      );
+      const visibleImgs = Array.from(scope.querySelectorAll<HTMLImageElement>("img"));
+      expect(visibleImgs.length).toBe(portraits.length);
+      expect(
+        visibleImgs.every(
+          (img) => img.style.imageRendering === "auto" || img.style.imageRendering === "pixelated",
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("detects completed-seat working-set overlaps in CouncilCompare, aligns skipped-step counts in LiveChildInspector, and routes DelegationWaveCard Review for W3 shell-only secret actions to NeedsYouTray", async () => {
+    const requestFocusNeedsYou = vi.fn();
+    const inspectSubagent = vi.fn();
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "done-a": makeTelemetry({
+        key: "done-a",
+        subagentId: "done-a",
+        owningThreadId: "thread-council-done",
+        childThreadId: "done-a",
+        waveId: "run-1:wave-0",
+        title: "Seat One",
+        phase: "completed",
+        workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS + 1_000, source: "push" }],
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 2_000,
+        completedAtMs: T0_MS + 2_000,
+      }),
+      "done-b": makeTelemetry({
+        key: "done-b",
+        subagentId: "done-b",
+        owningThreadId: "thread-council-done",
+        childThreadId: "done-b",
+        waveId: "run-1:wave-0",
+        title: "Seat Two",
+        phase: "completed",
+        workingSet: [{ path: "src/shared.ts", op: "write", at: T0_MS + 1_500, source: "push" }],
+        startedAtMs: T0_MS + 500,
+        updatedAtMs: T0_MS + 3_000,
+        completedAtMs: T0_MS + 3_000,
+      }),
+      "secret-child": makeTelemetry({
+        key: "secret-child",
+        subagentId: "secret-child",
+        owningThreadId: "thread-council-done",
+        childThreadId: "secret-child",
+        waveId: "run-2:wave-0",
+        title: "Deployer",
+        phase: "thinking",
+        pendingActions: [],
+        startedAtMs: T0_MS + 4_000,
+        updatedAtMs: T0_MS + 5_000,
+      }),
+    };
+
+    const shellThreadsById: Record<string, WireOrchestrationV2ThreadShell> = {
+      "secret-child": makeThreadShell("secret-child", {
+        lineage: {
+          parentThreadId: "thread-council-done",
+          relationshipToParent: "subagent",
+          rootThreadId: "thread-council-done",
+        },
+        pendingRuntimeRequest: null,
+        pendingOperatorActionCount: 1,
+        pendingOperatorActions: [
+          {
+            id: "secret-item-1",
+            kind: "secret",
+            summary: "Enter API key",
+            createdAt: T0,
+          },
+        ],
+      }),
+    };
+
+    const childPlanProjection = makeBaseProjection("done-a", {
+      plans: [
+        {
+          id: "plan-skipped",
+          kind: "todo_list",
+          threadId: "done-a",
+          runId: "run-child-1",
+          nodeId: "node-1",
+          status: "active",
+          steps: [
+            { id: "s1", text: "Step one", status: "completed" },
+            { id: "s2", text: "Step two", status: "skipped" },
+            { id: "s3", text: "Step three", status: "pending" },
+          ],
+        },
+      ],
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-council-done",
+      compareOpen: true,
+      pinnedCompareKeysByThreadId: { "thread-council-done": ["done-a", "done-b"] },
+      shell: {
+        ...useCockpitStore.getState().shell,
+        synchronized: true,
+        threadsById: shellThreadsById,
+      },
+      subagentTelemetryByKey: telemetryByKey,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-council-done",
+        projection: makeBaseProjection("thread-council-done"),
+      },
+      inspectedChild: {
+        target: {
+          key: "done-a",
+          owningThreadId: "thread-council-done",
+          subagentId: "done-a",
+          childThreadId: "done-a",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "done-a",
+          synchronized: true,
+          projection: childPlanProjection,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      requestFocusNeedsYou,
+      inspectSubagent,
+    });
+
+    // 1. CouncilCompare shows working-set overlap banner even when both overlapping seats are completed.
+    act(() => {
+      root.render(<CouncilCompare threadId="thread-council-done" />);
+    });
+    await flushMarkdownRender();
+    const banner = container.querySelector('[data-compare-working-set-collisions="true"]');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain("src/shared.ts");
+
+    // 2. LiveChildInspector pinned plan counts skipped steps alongside completed (2/3).
+    act(() => {
+      root.render(<LiveChildInspector />);
+    });
+    expect(container.textContent).toContain("2/3");
+
+    // 3. DelegationWaveCard Review button routes W3 shell-only secret request to NeedsYouTray (not inspectSubagent).
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-council-done",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const secretWave = groupFleetAgentsByWave(agents, "all", shellThreadsById).find(
+      (w) => w.waveId === "run-2:wave-0",
+    )!;
+    expect(secretWave.needsYouCount).toBe(1);
+    act(() => {
+      root.render(
+        <DelegationWaveCard
+          threadId="thread-council-done"
+          wave={secretWave}
+          fleetVisible={false}
+        />,
+      );
+    });
+    const reviewBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.trim() === "Review",
+    );
+    expect(reviewBtn).toBeDefined();
+    act(() => {
+      reviewBtn!.click();
+    });
+    expect(requestFocusNeedsYou).toHaveBeenCalledWith({
+      childKey: "secret-child",
+      requestId: "secret-item-1",
+    });
+    expect(inspectSubagent).not.toHaveBeenCalled();
   });
 });
 

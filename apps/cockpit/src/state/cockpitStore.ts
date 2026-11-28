@@ -72,6 +72,7 @@ import {
   type CockpitRpcConnectionState,
   type RpcSubscriptionHandle,
 } from "../wire/rpcClient.ts";
+import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
 import { newClientId } from "./cockpitHelpers.ts";
 import {
   DEFAULT_PERSISTED_UI_PREFS,
@@ -84,6 +85,7 @@ import {
   writePersistedDrafts,
   writePersistedNavigation,
   writePersistedScrollPositions,
+  writePersistedUiPrefs,
   type CockpitStreamWidth,
   type CockpitUiPrefs,
   type ComposerDraft,
@@ -319,6 +321,7 @@ export interface CockpitStoreState {
   readonly setSidebarCollapsed: (collapsed: boolean) => void;
   readonly toggleSidebarCollapsed: () => void;
   readonly setSettledShelfExpanded: (expanded: boolean) => void;
+  readonly setShowClaudeVillePortraits: (enabled: boolean) => void;
   readonly setInspectorSteerDraft: (childKey: string, text: string) => void;
   readonly requestFocusNeedsYou: {
     (): void;
@@ -957,7 +960,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (rpcClient !== null) return rpcClient;
       rpcClient = createRpcClient({
         checkSession: async () => (await fetchAuthSessionHttp()).authenticated,
-        onStateChange: (connectionState) => {
+        onStateChange: (connectionState, previousState) => {
           if (connectionState === "unauthenticated") {
             teardownStreams(false);
             rpcClient = null;
@@ -981,6 +984,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           }));
           if (connectionState === "connected") {
             startCoreSubscriptions();
+            if (
+              previousState === "reconnecting" &&
+              get().uiPrefs.showClaudeVillePortraits !== false
+            ) {
+              void refreshClaudeVillePortraitStatus({ force: true });
+            }
           }
         },
         onDisconnect: () => {
@@ -3074,6 +3083,15 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           settledShelfExpanded,
         };
         writeCockpitUiPrefs(next, storage);
+        set({ uiPrefs: next });
+      },
+
+      setShowClaudeVillePortraits: (showClaudeVillePortraits) => {
+        const next: PersistedUiPrefs = {
+          ...resolveCockpitUiPrefs(get().uiPrefs),
+          showClaudeVillePortraits,
+        };
+        writePersistedUiPrefs(next, storage);
         set({ uiPrefs: next });
       },
 

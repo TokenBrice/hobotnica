@@ -576,7 +576,7 @@ export function NewThreadDraft({
         />
       ) : null}
 
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto scrollbar-gutter-both py-8">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-x-hidden overflow-y-auto scrollbar-gutter-both py-8">
         <div className="w-full space-y-5">
           <div className="mx-auto w-full max-w-[var(--stream-measure)] space-y-3 px-4 text-center">
             {effectiveProject ? (
@@ -839,7 +839,7 @@ export function NewThreadDraft({
                           Existing worktree {loadingRefs ? "(loading...)" : ""}
                         </p>
                         {existingWorktrees.length > 0 ? (
-                          <div className="max-h-36 space-y-1 overflow-y-auto">
+                          <div className="max-h-36 space-y-1 overflow-x-hidden overflow-y-auto">
                             {existingWorktrees.map((ref) => (
                               <button
                                 key={ref.worktreePath}

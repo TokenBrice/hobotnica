@@ -10,15 +10,12 @@ import type {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  buildCockpitHtmlRenderShortcutsMessage,
   buildSecretRequestAnswerPayload,
   buildUserInputAnswersPayload,
   createInitialQuestionDrafts,
   deriveSettingsPath,
   extractHtmlRenderMeta,
-  isForwardedCockpitShortcut,
   parseBuiltinSlashCommand,
-  parseHtmlRenderBridgeMessage,
   parseMarkdownLinkTarget,
   pickDefaultModelSelection,
   resolveComposerSendIntent,
@@ -26,11 +23,19 @@ import {
   validateQuestionDrafts,
 } from "./cockpitHelpers.ts";
 import {
+  buildCockpitHtmlRenderShortcutsMessage,
+  isForwardedCockpitShortcut,
+  parseHtmlRenderBridgeMessage,
+} from "./htmlRenderBridge.ts";
+import {
   PERSISTENCE_KEYS,
   readCockpitUiPrefs,
+  readPersistedUiPrefs,
   writeCockpitUiPrefs,
+  writePersistedUiPrefs,
   type StorageLike,
 } from "./localPersistence.ts";
+import { handleModalFocusTrap } from "./modalFocusTrap.ts";
 import { resolveEffectiveDefaultRuntimeMode } from "./providerOptions.ts";
 import { createInitialShellState, type ShellState } from "./shellReducer.ts";
 
@@ -575,6 +580,89 @@ describe("cockpitHelpers", () => {
     expect(readCockpitUiPrefs(throwingStorage)).toEqual({ showRawDelegationTools: false });
     expect(writeCockpitUiPrefs({ showRawDelegationTools: true }, throwingStorage)).toBe(false);
     expect(readCockpitUiPrefs(null)).toEqual({ showRawDelegationTools: false });
+
+    // PersistedUiPrefs defaults showClaudeVillePortraits to true when omitted, and persists explicit false.
+    map.clear();
+    expect(readPersistedUiPrefs(storage).showClaudeVillePortraits).toBe(true);
+    expect(
+      writePersistedUiPrefs(
+        { ...readPersistedUiPrefs(storage), showClaudeVillePortraits: false },
+        storage,
+      ),
+    ).toBe(true);
+    expect(readPersistedUiPrefs(storage).showClaudeVillePortraits).toBe(false);
+  });
+
+  it("handleModalFocusTrap excludes hidden, display:none, aria-hidden ancestors, and zero-rect elements when layout boxes exist", () => {
+    const dialog = document.createElement("div");
+    dialog.tabIndex = -1;
+    const firstVisible = document.createElement("button");
+    firstVisible.textContent = "First";
+    const hiddenAttrBtn = document.createElement("button");
+    hiddenAttrBtn.hidden = true;
+    const ariaHiddenWrap = document.createElement("div");
+    ariaHiddenWrap.setAttribute("aria-hidden", "true");
+    const ariaHiddenChild = document.createElement("button");
+    ariaHiddenWrap.appendChild(ariaHiddenChild);
+    const displayNoneBtn = document.createElement("button");
+    displayNoneBtn.style.display = "none";
+    const zeroRectBtn = document.createElement("button");
+    const lastVisible = document.createElement("button");
+    lastVisible.textContent = "Last";
+
+    dialog.append(
+      firstVisible,
+      hiddenAttrBtn,
+      ariaHiddenWrap,
+      displayNoneBtn,
+      zeroRectBtn,
+      lastVisible,
+    );
+    document.body.appendChild(dialog);
+
+    const fakeRect = {
+      x: 0,
+      y: 0,
+      width: 40,
+      height: 20,
+      top: 0,
+      left: 0,
+      bottom: 20,
+      right: 40,
+      toJSON: () => ({}),
+    } as DOMRect;
+    dialog.getClientRects = () => [fakeRect] as unknown as DOMRectList;
+    firstVisible.getClientRects = () => [fakeRect] as unknown as DOMRectList;
+    lastVisible.getClientRects = () => [fakeRect] as unknown as DOMRectList;
+    zeroRectBtn.getClientRects = () => [] as unknown as DOMRectList;
+
+    lastVisible.focus();
+    const tabEvent = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+    handleModalFocusTrap(tabEvent, dialog);
+    expect(tabEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(firstVisible);
+
+    const shiftTabEvent = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey: true,
+      cancelable: true,
+    });
+    handleModalFocusTrap(shiftTabEvent, dialog);
+    expect(shiftTabEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(lastVisible);
+
+    // An aria-hidden="true" ancestor ABOVE container must NOT hide focusable controls inside container.
+    const outerWrapper = document.createElement("div");
+    outerWrapper.setAttribute("aria-hidden", "true");
+    document.body.appendChild(outerWrapper);
+    outerWrapper.appendChild(dialog);
+    lastVisible.focus();
+    const tabUnderAriaHiddenParent = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+    handleModalFocusTrap(tabUnderAriaHiddenParent, dialog);
+    expect(tabUnderAriaHiddenParent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(firstVisible);
+
+    outerWrapper.remove();
   });
 
   it("guarantees WCAG AA (>= 4.5:1) relative luminance contrast for --ink-muted against all dark surface tokens", () => {

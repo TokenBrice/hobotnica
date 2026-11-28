@@ -1,6 +1,5 @@
 import type {
   WireClaudeVilleFocusStatus,
-  WireOrchestrationV2PlanStep,
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
@@ -8,20 +7,15 @@ import type {
   WireSubagentTokenUsage,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
-  AlertCircle,
   AlertTriangle,
   ArrowUpRight,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Circle,
-  CircleDot,
   Columns2,
   ExternalLink,
   FolderGit2,
   GitBranch,
   Info,
-  Minus,
   MoreHorizontal,
   Pin,
   Square,
@@ -44,6 +38,7 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type StopWaveResult } from "../state/cockpitStore.ts";
 import {
+  countFleetAttentionAgents,
   deriveWaveDisplayLabel,
   groupFleetAgentsByWave,
   resolveCompareCandidateKeys,
@@ -71,8 +66,9 @@ import {
   type ThreadContextWindowUsage,
 } from "../state/threadSync.ts";
 import { RIGHT_PANEL_OVERLAY_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
+import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
-import { ProviderIcon } from "./ProviderIcons.tsx";
+import { PlanStepIcon } from "./PlanStepIcon.tsx";
 
 export interface FleetRailProps {
   readonly threadId: string;
@@ -178,21 +174,6 @@ function keyPlanSteps<T extends { readonly text: string }>(
     counts.set(step.text, occurrence);
     return { key: `${step.text}:${occurrence}`, step };
   });
-}
-
-function PlanStepIcon({ status }: { readonly status: WireOrchestrationV2PlanStep["status"] }) {
-  switch (status) {
-    case "completed":
-      return <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-success)]" />;
-    case "running":
-      return <CircleDot className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-working)]" />;
-    case "failed":
-      return <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-failed)]" />;
-    case "skipped":
-      return <Minus className="mt-0.5 h-3 w-3 shrink-0 text-[var(--ink-muted)]" />;
-    case "pending":
-      return <Circle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--ink-faint)]" />;
-  }
 }
 
 const ThreadDetailsSection = memo(function ThreadDetailsSection({
@@ -507,21 +488,21 @@ const FleetAgentRow = memo(function FleetAgentRow({
             onClick={() => onInspect(agent)}
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left"
           >
-            <span
-              className="relative inline-flex shrink-0 items-center"
-              aria-label={providerMeta.label}
-            >
-              <ProviderIcon provider={provider} size={15} colored />
-              <span
-                aria-hidden="true"
-                className={`absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ${
-                  status.isActive && !status.needsOperatorAttention
-                    ? "ring-2 ring-[var(--status-working)]/25"
-                    : "ring-1 ring-[var(--surface-rail)]"
-                }`}
-                style={{ backgroundColor: status.dotColorVar }}
-              />
-            </span>
+            <AgentPortrait
+              provider={provider}
+              model={agent.model}
+              effort={agent.effort}
+              threadId={agent.childThreadId ?? agent.owningThreadId}
+              nativeSessionId={agent.nativeSessionId}
+              subagentId={agent.subagentId}
+              size={24}
+              fallbackIconSize={15}
+              framed={true}
+              dimmed={status.isTerminal}
+              statusDotColorVar={status.dotColorVar}
+              statusActive={status.isActive && !status.needsOperatorAttention}
+              statusRingClass="ring-[var(--surface-rail)]"
+            />
             <span className="min-w-0 flex-1 truncate text-ui font-medium text-[var(--ink-primary)]/90">
               {agent.title}
             </span>
@@ -660,7 +641,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
         </div>
 
         {/* Tier 2: Always-visible compact telemetry & terminal status metadata */}
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-6 font-mono text-2xs text-[var(--ink-muted)]">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-8 font-mono text-2xs text-[var(--ink-muted)]">
           {modelEffort ? <span className="truncate">{modelEffort}</span> : null}
           {totalTokens !== null ? (
             <span className="tabular-nums shrink-0">· {formatCompactTokens(totalTokens)} tok</span>
@@ -697,7 +678,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
 
         {/* Tier 3: Plan progress bar + clickable W4 checklist preview */}
         {planProgress ? (
-          <div className="space-y-1 pl-6">
+          <div className="space-y-1 pl-8">
             <div className="flex min-w-0 items-center gap-2 text-2xs">
               <div className="h-[2px] w-14 shrink-0 overflow-hidden rounded-full bg-[var(--surface-active)]">
                 <div
@@ -743,7 +724,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
               >
                 {keyPlanSteps(planSteps).map(({ key, step }) => (
                   <li key={key} className="flex items-start gap-1.5">
-                    <PlanStepIcon status={step.status} />
+                    <PlanStepIcon status={step.status} className="mt-0.5" />
                     <span
                       className={
                         step.status === "completed"
@@ -765,7 +746,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
         ) : null}
 
         {/* Tier 4: Live detail / Operator Needs You / Failure / Completed preview / Collisions */}
-        <div className="space-y-1 pl-6">
+        <div className="space-y-1 pl-8">
           {status.needsOperatorAttention ? (
             <div
               className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-2xs ${
@@ -936,22 +917,14 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     [allAgents],
   );
   const attentionFilterCount = useMemo(
-    () =>
-      allAgents.reduce((count, agent) => {
-        const childShell =
-          agent.childThreadId !== null ? (shellThreadsById[agent.childThreadId] ?? null) : null;
-        return (
-          count +
-          (describeAgentStatus(agent, childShell).needsOperatorAttention || agent.isFailed ? 1 : 0)
-        );
-      }, 0),
+    () => countFleetAttentionAgents(allAgents, shellThreadsById),
     [allAgents, shellThreadsById],
   );
 
   const [lastRevealedHighlightId, setLastRevealedHighlightId] = useState<string | null>(null);
   const rawWaves = useMemo(
-    () => groupFleetAgentsByWave(allAgents, filterSelection.mode),
-    [allAgents, filterSelection.mode],
+    () => groupFleetAgentsByWave(allAgents, filterSelection.mode, shellThreadsById),
+    [allAgents, filterSelection.mode, shellThreadsById],
   );
   const highlightedExistsInAll =
     highlightedWaveId !== null && allAgents.some((agent) => agent.waveId === highlightedWaveId);
@@ -981,8 +954,9 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   }
   const filter: FleetFilterMode = revealHighlightedWave ? "all" : filterSelection.mode;
   const waves = useMemo(
-    () => (revealHighlightedWave ? groupFleetAgentsByWave(allAgents, "all") : rawWaves),
-    [allAgents, rawWaves, revealHighlightedWave],
+    () =>
+      revealHighlightedWave ? groupFleetAgentsByWave(allAgents, "all", shellThreadsById) : rawWaves,
+    [allAgents, rawWaves, revealHighlightedWave, shellThreadsById],
   );
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
@@ -1188,7 +1162,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
           {hasThreadDetails ? (
             <div className="border-b border-[var(--hairline-subtle)] pb-1">
               <div className="px-4 pt-2.5 pb-0.5">
@@ -1324,7 +1298,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2">
         {fleetSummary.needsYou > 0 && attentionBannerAgents.length > 0 ? (
           <div
             data-fleet-attention-banner="true"
@@ -1610,7 +1584,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
           </button>
 
           {detailsDrawerOpen ? (
-            <div className="max-h-56 overflow-y-auto border-t border-[var(--hairline-subtle)]/60">
+            <div className="max-h-56 overflow-x-hidden overflow-y-auto border-t border-[var(--hairline-subtle)]/60">
               <ThreadDetailsSection
                 canOpenEditor={canOpenEditor}
                 branch={thread?.branch ?? null}

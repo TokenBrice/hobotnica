@@ -140,7 +140,7 @@ describe("localPersistence", () => {
     expect(reloaded["thread-100"]?.text).toBe("draft 100");
   });
 
-  it("persists and resolves v1.2 streamWidth, sidebarCollapsed, and settledShelfExpanded prefs safely", () => {
+  it("persists and resolves v1.2 streamWidth, sidebarCollapsed, settledShelfExpanded, and showClaudeVillePortraits prefs safely", () => {
     const storage = makeMemoryStorage();
 
     expect(readPersistedUiPrefs(storage)).toEqual(DEFAULT_PERSISTED_UI_PREFS);
@@ -149,6 +149,7 @@ describe("localPersistence", () => {
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
+      showClaudeVillePortraits: true,
     });
 
     expect(
@@ -167,6 +168,7 @@ describe("localPersistence", () => {
       streamWidth: "wide",
       sidebarCollapsed: true,
       settledShelfExpanded: true,
+      showClaudeVillePortraits: true,
     });
 
     expect(
@@ -187,6 +189,27 @@ describe("localPersistence", () => {
       settledShelfExpanded: true,
     });
 
+    expect(
+      writePersistedUiPrefs(
+        {
+          showRawDelegationTools: false,
+          streamWidth: "comfortable",
+          sidebarCollapsed: false,
+          settledShelfExpanded: false,
+          showClaudeVillePortraits: false,
+        },
+        storage,
+      ),
+    ).toBe(true);
+    expect(readPersistedUiPrefs(storage)).toEqual({
+      showRawDelegationTools: false,
+      streamWidth: "comfortable",
+      sidebarCollapsed: false,
+      settledShelfExpanded: false,
+      showClaudeVillePortraits: false,
+    });
+    expect(readCockpitUiPrefs(storage).showClaudeVillePortraits).toBe(false);
+
     // Malformed field values degrade safely to defaults.
     storage.data.set(
       PERSISTENCE_KEYS.prefs,
@@ -195,6 +218,7 @@ describe("localPersistence", () => {
         streamWidth: "ultra-mega",
         sidebarCollapsed: "yes",
         settledShelfExpanded: 1,
+        showClaudeVillePortraits: "off",
       }),
     );
     expect(readPersistedUiPrefs(storage)).toEqual({
@@ -202,6 +226,7 @@ describe("localPersistence", () => {
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
+      showClaudeVillePortraits: true,
     });
     expect(resolveCockpitUiPrefs(null)).toEqual(DEFAULT_PERSISTED_UI_PREFS);
   });

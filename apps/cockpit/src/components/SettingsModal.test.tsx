@@ -9,6 +9,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore, type SettingsModalTab } from "../state/cockpitStore.ts";
 import {
   applyServerConfigEvent,
@@ -271,6 +272,7 @@ describe("SettingsModal", () => {
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    resetClaudeVillePortraitCacheForTest();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -282,6 +284,7 @@ describe("SettingsModal", () => {
       root.unmount();
     });
     container.remove();
+    resetClaudeVillePortraitCacheForTest();
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     vi.restoreAllMocks();
@@ -728,7 +731,28 @@ describe("SettingsModal", () => {
     expect(setShowRawDelegationTools).toHaveBeenCalledWith(true);
   });
 
-  it("tests ClaudeVille Bridge connection, counts only non-provider-native telemetry, and shows Connected and Offline states", async () => {
+  it("tests ClaudeVille Bridge connection, counts only non-provider-native telemetry, shows live portrait status badge, toggles portraits, and displays fixed token path", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ available: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ available: true, assetVersion: "v42" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ available: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
     const focusInClaudeVille = vi
       .fn()
       .mockResolvedValueOnce({ ok: true, status: "focused", detail: "Window raised" })
@@ -743,31 +767,93 @@ describe("SettingsModal", () => {
       focusInClaudeVille,
     });
 
-    act(() => {
+    await act(async () => {
       root.render(<SettingsModal open tab="bridge" onTabChange={vi.fn()} onClose={vi.fn()} />);
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
     });
 
     expect(container.textContent).toContain("Loopback default (127.0.0.1:4000)");
     expect(container.textContent).toContain("hobotnica-telemetry.v1");
     expect(container.textContent).toContain("hobotnica-desktop");
     expect(container.textContent).toContain("chrome-127.0.0.1__-Hobotnica");
-    expect(container.textContent).toContain("$HOBOTNICA_HOME/userdata/claudeville-bridge-token");
+    expect(container.textContent).toContain(
+      "$HOBOTNICA_HOME/userdata/secrets/claudeville-bridge-token",
+    );
     expect(container.textContent).toContain("2");
     expect(container.textContent).toContain("3 total tracked");
+
+    const statusBadge = container.querySelector<HTMLElement>("[data-claudeville-status]")!;
+    expect(statusBadge).not.toBeNull();
+    expect(statusBadge.getAttribute("role")).toBe("status");
+    expect(statusBadge.getAttribute("data-claudeville-status")).toBe("unavailable");
+    expect(statusBadge.textContent).toContain("Portraits: Unavailable");
+
+    const portraitsSwitch = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"]#settings-claudeville-portraits',
+    )!;
+    expect(portraitsSwitch).not.toBeNull();
+    expect(portraitsSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain("Show ClaudeVille agent portraits");
+    expect(container.textContent).toContain(
+      "Display pixel-art ClaudeVille villager portraits in the navigation rail, fleet, waves, and inspector when ClaudeVille is running on loopback.",
+    );
+
+    act(() => {
+      portraitsSwitch.click();
+    });
+    expect(useCockpitStore.getState().uiPrefs.showClaudeVillePortraits).toBe(false);
+    expect(portraitsSwitch.getAttribute("aria-checked")).toBe("false");
+
+    act(() => {
+      portraitsSwitch.click();
+    });
+    expect(useCockpitStore.getState().uiPrefs.showClaudeVillePortraits).toBe(true);
+    expect(portraitsSwitch.getAttribute("aria-checked")).toBe("true");
 
     const testBtn = findButtonByText(container, "Test Connection / Focus ClaudeVille")!;
     await act(async () => {
       testBtn.click();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
     });
     expect(focusInClaudeVille).toHaveBeenCalledWith({});
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenNthCalledWith(2, "/api/claudeville/status?force=1", {
+      credentials: "include",
+    });
     expect(container.textContent).toContain("Connected / Focused");
+    expect(statusBadge.getAttribute("data-claudeville-status")).toBe("available");
+    expect(statusBadge.textContent).toContain("Portraits: Available");
+    expect(statusBadge.textContent).toContain("v42");
+    expect(statusBadge.getAttribute("title")).toContain("v42");
 
     await act(async () => {
       testBtn.click();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(fetchSpy).toHaveBeenNthCalledWith(3, "/api/claudeville/status?force=1", {
+      credentials: "include",
     });
     expect(container.textContent).toContain(
       "Offline / Unreachable: start ClaudeVille on 127.0.0.1:4000",
     );
+    expect(statusBadge.getAttribute("data-claudeville-status")).toBe("unavailable");
+    expect(statusBadge.textContent).toContain("Portraits: Unavailable");
+
+    const navBar = container.querySelector<HTMLElement>('nav[aria-label="Settings sections"]')!;
+    const navClasses = navBar.className.split(/\s+/);
+    expect(navClasses).toContain("max-sm:overflow-x-auto");
+    expect(navClasses).toContain("max-sm:overflow-y-hidden");
+    expect(navClasses).not.toContain("overflow-y-hidden");
+    const tabPanel = container.querySelector<HTMLElement>('[role="tabpanel"]')!;
+    expect(tabPanel.className).toContain("overflow-x-hidden");
+    expect(tabPanel.className).toContain("overflow-y-auto");
   });
 
   it("handles Antigravity starting/verifying/failed states, openExternal fallback, Codex/Claude login chips, and custom providers", async () => {

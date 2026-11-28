@@ -23,7 +23,7 @@ import {
   RefreshCw,
   ShieldAlert,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import {
   buildSecretRequestAnswerPayload,
@@ -356,7 +356,7 @@ function ApprovalCard({
       ) : null}
 
       {item?.prompt ? (
-        <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-[var(--radius-control)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)]">
+        <pre className="max-h-28 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-control)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)]">
           {item.prompt}
         </pre>
       ) : null}
@@ -766,7 +766,7 @@ function QuestionCard({
                       </div>
                     ) : null}
                     {option.preview ? (
-                      <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap rounded-[var(--radius-chip)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-secondary)]">
+                      <pre className="mt-1.5 max-h-24 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-chip)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-secondary)]">
                         {option.preview}
                       </pre>
                     ) : null}
@@ -1163,6 +1163,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
   const attemptedKeysRef = useRef<Set<string>>(new Set());
   const trayRef = useRef<HTMLElement | null>(null);
   const cardElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const stepperTabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const actions: ReadonlyArray<ThreadPendingOperatorAction> = useMemo(
     () => selectPendingOperatorActions(projection),
@@ -1827,7 +1828,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
 
         {!collapsed && totalActions > 1 && !showAll ? (
           <div
-            className="flex items-center gap-1 overflow-x-auto pb-0.5"
+            className="flex items-center gap-1 overflow-x-auto overflow-y-hidden pb-0.5"
             role="tablist"
             aria-label="Pending actions"
           >
@@ -1840,10 +1841,36 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
               return (
                 <button
                   key={card.cardId}
+                  ref={(node) => {
+                    if (node) {
+                      stepperTabRefs.current.set(card.cardId, node);
+                    } else {
+                      stepperTabRefs.current.delete(card.cardId);
+                    }
+                  }}
                   type="button"
                   role="tab"
+                  tabIndex={isSelected ? 0 : -1}
                   aria-selected={isSelected}
                   onClick={() => selectCardAt(index)}
+                  onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
+                    let nextIndex: number | null = null;
+                    if (event.key === "ArrowRight") {
+                      nextIndex = (index + 1) % trayCards.length;
+                    } else if (event.key === "ArrowLeft") {
+                      nextIndex = (index - 1 + trayCards.length) % trayCards.length;
+                    } else if (event.key === "Home") {
+                      nextIndex = 0;
+                    } else if (event.key === "End") {
+                      nextIndex = trayCards.length - 1;
+                    }
+                    if (nextIndex === null) return;
+                    const targetCard = trayCards[nextIndex];
+                    if (!targetCard) return;
+                    event.preventDefault();
+                    selectCardAt(nextIndex);
+                    stepperTabRefs.current.get(targetCard.cardId)?.focus();
+                  }}
                   className={`max-w-[180px] shrink-0 cursor-pointer truncate rounded-[var(--radius-chip)] border px-2 py-0.5 text-2xs transition-colors ${
                     isSelected
                       ? `${activeChipTone} font-medium`
@@ -1861,8 +1888,8 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
           <div
             className={
               showAll
-                ? "max-h-[244px] space-y-2 overflow-y-auto pr-0.5"
-                : "max-h-[224px] overflow-y-auto pr-0.5"
+                ? "max-h-[244px] space-y-2 overflow-x-hidden overflow-y-auto pr-0.5"
+                : "max-h-[224px] overflow-x-hidden overflow-y-auto pr-0.5"
             }
           >
             {trayCards.map((card) => {

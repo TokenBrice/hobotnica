@@ -1,4 +1,7 @@
-import type { WireOrchestrationV2Run } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireChatAttachment,
+  WireOrchestrationV2Run,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import {
   ArrowDown,
   ArrowUp,
@@ -24,8 +27,21 @@ export interface QueueTrayProps {
 
 interface ResolvedQueuedMessage {
   readonly text: string;
-  readonly attachmentCount: number;
-  readonly hasRecord: boolean;
+  readonly attachments: ReadonlyArray<WireChatAttachment>;
+}
+
+function isImageAttachment(attachment: WireChatAttachment): boolean {
+  return attachment.type === "image" || attachment.mimeType.toLowerCase().startsWith("image/");
+}
+
+function formatBlankQueuedMessageLabel(attachments: ReadonlyArray<WireChatAttachment>): string {
+  if (attachments.length === 0) return "(queued message)";
+  if (attachments.every(isImageAttachment)) {
+    return attachments.length === 1
+      ? "Image attachment"
+      : `${attachments.length} image attachments`;
+  }
+  return attachments.length === 1 ? "Attachment" : `${attachments.length} attachments`;
 }
 
 function formatDispatchError(error: unknown): string {
@@ -57,8 +73,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
     if (msg) {
       return {
         text: msg.text,
-        attachmentCount: msg.attachments.length,
-        hasRecord: true,
+        attachments: msg.attachments,
       };
     }
     const item = projection.turnItems.find(
@@ -67,11 +82,10 @@ export function QueueTray({ threadId }: QueueTrayProps) {
     if (item && item.type === "user_message") {
       return {
         text: item.text,
-        attachmentCount: item.attachments.length,
-        hasRecord: true,
+        attachments: item.attachments,
       };
     }
-    return { text: "", attachmentCount: 0, hasRecord: false };
+    return { text: "", attachments: [] };
   };
 
   const handleResumeQueue = () => {
@@ -229,15 +243,20 @@ export function QueueTray({ threadId }: QueueTrayProps) {
           </div>
         ) : null}
 
-        <ul className={isExpanded ? "max-h-48 space-y-1.5 overflow-y-auto pr-0.5" : "space-y-1.5"}>
+        <ul
+          className={
+            isExpanded
+              ? "max-h-48 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5"
+              : "space-y-1.5"
+          }
+        >
           {visibleRuns.map((run, index) => {
             const queued = resolveQueuedMessage(run);
+            const attachmentCount = queued.attachments.length;
             const trimmedText = queued.text.trim();
             const isBlankText = trimmedText.length === 0;
             const displayText = isBlankText
-              ? queued.attachmentCount > 0 || queued.hasRecord
-                ? "Image attachment"
-                : "(queued message)"
+              ? formatBlankQueuedMessageLabel(queued.attachments)
               : queued.text;
             const isEditing = editingRunId === run.id;
             const isBusy = busyRunId === run.id;
@@ -262,7 +281,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                       onKeyDown={(event) => handleEditKeyDown(event, run.id)}
                       rows={2}
                       aria-label="Edit queued prompt"
-                      className="w-full resize-none rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+                      className="min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto break-words rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
                     />
                     <div className="flex justify-end gap-1.5">
                       <button
@@ -287,15 +306,15 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                       <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
                         #{index + 1}
                       </span>
-                      {queued.attachmentCount > 0 ? (
+                      {attachmentCount > 0 ? (
                         <span
-                          aria-label={`${queued.attachmentCount} ${
-                            queued.attachmentCount === 1 ? "attachment" : "attachments"
+                          aria-label={`${attachmentCount} ${
+                            attachmentCount === 1 ? "attachment" : "attachments"
                           }`}
                           className="tabular-nums inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]"
                         >
                           <Paperclip className="h-3 w-3" aria-hidden="true" />
-                          {queued.attachmentCount}
+                          {attachmentCount}
                         </span>
                       ) : null}
                       <span

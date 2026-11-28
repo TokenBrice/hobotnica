@@ -1160,5 +1160,25 @@ describe("ModelPicker", () => {
       'button[aria-label="Unstar Claude Opus 4.6"]',
     )!;
     expect(starBtn.className).toContain("opacity-65");
+
+    // Distinct keyboard highlight (surface-active + crisp inset left indicator bar) vs pointer hover (surface-hover) and overflow-x-hidden on vertical lists.
+    const highlightedRow = container.querySelector<HTMLElement>('[data-highlighted="true"]')!;
+    const nonHighlightedRow = container.querySelector<HTMLElement>('[data-highlighted="false"]')!;
+    expect(highlightedRow.className).toContain("relative");
+    expect(highlightedRow.className).toContain("bg-[var(--surface-active)]");
+    expect(highlightedRow.className).not.toContain("border-l-2");
+    const highlightBar = highlightedRow.querySelector<HTMLElement>(
+      '[data-highlight-indicator="true"]',
+    );
+    expect(highlightBar).not.toBeNull();
+    expect(highlightBar?.className).toContain("inset-y-1");
+    expect(highlightBar?.className).toContain("bg-[var(--accent-primary)]");
+    expect(nonHighlightedRow.querySelector('[data-highlight-indicator="true"]')).toBeNull();
+    expect(nonHighlightedRow.className).toContain("hover:bg-[var(--surface-hover)]");
+    expect(nonHighlightedRow.className).not.toContain("bg-[var(--surface-active)]");
+
+    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
+    expect(listbox.className).toContain("overflow-x-hidden");
+    expect(listbox.className).toContain("overflow-y-auto");
   });
 });

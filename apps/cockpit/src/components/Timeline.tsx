@@ -1101,7 +1101,10 @@ export function Timeline({
     [projection, subagentTelemetryByKey, threadId, threadSubagentsEntries],
   );
 
-  const fleetWaves = useMemo(() => groupFleetAgentsByWave(fleetAgents, "all"), [fleetAgents]);
+  const fleetWaves = useMemo(
+    () => groupFleetAgentsByWave(fleetAgents, "all", threadsById),
+    [fleetAgents, threadsById],
+  );
   const fleetSummary = useMemo(
     () => summarizeFleet(fleetAgents, threadsById),
     [fleetAgents, threadsById],
@@ -1599,7 +1602,7 @@ export function Timeline({
       <div
         ref={scrollerRef}
         onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
       >
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--stream-measure)]">
           {hasMoreHistory ? (

@@ -1,0 +1,421 @@
+// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit component test verifying static source hygiene.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import {
+  buildClaudeVillePortraitUrl,
+  CLAUDEVILLE_PORTRAIT_AVAILABLE_STORAGE_KEY,
+  refreshClaudeVillePortraitStatus,
+  resetClaudeVillePortraitCacheForTest,
+} from "../state/claudevillePortraitCache.ts";
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { AgentPortrait } from "./AgentPortrait.tsx";
+
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+  });
+}
+
+describe("AgentPortrait and claudevillePortraitCache", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    resetClaudeVillePortraitCacheForTest();
+    useCockpitStore.getState().reset();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    resetClaudeVillePortraitCacheForTest();
+    useCockpitStore.getState().reset();
+    vi.restoreAllMocks();
+  });
+
+  it("constructs clean portrait URLs omitting empty params and encoding assetVersion as v", () => {
+    expect(buildClaudeVillePortraitUrl({})).toBe("/api/claudeville/portrait");
+    expect(
+      buildClaudeVillePortraitUrl({
+        provider: "claudeAgent",
+        model: "claude-opus-4-6",
+        effort: "  high ",
+        threadId: "thread-1",
+        nativeSessionId: null,
+        subagentId: "   ",
+        size: 64,
+        assetVersion: "v42",
+      }),
+    ).toBe(
+      "/api/claudeville/portrait?provider=claudeAgent&model=claude-opus-4-6&effort=high&threadId=thread-1&size=64&v=v42",
+    );
+  });
+
+  it("renders ProviderIcon fallback when ClaudeVille status is offline or disabled without console noise", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 404 }));
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    // Disabled preference never triggers fetch.
+    useCockpitStore.getState().setShowClaudeVillePortraits(false);
+    act(() => {
+      root.render(<AgentPortrait provider="codex" size={24} />);
+    });
+    await flushMicrotasks();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const wrapper = container.querySelector<HTMLSpanElement>("[data-agent-portrait]");
+    expect(wrapper?.getAttribute("data-agent-portrait")).toBe("fallback");
+    expect(container.querySelector('svg[data-provider-icon="codex"]')).not.toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+
+    // Enabling portraits fetches /api/claudeville/status once and stays in fallback on 404.
+    act(() => {
+      useCockpitStore.getState().setShowClaudeVillePortraits(true);
+    });
+    await flushMicrotasks();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith("/api/claudeville/status", {
+      credentials: "include",
+    });
+    expect(wrapper?.getAttribute("data-agent-portrait")).toBe("fallback");
+    expect(container.querySelector('svg[data-provider-icon="codex"]')).not.toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // Network error also resolves silently to fallback.
+    fetchSpy.mockRejectedValueOnce(new Error("ECONNREFUSED"));
+    const refreshed = await refreshClaudeVillePortraitStatus();
+    expect(refreshed).toEqual({
+      available: false,
+      assetVersion: null,
+      checked: true,
+      statusEpoch: 0,
+    });
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it("preloads portrait without CLS, uses crisp auto/pixelated scaling, and recovers after failure on statusEpoch bump", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: true, assetVersion: "rev-7" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const onPortraitReadyChange = vi.fn();
+
+    act(() => {
+      root.render(
+        <AgentPortrait
+          provider="claudeAgent"
+          model="claude-opus-4-6"
+          effort="max"
+          threadId="thread-9"
+          size={36}
+          onPortraitReadyChange={onPortraitReadyChange}
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const wrapper = container.querySelector<HTMLSpanElement>("[data-agent-portrait]")!;
+    // Still fallback while hidden preload img has not finished loading.
+    expect(wrapper.getAttribute("data-agent-portrait")).toBe("fallback");
+    expect(container.querySelector('svg[data-provider-icon="claude"]')).not.toBeNull();
+
+    const preloadImg = container.querySelector<HTMLImageElement>("img.hidden");
+    expect(preloadImg).not.toBeNull();
+    expect(preloadImg?.getAttribute("src")).toBe(
+      "/api/claudeville/portrait?provider=claudeAgent&model=claude-opus-4-6&effort=max&threadId=thread-9&size=64&v=rev-7",
+    );
+
+    // Trigger preload onLoad -> swaps cleanly to visible img with smooth auto downscale (innerSize 34 vs source 64).
+    act(() => {
+      preloadImg!.dispatchEvent(new Event("load"));
+    });
+
+    expect(wrapper.getAttribute("data-agent-portrait")).toBe("ready");
+    expect(container.querySelector('svg[data-provider-icon="claude"]')).toBeNull();
+    expect(container.querySelector("img.hidden")).toBeNull();
+    const visibleImg = container.querySelector<HTMLImageElement>("img");
+    expect(visibleImg).not.toBeNull();
+    expect(visibleImg?.style.imageRendering).toBe("auto");
+    expect(onPortraitReadyChange).toHaveBeenLastCalledWith(true);
+
+    // Trigger visible img onError -> cleanly reverts to ProviderIcon fallback.
+    act(() => {
+      visibleImg!.dispatchEvent(new Event("error"));
+    });
+    expect(wrapper.getAttribute("data-agent-portrait")).toBe("fallback");
+    expect(container.querySelector('svg[data-provider-icon="claude"]')).not.toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(onPortraitReadyChange).toHaveBeenLastCalledWith(false);
+
+    // Forced status refresh hits ?force=1, increments statusEpoch, and automatically retries failed portrait.
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ available: true, assetVersion: "rev-7" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await act(async () => {
+      const next = await refreshClaudeVillePortraitStatus({ force: true });
+      expect(next.statusEpoch).toBeGreaterThan(1);
+    });
+    expect(fetchSpy).toHaveBeenLastCalledWith("/api/claudeville/status?force=1", {
+      credentials: "include",
+    });
+    const retryPreload = container.querySelector<HTMLImageElement>("img.hidden");
+    expect(retryPreload).not.toBeNull();
+    act(() => {
+      retryPreload!.dispatchEvent(new Event("load"));
+    });
+    expect(wrapper.getAttribute("data-agent-portrait")).toBe("ready");
+  });
+
+  it("uses pixelated rendering strictly for exact integer factors/multiples and preserves full opacity on high-priority status pips", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: true, assetVersion: "v1" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    act(() => {
+      root.render(
+        <div>
+          <div data-case="exact-32-unframed">
+            <AgentPortrait provider="codex" size={32} framed={false} />
+          </div>
+          <div data-case="exact-18-framed">
+            <AgentPortrait
+              provider="codex"
+              size={18}
+              framed={true}
+              statusDotColorVar="--status-needs-you"
+              statusActive={false}
+            />
+          </div>
+          <div data-case="nonint-28-framed">
+            <AgentPortrait
+              provider="codex"
+              size={28}
+              framed={true}
+              statusDotColorVar="--status-failed"
+              statusActive={false}
+            />
+          </div>
+          <div data-case="done-dimmed">
+            <AgentPortrait
+              provider="codex"
+              size={24}
+              framed={true}
+              statusDotColorVar="--status-success"
+              statusActive={false}
+            />
+          </div>
+        </div>,
+      );
+    });
+    await flushMicrotasks();
+
+    act(() => {
+      for (const img of container.querySelectorAll<HTMLImageElement>("img.hidden")) {
+        img.dispatchEvent(new Event("load"));
+      }
+    });
+
+    expect(
+      container.querySelector<HTMLImageElement>('[data-case="exact-32-unframed"] img')?.style
+        .imageRendering,
+    ).toBe("pixelated");
+    expect(
+      container.querySelector<HTMLImageElement>('[data-case="exact-18-framed"] img')?.style
+        .imageRendering,
+    ).toBe("pixelated");
+    expect(
+      container.querySelector<HTMLImageElement>('[data-case="nonint-28-framed"] img')?.style
+        .imageRendering,
+    ).toBe("auto");
+
+    // High-priority attention/error pips stay at full opacity even when statusActive is false; done dims to 0.7.
+    expect(
+      container.querySelector<HTMLElement>(
+        '[data-case="exact-18-framed"] [data-agent-portrait-status]',
+      )?.style.opacity,
+    ).toBe("1");
+    expect(
+      container.querySelector<HTMLElement>(
+        '[data-case="nonint-28-framed"] [data-agent-portrait-status]',
+      )?.style.opacity,
+    ).toBe("1");
+    expect(
+      container.querySelector<HTMLElement>('[data-case="done-dimmed"] [data-agent-portrait-status]')
+        ?.style.opacity,
+    ).toBe("0.7");
+  });
+
+  it("persists last-known portrait availability for zero-CLS reload, debounces error probes, and re-probes on visibilitychange", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolvePendingStatus!: (response: Response) => void;
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolvePendingStatus = resolve;
+          }),
+      );
+
+      // Simulate reload when previous session detected portraits available.
+      localStorage.setItem(CLAUDEVILLE_PORTRAIT_AVAILABLE_STORAGE_KEY, "1");
+      resetClaudeVillePortraitCacheForTest({ keepPersisted: true });
+
+      act(() => {
+        root.render(<AgentPortrait provider="codex" size={28} />);
+      });
+
+      // Before /api/claudeville/status resolves, portrait stays in clean fallback without premature unversioned <img> fetch.
+      expect(container.querySelector("img")).toBeNull();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolvePendingStatus(
+          new Response(JSON.stringify({ available: true, assetVersion: "v3" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+        for (let i = 0; i < 6; i += 1) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(localStorage.getItem(CLAUDEVILLE_PORTRAIT_AVAILABLE_STORAGE_KEY)).toBe("1");
+      const preload = container.querySelector<HTMLImageElement>("img.hidden")!;
+      expect(preload).not.toBeNull();
+
+      // Portrait load error schedules a single debounced ?force=1 probe that flips availability to false.
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ available: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      act(() => {
+        preload.dispatchEvent(new Event("error"));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+        for (let i = 0; i < 6; i += 1) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(fetchSpy).toHaveBeenLastCalledWith("/api/claudeville/status?force=1", {
+        credentials: "include",
+      });
+      expect(localStorage.getItem(CLAUDEVILLE_PORTRAIT_AVAILABLE_STORAGE_KEY)).toBe("0");
+      expect(container.querySelector("img")).toBeNull();
+
+      // Returning to visible while unavailable immediately re-probes with ?force=1 and recovers.
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ available: true, assetVersion: "v4" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        for (let i = 0; i < 6; i += 1) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+      expect(localStorage.getItem(CLAUDEVILLE_PORTRAIT_AVAILABLE_STORAGE_KEY)).toBe("1");
+      expect(
+        container.querySelector<HTMLImageElement>("img.hidden")?.getAttribute("src"),
+      ).toContain("v=v4");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("supports dimmed state, unframed mode, and corner status dot rendering", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: false }), { status: 200 }),
+    );
+
+    act(() => {
+      root.render(
+        <AgentPortrait
+          provider="antigravity"
+          size={28}
+          fallbackIconSize={18}
+          dimmed
+          framed={false}
+          statusDotColorVar="--status-working"
+          statusActive
+          statusRingClass="ring-[var(--surface-canvas)]"
+          className="extra-portrait"
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    const wrapper = container.querySelector<HTMLSpanElement>("[data-agent-portrait]")!;
+    expect(wrapper.className).toContain("opacity-65");
+    expect(wrapper.className).toContain("extra-portrait");
+    expect(wrapper.className).not.toContain("border-[var(--hairline-subtle)]");
+    expect(wrapper.style.width).toBe("28px");
+    expect(wrapper.style.height).toBe("28px");
+
+    const svg = container.querySelector('svg[data-provider-icon="gemini"]');
+    expect(svg?.getAttribute("width")).toBe("18");
+
+    const statusDot = container.querySelector<HTMLSpanElement>("[data-agent-portrait-status]");
+    expect(statusDot).not.toBeNull();
+    expect(statusDot?.getAttribute("data-status-active")).toBe("true");
+    expect(statusDot?.className).toContain("ring-[var(--surface-canvas)]");
+    expect(statusDot?.style.backgroundColor).toBe("var(--status-working)");
+  });
+
+  it("contains zero data:image, @keyframes, or Effect runtime imports in portrait source", () => {
+    const componentSrc = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "AgentPortrait.tsx"),
+      "utf8",
+    );
+    const cacheSrc = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "../state/claudevillePortraitCache.ts"),
+      "utf8",
+    );
+    for (const src of [componentSrc, cacheSrc]) {
+      expect(src).not.toMatch(/data:image\//i);
+      expect(src).not.toMatch(/@keyframes\b/i);
+      expect(src).not.toMatch(/from\s+["']effect(?:\/|["'])/);
+    }
+  });
+});

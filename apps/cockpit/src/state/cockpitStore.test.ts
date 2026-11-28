@@ -2195,16 +2195,23 @@ describe("cockpitStore", () => {
 
     // uiPrefs persists via localPersistence and hydrates on fresh store creation.
     expect(store.getState().uiPrefs.showRawDelegationTools).toBe(false);
+    expect(store.getState().uiPrefs.showClaudeVillePortraits).toBe(true);
     store.getState().setShowRawDelegationTools(true);
+    store.getState().setShowClaudeVillePortraits(false);
     expect(store.getState().uiPrefs.showRawDelegationTools).toBe(true);
+    expect(store.getState().uiPrefs.showClaudeVillePortraits).toBe(false);
 
     const hydratedStore = createTestStore();
     expect(hydratedStore.getState().uiPrefs.showRawDelegationTools).toBe(true);
+    expect(hydratedStore.getState().uiPrefs.showClaudeVillePortraits).toBe(false);
     hydratedStore.getState().setShowRawDelegationTools(false);
+    hydratedStore.getState().setShowClaudeVillePortraits(true);
     expect(hydratedStore.getState().uiPrefs.showRawDelegationTools).toBe(false);
+    expect(hydratedStore.getState().uiPrefs.showClaudeVillePortraits).toBe(true);
 
     store.getState().reset();
     hydratedStore.getState().reset();
+    expect(store.getState().uiPrefs.showClaudeVillePortraits).toBe(true);
     expect(store.getState().inspectorSteerDraftsByChildKey).toEqual({});
     expect(store.getState().focusNeedsYouTarget).toEqual({
       nonce: 0,
@@ -2892,6 +2899,7 @@ describe("cockpitStore", () => {
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
+      showClaudeVillePortraits: true,
     });
 
     store.getState().setStreamWidth("wide");
@@ -2902,6 +2910,7 @@ describe("cockpitStore", () => {
       streamWidth: "wide",
       sidebarCollapsed: true,
       settledShelfExpanded: true,
+      showClaudeVillePortraits: true,
     });
 
     store.getState().toggleSidebarCollapsed();
@@ -2916,6 +2925,7 @@ describe("cockpitStore", () => {
       streamWidth: "wide",
       sidebarCollapsed: true,
       settledShelfExpanded: true,
+      showClaudeVillePortraits: true,
     });
 
     // selectThread stamps lastVisitedAtByThreadId for both entered and left threads.
@@ -2943,6 +2953,7 @@ describe("cockpitStore", () => {
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
+      showClaudeVillePortraits: true,
     });
     expect(store.getState().lastVisitedAtByThreadId).toEqual({});
   });
@@ -3601,5 +3612,72 @@ describe("cockpitStore", () => {
     expect(store.getState().shell.olderSettledCursor).toBeNull();
 
     store.getState().reset();
+  });
+
+  it("forces a ClaudeVille portrait status refresh on WebSocket reconnect when portraits are enabled", async () => {
+    vi.useFakeTimers();
+    const { resetClaudeVillePortraitCacheForTest } = await import("./claudevillePortraitCache.ts");
+    resetClaudeVillePortraitCacheForTest();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: true, assetVersion: "v-rec" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const sockets: FakeWebSocket[] = [];
+    const store = createCockpitStore({
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      storage: makeMemoryStorage(),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+          initialReconnectDelayMs: 50,
+          maxReconnectDelayMs: 50,
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+
+    try {
+      await store.getState().initialize();
+      const ws1 = sockets[0]!;
+      ws1.open();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Drop WS -> reconnect -> triggers /api/claudeville/status?force=1 when enabled.
+      ws1.close(1006, "Dropped");
+      await vi.advanceTimersByTimeAsync(60);
+      const ws2 = sockets[1]!;
+      ws2.open();
+      await Promise.resolve();
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledWith("/api/claudeville/status?force=1", {
+        credentials: "include",
+      });
+
+      // Disable portraits -> subsequent reconnect does NOT fetch status.
+      store.getState().setShowClaudeVillePortraits(false);
+      fetchSpy.mockClear();
+      ws2.close(1006, "Dropped again");
+      await vi.advanceTimersByTimeAsync(60);
+      const ws3 = sockets[2]!;
+      ws3.open();
+      await Promise.resolve();
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      store.getState().reset();
+      resetClaudeVillePortraitCacheForTest();
+      vi.useRealTimers();
+    }
   });
 });

@@ -11,17 +11,22 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildCouncilCompareDigest,
-  buildDelegationWaveLookups,
-  deriveWaveDisplayLabel,
-  extractDelegatedTaskIds,
   extractMarkdownHeadings,
   findMatchingHeadingKey,
+  parseCouncilVerdict,
+} from "./councilCompareHelpers.ts";
+import {
+  buildDelegationWaveLookups,
+  countAgentOperatorPendingActions,
+  countFleetAttentionAgents,
+  deriveWaveDisplayLabel,
+  doesFleetAgentNeedAttention,
+  extractDelegatedTaskIds,
   groupFleetAgentsByWave,
   isCapabilitiesLookupToolItem,
   isDelegationFollowupToolItem,
   isDelegationLaunchToolItem,
   matchDelegationToolToWave,
-  parseCouncilVerdict,
   selectActiveChildProviderColors,
   selectFleetAgentsForThread,
 } from "./fleetReducer.ts";
@@ -1425,5 +1430,182 @@ describe("fleetReducer", () => {
     expect(nonReviewDigest).toContain("### Completed Agent\n");
     const completedExcerpt = nonReviewDigest.split("### Completed Agent\n")[1]!.split("\n\n")[0]!;
     expect(completedExcerpt.length).toBeLessThanOrEqual(400);
+  });
+
+  it("includes W3 shell pendingOperatorActions in attention filter, wave needsYouCount, and countFleetAttentionAgents", () => {
+    const agents = selectFleetAgentsForThread({
+      threadId: "t-w3-attn",
+      telemetryByKey: {
+        "child-shell-op": makeTelemetry({
+          key: "child-shell-op",
+          subagentId: "sub-shell-op",
+          owningThreadId: "t-w3-attn",
+          childThreadId: "child-shell-op",
+          phase: "thinking",
+          title: "Shell Pending Agent",
+          pendingActions: [],
+        }),
+        "child-parent-only": makeTelemetry({
+          key: "child-parent-only",
+          subagentId: "sub-parent-only",
+          owningThreadId: "t-w3-attn",
+          childThreadId: "child-parent-only",
+          phase: "awaiting_approval",
+          title: "Parent Only Agent",
+          pendingActions: [
+            {
+              kind: "question",
+              targetThreadId: "child-parent-only",
+              requestId: "req-parent",
+              audience: "parent",
+              summary: "Ask coordinator",
+              awaitingSinceMs: T0_MS + 1_000,
+            },
+          ],
+        }),
+        "child-failed-w3": makeTelemetry({
+          key: "child-failed-w3",
+          subagentId: "sub-failed-w3",
+          owningThreadId: "t-w3-attn",
+          childThreadId: "child-failed-w3",
+          phase: "failed",
+          title: "Failed Worker",
+        }),
+      },
+      summaries: [],
+      projection: null,
+    });
+
+    const threadsById: Record<string, WireOrchestrationV2ThreadShell> = {
+      "child-shell-op": {
+        id: "child-shell-op",
+        pendingRuntimeRequest: null,
+        pendingOperatorActionCount: 1,
+        pendingOperatorActions: [
+          {
+            id: "secret-1",
+            kind: "secret",
+            summary: "Provide API key",
+            createdAt: T0,
+          },
+        ],
+      } as unknown as WireOrchestrationV2ThreadShell,
+      "child-parent-only": {
+        id: "child-parent-only",
+        pendingRuntimeRequest: {
+          id: "req-parent",
+          kind: "user_input",
+          createdAt: T0,
+        },
+        pendingOperatorActionCount: 0,
+        pendingOperatorActions: [],
+      } as unknown as WireOrchestrationV2ThreadShell,
+    };
+
+    const shellOpAgent = agents.find((a) => a.key === "child-shell-op")!;
+    const parentOnlyAgent = agents.find((a) => a.key === "child-parent-only")!;
+
+    // Without threadsById, telemetry alone has 0 pending actions for child-shell-op.
+    expect(countAgentOperatorPendingActions(shellOpAgent)).toBe(0);
+    expect(doesFleetAgentNeedAttention(shellOpAgent)).toBe(false);
+    expect(countFleetAttentionAgents(agents)).toBe(1);
+    expect(groupFleetAgentsByWave(agents, "attention")[0]?.agents.map((a) => a.key)).toEqual([
+      "child-failed-w3",
+    ]);
+
+    // With threadsById, W3 shell pendingOperatorActions matches describeAgentStatus parity.
+    expect(countAgentOperatorPendingActions(shellOpAgent, threadsById["child-shell-op"])).toBe(1);
+    expect(doesFleetAgentNeedAttention(shellOpAgent, threadsById["child-shell-op"])).toBe(true);
+    expect(doesFleetAgentNeedAttention(parentOnlyAgent, threadsById["child-parent-only"])).toBe(
+      false,
+    );
+    expect(countFleetAttentionAgents(agents, threadsById)).toBe(2);
+
+    const allWithShell = groupFleetAgentsByWave(agents, "all", threadsById);
+    expect(allWithShell[0]?.needsYouCount).toBe(1);
+
+    const attentionWithShell = groupFleetAgentsByWave(agents, "attention", threadsById);
+    expect(attentionWithShell[0]?.agents.map((a) => a.key)).toEqual([
+      "child-failed-w3",
+      "child-shell-op",
+    ]);
+  });
+
+  it("handles truncated pendingOperatorActions (>8) without capping needsYouCount and supports includeCompleted in detectWorkingSetCollisions", () => {
+    const truncatedActions = Array.from({ length: 8 }, (_, idx) => ({
+      id: `act-${idx + 1}`,
+      kind: "secret" as const,
+      summary: `Secret ${idx + 1}`,
+      createdAt: T0,
+    }));
+    const agents = selectFleetAgentsForThread({
+      threadId: "t-trunc",
+      telemetryByKey: {
+        "child-many": makeTelemetry({
+          key: "child-many",
+          subagentId: "sub-many",
+          owningThreadId: "t-trunc",
+          childThreadId: "child-many",
+          phase: "thinking",
+          title: "Busy Child",
+          pendingActions: [],
+          workingSet: [{ path: "src/a.ts", op: "edit", at: T0_MS + 1_000, source: "push" }],
+        }),
+        "child-done-1": makeTelemetry({
+          key: "child-done-1",
+          subagentId: "sub-done-1",
+          owningThreadId: "t-trunc",
+          childThreadId: "child-done-1",
+          phase: "completed",
+          title: "Completed One",
+          workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS + 1_000, source: "push" }],
+          completedAtMs: T0_MS + 2_000,
+        }),
+        "child-done-2": makeTelemetry({
+          key: "child-done-2",
+          subagentId: "sub-done-2",
+          owningThreadId: "t-trunc",
+          childThreadId: "child-done-2",
+          phase: "completed",
+          title: "Completed Two",
+          workingSet: [{ path: "./src/shared.ts", op: "write", at: T0_MS + 1_500, source: "push" }],
+          completedAtMs: T0_MS + 3_000,
+        }),
+      },
+      summaries: [],
+      projection: null,
+    });
+
+    const threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>> = {
+      "child-many": {
+        id: "child-many",
+        pendingRuntimeRequest: {
+          id: "req-cmd-9",
+          kind: "command",
+          createdAt: T0,
+        },
+        pendingOperatorActionCount: 10,
+        pendingOperatorActions: truncatedActions,
+      } as unknown as WireOrchestrationV2ThreadShell,
+    };
+
+    const busyAgent = agents.find((a) => a.key === "child-many")!;
+    expect(countAgentOperatorPendingActions(busyAgent, threadsById["child-many"])).toBe(10);
+    expect(groupFleetAgentsByWave(agents, "all", threadsById)[0]?.needsYouCount).toBe(10);
+    expect(describeAgentStatus(busyAgent, threadsById["child-many"])).toMatchObject({
+      kind: "needs_you",
+      label: "Needs approval",
+      needsOperatorAttention: true,
+    });
+
+    // Default detectWorkingSetCollisions stays active-only; includeCompleted surfaces completed-seat overlaps.
+    expect(detectWorkingSetCollisions(agents).size).toBe(0);
+    const completedCollisions = detectWorkingSetCollisions(agents, { includeCompleted: true });
+    expect(completedCollisions.get("child-done-1")).toEqual([
+      { path: "src/shared.ts", peerTitles: ["Completed Two"] },
+    ]);
+    expect(completedCollisions.get("child-done-2")).toEqual([
+      { path: "src/shared.ts", peerTitles: ["Completed One"] },
+    ]);
   });
 });

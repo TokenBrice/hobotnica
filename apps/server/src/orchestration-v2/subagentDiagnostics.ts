@@ -44,11 +44,32 @@ export function planProgressFromSteps(
     readonly status: OrchestrationV2PlanStep["status"];
   }>,
 ): SubagentPlanProgress {
-  const completed = steps.filter((step) => step.status === "completed").length;
-  const active =
-    steps.find((step) => step.status === "running") ??
-    steps.find((step) => step.status === "pending");
-  const previewSteps = steps.slice(0, SUBAGENT_PLAN_STEPS_MAX_ENTRIES).map((step) => ({
+  const completed = steps.filter(
+    (step) => step.status === "completed" || step.status === "skipped",
+  ).length;
+  const runningIndex = steps.findIndex((step) => step.status === "running");
+  const activeIndex =
+    runningIndex !== -1 ? runningIndex : steps.findIndex((step) => step.status === "pending");
+  const active = activeIndex !== -1 ? steps[activeIndex] : undefined;
+
+  let windowSteps = steps;
+  if (steps.length > SUBAGENT_PLAN_STEPS_MAX_ENTRIES) {
+    const anchorIndex =
+      activeIndex !== -1
+        ? activeIndex
+        : steps.findIndex((step) => step.status !== "completed" && step.status !== "skipped");
+    const maxStart = steps.length - SUBAGENT_PLAN_STEPS_MAX_ENTRIES;
+    const start =
+      anchorIndex === -1
+        ? maxStart
+        : Math.max(
+            0,
+            Math.min(anchorIndex - Math.floor(SUBAGENT_PLAN_STEPS_MAX_ENTRIES / 2), maxStart),
+          );
+    windowSteps = steps.slice(start, start + SUBAGENT_PLAN_STEPS_MAX_ENTRIES);
+  }
+
+  const previewSteps = windowSteps.map((step) => ({
     text: truncateBoundedText(step.text, SUBAGENT_PLAN_STEP_TEXT_MAX_CHARS) ?? "",
     status: step.status,
   }));

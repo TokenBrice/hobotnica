@@ -12329,4 +12329,202 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }
     }),
   );
+
+  it.effect(
+    "aligns pendingRuntimeRequest and pendingOperatorActions to approvals-first oldest-first across >8 pending actions",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const baseTime = DateTime.makeUnsafe("2026-11-28T02:00:00.000Z");
+        const projectId = ProjectId.make("project:pending-align");
+
+        const setupThread = (threadId: ThreadId, runId: RunId, title: string) =>
+          Effect.gen(function* () {
+            yield* store.apply({
+              id: EventId.make(`event:pending-align:thread:${threadId}`),
+              type: "thread.created",
+              threadId,
+              occurredAt: baseTime,
+              payload: {
+                createdBy: "user",
+                creationSource: "web",
+                id: threadId,
+                projectId,
+                title,
+                providerInstanceId,
+                modelSelection,
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+                activeProviderThreadId: null,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: threadId,
+                },
+                forkedFrom: null,
+                createdAt: baseTime,
+                updatedAt: baseTime,
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: null,
+                deletedAt: null,
+              },
+            });
+            yield* store.apply({
+              id: EventId.make(`event:pending-align:run:${runId}`),
+              type: "run.created",
+              threadId,
+              runId,
+              driver,
+              providerInstanceId,
+              occurredAt: baseTime,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make(`msg:${runId}`),
+                rootNodeId: NodeId.make(`node:${runId}`),
+                activeAttemptId: null,
+                status: "waiting",
+                requestedAt: baseTime,
+                startedAt: baseTime,
+                completedAt: null,
+                contextHandoffId: null,
+              },
+            });
+          });
+
+        // Case 1: 9 pending approvals -> oldest approval wins pendingRuntimeRequest and stays inside the 8-item window.
+        const approvalsThreadId = ThreadId.make("thread:pending-align:9-approvals");
+        const approvalsRunId = RunId.make("run:pending-align:9-approvals");
+        yield* setupThread(approvalsThreadId, approvalsRunId, "Nine approvals");
+        for (let i = 1; i <= 9; i += 1) {
+          const ts = DateTime.add(baseTime, { seconds: i });
+          yield* store.apply({
+            id: EventId.make(`event:pending-align:appr:${i}`),
+            type: "runtime-request.updated",
+            threadId: approvalsThreadId,
+            runId: approvalsRunId,
+            occurredAt: ts,
+            payload: {
+              id: RuntimeRequestId.make(`req:appr:${i}`),
+              nodeId: NodeId.make(`node:${approvalsRunId}`),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps:align"),
+              },
+              createdAt: ts,
+              resolvedAt: null,
+            },
+          });
+        }
+
+        // Case 2: 8 older questions + 1 newer approval -> newer approval takes priority and stays inside the 8-item window.
+        const mixedThreadId = ThreadId.make("thread:pending-align:8q-1a");
+        const mixedRunId = RunId.make("run:pending-align:8q-1a");
+        yield* setupThread(mixedThreadId, mixedRunId, "Eight questions and one approval");
+        for (let i = 1; i <= 8; i += 1) {
+          const ts = DateTime.add(baseTime, { seconds: i });
+          yield* store.apply({
+            id: EventId.make(`event:pending-align:q:${i}`),
+            type: "runtime-request.updated",
+            threadId: mixedThreadId,
+            runId: mixedRunId,
+            occurredAt: ts,
+            payload: {
+              id: RuntimeRequestId.make(`req:q:${i}`),
+              nodeId: NodeId.make(`node:${mixedRunId}`),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("ps:align"),
+              },
+              createdAt: ts,
+              resolvedAt: null,
+            },
+          });
+        }
+        const newerApprovalTs = DateTime.add(baseTime, { seconds: 20 });
+        yield* store.apply({
+          id: EventId.make("event:pending-align:newer-appr"),
+          type: "runtime-request.updated",
+          threadId: mixedThreadId,
+          runId: mixedRunId,
+          occurredAt: newerApprovalTs,
+          payload: {
+            id: RuntimeRequestId.make("req:newer-appr"),
+            nodeId: NodeId.make(`node:${mixedRunId}`),
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "file-change",
+            status: "pending",
+            responseCapability: {
+              type: "live",
+              providerSessionId: ProviderSessionId.make("ps:align"),
+            },
+            createdAt: newerApprovalTs,
+            resolvedAt: null,
+          },
+        });
+
+        yield* assertShellIndexCoversShells();
+        const snapshot = yield* store.getShellSnapshot();
+
+        for (const shell of [
+          snapshot.threads.find((t) => t.id === approvalsThreadId),
+          yield* store.getThreadShell(approvalsThreadId),
+          ProjectionStore.threadShellFromProjection(
+            yield* store.getThreadProjection(approvalsThreadId),
+          ),
+        ]) {
+          assert.isDefined(shell);
+          assert.equal(shell?.pendingRuntimeRequest?.id, "req:appr:1");
+          assert.equal(shell?.pendingOperatorActionCount, 9);
+          assert.equal(shell?.pendingOperatorActions?.length, 8);
+          assert.equal(shell?.pendingOperatorActions?.[0]?.id, "req:appr:1");
+          assert.equal(shell?.pendingOperatorActions?.at(-1)?.id, "req:appr:8");
+          assert.isTrue(
+            shell?.pendingOperatorActions?.some(
+              (action) => action.id === shell.pendingRuntimeRequest?.id,
+            ),
+          );
+        }
+
+        for (const shell of [
+          snapshot.threads.find((t) => t.id === mixedThreadId),
+          yield* store.getThreadShell(mixedThreadId),
+          ProjectionStore.threadShellFromProjection(
+            yield* store.getThreadProjection(mixedThreadId),
+          ),
+        ]) {
+          assert.isDefined(shell);
+          assert.equal(shell?.pendingRuntimeRequest?.id, "req:newer-appr");
+          assert.equal(shell?.pendingRuntimeRequest?.kind, "file-change");
+          assert.equal(shell?.pendingOperatorActionCount, 9);
+          assert.equal(shell?.pendingOperatorActions?.length, 8);
+          assert.equal(shell?.pendingOperatorActions?.[0]?.id, "req:newer-appr");
+          assert.equal(shell?.pendingOperatorActions?.[0]?.kind, "approval");
+          assert.equal(shell?.pendingOperatorActions?.[1]?.id, "req:q:1");
+          assert.equal(shell?.pendingOperatorActions?.at(-1)?.id, "req:q:7");
+          assert.isTrue(
+            shell?.pendingOperatorActions?.some(
+              (action) => action.id === shell.pendingRuntimeRequest?.id,
+            ),
+          );
+        }
+      }),
+  );
 });

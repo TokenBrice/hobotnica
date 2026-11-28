@@ -12,11 +12,7 @@ import {
   type ReactNode,
 } from "react";
 
-import {
-  getCachedHighlightsEngine,
-  loadHighlightsEngine,
-  type HighlightsEngine,
-} from "../markdown/highlightBridge.ts";
+import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
 import { escapeHtmlText, getCachedMarkdownSanitizer } from "../markdown/sanitizeBridge.ts";
 import {
   getCachedWordsMarkdown,
@@ -412,6 +408,41 @@ function splitHighlightedCodeLines(sanitizedPreHtml: string): ReadonlyArray<stri
   return lines;
 }
 
+type HighlightBridgeModule = typeof import("../markdown/highlightBridge.ts");
+
+let cachedHighlightBridge: HighlightBridgeModule | null = null;
+let pendingHighlightEngine: Promise<HighlightsEngine> | null = null;
+
+function getLoadedHighlightsEngine(): HighlightsEngine | null {
+  return cachedHighlightBridge?.getCachedHighlightsEngine() ?? null;
+}
+
+function loadLazyHighlightsEngine(): Promise<HighlightsEngine> {
+  const existing = getLoadedHighlightsEngine();
+  if (existing !== null) {
+    return Promise.resolve(existing);
+  }
+  if (pendingHighlightEngine !== null) {
+    return pendingHighlightEngine;
+  }
+  const loading = (
+    cachedHighlightBridge !== null
+      ? Promise.resolve(cachedHighlightBridge)
+      : import("../markdown/highlightBridge.ts").then((mod) => {
+          cachedHighlightBridge = mod;
+          return mod;
+        })
+  )
+    .then((mod) => mod.loadHighlightsEngine())
+    .finally(() => {
+      if (pendingHighlightEngine === loading) {
+        pendingHighlightEngine = null;
+      }
+    });
+  pendingHighlightEngine = loading;
+  return loading;
+}
+
 const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   code,
   language,
@@ -424,7 +455,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const blockRef = useRef<HTMLDivElement | null>(null);
   const [highlightsEngine, setHighlightsEngine] = useState<HighlightsEngine | null>(() =>
-    getCachedHighlightsEngine(),
+    getLoadedHighlightsEngine(),
   );
   const [copied, setCopied] = useState(false);
   const [wrapped, setWrapped] = useState(false);
@@ -441,11 +472,11 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     };
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asynchronously loads the WASM syntax highlighter for fenced code blocks on cold first mount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lazily loads highlightBridge and the WASM syntax highlighter for fenced code blocks on cold first mount
   useEffect(() => {
     if (highlightsEngine !== null) return;
     let cancelled = false;
-    void loadHighlightsEngine()
+    void loadLazyHighlightsEngine()
       .then((engine) => {
         if (!cancelled) setHighlightsEngine(engine);
       })
@@ -479,7 +510,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     [displayCode, isFolded, visibleLines],
   );
 
-  const activeEngine = highlightsEngine ?? getCachedHighlightsEngine();
+  const activeEngine = highlightsEngine ?? getLoadedHighlightsEngine();
   const highlightedHtml = useMemo(() => {
     if (activeEngine === null) return null;
     try {

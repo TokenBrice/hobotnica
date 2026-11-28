@@ -574,4 +574,115 @@ describe("PullRequestPill lazy popover split and focus restoration", () => {
       replyWithSummary: true,
     });
   });
+
+  it("supports arrow-key, Home, and End keyboard navigation with roving tabIndex on merge-method radiogroup and hardens checks list overflow", async () => {
+    const summary: WirePullRequestSummary = {
+      provider: "github",
+      projectId: "proj-1",
+      repository: "acme/hobotnica",
+      number: 77,
+      title: "Keyboard nav PR",
+      url: "https://github.com/acme/hobotnica/pull/77",
+      state: "open",
+      isDraft: false,
+      headBranch: "feat/kbd-radio",
+      baseBranch: "main",
+      updatedAt: T0,
+      checksState: "passing",
+      headSha: "sha-77-kbd",
+    };
+    const checks: WirePullRequestChecks = {
+      state: "open",
+      checks: [
+        {
+          name: "CI / lint",
+          status: "success",
+          description: "Passed",
+          url: null,
+          required: true,
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      getPullRequestSummary: vi.fn().mockResolvedValue(summary),
+      getPullRequestChecks: vi.fn().mockResolvedValue(checks),
+      prRefreshGeneration: 0,
+    });
+
+    act(() => {
+      root.render(<PullRequestPill thread={makePrThread()} />);
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Pull request #77"]',
+    )!;
+    await act(async () => {
+      trigger.click();
+    });
+    await flushLazyPopover();
+
+    const checksList = container.querySelector("ul")!;
+    expect(checksList.className).toContain("overflow-x-hidden");
+    expect(checksList.className).toContain("overflow-y-auto");
+
+    const radios = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="radiogroup"] button[role="radio"]'),
+    );
+    expect(radios).toHaveLength(3);
+    expect(radios[0]!.getAttribute("aria-checked")).toBe("true");
+    expect(radios[0]!.tabIndex).toBe(0);
+    expect(radios[1]!.tabIndex).toBe(-1);
+    expect(radios[2]!.tabIndex).toBe(-1);
+
+    radios[0]!.focus();
+    act(() => {
+      radios[0]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(radios[1]!.getAttribute("aria-checked")).toBe("true");
+    expect(radios[1]!.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(radios[1]);
+
+    act(() => {
+      radios[1]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(radios[2]!.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(radios[2]);
+
+    act(() => {
+      radios[2]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(radios[0]!.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(radios[0]);
+
+    act(() => {
+      radios[0]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(radios[2]!.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(radios[2]);
+
+    act(() => {
+      radios[2]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(radios[1]!.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(radios[1]);
+
+    act(() => {
+      radios[1]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(radios[2]!.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(radios[2]);
+  });
 });

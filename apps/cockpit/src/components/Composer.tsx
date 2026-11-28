@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -60,6 +61,17 @@ import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat
 import { selectActiveRun } from "../state/threadSync.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
+
+const SUPPORTS_FIELD_SIZING_CONTENT =
+  typeof globalThis.CSS !== "undefined" &&
+  typeof globalThis.CSS.supports === "function" &&
+  globalThis.CSS.supports("field-sizing", "content");
+
+function measureFallbackTextareaHeight(el: HTMLTextAreaElement): void {
+  el.style.height = "auto";
+  const nextHeight = Math.min(220, Math.max(48, el.scrollHeight));
+  el.style.height = `${nextHeight}px`;
+}
 
 export interface ComposerSubmitPayload {
   readonly text: string;
@@ -537,6 +549,40 @@ export function Composer({
       ?.scrollIntoView?.({ block: "nearest" });
   }, [clampedSlashIndex, showSlashMenu]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets inline textarea height on empty draft and resizes smoothly when CSS field-sizing: content is unsupported
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    if (storedDraft.text.length === 0) {
+      el.style.height = "";
+      return;
+    }
+    if (SUPPORTS_FIELD_SIZING_CONTENT) return;
+    measureFallbackTextareaHeight(el);
+  }, [storedDraft.text, textareaRef]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-measures fallback textarea height when container width changes due to resize, zoom, or panel toggle
+  useEffect(() => {
+    if (SUPPORTS_FIELD_SIZING_CONTENT || typeof globalThis.ResizeObserver !== "function") {
+      return;
+    }
+    const el = textareaRef.current;
+    if (!el) return;
+    let lastWidth = el.clientWidth;
+    const observer = new globalThis.ResizeObserver(() => {
+      const nextWidth = el.clientWidth;
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      if (el.value.length === 0) {
+        el.style.height = "";
+        return;
+      }
+      measureFallbackTextareaHeight(el);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [textareaRef]);
+
   const ultrathinkEnabled =
     Boolean(storedDraft.ultrathink) ||
     isUltrathinkActive(modelSelection?.options, optionDescriptors);
@@ -846,7 +892,7 @@ export function Composer({
             ref={slashMenuRef}
             role="listbox"
             aria-label="Slash commands"
-            className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
+            className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
           >
             {slashCommands.map((cmd, idx) => (
               <button
@@ -861,7 +907,7 @@ export function Composer({
                 }}
                 className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-xs transition-colors ${
                   idx === clampedSlashIndex
-                    ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                     : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                 }`}
               >
@@ -1105,7 +1151,7 @@ export function Composer({
                 : "Ask anything · / commands · paste or drop image")
             }
             aria-label="Prompt composer"
-            className="block max-h-[220px] min-h-[48px] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+            className="block max-h-[220px] min-h-[48px] min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto break-words bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 pt-0.5 pb-2">

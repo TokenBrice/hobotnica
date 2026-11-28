@@ -2,16 +2,70 @@ import { ChevronDown, ChevronUp, Code2, ExternalLink, RefreshCw, X } from "lucid
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
-  buildCockpitHtmlRenderShortcutsMessage,
-  buildCockpitHtmlRenderThemeFragment,
-  COCKPIT_HTML_RENDER_THEME,
   clampHtmlFrameHeight,
-  parseHtmlRenderBridgeMessage,
   type ForwardedShortcutEvent,
   type HtmlRenderMetadata,
   type LightboxImage,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import {
+  buildCockpitHtmlRenderShortcutsMessage,
+  parseHtmlRenderBridgeMessage,
+} from "../state/htmlRenderBridge.ts";
+
+export const COCKPIT_HTML_RENDER_THEME = {
+  appearance: "dark" as const,
+  variables: {
+    "--background": "#0a0b0c",
+    "--foreground": "#eaebed",
+    "--muted": "#111214",
+    "--muted-foreground": "#a8a9ac",
+    "--card": "#111214",
+    "--card-foreground": "#eaebed",
+    "--popover": "#18191b",
+    "--popover-foreground": "#eaebed",
+    "--secondary": "#1f2022",
+    "--secondary-foreground": "#eaebed",
+    "--border": "#252629",
+    "--input": "#2c2d31",
+    "--ring": "#a28ee8",
+    "--primary": "#eaebed",
+    "--primary-foreground": "#0a0b0c",
+    "--accent": "#a28ee8",
+    "--accent-foreground": "#0a0b0c",
+    "--accent-surface": "#1d192b",
+    "--accent-surface-foreground": "#a28ee8",
+    "--destructive": "#ed7473",
+    "--destructive-foreground": "#ffffff",
+    "--destructive-surface": "#291819",
+    "--destructive-surface-foreground": "#ed7473",
+    "--warning": "#ebb353",
+    "--warning-foreground": "#1a1100",
+    "--warning-surface": "#292114",
+    "--warning-surface-foreground": "#ebb353",
+    "--success": "#4cc98f",
+    "--success-foreground": "#04140e",
+    "--info": "#6db0f4",
+    "--info-foreground": "#6db0f4",
+    "--code-background": "#111214",
+    "--code-foreground": "#eaebed",
+    "--chart-1": "#a28ee8",
+    "--chart-2": "#4cc98f",
+    "--chart-3": "#6db0f4",
+    "--chart-4": "#ebb353",
+    "--chart-5": "#e0835a",
+    "--chart-6": "#ed7473",
+    "--radius": "0.5rem",
+    "--font-sans":
+      '"Hobotnica Sans", "Inter Variable", "Inter", "Adwaita Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
+    "--font-mono":
+      '"Hobotnica Mono", "JetBrains Mono", "SF Mono", "SFMono-Regular", Menlo, Consolas, ui-monospace, monospace',
+  },
+} as const;
+
+export function buildCockpitHtmlRenderThemeFragment(): string {
+  return `#t3-theme=${encodeURIComponent(JSON.stringify(COCKPIT_HTML_RENDER_THEME))}&t3-contain-scroll`;
+}
 
 const MAX_ASSET_FILE_NAME_LENGTH = 255;
 const HTML_EXTENSION = ".html";

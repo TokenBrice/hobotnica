@@ -36,6 +36,38 @@ const FORBIDDEN_PATTERNS: ReadonlyArray<{ readonly label: string; readonly regex
   { label: "Unsafe allow-same-origin iframe sandbox", regex: /\ballow-same-origin\b/ },
 ];
 
+function extractOpeningTags(source: string, tagName: string): ReadonlyArray<string> {
+  const tags: string[] = [];
+  const pattern = new RegExp(`<${tagName}(?=[\\s/>])`, "gu");
+  for (const match of source.matchAll(pattern)) {
+    const start = match.index;
+    let idx = start + match[0].length;
+    let braceDepth = 0;
+    let quote: '"' | "'" | "`" | null = null;
+    while (idx < source.length) {
+      const ch = source[idx];
+      if (quote !== null) {
+        if (ch === "\\") {
+          idx += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+      } else if (ch === "{") {
+        braceDepth += 1;
+      } else if (ch === "}") {
+        braceDepth = Math.max(0, braceDepth - 1);
+      } else if (ch === ">" && braceDepth === 0) {
+        tags.push(source.slice(start, idx + 1));
+        break;
+      }
+      idx += 1;
+    }
+  }
+  return tags;
+}
+
 describe("cockpit CSS and rendering discipline audit", () => {
   it("contains zero backdrop-filter, looping CSS animations, baked origins, or allow-same-origin iframes", () => {
     const files = collectSourceFiles(SRC_ROOT);
@@ -58,5 +90,38 @@ describe("cockpit CSS and rendering discipline audit", () => {
   it("excludes test files from Tailwind CSS scanning so audit patterns never leak into production CSS", () => {
     const tokensCss = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "styles/tokens.css"), "utf8");
     expect(tokensCss).toContain('@source not "../**/*.test.*";');
+  });
+
+  it("hardens root, textarea, and scrollbar corners against fractional zoom scrollbar artifacts", () => {
+    const tokensCss = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "styles/tokens.css"), "utf8");
+    expect(tokensCss).toMatch(/html,\s*body\s*\{[^}]*overflow\s*:\s*hidden\s*;/s);
+    expect(tokensCss).toMatch(/#root\s*\{[^}]*overflow\s*:\s*clip\s*;/s);
+    expect(tokensCss).toMatch(
+      /textarea\s*\{[^}]*overflow-x\s*:\s*hidden\s*;[^}]*overflow-y\s*:\s*auto\s*;/s,
+    );
+    expect(tokensCss).toMatch(
+      /::-webkit-scrollbar-corner\s*\{[^}]*background\s*:\s*transparent\s*;/s,
+    );
+  });
+
+  it("ensures every cockpit <textarea> disables horizontal overflow to prevent zoom phantom scrollbars", () => {
+    const tsxFiles = collectSourceFiles(SRC_ROOT).filter((filePath) => filePath.endsWith(".tsx"));
+    const violations: string[] = [];
+    let textareaCount = 0;
+
+    for (const filePath of tsxFiles) {
+      const content = NodeFS.readFileSync(filePath, "utf8");
+      const relative = NodePath.relative(SRC_ROOT, filePath);
+      const tags = extractOpeningTags(content, "textarea");
+      for (const tag of tags) {
+        textareaCount += 1;
+        if (!tag.includes("overflow-x-hidden")) {
+          violations.push(`${relative}: <textarea> is missing overflow-x-hidden`);
+        }
+      }
+    }
+
+    expect(textareaCount).toBeGreaterThanOrEqual(3);
+    expect(violations).toEqual([]);
   });
 });

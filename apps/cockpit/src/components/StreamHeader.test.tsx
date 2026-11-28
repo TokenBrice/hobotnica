@@ -880,4 +880,48 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       }),
     );
   });
+
+  it("renders a visible warning badge with compact token count below 760px when contextWarn is true and percent is null", () => {
+    const threadId = "thread-ctx-null-pct";
+    const baseProjection = makeProjection(threadId);
+    const projectionThresholdWarn = makeProjection(threadId, {
+      providerThreads: [
+        {
+          ...baseProjection.providerThreads[0]!,
+          contextUsage: {
+            usedTokens: 165_000,
+            autoCompactThreshold: 160_000,
+          },
+        },
+      ],
+    });
+
+    useCockpitStore.setState({
+      connectionState: "connected",
+      activeThreadId: threadId,
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-1": makeProject() },
+        threadsById: { [threadId]: makeThreadShell(threadId) },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: projectionThresholdWarn,
+      },
+    });
+
+    act(() => {
+      root.render(<StreamHeader fleetVisible={false} />);
+    });
+
+    const contextBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Context window"]',
+    )!;
+    expect(contextBtn).not.toBeNull();
+    const warnBadge = contextBtn.querySelector<HTMLElement>('[data-context-warn-badge="true"]');
+    expect(warnBadge).not.toBeNull();
+    expect(warnBadge?.textContent?.trim()).toBe("165k");
+    expect(warnBadge?.querySelector("svg")).not.toBeNull();
+  });
 });

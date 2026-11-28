@@ -2388,11 +2388,9 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
 
   it("handles macOS Option+M (µ / KeyM) from quarter-tile Inspector and forwards Alt+M from HtmlRenderFrame shortcuts", async () => {
     await import("./ModelPickerPopover.tsx");
-    const {
-      buildCockpitHtmlRenderShortcutsMessage,
-      isForwardedCockpitShortcut,
-      matchesLetterShortcut,
-    } = await import("../state/cockpitHelpers.ts");
+    const { matchesLetterShortcut } = await import("../state/cockpitHelpers.ts");
+    const { buildCockpitHtmlRenderShortcutsMessage, isForwardedCockpitShortcut } =
+      await import("../state/htmlRenderBridge.ts");
 
     // Full printable ASCII range (including space, '{', '}') must match strictly by logical key, never physical code.
     for (const asciiKey of [" ", "{", "}", ",", ";"]) {

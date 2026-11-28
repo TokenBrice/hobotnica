@@ -1449,4 +1449,58 @@ describe("shellReducer", () => {
       selectChildPendingRuntimeRequestsForRoot(state, "root-1").map((item) => item.request.id),
     ).toEqual(["req-w3-app", "req-legacy-q"]);
   });
+
+  it("does not falsely exclude non-user_input pendingRuntimeRequest when pendingOperatorActions is truncated below pendingOperatorActionCount", () => {
+    const proj = makeProject("proj-1", "Hobotnica");
+    const root = makeThread("root-trunc", "proj-1");
+    const truncatedActions = Array.from({ length: 8 }, (_, idx) => ({
+      id: `act-${idx + 1}`,
+      kind: "secret" as const,
+      summary: `Secret ${idx + 1}`,
+      createdAt: `2026-11-27T10:0${idx}:00.000Z`,
+    }));
+    const childWithApprovalOverflow = makeThread("sub-trunc-cmd", "proj-1", {
+      lineage: {
+        parentThreadId: "root-trunc",
+        relationshipToParent: "subagent",
+        rootThreadId: "root-trunc",
+      },
+      pendingOperatorActionCount: 10,
+      pendingOperatorActions: truncatedActions,
+      pendingRuntimeRequest: {
+        id: "req-cmd-overflow-9",
+        kind: "command",
+        createdAt: "2026-11-27T10:09:00.000Z",
+      },
+    });
+    const childWithQuestionOverflow = makeThread("sub-trunc-q", "proj-1", {
+      lineage: {
+        parentThreadId: "root-trunc",
+        relationshipToParent: "subagent",
+        rootThreadId: "root-trunc",
+      },
+      pendingOperatorActionCount: 10,
+      pendingOperatorActions: truncatedActions,
+      pendingRuntimeRequest: {
+        id: "req-user-input-9",
+        kind: "user_input",
+        createdAt: "2026-11-27T10:09:30.000Z",
+      },
+    });
+
+    const state = applyShellStreamItem(createInitialShellState(), {
+      kind: "snapshot",
+      snapshot: {
+        schemaVersion: 2,
+        snapshotSequence: 2,
+        projects: [proj],
+        threads: [root, childWithApprovalOverflow, childWithQuestionOverflow],
+        archivedThreads: [],
+      },
+    });
+
+    expect(
+      selectChildPendingRuntimeRequestsForRoot(state, "root-trunc").map((item) => item.request.id),
+    ).toEqual(["req-cmd-overflow-9"]);
+  });
 });

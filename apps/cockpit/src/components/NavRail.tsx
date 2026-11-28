@@ -41,6 +41,7 @@ import {
   type RefObject,
 } from "react";
 
+import { useClaudeVillePortraitStatus } from "../state/claudevillePortraitCache.ts";
 import {
   findProviderForCanonicalKey,
   formatRelativeAge,
@@ -50,7 +51,12 @@ import {
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { isNativeEditableContextTarget, openContextMenu } from "../state/contextMenu.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
-import { CANONICAL_PROVIDER_LIST, type CanonicalProviderKey } from "../state/providerOptions.ts";
+import {
+  CANONICAL_PROVIDER_LIST,
+  getOptionValue,
+  resolveProviderVisualMeta,
+  type CanonicalProviderKey,
+} from "../state/providerOptions.ts";
 import {
   createSettledNavSummaryFromAppThread,
   isListedOrchestratorThread,
@@ -62,6 +68,7 @@ import {
   type FlatNavThreadSummary,
   type ThreadCardStatus,
 } from "../state/shellReducer.ts";
+import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
@@ -147,6 +154,82 @@ function collectPriorProviders(
     if (priors.length >= 2) break;
   }
   return priors;
+}
+
+const PORTRAIT_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
+  "effort",
+  "reasoningEffort",
+  "thought_level",
+  "thinkingLevel",
+  "thinkingEffort",
+  "reasoning",
+  "thinking",
+];
+
+function extractPortraitEffort(
+  options: WireOrchestrationV2ThreadShell["modelSelection"]["options"],
+): string | null {
+  if (!options || options.length === 0) return null;
+  for (const optionId of PORTRAIT_EFFORT_OPTION_IDS) {
+    const value = getOptionValue(options, optionId);
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+  return null;
+}
+
+function resolvePortraitProviderDriver(
+  instanceId: string | null | undefined,
+  providerDriverByInstanceId: ReadonlyMap<string, string>,
+): string | null | undefined {
+  if (!instanceId) return instanceId;
+  const configuredDriver = providerDriverByInstanceId.get(instanceId);
+  if (
+    configuredDriver === "codex" ||
+    configuredDriver === "claudeAgent" ||
+    configuredDriver === "antigravity"
+  ) {
+    return configuredDriver;
+  }
+  const visualKey = resolveProviderVisualMeta(instanceId).key;
+  switch (visualKey) {
+    case "codex":
+      return "codex";
+    case "claude":
+      return "claudeAgent";
+    case "gemini":
+      return "antigravity";
+    case "glm":
+      return instanceId;
+    default:
+      return configuredDriver || instanceId;
+  }
+}
+
+function resolvePortraitStatusPip(status: ThreadCardStatus): {
+  readonly colorVar: string | null;
+  readonly active: boolean;
+} {
+  switch (status.kind) {
+    case "approval":
+    case "limited":
+      return { colorVar: "--status-needs-you", active: true };
+    case "input":
+      return { colorVar: "--status-input", active: true };
+    case "failed":
+      return { colorVar: "--status-failed", active: true };
+    case "preparing":
+    case "goal":
+    case "working":
+      return { colorVar: "--status-working", active: true };
+    case "done":
+      return { colorVar: "--status-success", active: false };
+    case "idle":
+    case "waiting":
+      return { colorVar: null, active: false };
+  }
 }
 
 function resolvePullRequestColorClass(
@@ -417,6 +500,8 @@ function ThreadCard({
   telemetrySummary,
   lastVisitedAt,
   nowMs,
+  showPortrait,
+  providerDriverByInstanceId,
   isSelected,
   isRenaming,
   confirmDelete,
@@ -431,6 +516,8 @@ function ThreadCard({
   readonly telemetrySummary: TelemetryChildSummary | undefined;
   readonly lastVisitedAt: string | null;
   readonly nowMs: number;
+  readonly showPortrait: boolean;
+  readonly providerDriverByInstanceId: ReadonlyMap<string, string>;
   readonly isSelected: boolean;
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
@@ -478,7 +565,11 @@ function ThreadCard({
     status.kind === "done";
 
   const providerKey = thread.modelSelection.instanceId || thread.providerInstanceId;
+  const portraitProvider = resolvePortraitProviderDriver(providerKey, providerDriverByInstanceId);
   const priorProviders = collectPriorProviders(providerKey, thread.providerInstanceHistory);
+  const resolvedEffort = extractPortraitEffort(thread.modelSelection.options);
+  const portraitStatusPip = resolvePortraitStatusPip(status);
+  const hideCurrentProviderIcon = showPortrait;
   const showBranch =
     primaryPullRequest === null && Boolean(thread.branch && thread.branch.length > 0);
 
@@ -516,7 +607,7 @@ function ThreadCard({
           ? "opacity-0"
           : "group-hover:opacity-0";
 
-  const cardInner = (
+  const cardLines = (
     <>
       <div className="flex h-5 items-center gap-1.5">
         <ProjectFavicon project={project} title={project?.title ?? "Scratch"} size="xs" />
@@ -593,14 +684,40 @@ function ThreadCard({
           </span>
         ) : null}
 
-        <span className="ml-auto flex shrink-0 items-center gap-1">
-          {priorProviders.map((prior) => (
-            <ProviderIcon key={prior} provider={prior} size={12} colored className="opacity-50" />
-          ))}
-          <ProviderIcon provider={providerKey} size={13} colored />
-        </span>
+        {priorProviders.length > 0 || !hideCurrentProviderIcon ? (
+          <span className="ml-auto flex shrink-0 items-center gap-1">
+            {priorProviders.map((prior) => (
+              <ProviderIcon key={prior} provider={prior} size={12} colored className="opacity-50" />
+            ))}
+            {!hideCurrentProviderIcon ? (
+              <ProviderIcon provider={providerKey} size={13} colored />
+            ) : null}
+          </span>
+        ) : null}
       </div>
     </>
+  );
+
+  const cardInner = showPortrait ? (
+    <div className="flex min-w-0 items-start gap-2">
+      <AgentPortrait
+        provider={portraitProvider}
+        model={thread.modelSelection.model}
+        effort={resolvedEffort}
+        threadId={thread.id}
+        nativeSessionId={thread.activeProviderThreadId}
+        size={28}
+        fallbackIconSize={14}
+        framed={true}
+        statusDotColorVar={portraitStatusPip.colorVar}
+        statusActive={portraitStatusPip.active}
+        statusRingClass={isSelected ? "ring-[var(--surface-active)]" : "ring-[var(--surface-rail)]"}
+        className="mt-0.5"
+      />
+      <div className="min-w-0 flex-1">{cardLines}</div>
+    </div>
+  ) : (
+    cardLines
   );
 
   return (
@@ -699,6 +816,8 @@ function ThreadCard({
 function SettledThreadRow({
   summary,
   nowMs,
+  showPortrait,
+  providerDriverByInstanceId,
   isSelected,
   isRenaming,
   confirmDelete,
@@ -710,6 +829,8 @@ function SettledThreadRow({
 }: {
   readonly summary: FlatNavThreadSummary;
   readonly nowMs: number;
+  readonly showPortrait: boolean;
+  readonly providerDriverByInstanceId: ReadonlyMap<string, string>;
   readonly isSelected: boolean;
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
@@ -726,6 +847,9 @@ function SettledThreadRow({
   const { thread, project } = summary;
   const ageTimestamp = thread.settledAt ?? thread.updatedAt;
   const providerKey = thread.modelSelection.instanceId || thread.providerInstanceId;
+  const portraitProvider = resolvePortraitProviderDriver(providerKey, providerDriverByInstanceId);
+  const resolvedEffort = extractPortraitEffort(thread.modelSelection.options);
+  const hideTrailingProviderIcon = showPortrait;
   const favicon = (
     <ProjectFavicon
       project={project}
@@ -734,6 +858,20 @@ function SettledThreadRow({
       className="mt-0.5 opacity-65"
     />
   );
+  const portrait = showPortrait ? (
+    <AgentPortrait
+      provider={portraitProvider}
+      model={thread.modelSelection.model}
+      effort={resolvedEffort}
+      threadId={thread.id}
+      nativeSessionId={thread.activeProviderThreadId}
+      size={20}
+      fallbackIconSize={12}
+      dimmed={true}
+      framed={true}
+      className="mt-0.5"
+    />
+  ) : null;
 
   return (
     <div
@@ -744,7 +882,7 @@ function SettledThreadRow({
     >
       {isRenaming ? (
         <div className="flex min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-control)] px-2 py-1.5">
-          {favicon}
+          {portrait ?? favicon}
           <InlineTitleRenameForm
             initialTitle={thread.title}
             inputClassName="text-xs"
@@ -759,7 +897,7 @@ function SettledThreadRow({
           aria-current={isSelected ? "page" : undefined}
           className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left"
         >
-          {favicon}
+          {portrait ?? favicon}
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-1.5">
               <span
@@ -780,10 +918,20 @@ function SettledThreadRow({
               </span>
             </span>
             <span className="mt-0.5 flex items-center gap-1.5 text-2xs text-[var(--ink-muted)]">
+              {showPortrait ? (
+                <ProjectFavicon
+                  project={project}
+                  title={project?.title ?? "Scratch"}
+                  size="xs"
+                  className="opacity-65"
+                />
+              ) : null}
               <span className="min-w-0 truncate">{project?.title ?? "No project"}</span>
-              <span className="ml-auto shrink-0">
-                <ProviderIcon provider={providerKey} size={11} colored />
-              </span>
+              {!hideTrailingProviderIcon ? (
+                <span className="ml-auto shrink-0">
+                  <ProviderIcon provider={providerKey} size={11} colored />
+                </span>
+              ) : null}
             </span>
           </span>
         </button>
@@ -869,6 +1017,12 @@ export function NavRail({
   const settledShelfExpanded = useCockpitStore(
     (state) => state.uiPrefs.settledShelfExpanded === true,
   );
+  const showClaudeVillePortraits = useCockpitStore(
+    (state) => state.uiPrefs.showClaudeVillePortraits !== false,
+  );
+  const claudeVillePortraitStatus = useClaudeVillePortraitStatus(showClaudeVillePortraits);
+  const portraitsEnabledAndAvailable =
+    showClaudeVillePortraits && claudeVillePortraitStatus.available;
   const setSettledShelfExpanded = useCockpitStore((state) => state.setSettledShelfExpanded);
   const toggleSidebarCollapsed = useCockpitStore((state) => state.toggleSidebarCollapsed);
   const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
@@ -995,6 +1149,16 @@ export function NavRail({
     }
     return result;
   }, [subagentTelemetryByKey]);
+
+  const providerDriverByInstanceId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const provider of providers) {
+      if (provider.driver) {
+        map.set(provider.instanceId, provider.driver);
+      }
+    }
+    return map;
+  }, [providers]);
 
   const providerSummary = useMemo(() => {
     const canonicalRows = CANONICAL_PROVIDER_LIST.map((meta) => ({
@@ -1409,6 +1573,8 @@ export function NavRail({
         lastVisitedAtByThreadId[summary.thread.id] ?? summary.thread.lastVisitedAt ?? null
       }
       nowMs={nowMs}
+      showPortrait={portraitsEnabledAndAvailable}
+      providerDriverByInstanceId={providerDriverByInstanceId}
       isSelected={summary.thread.id === activeThreadId}
       isRenaming={renamingThreadId === summary.thread.id}
       confirmDelete={confirmDeleteThreadId === summary.thread.id}
@@ -1575,7 +1741,7 @@ export function NavRail({
         ref={navRef}
         aria-label="Threads"
         onContextMenu={handleNavContextMenu}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-1"
+        className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-2 py-1"
       >
         {!shell.synchronized &&
         !hasVisibleActiveThreads &&
@@ -1677,6 +1843,8 @@ export function NavRail({
                   key={summary.thread.id}
                   summary={summary}
                   nowMs={nowMs}
+                  showPortrait={portraitsEnabledAndAvailable}
+                  providerDriverByInstanceId={providerDriverByInstanceId}
                   isSelected={summary.thread.id === activeThreadId}
                   isRenaming={renamingThreadId === summary.thread.id}
                   confirmDelete={confirmDeleteThreadId === summary.thread.id}

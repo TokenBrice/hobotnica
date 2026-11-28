@@ -35,6 +35,10 @@ import {
 } from "react";
 
 import {
+  refreshClaudeVillePortraitStatus,
+  useClaudeVillePortraitStatus,
+} from "../state/claudevillePortraitCache.ts";
+import {
   deriveSettingsPath,
   findProviderForCanonicalKey,
   resolvePreferredEditor,
@@ -69,7 +73,7 @@ const GLM_API_KEY_HINT =
 const CLAUDEVILLE_LOOPBACK_URL = "Loopback default (127.0.0.1:4000)";
 const CLAUDEVILLE_PROTOCOL = "hobotnica-telemetry.v1";
 const CLAUDEVILLE_HYPRLAND_WMCLASS = "hobotnica-desktop | chrome-127.0.0.1__-Hobotnica";
-const CLAUDEVILLE_TOKEN_PATH_HINT = "$HOBOTNICA_HOME/userdata/claudeville-bridge-token";
+const CLAUDEVILLE_TOKEN_PATH_HINT = "$HOBOTNICA_HOME/userdata/secrets/claudeville-bridge-token";
 
 interface CanonicalProviderCardSpec {
   readonly key: CanonicalProviderKey;
@@ -1694,7 +1698,7 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
               <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
                 Projects ({registeredProjects.length})
               </div>
-              <ul className="max-h-36 space-y-1 overflow-y-auto">
+              <ul className="max-h-36 space-y-1 overflow-x-hidden overflow-y-auto">
                 {registeredProjects.map((project) => (
                   <li
                     key={project.id}
@@ -1963,7 +1967,12 @@ type BridgeProbeState =
 
 function BridgeTab() {
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const showClaudeVillePortraits = useCockpitStore(
+    (state) => state.uiPrefs.showClaudeVillePortraits !== false,
+  );
+  const setShowClaudeVillePortraits = useCockpitStore((state) => state.setShowClaudeVillePortraits);
   const focusInClaudeVille = useCockpitStore((state) => state.focusInClaudeVille);
+  const portraitStatus = useClaudeVillePortraitStatus(true);
 
   const [testing, setTesting] = useState(false);
   const [probeState, setProbeState] = useState<BridgeProbeState>({ kind: "idle" });
@@ -1976,6 +1985,7 @@ function BridgeTab() {
   const handleTestConnection = async () => {
     if (testing) return;
     setTesting(true);
+    void refreshClaudeVillePortraitStatus({ force: true });
     try {
       const result = await focusInClaudeVille({});
       setProbeState({ kind: "result", result });
@@ -1988,9 +1998,56 @@ function BridgeTab() {
 
   return (
     <div className="space-y-4 text-xs">
-      <p className="text-2xs text-[var(--ink-secondary)]">
-        Hobotnica bridges live app-owned subagent telemetry to ClaudeVille over loopback only.
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-2xs text-[var(--ink-secondary)]">
+          Hobotnica bridges live app-owned subagent telemetry to ClaudeVille over loopback only.
+        </p>
+        <span
+          role="status"
+          data-claudeville-status={portraitStatus.available ? "available" : "unavailable"}
+          // oxlint-disable-next-line t3code/no-native-title-tooltip -- cockpit has no Tooltip primitive; title surfaces portrait asset version detail on hover
+          title={
+            portraitStatus.available && portraitStatus.assetVersion
+              ? `Portrait asset version: ${portraitStatus.assetVersion}`
+              : undefined
+          }
+          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-2xs font-medium ${
+            portraitStatus.available
+              ? "bg-[var(--status-success-surface)] text-[var(--status-success)]"
+              : "bg-[var(--surface-chip)] text-[var(--ink-muted)]"
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{
+              backgroundColor: portraitStatus.available
+                ? "var(--status-success)"
+                : "var(--ink-muted)",
+            }}
+          />
+          <span>
+            {portraitStatus.available
+              ? portraitStatus.assetVersion
+                ? `Portraits: Available · ${portraitStatus.assetVersion}`
+                : "Portraits: Available"
+              : "Portraits: Unavailable"}
+          </span>
+        </span>
+      </div>
+
+      <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
+        <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
+          Villager Portraits
+        </div>
+        <SettingsSwitchRow
+          id="settings-claudeville-portraits"
+          title="Show ClaudeVille agent portraits"
+          description="Display pixel-art ClaudeVille villager portraits in the navigation rail, fleet, waves, and inspector when ClaudeVille is running on loopback."
+          checked={showClaudeVillePortraits}
+          onToggle={(nextChecked) => setShowClaudeVillePortraits(nextChecked)}
+        />
+      </div>
 
       <div className="grid grid-cols-2 gap-2.5 max-sm:grid-cols-1">
         <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
@@ -2248,7 +2305,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
       >
         <nav
           aria-label="Settings sections"
-          className="flex w-[188px] shrink-0 flex-col gap-1 border-r border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-2.5 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:border-r-0 max-sm:border-b"
+          className="flex w-[188px] shrink-0 flex-col gap-1 border-r border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-2.5 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:overflow-y-hidden max-sm:border-r-0 max-sm:border-b"
         >
           <div className="px-2.5 py-1.5 text-2xs font-semibold uppercase tracking-wide text-[var(--ink-muted)] max-sm:hidden">
             Settings
@@ -2343,7 +2400,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
             id={`settings-tabpanel-${activeNav.id}`}
             role="tabpanel"
             aria-labelledby={`settings-tab-${activeNav.id}`}
-            className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto p-4"
+            className="scrollbar-gutter-both min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4"
           >
             {tab === "providers" ? (
               <ProvidersTab

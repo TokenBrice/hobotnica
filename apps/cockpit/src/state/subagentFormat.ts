@@ -155,15 +155,24 @@ function isShellRuntimeRequestOperatorTargeted(
   parentPendingCount: number,
 ): boolean {
   if (!childShell || childShell.pendingRuntimeRequest === null) return false;
+  const req = childShell.pendingRuntimeRequest;
   if (Array.isArray(childShell.pendingOperatorActions)) {
-    return childShell.pendingOperatorActions.some(
-      (action) => action.id === childShell.pendingRuntimeRequest!.id,
-    );
+    if (childShell.pendingOperatorActions.some((action) => action.id === req.id)) {
+      return true;
+    }
+    const totalCount =
+      typeof childShell.pendingOperatorActionCount === "number"
+        ? childShell.pendingOperatorActionCount
+        : 0;
+    if (childShell.pendingOperatorActions.length < totalCount && req.kind !== "user_input") {
+      return true;
+    }
+    return false;
   }
   if (typeof childShell.pendingOperatorActionCount === "number") {
     return childShell.pendingOperatorActionCount > 0;
   }
-  if (childShell.pendingRuntimeRequest.userOnly === true) {
+  if (req.userOnly === true) {
     return true;
   }
   return parentPendingCount === 0;
@@ -256,10 +265,15 @@ export function describeAgentStatus(
   const shellOperatorActions = childShell?.pendingOperatorActions ?? [];
   const shellRuntimeOp = isShellRuntimeRequestOperatorTargeted(childShell, parentPending.length);
 
+  const shellOperatorCount =
+    typeof childShell?.pendingOperatorActionCount === "number"
+      ? Math.max(0, childShell.pendingOperatorActionCount)
+      : 0;
   const hasOperatorPending =
     operatorPending.length > 0 ||
     agent.operatorPendingActionCount > 0 ||
     shellOperatorActions.length > 0 ||
+    shellOperatorCount > 0 ||
     shellRuntimeOp;
 
   if (hasOperatorPending) {
@@ -273,6 +287,7 @@ export function describeAgentStatus(
     const isSecretOnly =
       !operatorPending.some((action) => action.kind === "approval") &&
       !shellOperatorActions.some((action) => action.kind === "approval") &&
+      !(shellRuntimeOp && childShell?.pendingRuntimeRequest?.kind !== "user_input") &&
       (operatorPending.some((action) => action.kind === "secret") ||
         shellOperatorActions.some((action) => action.kind === "secret"));
 
@@ -475,13 +490,19 @@ function normalizeWorkingSetPath(rawPath: string): string | null {
   return normalized.length > 0 ? normalized : null;
 }
 
+export interface DetectWorkingSetCollisionsOptions {
+  readonly includeCompleted?: boolean | undefined;
+}
+
 export function detectWorkingSetCollisions(
   agents: ReadonlyArray<FleetAgentEntry>,
+  options?: DetectWorkingSetCollisionsOptions,
 ): ReadonlyMap<string, ReadonlyArray<WorkingSetCollision>> {
+  const includeCompleted = options?.includeCompleted === true;
   const editorsByPath = new Map<string, FleetAgentEntry[]>();
 
   for (const agent of agents) {
-    if (!agent.isActive) continue;
+    if (!includeCompleted && !agent.isActive) continue;
     const seenPaths = new Set<string>();
     for (const entry of agent.workingSet) {
       if (entry.op !== "edit" && entry.op !== "write") continue;

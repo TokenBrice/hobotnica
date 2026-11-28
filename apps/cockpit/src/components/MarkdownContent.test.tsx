@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { sanitizeMarkdownHtml } from "../markdown/sanitizeHtml.ts";
 import { getCachedWordsMarkdown, loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { HtmlRenderFrame } from "./HtmlRenderFrame.tsx";
+import {
+  COCKPIT_HTML_RENDER_THEME,
+  HtmlRenderFrame,
+  buildCockpitHtmlRenderThemeFragment,
+} from "./HtmlRenderFrame.tsx";
 import {
   MarkdownContent,
   getCodeBlockSourceText,
@@ -689,5 +693,32 @@ describe("MarkdownContent XSS and link hardening", () => {
     expect(
       container.querySelector<HTMLButtonElement>('button[aria-label="Expand rendered HTML"]'),
     ).not.toBeNull();
+    expect(COCKPIT_HTML_RENDER_THEME.appearance).toBe("dark");
+    expect(buildCockpitHtmlRenderThemeFragment()).toContain("#t3-theme=");
+  });
+
+  it("lazily loads highlightBridge for fenced code blocks and renders subsequent blocks synchronously with zero flash", async () => {
+    await loadWordsMarkdown();
+    const firstMarkdown = "```ts\nconst alpha = 1;\n```";
+
+    act(() => {
+      root.render(<MarkdownContent key="hl-1" markdown={firstMarkdown} />);
+    });
+    await act(async () => {
+      const bridge = await import("../markdown/highlightBridge.ts");
+      await bridge.loadHighlightsEngine();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    });
+    expect(container.querySelector("[data-code-block] span[style]")).not.toBeNull();
+
+    // Second mount renders syntax-highlighted spans synchronously without awaiting async microtasks.
+    const secondMarkdown = "```ts\nexport const beta = 2;\n```";
+    act(() => {
+      root.render(<MarkdownContent key="hl-2" markdown={secondMarkdown} />);
+    });
+    expect(container.querySelector("[data-code-block] span[style]")).not.toBeNull();
+    expect(container.textContent).toContain("export const beta = 2;");
   });
 });

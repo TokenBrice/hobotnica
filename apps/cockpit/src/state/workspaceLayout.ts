@@ -2,10 +2,11 @@ export type SpatialPreset = "solo" | "fleet" | "inspect" | "compare";
 
 export type HalfTileMode = "orchestrate" | "inspect";
 
+export const MIN_MAIN_WIDTH_PX = 480;
 export const SIDEBAR_OVERLAY_BREAKPOINT_PX = 768;
-export const RIGHT_PANEL_OVERLAY_BREAKPOINT_PX = 980;
-export const HALF_TILE_BREAKPOINT_PX = 980;
-export const INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX = 1080;
+export const RIGHT_PANEL_OVERLAY_BREAKPOINT_PX = 992;
+export const HALF_TILE_BREAKPOINT_PX = 992;
+export const INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX = 1120;
 export const FOUR_ZONE_INSPECT_BREAKPOINT_PX = 1680;
 
 export function readViewportWidth(): number {
@@ -24,7 +25,7 @@ export function resolveEffectiveFleetOpen(
 
 const MEDIUM_NAV_TRACK = "minmax(224px, 252px)";
 const WIDE_NAV_TRACK = "minmax(236px, 268px)";
-const MAIN_INLINE_RIGHT_TRACK = "minmax(440px, 1fr)";
+const MAIN_INLINE_RIGHT_TRACK = `minmax(${MIN_MAIN_WIDTH_PX}px, 1fr)`;
 const FLEET_TRACK = "minmax(276px, 320px)";
 const INSPECTOR_THREE_ZONE_TRACK = "clamp(340px, 34vw, 500px)";
 const INSPECTOR_FOUR_ZONE_TRACK = "minmax(340px, min(500px, 30vw))";
@@ -62,7 +63,7 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
   const showNavInline = canShowNavInline && !sidebarCollapsed;
   const showNavOverlay = !showNavInline && input.navOverlayOpen;
   const isHalfTile = input.viewportWidth <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX;
-  // Auto-overlay Inspector when inline nav + Inspector would squeeze the main stream below 440px.
+  // Auto-overlay Inspector when inline nav + Inspector would squeeze the main stream below 480px.
   const inspectorNeedsOverlay =
     !isHalfTile &&
     showNavInline &&

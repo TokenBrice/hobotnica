@@ -36,6 +36,7 @@ import {
   storeAttachmentUpload,
   validateAttachmentUploadToken,
 } from "./assets/AttachmentUpload.ts";
+import * as LocalAuth from "./security/LocalAuth.ts";
 import * as LoopbackGuard from "./security/LoopbackGuard.ts";
 import { parseBearerToken } from "./security/utils.ts";
 import { annotateEnvironmentRequest } from "./security/localAuthHttp.ts";
@@ -49,6 +50,8 @@ import {
 import { requestUrl } from "./requestUrl.ts";
 
 export const COCKPIT_FOCUS_PATH = "/api/cockpit/focus";
+export const CLAUDEVILLE_STATUS_PATH = "/api/claudeville/status";
+export const CLAUDEVILLE_PORTRAIT_PATH = "/api/claudeville/portrait";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 // Opaque origin blocks cookies, storage and API access while allowing scripts.
@@ -796,6 +799,160 @@ export const layerCockpitFocusRoute = Layer.unwrap(
         );
       }),
     );
+  }),
+);
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function matchesIfNoneMatch(ifNoneMatch: string | undefined, etag: string | null): boolean {
+  if (ifNoneMatch === undefined || etag === null) return false;
+  const normalizedTarget = etag.trim().replace(/^W\//i, "");
+  return ifNoneMatch.split(",").some((part) => {
+    const candidate = part.trim();
+    return candidate === "*" || candidate.replace(/^W\//i, "") === normalizedTarget;
+  });
+}
+
+const PORTRAIT_NO_STORE_HEADERS = {
+  "cache-control": "private, no-store",
+  "x-content-type-options": "nosniff",
+} as const;
+
+export const layerClaudeVillePortraitRoutes = Layer.unwrap(
+  Effect.gen(function* () {
+    const bridge = yield* ClaudeVilleBridge.ClaudeVilleBridge;
+    const localAuth = yield* LocalAuth.LocalAuth;
+    const maybeConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+
+    // Enforces LoopbackGuard and LocalAuth (browser session cookie or owner bearer token only)
+    // directly inside the route handlers so these routes fail closed even if mounted standalone.
+    const guardAuthenticatedLoopbackRequest = Effect.fnUntraced(function* (
+      request: HttpServerRequest.HttpServerRequest,
+    ): Effect.fn.Return<HttpServerResponse.HttpServerResponse | null> {
+      if (Option.isSome(maybeConfig)) {
+        const policy = yield* LoopbackGuard.resolveActivePolicy.pipe(
+          Effect.provideService(ServerConfig.ServerConfig, maybeConfig.value),
+        );
+        const check = LoopbackGuard.checkHttpServerRequest(request, policy);
+        if (!check.ok) {
+          return LoopbackGuard.rejectionResponse(check);
+        }
+      }
+      const authError = yield* localAuth.authenticateHttp(request).pipe(
+        Effect.as(null),
+        Effect.catchTags({
+          LocalAuthCredentialError: (error) => Effect.succeed(error),
+        }),
+      );
+      if (authError !== null) {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "unauthorized", reason: authError.reason, message: authError.message },
+          { status: 401, headers: PORTRAIT_NO_STORE_HEADERS },
+        );
+      }
+      return null;
+    });
+
+    const statusRoute = HttpRouter.add(
+      "GET",
+      CLAUDEVILLE_STATUS_PATH,
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const rejected = yield* guardAuthenticatedLoopbackRequest(request);
+        if (rejected !== null) return rejected;
+
+        const url = requestUrl(request);
+        const rawForce = Option.isSome(url) ? url.value.searchParams.get("force") : null;
+        const force = rawForce === "1" || rawForce === "true";
+        const status = yield* bridge.getPortraitStatus(force ? { force: true } : undefined);
+        return HttpServerResponse.jsonUnsafe(status, {
+          status: 200,
+          headers: PORTRAIT_NO_STORE_HEADERS,
+        });
+      }),
+    );
+
+    const portraitRoute = HttpRouter.add(
+      "GET",
+      CLAUDEVILLE_PORTRAIT_PATH,
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const rejected = yield* guardAuthenticatedLoopbackRequest(request);
+        if (rejected !== null) return rejected;
+
+        const url = requestUrl(request);
+        if (Option.isNone(url)) {
+          return HttpServerResponse.empty({ status: 400, headers: PORTRAIT_NO_STORE_HEADERS });
+        }
+
+        const searchParams = url.value.searchParams;
+        const rawSize = searchParams.get("size");
+        if (rawSize !== null && hasControlChars(rawSize)) {
+          return HttpServerResponse.empty({ status: 404, headers: PORTRAIT_NO_STORE_HEADERS });
+        }
+        const size: 32 | 64 = rawSize === "32" ? 32 : 64;
+
+        const model = searchParams.get("model");
+        const provider = searchParams.get("provider");
+        const effort = searchParams.get("effort");
+        const agentId = searchParams.get("agentId");
+        const sessionId = searchParams.get("sessionId");
+        const nativeSessionId = searchParams.get("nativeSessionId");
+        const threadId = searchParams.get("threadId");
+        const subagentId = searchParams.get("subagentId");
+
+        const query: ClaudeVilleBridge.ClaudeVillePortraitQuery = {
+          ...(model === null ? {} : { model }),
+          ...(provider === null ? {} : { provider }),
+          ...(effort === null ? {} : { effort }),
+          ...(agentId === null ? {} : { agentId }),
+          ...(sessionId === null ? {} : { sessionId }),
+          ...(nativeSessionId === null ? {} : { nativeSessionId }),
+          ...(threadId === null ? {} : { threadId }),
+          ...(subagentId === null ? {} : { subagentId }),
+          size,
+        };
+
+        const result = yield* bridge.fetchPortrait(query);
+        if (result.status === "not_found") {
+          return HttpServerResponse.empty({ status: 404, headers: PORTRAIT_NO_STORE_HEADERS });
+        }
+        if (result.status === "unreachable") {
+          return HttpServerResponse.empty({ status: 503, headers: PORTRAIT_NO_STORE_HEADERS });
+        }
+
+        const headers: Record<string, string> = {
+          "cache-control": "private, no-cache",
+          "x-content-type-options": "nosniff",
+        };
+        if (result.etag !== null) {
+          headers.etag = result.etag;
+        }
+        if (result.spriteId !== null) {
+          headers["x-claudeville-sprite-id"] = result.spriteId;
+        }
+        if (result.assetVersion !== null) {
+          headers["x-claudeville-asset-version"] = result.assetVersion;
+        }
+
+        if (matchesIfNoneMatch(request.headers["if-none-match"], result.etag)) {
+          return HttpServerResponse.empty({ status: 304, headers });
+        }
+        return HttpServerResponse.uint8Array(result.bytes, {
+          status: 200,
+          contentType: "image/png",
+          headers,
+        });
+      }),
+    );
+
+    return Layer.merge(statusRoute, portraitRoute);
   }),
 );
 
