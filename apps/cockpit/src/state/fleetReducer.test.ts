@@ -19,7 +19,6 @@ import {
   buildDelegationWaveLookups,
   countAgentOperatorPendingActions,
   countFleetAttentionAgents,
-  deriveWaveDisplayLabel,
   doesFleetAgentNeedAttention,
   extractDelegatedTaskIds,
   groupFleetAgentsByWave,
@@ -30,6 +29,7 @@ import {
   selectActiveChildProviderColors,
   selectFleetAgentsForThread,
 } from "./fleetReducer.ts";
+import { deriveWaveDisplayLabel } from "./fleetWaveLabel.ts";
 import {
   describeAgentStatus,
   detectWorkingSetCollisions,

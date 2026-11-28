@@ -14,11 +14,8 @@ import {
 import { memo, useMemo, useState } from "react";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import {
-  deriveWaveDisplayLabel,
-  type FleetAgentEntry,
-  type FleetWaveGroup,
-} from "../state/fleetReducer.ts";
+import type { FleetAgentEntry, FleetWaveGroup } from "../state/fleetReducer.ts";
+import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectChildPendingOperatorActionsForRoot } from "../state/shellReducer.ts";
 import {

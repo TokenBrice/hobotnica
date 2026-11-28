@@ -39,7 +39,6 @@ import {
 import { useCockpitStore, type StopWaveResult } from "../state/cockpitStore.ts";
 import {
   countFleetAttentionAgents,
-  deriveWaveDisplayLabel,
   groupFleetAgentsByWave,
   resolveCompareCandidateKeys,
   selectFleetAgentsForThread,
@@ -47,6 +46,7 @@ import {
   type FleetFilterMode,
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
+import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
 import {
   QUOTA_WARNING_COLOR,
   resolveProviderVisualMeta,
