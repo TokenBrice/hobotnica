@@ -1,5 +1,5 @@
 import { pipe } from "effect/Function";
-import { p256 } from "@noble/curves/nist";
+import { p256 } from "@noble/curves/nist.js";
 import { sha256 } from "@noble/hashes/sha2";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
@@ -172,12 +172,14 @@ export function verifyDpopProof(input: {
 
     const signature = base64UrlToBytes(parts[2]);
     const signatureInputHash = sha256(new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
+    // RFC 7515 / RFC 9449 ES256 signatures from WebCrypto and OpenSSL are not low-S normalized.
     const verified = p256.verify(
       signature,
       signatureInputHash,
       publicKeyBytesFromJwk(header.value.jwk),
       {
         prehash: false,
+        lowS: false,
         format: "compact",
       },
     );
