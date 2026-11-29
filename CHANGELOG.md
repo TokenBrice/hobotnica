@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Refined the Obsidian Cockpit layout, thread context menus, keyboard navigation, scroll following, provider setup guidance, and the Needs You tray. Lazy-load the conversation stream and its styles to keep startup within the bundle budgets.
 - Reduced Cockpit rerenders and routed WebSocket events by thread. Added SQLite migration 003 for hot-query indexes and tightened bounded thread history paging.
 - Updated visible Hobotnica branding and retained compatibility with older HTML-render and provider protocol identifiers where existing sessions and clients rely on them.
+- Renamed `oxlint-plugin-t3code` to `oxlint-plugin-hobotnica`. Custom lint rules now use `hobotnica/*`, and the plugin pins `@oxlint/plugins` to Vite+'s bundled version.
 - Removed the obsolete `hobotnica app` command and the no-op `LegacyV1ThreadImporter` layer. Use `hobotnica open` to open a running server.
 - Raised the server’s Node.js minimum to 26.13.1 to match the workspace and CI. The Linux installer installs a themed icon, backs up modified service and desktop files, and can restart a matching active user service after an upgrade.
 

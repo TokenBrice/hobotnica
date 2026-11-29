@@ -288,7 +288,7 @@ export function NewThreadDraft({
     return spaceBelow < 280 && spaceAbove > spaceBelow;
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-evaluates upward popover flip when viewport resizes while workspace strategy dialog is open
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-evaluates upward popover flip when viewport resizes while workspace strategy dialog is open
   useEffect(() => {
     if (!workspaceMenuOpen) return;
     const handleResize = () => {
@@ -300,7 +300,7 @@ export function NewThreadDraft({
     };
   }, [measureWorkspaceFlipUp, workspaceMenuOpen]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses composer textarea once per explicit draft-start nonce even after a delayed lazy chunk mount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses composer textarea once per explicit draft-start nonce even after a delayed lazy chunk mount
   useEffect(() => {
     const nonce = preferredProjectNonce ?? 0;
     if (nonce <= 0 || nonce === lastFocusedNonceRef.current) return;
@@ -345,7 +345,7 @@ export function NewThreadDraft({
       : null;
   const loadingRefs = activeRefsFetchKey !== null && settledRefsFetchKey !== activeRefsFetchKey;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads Git refs/worktrees for the selected project when workspace menu is opened or worktree strategy is active
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads Git refs/worktrees for the selected project when workspace menu is opened or worktree strategy is active
   useEffect(() => {
     const root = effectiveProject?.workspaceRoot;
     if (!root || activeRefsFetchKey === null) return;
@@ -370,7 +370,7 @@ export function NewThreadDraft({
     };
   }, [activeRefsFetchKey, effectiveProject?.workspaceRoot, listVcsRefs]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes workspace popover on outside click or capture-phase Escape restoring trigger focus
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes workspace popover on outside click or capture-phase Escape restoring trigger focus
   useEffect(() => {
     if (!workspaceMenuOpen) return;
     const handleMouseDown = (event: MouseEvent) => {

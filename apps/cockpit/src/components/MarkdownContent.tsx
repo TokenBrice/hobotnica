@@ -501,7 +501,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
@@ -511,7 +511,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     };
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lazily loads highlightBridge and the WASM syntax highlighter for fenced code blocks on cold first mount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- lazily loads highlightBridge and the WASM syntax highlighter for fenced code blocks on cold first mount
   useEffect(() => {
     if (highlightsEngine !== null) return;
     let cancelled = false;
@@ -531,7 +531,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   const isFoldable = !streaming && lineCount >= CODE_FOLD_THRESHOLD;
   const isFolded = isFoldable && !expanded;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers full code text for right-click "Copy code block" even when folded or line-numbered
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers full code text for right-click "Copy code block" even when folded or line-numbered
   useEffect(() => {
     const el = blockRef.current;
     if (!el) return;
@@ -850,7 +850,7 @@ export const MarkdownContent = memo(function MarkdownContent({
     getCachedWordsMarkdown(),
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the lazy @pierre/words WASM markdown renderer off the initial bundle on cold first mount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads the lazy @pierre/words WASM markdown renderer off the initial bundle on cold first mount
   useEffect(() => {
     if (wordsEngine !== null) return;
     let cancelled = false;

@@ -260,7 +260,7 @@ function PermissionsPill({
   const label = activeOption?.label ?? runtimeMode;
   const isElevated = runtimeMode === "full-access";
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes permissions popover on outside click or Escape
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes permissions popover on outside click or Escape
   useEffect(() => {
     if (!menuOpen) return;
     const handleMouseDown = (event: MouseEvent) => {
@@ -532,7 +532,7 @@ export const Composer = memo(function Composer({
   const showSlashMenu = slashQuery !== null && !dismissedSlash && slashCommands.length > 0;
   const clampedSlashIndex = Math.min(slashIndex, Math.max(0, slashCommands.length - 1));
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls keyboard-selected slash command option into view inside the bounded menu
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scrolls keyboard-selected slash command option into view inside the bounded menu
   useEffect(() => {
     if (!showSlashMenu) return;
     slashMenuRef.current
@@ -540,7 +540,7 @@ export const Composer = memo(function Composer({
       ?.scrollIntoView?.({ block: "nearest" });
   }, [clampedSlashIndex, showSlashMenu]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets inline textarea height on empty draft and resizes smoothly when CSS field-sizing: content is unsupported
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- resets inline textarea height on empty draft and resizes smoothly when CSS field-sizing: content is unsupported
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -552,7 +552,7 @@ export const Composer = memo(function Composer({
     measureFallbackTextareaHeight(el);
   }, [storedDraft.text, textareaRef]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-measures fallback textarea height when container width changes due to resize, zoom, or panel toggle
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-measures fallback textarea height when container width changes due to resize, zoom, or panel toggle
   useEffect(() => {
     if (SUPPORTS_FIELD_SIZING_CONTENT || typeof globalThis.ResizeObserver !== "function") {
       return;

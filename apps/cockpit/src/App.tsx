@@ -241,13 +241,13 @@ function CockpitWorkspace() {
     }, 0);
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prefetches the lazy stream column once authenticated with an active thread so it overlaps WS hydration
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prefetches the lazy stream column once authenticated with an active thread so it overlaps WS hydration
   useEffect(() => {
     if (activeThreadId === null) return;
     void loadStreamColumn().catch(() => undefined);
   }, [activeThreadId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels stale delayed composer focus requests if the user switches away to another thread
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- cancels stale delayed composer focus requests if the user switches away to another thread
   useEffect(() => {
     if (
       pendingComposerFocusRef.current !== null &&
@@ -257,13 +257,13 @@ function CockpitWorkspace() {
     }
   }, [activeThreadId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs persisted stream width preference onto document root data attribute for CSS custom property
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- syncs persisted stream width preference onto document root data attribute for CSS custom property
   useEffect(() => {
     if (typeof globalThis.document === "undefined") return;
     globalThis.document.documentElement.dataset.streamWidth = streamWidth;
   }, [streamWidth]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks browser viewport width for responsive spatial grid presets
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks browser viewport width for responsive spatial grid presets
   useEffect(() => {
     const handleResize = () => {
       setViewportWidth(readViewportWidth());
@@ -319,7 +319,7 @@ function CockpitWorkspace() {
   );
   useRestoreFocus(layout.showInspector && layout.rightPanelAsOverlay, inspectorOverlayDialogRef);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expires stale Needs You focus target when no pending requests remain
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- expires stale Needs You focus target when no pending requests remain
   useEffect(() => {
     if (
       !hasNeedsYou &&
@@ -658,12 +658,12 @@ function CockpitWorkspace() {
   );
 
   const lightboxOpenRef = useRef(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors lightbox visibility for the mount-once capture-phase Escape arbiter
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mirrors lightbox visibility for the mount-once capture-phase Escape arbiter
   useLayoutEffect(() => {
     lightboxOpenRef.current = lightbox !== null;
   }, [lightbox]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers once at mount so this window capture listener runs before layer-local Escape handlers and closes only the topmost overlay
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers once at mount so this window capture listener runs before layer-local Escape handlers and closes only the topmost overlay
   useEffect(() => {
     const handleEscapeCapture = (event: KeyboardEvent) => {
       if (
@@ -700,7 +700,7 @@ function CockpitWorkspace() {
     };
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers global keyboard shortcuts (event.code for digits, event.key for letters/punctuation) and the bubble-phase panel Escape cascade on window
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers global keyboard shortcuts (event.code for digits, event.key for letters/punctuation) and the bubble-phase panel Escape cascade on window
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;

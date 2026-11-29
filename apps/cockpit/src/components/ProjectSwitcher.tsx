@@ -174,7 +174,7 @@ export function ProjectSwitcher({
     setOpen(true);
   }, [computeDefaultIndex, mode, selectableProjects]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses popover search input and closes popover on outside click or capture-phase Escape
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses popover search input and closes popover on outside click or capture-phase Escape
   useEffect(() => {
     if (!open) return;
     searchInputRef.current?.focus();
@@ -200,7 +200,7 @@ export function ProjectSwitcher({
 
   const clampedIndex = rows.length === 0 ? 0 : Math.min(activeIndex, rows.length - 1);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps keyboard-highlighted project option scrolled into view inside overflow listbox
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps keyboard-highlighted project option scrolled into view inside overflow listbox
   useEffect(() => {
     if (!open) return;
     optionRefs.current[clampedIndex]?.scrollIntoView?.({ block: "nearest" });

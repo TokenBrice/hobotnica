@@ -100,7 +100,7 @@ export function ModelPicker({
     }
   }
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consumes external Alt+M open trigger across mount boundaries
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- consumes external Alt+M open trigger across mount boundaries
   useEffect(() => {
     if (hasPendingOpenTrigger) {
       consumeModelPickerOpenNonce(normalizedTriggerNonce);
@@ -125,7 +125,7 @@ export function ModelPicker({
     [onChangeModelSelection, onSelectModel],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes popover on outside click (without stealing focus) or capture-phase Escape
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes popover on outside click (without stealing focus) or capture-phase Escape
   useEffect(() => {
     if (!isOpen) return;
     const handleMouseDown = (event: MouseEvent) => {

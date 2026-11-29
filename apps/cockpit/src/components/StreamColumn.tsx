@@ -49,7 +49,7 @@ export function StreamColumn({
   );
   const { textareaRef } = composer;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores requested composer focus once the lazy stream commits its textarea
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores requested composer focus once the lazy stream commits its textarea
   useLayoutEffect(() => {
     const targetThreadId = pendingComposerFocusRef.current;
     pendingComposerFocusRef.current = null;

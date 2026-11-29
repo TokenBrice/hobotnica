@@ -215,15 +215,12 @@ describe("check:changed", () => {
   it("runs the lint plugin tests only as an affected package", () => {
     const packages = readWorkspace();
     assert.strictEqual(
-      decide(["oxlint-plugin-t3code/index.ts"], packages, false).outputs.test_packages,
-      "@hobotnica/oxlint-plugin-t3code",
+      decide(["oxlint-plugin-hobotnica/index.ts"], packages, false).outputs.test_packages,
+      "oxlint-plugin-hobotnica",
     );
     const contracts = decide(["packages/contracts/src/settings.ts"], packages, false);
     assert.isTrue(contracts.outputs.test);
-    assert.notInclude(
-      contracts.outputs.test_packages.split(" "),
-      "@hobotnica/oxlint-plugin-t3code",
-    );
+    assert.notInclude(contracts.outputs.test_packages.split(" "), "oxlint-plugin-hobotnica");
   });
 
   it.each([

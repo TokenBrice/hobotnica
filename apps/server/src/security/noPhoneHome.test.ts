@@ -62,7 +62,7 @@ const EXCLUDED_DIRS = new Set([
   "testkit",
   "testUtils",
   "testFixtures",
-  "oxlint-plugin-t3code",
+  "oxlint-plugin-hobotnica",
 ]);
 
 const APP_AND_PACKAGE_EXTENSIONS = new Set([".ts", ".tsx", ".rs", ".css", ".html"]);

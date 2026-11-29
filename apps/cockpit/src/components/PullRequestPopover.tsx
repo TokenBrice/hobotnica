@@ -244,7 +244,7 @@ export function PullRequestPopover({
     [getPullRequestChecks, getPullRequestSummary, onPrimarySnapshot, primaryPrKey],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches live PR summary and checks when popover opens, PR identity changes, or refresh signal fires
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches live PR summary and checks when popover opens, PR identity changes, or refresh signal fires
   useEffect(() => {
     activePrKeyRef.current = activePrKey;
     if (activePrKey === null || selectedRepository === null || selectedNumber === null) {

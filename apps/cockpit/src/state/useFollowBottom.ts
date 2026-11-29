@@ -143,7 +143,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
   const onMeasureRef = useRef(onMeasure);
   const onReachTopRef = useRef(onReachTop);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest optional callbacks available to ResizeObserver, pagehide, and layout handlers without re-subscribing
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps latest optional callbacks available to ResizeObserver, pagehide, and layout handlers without re-subscribing
   useLayoutEffect(() => {
     readPersistedScrollRef.current = readPersistedScroll;
     onPersistScrollRef.current = onPersistScroll;
@@ -220,7 +220,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     }
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes debounced scroll position on window pagehide, scope switch, and unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- flushes debounced scroll position on window pagehide, scope switch, and unmount
   useEffect(() => {
     const handlePageHide = () => {
       flushPendingScrollPersist();
@@ -234,7 +234,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     };
   }, [flushPendingScrollPersist, scopeKey]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores persisted scroll once per scope, then follows bottom, holds a restored item anchor, or compensates rows inserted above the viewport
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores persisted scroll once per scope, then follows bottom, holds a restored item anchor, or compensates rows inserted above the viewport
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
@@ -304,7 +304,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     writeScrollTop,
   ]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-pins bottom (or a restored anchor) on ResizeObserver changes and drops follow on upward wheel/touch intent before the next resize can snap back
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-pins bottom (or a restored anchor) on ResizeObserver changes and drops follow on upward wheel/touch intent before the next resize can snap back
   useEffect(() => {
     const contentEl = contentRef.current;
     const scrollEl = scrollerRef.current;

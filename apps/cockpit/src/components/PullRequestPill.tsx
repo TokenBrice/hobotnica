@@ -166,7 +166,7 @@ export function PullRequestPill({ thread }: PullRequestPillProps) {
     setLivePrimary(snapshot);
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes PR popover on outside click or capture-phase Escape without cascading to panels underneath
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes PR popover on outside click or capture-phase Escape without cascading to panels underneath
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: MouseEvent) => {

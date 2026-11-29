@@ -283,7 +283,7 @@ function detachVisibilityListenerIfNeeded(): void {
 export function useClaudeVillePortraitStatus(enabled?: boolean): ClaudeVillePortraitStatus {
   const status = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- triggers a single lazy status fetch and attaches document visibility re-probe while portrait subscribers are mounted
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- triggers a single lazy status fetch and attaches document visibility re-probe while portrait subscribers are mounted
   useEffect(() => {
     if (enabled === false) return;
     enabledSubscriberCount += 1;

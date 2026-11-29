@@ -180,7 +180,7 @@ const MessageAttachments = memo(function MessageAttachments({
     [attachments],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mints inline asset URLs for all image attachments in a message so lightbox receives full gallery
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mints inline asset URLs for all image attachments in a message so lightbox receives full gallery
   useEffect(() => {
     if (imageAttachments.length === 0) return;
     let cancelled = false;
@@ -345,7 +345,7 @@ const UserMessageRow = memo(function UserMessageRow({
   const [hiddenLines, setHiddenLines] = useState(() => Math.max(1, lineCount - 8));
   const [copied, setCopied] = useState(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
@@ -355,7 +355,7 @@ const UserMessageRow = memo(function UserMessageRow({
     };
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures real prompt DOM overflow height while falling back deterministically when layout metrics are zero
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- measures real prompt DOM overflow height while falling back deterministically when layout metrics are zero
   useLayoutEffect(() => {
     const el = textRef.current;
     if (!el || item.text.length === 0) return;
@@ -555,7 +555,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
@@ -1166,7 +1166,7 @@ export const Timeline = memo(function Timeline({
       >(),
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prefetches the lazy Markdown renderer during browser idle time and cancels the schedule on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prefetches the lazy Markdown renderer during browser idle time and cancels the schedule on unmount
   useEffect(scheduleWordsMarkdownPrefetch, []);
 
   const syncScrollbarGutter = useCallback((el: HTMLDivElement) => {
@@ -1427,7 +1427,7 @@ export const Timeline = memo(function Timeline({
     });
   }, [captureScrollBaseline, hiddenCount, scrollerRef, visibleLimit]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the stable onReachTop callback pointed at the latest windowed show-earlier handler
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps the stable onReachTop callback pointed at the latest windowed show-earlier handler
   useLayoutEffect(() => {
     handleShowEarlierRef.current = handleShowEarlier;
   }, [handleShowEarlier]);

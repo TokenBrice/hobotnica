@@ -81,7 +81,7 @@ export function useRestoreFocus(
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- captures active element on open, focuses initial target if provided, and restores focus on close or unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- captures active element on open, focuses initial target if provided, and restores focus on close or unmount
   useEffect(() => {
     if (!open) {
       if (wasOpenRef.current) {

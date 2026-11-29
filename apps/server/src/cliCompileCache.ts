@@ -13,7 +13,7 @@ export function enableCliCompileCache(): void {
     if (NodeSea.isSea()) return;
     const cacheRoot =
       process.env.XDG_CACHE_HOME ||
-      // oxlint-disable-next-line t3code/no-global-process-runtime -- Runs before the CLI's Effect runtime loads.
+      // oxlint-disable-next-line hobotnica/no-global-process-runtime -- Runs before the CLI's Effect runtime loads.
       (process.platform === "linux" ? NodePath.join(NodeOS.homedir(), ".cache") : NodeOS.tmpdir());
     const directory = assertNotStockT3HomeSync(
       NodePath.join(cacheRoot, "hobotnica", "compile-cache"),

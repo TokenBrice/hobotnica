@@ -121,7 +121,7 @@ export function HtmlRenderFrame({
     pendingExternalLink?.attachmentId === meta.attachmentId ? pendingExternalLink.url : null;
   const showCollapseToggle = frameHeight > TALL_RENDER_THRESHOLD_PX || collapsed;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mount lifetime so manual reload promises ignore updates after unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mount lifetime so manual reload promises ignore updates after unmount
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -156,7 +156,7 @@ export function HtmlRenderFrame({
     [mintAssetUrl],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mints a short-lived signed asset URL for the sandboxed iframe
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mints a short-lived signed asset URL for the sandboxed iframe
   useEffect(() => {
     mintFrameUrl(meta.attachmentId, meta.title);
     return () => {
@@ -164,7 +164,7 @@ export function HtmlRenderFrame({
     };
   }, [meta.attachmentId, meta.title, mintFrameUrl]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bridges postMessage events scoped strictly to this opaque-origin iframe
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- bridges postMessage events scoped strictly to this opaque-origin iframe
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const frameWindow = iframeRef.current?.contentWindow;

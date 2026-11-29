@@ -163,7 +163,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
   const [renderState, setRenderState] = useState<"loading" | "ready" | "error">("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears mounted SVG nodes and pending timers when diagram unmounts
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears mounted SVG nodes and pending timers when diagram unmounts
   useEffect(() => {
     return () => {
       if (errorTimerRef.current !== null) {
@@ -179,7 +179,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
     };
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lazily loads pele and mounts sanitized Mermaid SVG while keeping the last valid diagram visible during streaming edits
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- lazily loads pele and mounts sanitized Mermaid SVG while keeping the last valid diagram visible during streaming edits
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;

@@ -48,22 +48,18 @@ const EXCLUDED_DIRS = new Set([
   "testkit",
   "testUtils",
   "testFixtures",
-  "oxlint-plugin-t3code",
+  "oxlint-plugin-hobotnica",
 ]);
 
 /**
  * Tight per-file allowlist strictly for Stage 0.1 coexistence guards (refusing stock ~/.t3 /
- * scrubbing ambient T3CODE_*) and custom oxlint rule-ID disable directives.
+ * scrubbing ambient T3CODE_*).
  */
 const ALLOWED_PRODUCTION_MATCHES: Readonly<Record<string, RegExp>> = {
   "packages/shared/src/testing/providerEnv.ts": /^\s*"T3CODE_",\s*$/,
   "apps/server/src/project/WorktreeSetupRunner.ts":
     /\/\^\(\?:T3CODE\|HOBOTNICA\)_\/iu\.test\(key\)/,
 };
-
-function isOxlintRuleComment(line: string): boolean {
-  return /\/\/\s*oxlint-disable(?:-next-line|-line)?\s+t3code\//.test(line);
-}
 
 function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
   const results: Array<string> = [];
@@ -236,7 +232,6 @@ describe("Stage 1c-3 MCP identity gate", () => {
       const lines = NodeFS.readFileSync(absolutePath, "utf8").split(/\r?\n/u);
       lines.forEach((line, index) => {
         if (!LEGACY_IDENTITY_PATTERN.test(line)) return;
-        if (isOxlintRuleComment(line)) return;
         if (allowedLinePattern?.test(line)) return;
         violations.push(`${relativePath}:${index + 1}: ${line.trim()}`);
       });

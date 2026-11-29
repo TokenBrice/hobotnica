@@ -95,7 +95,7 @@ function useCopyState() {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
   useEffect(() => {
     return () => {
       if (timerRef.current !== null) {
@@ -253,7 +253,7 @@ function ViewedImagePreview({
       });
   }, [mintAssetUrl, path, threadId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mints signed media asset URL when expanded image preview mounts
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mints signed media asset URL when expanded image preview mounts
   useEffect(() => {
     fetchImageUrl();
     return () => {
@@ -330,7 +330,7 @@ function CommandExecutionExpanded({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const followTailRef = useRef(true);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to live command output stream only while row is expanded
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribes to live command output stream only while row is expanded
   useEffect(() => {
     subscribeCommandOutput(threadId, item.id);
     return () => {
@@ -346,7 +346,7 @@ function CommandExecutionExpanded({
   const isLoadingOmitted = text.length === 0 && Boolean(item.outputOmitted) && liveOutput === null;
   const containsAnsi = text.length > 0 && hasAnsiEscape(text);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lazily loads WASM ANSI renderer only when command output contains ANSI escapes
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- lazily loads WASM ANSI renderer only when command output contains ANSI escapes
   useEffect(() => {
     if (!containsAnsi || ansiRenderer !== null) return;
     let cancelled = false;
@@ -360,7 +360,7 @@ function CommandExecutionExpanded({
     };
   }, [ansiRenderer, containsAnsi]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pins terminal output tail to bottom before paint while command is actively streaming
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- pins terminal output tail to bottom before paint while command is actively streaming
   useLayoutEffect(() => {
     if (!isRunning || !followTailRef.current || text.length === 0) return;
     const el = bodyRef.current;
@@ -545,7 +545,7 @@ function DynamicToolExpanded({
       });
   }, [getTurnItem, item.id, threadId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates omitted tool output on demand when expanded
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates omitted tool output on demand when expanded
   useEffect(() => {
     if (!item.outputOmitted) return;
     requestHydration();
@@ -665,7 +665,7 @@ function SubagentExpanded({
 }) {
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates omitted subagent prompt/result on demand when expanded
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates omitted subagent prompt/result on demand when expanded
   useEffect(() => {
     if (!item.promptOmitted && !item.resultOmitted) return;
     void getTurnItem(threadId, item.id).catch(() => undefined);

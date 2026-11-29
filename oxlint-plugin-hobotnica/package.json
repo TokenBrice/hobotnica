@@ -1,11 +1,11 @@
 {
-  "name": "@hobotnica/oxlint-plugin-t3code",
+  "name": "oxlint-plugin-hobotnica",
   "private": true,
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/TokenBrice/hobotnica.git",
-    "directory": "oxlint-plugin-t3code"
+    "directory": "oxlint-plugin-hobotnica"
   },
   "type": "module",
   "scripts": {
@@ -13,7 +13,7 @@
     "test": "vp test run --config ../vite.config.ts --dir ."
   },
   "dependencies": {
-    "@oxlint/plugins": "^1.95.0",
+    "@oxlint/plugins": "1.94.0",
     "effect": "catalog:"
   },
   "devDependencies": {

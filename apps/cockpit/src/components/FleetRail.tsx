@@ -196,7 +196,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const menuListRef = useRef<HTMLDivElement | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending ClaudeVille status feedback timer on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending ClaudeVille status feedback timer on unmount
   useEffect(() => {
     return () => {
       if (cvTimerRef.current !== null) {
@@ -205,7 +205,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
     };
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the row action menu on outside pointerdown or Escape
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes the row action menu on outside pointerdown or Escape
   useEffect(() => {
     if (!menuOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
@@ -819,7 +819,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const project = thread ? (projectsById[thread.projectId] ?? null) : null;
   const cwd = thread?.worktreePath ?? project?.workspaceRoot ?? null;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls highlighted wave header into view when targeted from the timeline
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scrolls highlighted wave header into view when targeted from the timeline
   useEffect(() => {
     if (!highlightedWaveId) return;
     const headerEl = waveHeaderRefs.current.get(highlightedWaveId);

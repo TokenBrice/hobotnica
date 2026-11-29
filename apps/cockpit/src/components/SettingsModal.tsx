@@ -1012,7 +1012,7 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
     [providers],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Antigravity auth state stream only while the Providers tab is visible
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribes to Antigravity auth state stream only while the Providers tab is visible
   useEffect(() => {
     if (!open || !active) return;
     const ids =
@@ -1354,7 +1354,7 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
   const [autoSettleError, setAutoSettleError] = useState<string | null>(null);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears inline Saved feedback timer on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears inline Saved feedback timer on unmount
   useEffect(() => {
     return () => {
       if (savedTimerRef.current !== null) {
@@ -2199,7 +2199,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
   useRestoreFocus(open, dialogRef);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs tablist aria-orientation with responsive horizontal/vertical layout on viewport resize
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- syncs tablist aria-orientation with responsive horizontal/vertical layout on viewport resize
   useEffect(() => {
     if (!open) return;
     const handleResize = () => {
@@ -2212,7 +2212,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
     };
   }, [open]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- traps Tab focus and intercepts Escape in capture phase while modal is open
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- traps Tab focus and intercepts Escape in capture phase while modal is open
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {

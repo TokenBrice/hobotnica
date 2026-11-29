@@ -23,7 +23,7 @@ export const ElapsedTimer = memo(function ElapsedTimer({
 }: ElapsedTimerProps) {
   const spanRef = useRef<HTMLSpanElement | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes DOM node directly to the shared zero-render elapsed timer registry
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribes DOM node directly to the shared zero-render elapsed timer registry
   useEffect(() => {
     const element = spanRef.current;
     if (!element) return;

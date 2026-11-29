@@ -1,5 +1,5 @@
 const TICK_INTERVAL_MS = 1_000;
-// oxlint-disable-next-line t3code/no-em-dash-copy -- missing-timestamp placeholder glyph, not prose copy
+// oxlint-disable-next-line hobotnica/no-em-dash-copy -- missing-timestamp placeholder glyph, not prose copy
 const EMPTY_DURATION_PLACEHOLDER = "—";
 
 const QUIET_DURATION_THRESHOLD_MS = 90_000;

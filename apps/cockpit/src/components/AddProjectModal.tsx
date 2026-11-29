@@ -398,7 +398,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
   useRestoreFocus(true, sourcesInputRef);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- traps Tab, binds capture-phase Escape, and cleans up idle clone subscriptions on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- traps Tab, binds capture-phase Escape, and cleans up idle clone subscriptions on unmount
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -425,7 +425,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     };
   }, [onClose, unsubscribeProjectClones]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses primary input whenever modal switches views
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses primary input whenever modal switches views
   useEffect(() => {
     if (view === "sources") sourcesInputRef.current?.focus();
     else if (view === "new") newNameInputRef.current?.focus();
@@ -467,7 +467,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
       ? browseFetchError.message
       : null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches directory listing for local folder browser with monotonic stale-response guard
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches directory listing for local folder browser with monotonic stale-response guard
   useEffect(() => {
     if (view !== "local" || activeBrowseKey === null) return;
     const seq = ++requestSeqRef.current;
@@ -508,7 +508,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const activeCloneSnapshot: WireProjectCloneSnapshot | null =
     activeCloneId !== null ? (projectClonesById[activeCloneId] ?? null) : null;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- notifies parent and closes modal once an active project clone reaches terminal completion
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- notifies parent and closes modal once an active project clone reaches terminal completion
   useEffect(() => {
     if (activeCloneSnapshot === null) return;
     if (
@@ -600,7 +600,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const clampedSourceIndex =
     filteredSources.length === 0 ? 0 : Math.min(sourceIndex, filteredSources.length - 1);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls keyboard-selected source option into view inside listbox
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scrolls keyboard-selected source option into view inside listbox
   useEffect(() => {
     if (view !== "sources") return;
     sourceOptionRefs.current[clampedSourceIndex]?.scrollIntoView?.({ block: "nearest" });
@@ -719,7 +719,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const clampedLocalIndex =
     visibleEntries.length === 0 ? 0 : Math.min(localSelectedIndex, visibleEntries.length - 1);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls keyboard-selected folder entry into view inside overflow listbox
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scrolls keyboard-selected folder entry into view inside overflow listbox
   useEffect(() => {
     if (view !== "local") return;
     localOptionRefs.current[clampedLocalIndex]?.scrollIntoView?.({ block: "nearest" });

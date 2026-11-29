@@ -1430,7 +1430,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     [childMissingTargets, ownMissingTargets],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates missing root and subagent turn item payloads on demand and records terminal fetch failures
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates missing root and subagent turn item payloads on demand and records terminal fetch failures
   useEffect(() => {
     if (missingTargets.length === 0) return;
     let cancelled = false;
@@ -1562,7 +1562,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     });
   }
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consumes store focusNeedsYou nonce once, focusing matched card container safely without auto-focusing Approve
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- consumes store focusNeedsYou nonce once, focusing matched card container safely without auto-focusing Approve
   useEffect(() => {
     if (effectiveFocusNonce <= 0 || effectiveFocusNonce <= consumedFocusNeedsYouNonce) return;
     if (totalActions === 0) return;

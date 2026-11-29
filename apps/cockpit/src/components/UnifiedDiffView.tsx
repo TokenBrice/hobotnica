@@ -310,7 +310,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   const [copied, setCopied] = useState(false);
   const [showFull, setShowFull] = useState(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {

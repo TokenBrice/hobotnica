@@ -656,12 +656,12 @@ export function ModelPickerPopover({
     openSettingsModal("providers");
   }, [onClose, openSettingsModal]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the search input once when the popover mounts
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses the search input once when the popover mounts
   useEffect(() => {
     searchInputRef.current?.focus();
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches capture-phase Ctrl+1..9 quick-select listener using event.code for AZERTY safety
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- attaches capture-phase Ctrl+1..9 quick-select listener using event.code for AZERTY safety
   useEffect(() => {
     const handleQuickSelect = (event: KeyboardEvent) => {
       if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;

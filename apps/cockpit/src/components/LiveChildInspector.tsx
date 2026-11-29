@@ -362,7 +362,7 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copyRequestRef = useRef(0);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases clipboard feedback timer and invalidates pending writes on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- releases clipboard feedback timer and invalidates pending writes on unmount
   useEffect(
     () => () => {
       copyRequestRef.current += 1;
@@ -508,14 +508,14 @@ function LiveChildInspectorBody({
 
   const target = inspectedChild.target;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores focus to inspector container after j/k or sibling switch remounts body
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores focus to inspector container after j/k or sibling switch remounts body
   useEffect(() => {
     if (!pendingSiblingFocusRef.current) return;
     pendingSiblingFocusRef.current = false;
     inspectorRef?.current?.focus();
   }, [inspectorRef, pendingSiblingFocusRef]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks viewport width for narrow/quarter-tile navigation controls
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks viewport width for narrow/quarter-tile navigation controls
   useEffect(() => {
     if (showNavToggle !== undefined && onBack !== undefined) return;
     const handleResize = () => {
@@ -527,7 +527,7 @@ function LiveChildInspectorBody({
     };
   }, [onBack, showNavToggle]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending feedback timer on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending feedback timer on unmount
   useEffect(() => {
     return () => {
       if (cvTimerRef.current !== null) {
@@ -536,7 +536,7 @@ function LiveChildInspectorBody({
     };
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the header More menu on outside pointerdown or Escape
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes the header More menu on outside pointerdown or Escape
   useEffect(() => {
     if (!moreMenuOpen) return;
     const handlePointerDown = (event: PointerEvent) => {

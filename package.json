@@ -41,7 +41,7 @@
     "test:cached": "node scripts/test-cached.ts",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
-    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules oxlint-plugin-t3code/node_modules scripts/node_modules apps/*/dist packages/*/dist apps/desktop/target apps/desktop/gen/schemas .vite-plus apps/*/.vite-plus packages/*/.vite-plus",
+    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules oxlint-plugin-hobotnica/node_modules scripts/node_modules apps/*/dist packages/*/dist apps/desktop/target apps/desktop/gen/schemas .vite-plus apps/*/.vite-plus packages/*/.vite-plus",
     "sync:repos": "node scripts/sync-reference-repos.ts"
   },
   "devDependencies": {

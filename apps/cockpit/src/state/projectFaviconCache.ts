@@ -476,7 +476,7 @@ export function useProjectFaviconState(
     () => EMPTY_FAVICON_STATE,
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mounted subscribers, triggers favicon URL minting, and schedules proactive renewal
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mounted subscribers, triggers favicon URL minting, and schedules proactive renewal
   useEffect(() => {
     if (cwd === null || key === null) return;
     const registrationEpoch = cacheEpoch;

@@ -1,13 +1,13 @@
-/* oxlint-disable t3code/no-unscoped-has -- the fixtures are invalid on purpose */
+/* oxlint-disable hobotnica/no-unscoped-has -- the fixtures are invalid on purpose */
 import { assert, describe } from "@effect/vitest";
 
 import { createOxlintRuleHarness } from "../test/utils.ts";
 
-const rule = createOxlintRuleHarness("t3code/no-unscoped-has", {
+const rule = createOxlintRuleHarness("hobotnica/no-unscoped-has", {
   filename: "fixture.tsx",
 });
 
-describe("t3code/no-unscoped-has", () => {
+describe("hobotnica/no-unscoped-has", () => {
   rule.valid(
     "allows :has() on the element itself",
     `const className = "[&:has([data-slot=icon])]:ps-2";`,

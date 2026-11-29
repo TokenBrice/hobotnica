@@ -257,7 +257,7 @@ async function main(): Promise<void> {
     });
 
     // 0. Assert default bind (no --host) listened strictly on 127.0.0.1
-    // oxlint-disable-next-line t3code/no-global-process-runtime -- standalone zero-Effect Node smoke script
+    // oxlint-disable-next-line hobotnica/no-global-process-runtime -- standalone zero-Effect Node smoke script
     if (NodeOS.platform() === "linux" && serverChild.pid !== undefined) {
       const ssOut = NodeChildProcess.execFileSync("ss", ["-H", "-ltnp"], { encoding: "utf8" });
       const listenLine = ssOut

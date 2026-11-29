@@ -18,7 +18,7 @@ export function useViewportClampX(
     readonly shiftX: number;
   }>({ anchorKey, shiftX: 0 });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clamps horizontal popover translateX within viewport margins on open, anchor change, and window resize
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clamps horizontal popover translateX within viewport margins on open, anchor change, and window resize
   useLayoutEffect(() => {
     if (!open) return;
 
@@ -73,7 +73,7 @@ export function useViewportFlipY(
     ViewportVerticalFit & { readonly preferred: "top" | "bottom" }
   >({ preferred, placement: preferred, maxHeightPx: null });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures anchor space above/below on open, window resize, and popover ResizeObserver changes to flip and height-clamp the popover before paint
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- measures anchor space above/below on open, window resize, and popover ResizeObserver changes to flip and height-clamp the popover before paint
   useLayoutEffect(() => {
     const fitToViewport = () => {
       const el = ref.current;

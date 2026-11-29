@@ -199,7 +199,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     threadSubagents,
   ]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- debounces server-side thread & message search across settled threads
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- debounces server-side thread & message search across settled threads
   useEffect(() => {
     const trimmed = query.trim();
     if (trimmed.length < MIN_REMOTE_SEARCH_LENGTH) {
@@ -783,7 +783,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     return firstEnabledIndex;
   }, [allEntries, firstEnabledIndex, selectedIndex]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps keyboard-highlighted palette option scrolled into view inside overflow listbox
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps keyboard-highlighted palette option scrolled into view inside overflow listbox
   useEffect(() => {
     const activeEl = optionRefs.current[clampedIndex];
     activeEl?.scrollIntoView?.({ block: "nearest" });

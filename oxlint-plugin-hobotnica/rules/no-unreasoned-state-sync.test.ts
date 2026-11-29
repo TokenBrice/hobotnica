@@ -3,13 +3,13 @@ import { assert, describe } from "@effect/vitest";
 import { createOxlintRuleHarness } from "../test/utils.ts";
 
 const reports = (output: string) =>
-  output.match(/t3code\(no-unreasoned-state-sync\)/g)?.length ?? 0;
+  output.match(/hobotnica\(no-unreasoned-state-sync\)/g)?.length ?? 0;
 const lint = (filename: string) =>
-  createOxlintRuleHarness("t3code/no-unreasoned-state-sync", { filename });
+  createOxlintRuleHarness("hobotnica/no-unreasoned-state-sync", { filename });
 
 const component = lint("apps/cockpit/src/Panel.tsx");
 
-describe("t3code/no-unreasoned-state-sync", () => {
+describe("hobotnica/no-unreasoned-state-sync", () => {
   component.invalid(
     "reports every effect hook, including member calls",
     `import React, { useEffect } from "react";
@@ -41,7 +41,7 @@ const alias = useEffect;
   component.valid(
     "accepts an effect whose suppression states its reason",
     `export function Panel() {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the window's resize events
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribes to the window's resize events
   React.useEffect(() => {});
   return null;
 }

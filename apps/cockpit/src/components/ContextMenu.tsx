@@ -137,7 +137,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
   );
   const [openSubmenu, setOpenSubmenu] = useState<SubmenuPlacement | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clamps floating primary menu coordinates to measured DOM bounds and focuses menu for keyboard navigation
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clamps floating primary menu coordinates to measured DOM bounds and focuses menu for keyboard navigation
   useLayoutEffect(() => {
     const el = primaryMenuRef.current;
     if (!el) return;
@@ -154,7 +154,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
     el.focus({ preventScroll: true });
   }, [menu.align, menu.x, menu.y]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clamps floating submenu coordinates to measured DOM bounds and focuses first item on keyboard open
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clamps floating submenu coordinates to measured DOM bounds and focuses first item on keyboard open
   useLayoutEffect(() => {
     const el = submenuRef.current;
     if (openSubmenu === null || !el) return;
@@ -169,7 +169,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
     }
   }, [openSubmenu]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses floating context menu on outside mousedown, capture-phase Escape/Tab, scroll, resize, or window blur
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- dismisses floating context menu on outside mousedown, capture-phase Escape/Tab, scroll, resize, or window blur
   useEffect(() => {
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;

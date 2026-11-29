@@ -86,7 +86,7 @@ export function AgentPortrait({
 
   const lastReportedReadyRef = useRef<boolean | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- notifies parent callback when portrait readiness transitions between fallback and loaded image
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- notifies parent callback when portrait readiness transitions between fallback and loaded image
   useEffect(() => {
     if (lastReportedReadyRef.current === isReady) return;
     lastReportedReadyRef.current = isReady;

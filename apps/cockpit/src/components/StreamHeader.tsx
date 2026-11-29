@@ -174,7 +174,7 @@ export const StreamHeader = memo(function StreamHeader({
     }
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores keyboard focus to the title button after cancelling inline title edit via Escape
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores keyboard focus to the title button after cancelling inline title edit via Escape
   useEffect(() => {
     if (!editingTitle && restoreTitleFocusRef.current) {
       restoreTitleFocusRef.current = false;

@@ -194,7 +194,7 @@ interface RemoteNavSearchRow {
 function useNowMinute(): number {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes relative age labels once per minute with a single shared timer
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- refreshes relative age labels once per minute with a single shared timer
   useEffect(() => {
     const timerId = setInterval(() => {
       setNowMs(Date.now());
@@ -499,7 +499,7 @@ function useRowDeleteFocus(confirmDelete: boolean) {
   const deleteTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreDeleteFocusRef = useRef(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps keyboard focus inside row delete confirmation and restores focus to delete trigger on cancel
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps keyboard focus inside row delete confirmation and restores focus to delete trigger on cancel
   useEffect(() => {
     if (confirmDelete) {
       cancelDeleteButtonRef.current?.focus();
@@ -1173,7 +1173,7 @@ export const NavRail = memo(function NavRail({
 
   useRestoreFocus(isOverlay, searchInputRef);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up window pointer drag listeners and body cursor state if NavRail unmounts mid-drag
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- cleans up window pointer drag listeners and body cursor state if NavRail unmounts mid-drag
   useEffect(
     () => () => {
       dragCleanupRef.current?.();
@@ -1182,7 +1182,7 @@ export const NavRail = memo(function NavRail({
     [],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes overlay navigation drawer on Escape in half-tile mode
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes overlay navigation drawer on Escape in half-tile mode
   useEffect(() => {
     if (!isOverlay || !onCloseOverlay) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1688,7 +1688,7 @@ export const NavRail = memo(function NavRail({
     win.addEventListener("blur", onCancel);
   };
   const dragPointerDownRef = useRef(handleCardDragPointerDown);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pointer events and drops need the committed drag handler and visible order across card memoization
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- pointer events and drops need the committed drag handler and visible order across card memoization
   useLayoutEffect(() => {
     dragPointerDownRef.current = handleCardDragPointerDown;
     latestNavRef.current = { flatThreads, orderKeyOverrides: activeOrderKeyOverrides };
@@ -1829,7 +1829,7 @@ export const NavRail = memo(function NavRail({
   const olderSettledBefore = shell.olderSettled?.before;
   const remoteSearchKey = `${effectiveSelectedProjectId ?? ""}\0${normalizedQuery}`;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- debounces server-side search across older settled history when sidebar query has 2+ characters
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- debounces server-side search across older settled history when sidebar query has 2+ characters
   useEffect(() => {
     if (normalizedQuery.length < MIN_REMOTE_SEARCH_LENGTH) {
       searchSeqRef.current += 1;

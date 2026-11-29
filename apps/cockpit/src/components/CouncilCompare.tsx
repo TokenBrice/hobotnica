@@ -399,7 +399,7 @@ export function CouncilCompare({
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks container width via ResizeObserver (with viewport resize fallback) to cap visible columns cleanly
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks container width via ResizeObserver (with viewport resize fallback) to cap visible columns cleanly
   useEffect(() => {
     const syncFromWindow = () => {
       setIsHalfTileViewport(readIsHalfTileViewport());
@@ -428,7 +428,7 @@ export function CouncilCompare({
     };
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mount lifetime so in-flight hydrations ignore updates only after unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mount lifetime so in-flight hydrations ignore updates only after unmount
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -436,7 +436,7 @@ export function CouncilCompare({
     };
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets per-thread hydration tracking when switching compare thread
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- resets per-thread hydration tracking when switching compare thread
   useEffect(() => {
     activeThreadIdRef.current = threadId;
     inFlightHydrationIdsRef.current.clear();
@@ -444,7 +444,7 @@ export function CouncilCompare({
     failedHydrationIdsRef.current.clear();
   }, [threadId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates omitted subagent results via unary getTurnItem and retries failed fetches upon reconnect without aborting on telemetry ticks
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates omitted subagent results via unary getTurnItem and retries failed fetches upon reconnect without aborting on telemetry ticks
   useEffect(() => {
     const reconnected =
       connectionState === "connected" && prevConnectionStateRef.current !== "connected";
@@ -486,7 +486,7 @@ export function CouncilCompare({
     }
   }, [candidateEntries, connectionState, getTurnItem, threadId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes Council Compare takeover when Escape is pressed
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes Council Compare takeover when Escape is pressed
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (

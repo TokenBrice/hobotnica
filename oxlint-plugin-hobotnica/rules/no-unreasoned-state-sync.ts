@@ -32,9 +32,9 @@ const MESSAGE =
   "or a resource held until unmount. " +
   "Moving the same logic into a ref or store to dodge this rule is not a fix. " +
   "If the effect does that, name what it keeps in step on the line above: " +
-  "`// oxlint-disable-next-line t3code/no-unreasoned-state-sync -- <what it syncs with and why>`.";
+  "`// oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- <what it syncs with and why>`.";
 
-// Every kept effect carries its reason in the suppression above it; t3code/require-suppression-reason
+// Every kept effect carries its reason in the suppression above it; hobotnica/require-suppression-reason
 // rejects a suppression that does not say why.
 export default defineRule({
   meta: {
