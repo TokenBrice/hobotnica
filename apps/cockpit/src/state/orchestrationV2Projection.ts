@@ -428,6 +428,7 @@ export function applyOrchestrationV2ProjectionEvent(
     }
     case "node.updated":
       return { ...base, nodes: upsertEntity(base.nodes, event.payload) };
+    case "delegated_task.paused":
     case "subagent.updated":
       return {
         ...base,

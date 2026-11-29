@@ -17,6 +17,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   isDeliveredProviderTurn,
+  isRuntimeModeAbove,
   parseGoalCommand,
   RunId,
   RunAttemptId,
@@ -54,6 +55,7 @@ import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
+import { exceededDispatchModeLimit, unrecordedContinuationModes } from "./DispatchModeLimit.ts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
@@ -995,8 +997,31 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const resolvedRuntimePolicy = resolvedPolicy.success;
+      const capCeiling =
+        run.requiredNativeSessionId === undefined
+          ? undefined
+          : (run.turnLimitContinuationModes ?? unrecordedContinuationModes);
+      const resolvedRuntimePolicy =
+        capCeiling === undefined ||
+        isRuntimeModeAbove(capCeiling.runtimeMode, resolvedPolicy.success.maxRuntimeMode)
+          ? resolvedPolicy.success
+          : { ...resolvedPolicy.success, maxRuntimeMode: capCeiling.runtimeMode };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      if (
+        capCeiling !== undefined &&
+        exceededDispatchModeLimit(capCeiling, projection.thread) !== undefined
+      ) {
+        yield* settleStartFailure({
+          signal: "delegated-continuation-above-ceiling",
+          title: "Thread mode exceeds the capped attempt's authority",
+          error: new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: providerThread.driver,
+            detail:
+              "Lower the thread modes to continue the delegated task in its original session.",
+          }),
+        });
+        return;
+      }
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );
@@ -1058,7 +1083,25 @@ export const layer: Layer.Layer<
         );
         providerTurns = providerTurns.map((turn) => repairedTurns.get(turn.id) ?? turn);
       }
-      const brokenNativeThread = providerThread.status === "error";
+      const requiredSessionId = run.requiredNativeSessionId;
+      const failRequiredSession = (detail: string) =>
+        settleStartFailure({
+          signal: "required-native-session-unavailable",
+          title: "Delegated continuation could not reopen its session",
+          error: new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: providerThread.driver,
+            detail,
+          }),
+        });
+      if (
+        requiredSessionId !== undefined &&
+        providerThread.nativeThreadRef?.nativeId !== requiredSessionId
+      ) {
+        yield* failRequiredSession("The original native session reference is unavailable.");
+        return;
+      }
+      const brokenNativeThread =
+        requiredSessionId === undefined && providerThread.status === "error";
       // Opened without the broken native id, a session that was not live starts fresh.
       const opensFreshSession =
         brokenNativeThread &&
@@ -1076,6 +1119,7 @@ export const layer: Layer.Layer<
           ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
             ? {}
             : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+          ...(requiredSessionId === undefined ? {} : { requireInitialNativeThread: true }),
           ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
             ? {}
             : {
@@ -1536,7 +1580,7 @@ export const layer: Layer.Layer<
       let portableForkFallback: OrchestrationV2ContextHandoff | undefined;
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
       const loadedProviderThread = yield* Effect.gen(function* () {
-        if (nativeForkTransfer !== undefined) {
+        if (nativeForkTransfer !== undefined && requiredSessionId === undefined) {
           let sourceProjection = yield* projectionStore.getThreadRecords(
             nativeForkTransfer.sourceThreadId,
             ["runs", "providerThreads", "attempts", "providerTurns"],
@@ -1858,6 +1902,7 @@ export const layer: Layer.Layer<
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,
                 importedNativeSession,
+                ...(requiredSessionId === undefined ? {} : { requireExistingNativeThread: true }),
               }),
         );
         if (resumed._tag === "Success") {
@@ -1877,6 +1922,12 @@ export const layer: Layer.Layer<
             Effect.catchTags({ ContextHandoffBudgetError: () => Effect.succeed(false) }),
           );
           if (fits) return resumed.success;
+          if (requiredSessionId !== undefined) {
+            yield* failRequiredSession(
+              "The continuation exceeds the original session's context budget.",
+            );
+            return undefined;
+          }
           const freshThread = { ...resumed.success, nativeThreadRef: null };
           const freshContext = handoffContextForThread(freshThread);
           const { handoff } = yield* recoveryHandoff;
@@ -1900,7 +1951,8 @@ export const layer: Layer.Layer<
         // resumed it without answering. A fresh session would split the conversation.
         if (
           resumed._tag === "Failure" &&
-          (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
+          (requiredSessionId !== undefined ||
+            resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
             outcomeUnknown(resumed.failure))
         ) {
           return yield* loadFromProvider(Effect.fail(resumed.failure));
@@ -2057,6 +2109,13 @@ export const layer: Layer.Layer<
         return replacement;
       });
       if (loadedProviderThread === undefined) return;
+      if (
+        requiredSessionId !== undefined &&
+        loadedProviderThread.nativeThreadRef?.nativeId !== requiredSessionId
+      ) {
+        yield* failRequiredSession("The provider did not reopen the original native session.");
+        return;
+      }
       if (!(yield* isCurrentAttemptInStatus("starting"))) {
         return;
       }
@@ -2441,6 +2500,7 @@ export const layer: Layer.Layer<
           ) + 1,
         resume: manualResume && unsentResumeMessage === undefined,
         nativeThreadHasTurns:
+          requiredSessionId !== undefined ||
           nativeInputRunIds.size > 0 ||
           (legacyInputRunIds.size > 0 &&
             sameNativeThread &&

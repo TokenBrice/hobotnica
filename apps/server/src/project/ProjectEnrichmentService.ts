@@ -1,4 +1,4 @@
-import type { RepositoryIdentity, TeamRoster } from "@hobotnica/contracts";
+import type { ProviderInteractionMode, RepositoryIdentity, TeamRoster } from "@hobotnica/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -26,6 +26,7 @@ const DEFAULT_FAILURE_TTL = Duration.seconds(5);
 
 export interface ProjectEnrichment {
   readonly repositoryIdentity: RepositoryIdentity | null;
+  readonly fileDefaultInteractionMode?: ProviderInteractionMode | null;
   readonly repoTeamRosters?: ReadonlyArray<TeamRoster>;
   readonly faviconPath: string | null;
   readonly repositoryIdentityResolved: boolean;
@@ -152,13 +153,10 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       }),
     },
   );
-  const repoTeamRostersCache = yield* Cache.makeWith(
-    (workspaceRoot: string) =>
-      projectFiles
-        .load(workspaceRoot)
-        .pipe(Effect.map((file) => Option.getOrUndefined(file)?.teamRosters)),
-    { capacity: cacheCapacity, timeToLive: () => DEFAULT_SUCCESS_TTL },
-  );
+  const projectFileCache = yield* Cache.makeWith(projectFiles.load, {
+    capacity: cacheCapacity,
+    timeToLive: () => DEFAULT_SUCCESS_TTL,
+  });
   const makeWorkLane = Effect.gen(function* () {
     const pendingRoots = yield* Ref.make<ReadonlySet<string>>(new Set());
     const queue = yield* Effect.acquireRelease(Queue.dropping<string>(maxPending), (queue) =>
@@ -318,9 +316,13 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
   const getAvailable: ProjectEnrichmentService["Service"]["getAvailable"] = Effect.fnUntraced(
     function* (workspaceRoot) {
       const available = yield* peek(workspaceRoot);
-      const repoTeamRosters = yield* Cache.get(repoTeamRostersCache, workspaceRoot);
+      const file = Option.getOrUndefined(yield* Cache.get(projectFileCache, workspaceRoot));
       yield* request(workspaceRoot);
-      return { ...available, ...(repoTeamRosters?.length ? { repoTeamRosters } : {}) };
+      return {
+        ...available,
+        fileDefaultInteractionMode: file?.defaultInteractionMode ?? null,
+        ...(file?.teamRosters?.length ? { repoTeamRosters: file.teamRosters } : {}),
+      };
     },
   );
 
@@ -344,7 +346,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
               lastRepositoryIdentities.delete(workspaceRoot);
             }),
             Cache.invalidate(faviconCache, workspaceRoot),
-            Cache.invalidate(repoTeamRostersCache, workspaceRoot),
+            Cache.invalidate(projectFileCache, workspaceRoot),
             // The resolver keeps its own misses, which would outlive a clone filling the folder.
             faviconResolver.invalidate(workspaceRoot),
           ],

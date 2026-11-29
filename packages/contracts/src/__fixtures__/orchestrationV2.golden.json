@@ -473,7 +473,15 @@
               "userOnly": false
             },
             "activeSubagentCount": 1,
-            "pendingOperatorActionCount": 1,
+            "pendingOperatorActionCount": 2,
+            "pendingOperatorActions": [
+              {
+                "kind": "paused_task",
+                "id": "node-subagent-paused",
+                "summary": "Delegated task paused",
+                "createdAt": "2026-06-20T12:05:00.000Z"
+              }
+            ],
             "latestVisibleMessage": {
               "id": "msg-assistant-1",
               "role": "assistant",
@@ -664,6 +672,7 @@
                 "runOnWorktreeCreate": true
               }
             ],
+            "fileDefaultInteractionMode": "plan",
             "repoTeamRosters": [
               {
                 "id": "repo-council",
@@ -749,6 +758,7 @@
             "runOnWorktreeCreate": true
           }
         ],
+        "fileDefaultInteractionMode": "plan",
         "repoTeamRosters": [
           {
             "id": "repo-council",
@@ -886,7 +896,15 @@
         "status": "completed",
         "pendingRuntimeRequest": null,
         "activeSubagentCount": 1,
-        "pendingOperatorActionCount": 1,
+        "pendingOperatorActionCount": 2,
+        "pendingOperatorActions": [
+          {
+            "kind": "paused_task",
+            "id": "node-subagent-paused",
+            "summary": "Delegated task paused",
+            "createdAt": "2026-06-20T12:05:00.000Z"
+          }
+        ],
         "latestVisibleMessage": {
           "id": "msg-assistant-1",
           "role": "assistant",
@@ -1070,7 +1088,15 @@
             "userOnly": false
           },
           "activeSubagentCount": 1,
-          "pendingOperatorActionCount": 1,
+          "pendingOperatorActionCount": 2,
+          "pendingOperatorActions": [
+            {
+              "kind": "paused_task",
+              "id": "node-subagent-paused",
+              "summary": "Delegated task paused",
+              "createdAt": "2026-06-20T12:05:00.000Z"
+            }
+          ],
           "latestVisibleMessage": {
             "id": "msg-assistant-1",
             "role": "assistant",
@@ -1261,6 +1287,7 @@
               "runOnWorktreeCreate": true
             }
           ],
+          "fileDefaultInteractionMode": "plan",
           "repoTeamRosters": [
             {
               "id": "repo-council",
@@ -1310,6 +1337,30 @@
       "kind": "snapshot",
       "snapshotSequence": 100,
       "projection": {
+        "runLedger": {
+          "runs": 1,
+          "wallMs": 10000,
+          "turnCount": 1,
+          "inputTokens": 240,
+          "cachedInputTokens": null,
+          "outputTokens": 17,
+          "usageStatus": "complete",
+          "pausedCount": 0,
+          "ackRuns": 0
+        },
+        "waveRunLedgers": {
+          "wave:wire-schema-review": {
+            "runs": 1,
+            "wallMs": 10000,
+            "turnCount": 1,
+            "inputTokens": 240,
+            "cachedInputTokens": null,
+            "outputTokens": 17,
+            "usageStatus": "partial",
+            "pausedCount": 1,
+            "ackRuns": 0
+          }
+        },
         "thread": {
           "createdBy": "user",
           "creationSource": "web",
@@ -1939,6 +1990,30 @@
       "kind": "snapshot",
       "snapshotSequence": 100,
       "projection": {
+        "runLedger": {
+          "runs": 1,
+          "wallMs": 10000,
+          "turnCount": 1,
+          "inputTokens": 240,
+          "cachedInputTokens": null,
+          "outputTokens": 17,
+          "usageStatus": "complete",
+          "pausedCount": 0,
+          "ackRuns": 0
+        },
+        "waveRunLedgers": {
+          "wave:wire-schema-review": {
+            "runs": 1,
+            "wallMs": 10000,
+            "turnCount": 1,
+            "inputTokens": 240,
+            "cachedInputTokens": null,
+            "outputTokens": 17,
+            "usageStatus": "partial",
+            "pausedCount": 1,
+            "ackRuns": 0
+          }
+        },
         "thread": {
           "createdBy": "user",
           "creationSource": "web",
@@ -2504,6 +2579,30 @@
       "kind": "snapshot",
       "snapshotSequence": 100,
       "projection": {
+        "runLedger": {
+          "runs": 1,
+          "wallMs": 10000,
+          "turnCount": 1,
+          "inputTokens": 240,
+          "cachedInputTokens": null,
+          "outputTokens": 17,
+          "usageStatus": "complete",
+          "pausedCount": 0,
+          "ackRuns": 0
+        },
+        "waveRunLedgers": {
+          "wave:wire-schema-review": {
+            "runs": 1,
+            "wallMs": 10000,
+            "turnCount": 1,
+            "inputTokens": 240,
+            "cachedInputTokens": null,
+            "outputTokens": 17,
+            "usageStatus": "partial",
+            "pausedCount": 1,
+            "ackRuns": 0
+          }
+        },
         "thread": {
           "createdBy": "user",
           "creationSource": "web",
@@ -3086,6 +3185,33 @@
     "synchronized": {
       "kind": "synchronized"
     },
+    "runLedger": {
+      "kind": "run-ledger",
+      "runLedger": {
+        "runs": 1,
+        "wallMs": 10000,
+        "turnCount": 1,
+        "inputTokens": 240,
+        "cachedInputTokens": null,
+        "outputTokens": 17,
+        "usageStatus": "complete",
+        "pausedCount": 0,
+        "ackRuns": 0
+      },
+      "waveRunLedgers": {
+        "wave:wire-schema-review": {
+          "runs": 1,
+          "wallMs": 10000,
+          "turnCount": 1,
+          "inputTokens": 240,
+          "cachedInputTokens": null,
+          "outputTokens": 17,
+          "usageStatus": "complete",
+          "pausedCount": 1,
+          "ackRuns": 0
+        }
+      }
+    },
     "events": [
       {
         "kind": "event",
@@ -3322,6 +3448,12 @@
             "startedAt": "2026-06-20T12:02:00.000Z",
             "completedAt": null,
             "contextHandoffId": "handoff-1",
+            "turnLimitContinuationOfRunId": "run-1",
+            "requiredNativeSessionId": "session-native-child",
+            "turnLimitContinuationModes": {
+              "runtimeMode": "approval-required",
+              "interactionMode": "plan"
+            },
             "outputSchema": {
               "type": "object",
               "properties": {
@@ -4926,6 +5058,12 @@
             "startedAt": "2026-06-20T12:02:00.000Z",
             "completedAt": "2026-06-20T12:05:00.000Z",
             "contextHandoffId": "handoff-1",
+            "turnLimitContinuationOfRunId": "run-1",
+            "requiredNativeSessionId": "session-native-child",
+            "turnLimitContinuationModes": {
+              "runtimeMode": "approval-required",
+              "interactionMode": "plan"
+            },
             "outputSchema": {
               "type": "object",
               "properties": {
@@ -5046,6 +5184,67 @@
             "waveId": "wave:wire-schema-review"
           }
         }
+      },
+      {
+        "kind": "event",
+        "sequence": 154,
+        "event": {
+          "id": "evt-154",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:05:00.000Z",
+          "type": "delegated_task.paused",
+          "payload": {
+            "workState": "paused",
+            "pause": {
+              "sourceRunId": "run-child-1",
+              "reason": "turn_limit",
+              "partialSummary": "Verified the wire keys.",
+              "requiredNativeSessionId": "session-native-child",
+              "canContinueInSession": true,
+              "remainingContinuations": 3,
+              "startedModes": {
+                "runtimeMode": "approval-required",
+                "interactionMode": "plan"
+              },
+              "turnCount": 9,
+              "turnLimit": 9
+            },
+            "id": "node-subagent-paused",
+            "threadId": "thread-main-1",
+            "runId": "run-2",
+            "parentNodeId": "node-root-2",
+            "origin": "app_owned",
+            "createdBy": "agent",
+            "driver": "claudeAgent",
+            "providerInstanceId": "claudeAgent",
+            "providerThreadId": null,
+            "childThreadId": "thread-subagent-paused",
+            "nativeTaskRef": null,
+            "prompt": "Audit every schema field and report discrepancies.",
+            "title": "Schema Auditor",
+            "model": "claude-opus-5-5",
+            "modelSelection": {
+              "instanceId": "claudeAgent",
+              "model": "claude-opus-5-5"
+            },
+            "executedModel": "claude-opus-5-5",
+            "completionWake": "wave_barrier",
+            "waveId": "wave:wire-schema-review",
+            "rosterName": "Schema Review",
+            "seatIndex": 0,
+            "completionDelivery": {
+              "state": "pending",
+              "observedByRunId": null
+            },
+            "status": "waiting",
+            "progress": "Inspecting orchestrationV2.ts",
+            "result": null,
+            "startedAt": "2026-06-20T12:02:00.000Z",
+            "completedAt": null,
+            "updatedAt": "2026-06-20T12:05:00.000Z"
+          }
+        }
       }
     ],
     "forwardCompatibility": {
@@ -5095,6 +5294,30 @@
         "kind": "snapshot",
         "snapshotSequence": 902,
         "projection": {
+          "runLedger": {
+            "runs": 1,
+            "wallMs": 10000,
+            "turnCount": 1,
+            "inputTokens": 240,
+            "cachedInputTokens": null,
+            "outputTokens": 17,
+            "usageStatus": "complete",
+            "pausedCount": 0,
+            "ackRuns": 0
+          },
+          "waveRunLedgers": {
+            "wave:wire-schema-review": {
+              "runs": 1,
+              "wallMs": 10000,
+              "turnCount": 1,
+              "inputTokens": 240,
+              "cachedInputTokens": null,
+              "outputTokens": 17,
+              "usageStatus": "partial",
+              "pausedCount": 1,
+              "ackRuns": 0
+            }
+          },
           "thread": {
             "createdBy": "user",
             "creationSource": "web",
@@ -6375,6 +6598,7 @@
           "defaultModelSelection": null,
           "fallbackModelSelection": null,
           "defaultRuntimeMode": "full-access",
+          "defaultInteractionMode": "default",
           "projectSettingsOverrides": {},
           "projectSettingsFolded": false,
           "enableAgentDeviceAccess": false,
@@ -6583,6 +6807,7 @@
           "defaultModelSelection": null,
           "fallbackModelSelection": null,
           "defaultRuntimeMode": "full-access",
+          "defaultInteractionMode": "default",
           "projectSettingsOverrides": {},
           "projectSettingsFolded": false,
           "enableAgentDeviceAccess": false,
@@ -6858,7 +7083,15 @@
             "userOnly": false
           },
           "activeSubagentCount": 1,
-          "pendingOperatorActionCount": 1,
+          "pendingOperatorActionCount": 2,
+          "pendingOperatorActions": [
+            {
+              "kind": "paused_task",
+              "id": "node-subagent-paused",
+              "summary": "Delegated task paused",
+              "createdAt": "2026-06-20T12:05:00.000Z"
+            }
+          ],
           "latestVisibleMessage": {
             "id": "msg-assistant-1",
             "role": "assistant",
@@ -7136,7 +7369,15 @@
             "userOnly": false
           },
           "activeSubagentCount": 1,
-          "pendingOperatorActionCount": 1,
+          "pendingOperatorActionCount": 2,
+          "pendingOperatorActions": [
+            {
+              "kind": "paused_task",
+              "id": "node-subagent-paused",
+              "summary": "Delegated task paused",
+              "createdAt": "2026-06-20T12:05:00.000Z"
+            }
+          ],
           "latestVisibleMessage": {
             "id": "msg-assistant-1",
             "role": "assistant",

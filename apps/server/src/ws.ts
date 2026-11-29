@@ -14,6 +14,8 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Result from "effect/Result";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -435,7 +437,10 @@ function summarizeSubagentWithOverlay(
 ): OrchestrationV2SubagentSummary {
   const promptPreview =
     truncateSummaryText(subagent.prompt, SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS) ?? "";
-  const resultPreview = truncateSummaryText(subagent.result, SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS);
+  const resultPreview = truncateSummaryText(
+    subagent.workState === "paused" ? (subagent.pause?.partialSummary ?? null) : subagent.result,
+    SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS,
+  );
   const effort =
     overlay?.effort ??
     extractEffortFromModelSelection(subagent.modelSelection) ??
@@ -485,10 +490,16 @@ function summarizeSubagentWithOverlay(
       null,
     effort,
     status: subagent.status,
-    phase: overlay?.phase ?? phaseFromSubagentStatus(subagent.status),
+    phase:
+      subagent.workState === "paused"
+        ? "interrupted"
+        : (overlay?.phase ?? phaseFromSubagentStatus(subagent.status)),
+    ...(subagent.workState === "paused" && subagent.pause !== undefined
+      ? { workState: "paused" as const, pause: subagent.pause }
+      : {}),
     promptPreview,
     resultPreview,
-    activeToolName: overlay?.activeToolName ?? null,
+    activeToolName: subagent.workState === "paused" ? null : (overlay?.activeToolName ?? null),
     currentActivityLabel:
       overlay?.currentActivityLabel ??
       truncateSummaryText(subagent.progress ?? subagent.title, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS),
@@ -549,6 +560,9 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
               project: {
                 ...project,
                 repositoryIdentity: enrichment.repositoryIdentity,
+                ...(enrichment.fileDefaultInteractionMode === undefined
+                  ? {}
+                  : { fileDefaultInteractionMode: enrichment.fileDefaultInteractionMode }),
                 ...(enrichment.repoTeamRosters === undefined
                   ? {}
                   : { repoTeamRosters: enrichment.repoTeamRosters }),
@@ -594,6 +608,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly acceptCompactTurnItems?: boolean;
     readonly acceptDedupedBodies?: boolean;
     readonly acceptCompactIds?: boolean;
+    readonly acceptRunLedgerUpdates?: boolean;
   }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
@@ -705,8 +720,35 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       },
     );
 
+    const ledgerUpdates =
+      input.acceptRunLedgerUpdates === true
+        ? threadManagement.streamRunLedgerChanges(input.threadId).pipe(
+            Stream.mapEffect(() =>
+              threadManagement
+                .getThreadRecords(input.threadId, ["runLedger", "waveRunLedgers"])
+                .pipe(
+                  Effect.map(({ runLedger, waveRunLedgers }) =>
+                    runLedger === undefined || waveRunLedgers === undefined
+                      ? undefined
+                      : { kind: "run-ledger" as const, runLedger, waveRunLedgers },
+                  ),
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Unable to refresh thread run ledger", {
+                      threadId: input.threadId,
+                      cause,
+                    }).pipe(Effect.as(undefined)),
+                  ),
+                ),
+            ),
+            Stream.filter((item) => item !== undefined),
+            Stream.changesWith((left, right) => JSON.stringify(left) === JSON.stringify(right)),
+          )
+        : Stream.empty;
+
     const liveWithSnapshotRecovery = (afterSequence: number) =>
       threadEventsFrom(afterSequence).pipe(
+        (live) =>
+          input.acceptRunLedgerUpdates === true ? Stream.merge(live, ledgerUpdates) : live,
         Stream.catch((cause) => {
           const decodeError = findErrorCause(cause, isPersistenceDecodeError);
           if (decodeError === undefined) {
@@ -1563,7 +1605,9 @@ export const layerWsRpc = (
                             : { generateTitle: input.generateTitle }),
                           modelSelection: input.modelSelection,
                           runtimeMode: input.runtimeMode,
-                          interactionMode: input.interactionMode,
+                          ...(input.interactionMode === undefined
+                            ? {}
+                            : { interactionMode: input.interactionMode }),
                           workspaceStrategy: input.workspaceStrategy,
                           ...(input.initialMessage === undefined
                             ? {}
@@ -1766,6 +1810,7 @@ export const layerWsRpc = (
                 : input.instanceId !== undefined
                   ? providerRegistry.refreshInstance(input.instanceId)
                   : providerRegistry.refresh();
+            const refreshErrors = new Map<ServerProvider["instanceId"], string>();
             if (input.refreshModels) {
               const instances = yield* providerInstances.listInstances;
               for (const instance of instances) {
@@ -1780,52 +1825,59 @@ export const layerWsRpc = (
                   )
                 )
                   continue;
-                if (input.instanceId !== undefined) {
-                  yield* instance.refreshModels().pipe(
-                    Effect.mapError(
-                      (error) =>
-                        new ProviderSetupError({
-                          instanceId: instance.instanceId,
-                          operation: "refresh-models",
-                          detail: error.detail,
-                        }),
-                    ),
+                const refreshed = yield* Effect.exit(instance.refreshModels());
+                if (Exit.isSuccess(refreshed)) {
+                  providers = yield* providerRegistry.refreshInstance(instance.instanceId);
+                } else {
+                  if (Cause.hasInterruptsOnly(refreshed.cause)) return yield* Effect.interrupt;
+                  const error = Cause.findError(refreshed.cause);
+                  refreshErrors.set(
+                    instance.instanceId,
+                    Result.isSuccess(error)
+                      ? error.success.detail
+                      : "Provider model refresh failed.",
                   );
-                  providers = yield* providerRegistry.refreshInstance(instance.instanceId);
-                  continue;
-                }
-                const refreshedModels = yield* instance.refreshModels().pipe(
-                  Effect.as(true),
-                  Effect.catchCause((cause) =>
-                    Cause.hasInterruptsOnly(cause)
-                      ? Effect.interrupt
-                      : Effect.logWarning(
-                          "Provider model refresh failed during refreshProviders; continuing remaining providers",
-                          { instanceId: instance.instanceId, cause },
-                        ).pipe(Effect.as(false)),
-                  ),
-                );
-                if (refreshedModels) {
-                  providers = yield* providerRegistry.refreshInstance(instance.instanceId);
                 }
               }
             }
+            for (const provider of providers) {
+              if (
+                provider.modelRefreshError !== undefined &&
+                (input.instanceId === undefined || input.instanceId === provider.instanceId) &&
+                !refreshErrors.has(provider.instanceId)
+              ) {
+                refreshErrors.set(provider.instanceId, provider.modelRefreshError);
+              }
+            }
+            const diagnostics =
+              refreshErrors.size === 0
+                ? {}
+                : { modelRefreshErrors: Object.fromEntries(refreshErrors) };
+            if (refreshErrors.size > 0) {
+              providers = providers.map((provider) => {
+                const modelRefreshError = refreshErrors.get(provider.instanceId);
+                return modelRefreshError === undefined
+                  ? provider
+                  : { ...provider, modelRefreshError };
+              });
+            }
             const { instanceId, cwd } = input;
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
-              return { providers: [] };
+              return { providers: [], ...diagnostics };
             }
-            if (input.workspaceSnapshotsOnDemand !== true) return { providers };
+            if (input.workspaceSnapshotsOnDemand !== true) return { providers, ...diagnostics };
             const commandProviders =
               input.usageLimitsCommand === true
                 ? withUsageLimitsCommands(providers, [])
                 : providers;
             if (instanceId === undefined || cwd === undefined) {
-              return { providers: withoutWorkspaceSnapshots(commandProviders) };
+              return { providers: withoutWorkspaceSnapshots(commandProviders), ...diagnostics };
             }
             const catalogOnDemand =
               input.providerCatalogsOnDemand === true &&
               (yield* providerInstances.getInstance(instanceId))?.snapshotForCwd !== undefined;
             return {
+              ...diagnostics,
               providers: commandProviders
                 .filter((provider) => provider.instanceId === instanceId)
                 .map((provider) => {

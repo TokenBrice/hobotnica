@@ -82,6 +82,7 @@ export const DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_projection_messages",
   "orchestration_v2_projection_nodes",
   "orchestration_v2_projection_runs",
+  "orchestration_v2_run_ledger",
   "orchestration_v2_projection_subagents",
   "orchestration_v2_projection_context_handoffs",
   "orchestration_v2_projection_runtime_requests",
@@ -683,7 +684,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           SELECT 1 FROM orchestration_v2_projection_subagents AS task
           JOIN orchestration_v2_projection_threads AS parent ON parent.thread_id = task.thread_id
           WHERE task.child_thread_id = thread.thread_id
-            AND task.status IN ('idle', 'pending', 'running', 'waiting')
+            AND task.status IN ('idle', 'pending', 'running', 'waiting', 'paused')
             AND parent.deleted_at IS NULL
         )
         -- The delete's own purge always runs; the sweep only takes threads with something left.

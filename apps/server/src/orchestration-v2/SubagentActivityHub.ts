@@ -584,7 +584,10 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     if (entries.size <= maxEntries) return [];
     const evictable = [...entries.values()]
       .filter(
-        (entry) => !isSubagentActivityPhaseActive(entry.phase) && entry.pendingActions.length === 0,
+        (entry) =>
+          entry.workState !== "paused" &&
+          !isSubagentActivityPhaseActive(entry.phase) &&
+          entry.pendingActions.length === 0,
       )
       .toSorted(
         (left, right) =>
@@ -884,8 +887,12 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     }
     const rosterName = subagent.rosterName ?? base.rosterName;
     const seatIndex = subagent.seatIndex ?? base.seatIndex;
+    const { pause: _priorPause, workState: _priorWorkState, ...entryWithoutPause } = base;
     const next: SubagentTelemetryEntry = {
-      ...base,
+      ...entryWithoutPause,
+      ...(subagent.workState === "paused" && subagent.pause !== undefined
+        ? { workState: "paused" as const, pause: subagent.pause }
+        : {}),
       key: targetKey,
       subagentId: subagent.id,
       owningThreadId: subagent.threadId,
@@ -903,8 +910,8 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       effort,
       cwd: base.cwd ?? childMeta?.cwd ?? parentEntry?.cwd ?? parentMeta?.cwd ?? null,
       projectName,
-      phase,
-      activeToolName: isTerminal ? null : base.activeToolName,
+      phase: subagent.workState === "paused" ? "interrupted" : phase,
+      activeToolName: isTerminal || subagent.workState === "paused" ? null : base.activeToolName,
       currentActivityLabel: label,
       latestSnippet: snippet,
       toolCallCount,
@@ -1724,6 +1731,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
             yield* commitEntry(created ? undefined : entry, next);
           });
         }
+        case "delegated_task.paused":
         case "subagent.updated":
           return handleSubagentUpdated(event.payload, nowMs, "sink");
         case "runtime-request.updated":
@@ -1751,6 +1759,13 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   if (Option.isSome(eventSink)) {
     const sink = eventSink.value;
     const startSequence = yield* sink.latestSequence().pipe(Effect.orElseSucceed(() => 0));
+    if (sink.pausedDelegatedTasks !== undefined) {
+      const paused = yield* sink.pausedDelegatedTasks.pipe(Effect.orElseSucceed(() => []));
+      const now = yield* Clock.currentTimeMillis;
+      yield* Effect.forEach(paused, (task) => handleSubagentUpdated(task, now, "sink"), {
+        discard: true,
+      });
+    }
     yield* withoutParentSpan(
       sink.stream({ afterSequence: startSequence, bounded: true }).pipe(
         Stream.runForEach((stored) => ingestDomainEvent(stored.event).pipe(Effect.ignoreCause)),

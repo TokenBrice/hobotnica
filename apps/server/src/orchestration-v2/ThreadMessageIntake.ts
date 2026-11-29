@@ -143,7 +143,8 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
   if (
     sender.publicOnly === true &&
     (!isPublicOrchestrationV2CommandType(incoming.type) ||
-      (incoming.type === "message.dispatch" && incoming.guestMessageId !== undefined))
+      (incoming.type === "message.dispatch" &&
+        (incoming.guestMessageId !== undefined || "turnLimitContinuation" in incoming)))
   ) {
     return yield* new Orchestrator.OrchestratorCommandRejectedError({
       commandId: incoming.commandId,

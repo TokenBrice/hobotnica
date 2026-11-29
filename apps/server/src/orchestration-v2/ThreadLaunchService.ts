@@ -1,5 +1,6 @@
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
+import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import {
   CommandId,
@@ -114,7 +115,7 @@ export interface ThreadLaunchInput {
   readonly titleRenamed?: boolean;
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
-  readonly interactionMode: ProviderInteractionMode;
+  readonly interactionMode?: ProviderInteractionMode;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
@@ -310,6 +311,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const projectFiles = yield* ProjectFileLoader.make;
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -1504,6 +1506,18 @@ const make = Effect.gen(function* () {
       }
 
       const launchReceipt = yield* readReceipt(input, input.commandId);
+      const interactionMode =
+        input.interactionMode ??
+        (yield* Effect.gen(function* () {
+          const settings = yield* serverSettings.getSettings.pipe(
+            Effect.mapError(mapError(input, "resolve-project")),
+          );
+          const override =
+            settings.projectSettingsOverrides[input.projectId]?.defaultInteractionMode;
+          if (override !== undefined) return override;
+          const file = Option.getOrUndefined(yield* projectFiles.load(project.workspaceRoot));
+          return file?.defaultInteractionMode ?? settings.defaultInteractionMode;
+        }));
       yield* threads.assertProviderInstanceEnabled({
         projectId: input.projectId,
         commandId: input.commandId,
@@ -1609,7 +1623,7 @@ const make = Effect.gen(function* () {
                 ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
                 modelSelection: input.modelSelection,
                 runtimeMode: input.runtimeMode,
-                interactionMode: input.interactionMode,
+                interactionMode,
                 branch: initialBranch,
                 worktreePath: initialWorktreePath,
                 ...(input.importedNativeThread === undefined
@@ -1674,7 +1688,7 @@ const make = Effect.gen(function* () {
                 input.createdBy === "agent"
                   ? Effect.provideService(DispatchModeLimit, {
                       runtimeMode: input.runtimeMode,
-                      interactionMode: input.interactionMode,
+                      interactionMode,
                     })
                   : (effect) => effect,
                 Effect.mapError(mapError(input, "dispatch-message", threadId)),

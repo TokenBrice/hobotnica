@@ -1,4 +1,5 @@
 import type {
+  WireDelegatedTaskPause,
   WireOrchestrationV2DynamicToolTurnItem,
   WireOrchestrationV2Subagent,
   WireOrchestrationV2SubagentStatus,
@@ -46,6 +47,8 @@ export interface FleetAgentEntry {
   readonly isActive: boolean;
   readonly isFailed: boolean;
   readonly isStopped: boolean;
+  readonly isPaused: boolean;
+  readonly pause: WireDelegatedTaskPause | null;
   readonly activeToolName: string | null;
   readonly currentActivityLabel: string | null;
   readonly latestSnippet: string | null;
@@ -80,6 +83,7 @@ export interface FleetWaveGroup {
   readonly completedCount: number;
   readonly failedCount: number;
   readonly stoppedCount: number;
+  readonly pausedCount: number;
   readonly needsYouCount: number;
   readonly startedAtMs: number;
 }
@@ -386,6 +390,32 @@ export function selectFleetAgentsForThread(input: {
   return agents;
 }
 
+const pausedParentIdsByTelemetry = new WeakMap<TelemetryByKey, ReadonlySet<string>>();
+
+export function selectPausedTaskParentThreadIds(
+  telemetryByKey: TelemetryByKey,
+): ReadonlySet<string> {
+  const cached = pausedParentIdsByTelemetry.get(telemetryByKey);
+  if (cached !== undefined) return cached;
+  const ids = new Set<string>();
+  for (const entry of Object.values(telemetryByKey)) {
+    if (entry.workState === "paused" && entry.pause !== undefined) ids.add(entry.owningThreadId);
+  }
+  pausedParentIdsByTelemetry.set(telemetryByKey, ids);
+  return ids;
+}
+
+export function hasPausedDelegatedTask(
+  state: Pick<CockpitStoreState, "activeThread" | "subagentTelemetryByKey">,
+  threadId: string,
+): boolean {
+  return (
+    selectPausedTaskParentThreadIds(state.subagentTelemetryByKey).has(threadId) ||
+    (state.activeThread.projection?.thread.id === threadId &&
+      state.activeThread.projection.subagents.some((task) => task.workState === "paused"))
+  );
+}
+
 export function selectThreadFleet(
   state: Pick<
     CockpitStoreState,
@@ -629,8 +659,20 @@ function deriveFleetAgents(
       phase = "starting";
     }
 
+    const pauseSource = [
+      { source: telemetry, at: telemetry?.updatedAtMs ?? -1 },
+      { source: summary, at: summary?.updatedAtMs ?? -1 },
+      { source: proj, at: projUpdatedMs ?? -1 },
+    ].reduce((best, next) => (next.source !== null && next.at > best.at ? next : best)).source;
+    const pause =
+      pauseSource?.workState === "paused" &&
+      pauseSource.pause !== undefined &&
+      !TERMINAL_STATUSES.has(status)
+        ? pauseSource.pause
+        : null;
     const isActive =
-      ACTIVE_PHASES.has(phase) || (!TERMINAL_PHASES.has(phase) && ACTIVE_STATUSES.has(status));
+      pause === null &&
+      (ACTIVE_PHASES.has(phase) || (!TERMINAL_PHASES.has(phase) && ACTIVE_STATUSES.has(status)));
     const isFailed = FAILED_PHASES.has(phase) || FAILED_STATUSES.has(status);
     const isStopped = !isFailed && (STOPPED_PHASES.has(phase) || STOPPED_STATUSES.has(status));
 
@@ -744,6 +786,8 @@ function deriveFleetAgents(
       isActive,
       isFailed,
       isStopped,
+      isPaused: pause !== null,
+      pause,
       activeToolName: telemetry?.activeToolName ?? summary?.activeToolName ?? null,
       currentActivityLabel:
         telemetry?.currentActivityLabel ??
@@ -854,7 +898,9 @@ export function doesFleetAgentNeedAttention(
   agent: FleetAgentEntry,
   childShell?: WireOrchestrationV2ThreadShell | null,
 ): boolean {
-  return agent.isFailed || countAgentOperatorPendingActions(agent, childShell) > 0;
+  return (
+    agent.isFailed || agent.isPaused || countAgentOperatorPendingActions(agent, childShell) > 0
+  );
 }
 
 export function countFleetAttentionAgents(
@@ -911,12 +957,14 @@ export function groupFleetAgentsByWave(
       let completedCount = 0;
       let failedCount = 0;
       let stoppedCount = 0;
+      let pausedCount = 0;
       let needsYouCount = 0;
 
       for (const agent of sortedAgents) {
         if (agent.startedAtMs < startedAtMs) startedAtMs = agent.startedAtMs;
         if (agent.waveOrder < waveOrder) waveOrder = agent.waveOrder;
         if (agent.isActive) activeCount += 1;
+        if (agent.isPaused) pausedCount += 1;
         if (agent.isFailed) {
           failedCount += 1;
         } else if (agent.isStopped) {
@@ -940,6 +988,7 @@ export function groupFleetAgentsByWave(
         completedCount,
         failedCount,
         stoppedCount,
+        pausedCount,
         needsYouCount,
       };
     })
@@ -980,6 +1029,7 @@ export function groupFleetAgentsByWave(
       completedCount: wave.completedCount,
       failedCount: wave.failedCount,
       stoppedCount: wave.stoppedCount,
+      pausedCount: wave.pausedCount,
       needsYouCount: wave.needsYouCount,
       startedAtMs: wave.startedAtMs,
     });

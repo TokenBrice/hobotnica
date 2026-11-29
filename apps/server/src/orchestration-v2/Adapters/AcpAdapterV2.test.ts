@@ -11291,6 +11291,7 @@ describe("AcpAdapterV2", () => {
             return {
               prompt: prompts.at(-1) ?? "",
               status: terminal?.type === "turn.terminal" ? terminal.status : null,
+              failure: terminal?.type === "turn.terminal" ? terminal.failure : null,
             };
           });
 
@@ -11458,6 +11459,50 @@ describe("AcpAdapterV2", () => {
         });
         assert.isAbove(runtimeCount, 1);
         assert.include(postRestartTurn.prompt, tag("Updated Jira issue PROJ-43"));
+
+        const capped = yield* runTurn({
+          text: "Continue to the request cap",
+          note: "Updated Jira issue PROJ-43",
+          response: { stopReason: "max_turn_requests", _meta: { turnCount: 9, turnLimit: 9 } },
+        });
+        assert.equal(capped.status, "failed");
+        assert.deepInclude(capped.failure, {
+          class: "turn_limit_reached",
+          code: "max_turn_requests",
+          turnLimit: { canContinueInSession: true, turnCount: 9, turnLimit: 9 },
+        });
+        const cappedWithCountOnly = yield* runTurn({
+          text: "Continue with a cap that omits the limit",
+          note: "Updated Jira issue PROJ-43",
+          response: {
+            stopReason: "error",
+            error: {
+              code: -32603,
+              message: "Agent stopped",
+              data: { code: "max_turn_requests", turnCount: 9 },
+            },
+          },
+        });
+        assert.deepInclude(cappedWithCountOnly.failure, {
+          class: "turn_limit_reached",
+          turnLimit: { canContinueInSession: true, turnCount: 9 },
+        });
+        const cappedWithLimitOnly = yield* runTurn({
+          text: "Continue with a cap that omits the count",
+          note: "Updated Jira issue PROJ-43",
+          response: { stopReason: "max_turn_requests", _meta: { turnLimit: 12 } },
+        });
+        assert.deepInclude(cappedWithLimitOnly.failure, {
+          class: "turn_limit_reached",
+          turnLimit: { canContinueInSession: true, turnLimit: 12 },
+        });
+        assert.equal(
+          (yield* runTurn({
+            text: "Finish in the same session",
+            note: "Updated Jira issue PROJ-43",
+          })).status,
+          "completed",
+        );
       }).pipe(Effect.provide(layerTest)),
   );
 

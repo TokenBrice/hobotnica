@@ -90,6 +90,8 @@ import {
 } from "./providerRuntime.ts";
 import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
 import {
+  DelegatedTaskContinuationModes,
+  DelegatedTaskPause,
   OrchestrationV2GetThreadSubagentsInput,
   OrchestrationV2GetThreadSubagentsResult,
   OrchestrationV2SubagentTelemetryFrame,
@@ -847,6 +849,9 @@ export const OrchestrationV2Run = Schema.Struct({
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
   delegatedTaskId: Schema.optional(NodeId),
+  turnLimitContinuationOfRunId: Schema.optionalKey(RunId),
+  requiredNativeSessionId: Schema.optionalKey(TrimmedNonEmptyString),
+  turnLimitContinuationModes: Schema.optionalKey(DelegatedTaskContinuationModes),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
     Schema.Array(OrchestrationV2RestartCancelledBackgroundWork),
@@ -906,9 +911,7 @@ export const OrchestrationV2RunAttempt = Schema.Struct({
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   /** The thread's modes when this attempt's turn started. A later change reaches only the next turn. */
-  startedModes: Schema.optional(
-    Schema.Struct({ runtimeMode: RuntimeMode, interactionMode: ProviderInteractionMode }),
-  ),
+  startedModes: Schema.optional(DelegatedTaskContinuationModes),
 });
 export type OrchestrationV2RunAttempt = typeof OrchestrationV2RunAttempt.Type;
 
@@ -1049,7 +1052,14 @@ export function isTerminalDelegatedTaskStatus(
   );
 }
 
+export const MaxAutoContinuations = NonNegativeInt.check(Schema.isLessThanOrEqualTo(2));
+
 export const OrchestrationV2Subagent = Schema.Struct({
+  workState: Schema.optionalKey(Schema.Literal("paused")),
+  pause: Schema.optionalKey(DelegatedTaskPause),
+  remainingAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
+  autoResumePending: Schema.optionalKey(Schema.Boolean),
+  cappedOutputDigest: Schema.optionalKey(Schema.String),
   id: NodeId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
@@ -1658,6 +1668,7 @@ export type OrchestrationV2FileChangeDetail = typeof OrchestrationV2FileChangeDe
 
 export const OrchestrationV2ProviderFailureClass = Schema.Literals([
   "usage_limit",
+  "turn_limit_reached",
   "provider_error",
   "transport_error",
   "permission_error",
@@ -1686,6 +1697,13 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
   retryable: Schema.NullOr(Schema.Boolean),
   resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   verificationUrl: Schema.optionalKey(GoogleAccountVerificationUrl),
+  turnLimit: Schema.optionalKey(
+    Schema.Struct({
+      canContinueInSession: Schema.Boolean,
+      turnCount: Schema.optionalKey(NonNegativeInt),
+      turnLimit: Schema.optionalKey(PositiveInt),
+    }),
+  ),
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 
@@ -2108,6 +2126,7 @@ export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
 export type OrchestrationV2ProjectedTurnItem = typeof OrchestrationV2ProjectedTurnItem.Type;
 
 export const OrchestrationV2WaveSeat = Schema.Struct({
+  maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   label: Schema.optional(TrimmedNonEmptyString),
   brief: TrimmedNonEmptyString,
   modelSelection: ModelSelection,
@@ -2268,6 +2287,11 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("delegated_task.paused"),
+    payload: OrchestrationV2Subagent,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literals(["provider-session.attached", "provider-session.updated"]),
     payload: OrchestrationV2ProviderSession,
   }),
@@ -2329,7 +2353,22 @@ export const OrchestrationV2DomainEvent = Schema.Union([
 ]);
 export type OrchestrationV2DomainEvent = typeof OrchestrationV2DomainEvent.Type;
 
+export const RunLedgerRollup = Schema.Struct({
+  runs: NonNegativeInt,
+  wallMs: NonNegativeInt,
+  turnCount: Schema.NullOr(NonNegativeInt),
+  inputTokens: Schema.NullOr(NonNegativeInt),
+  cachedInputTokens: Schema.NullOr(NonNegativeInt),
+  outputTokens: Schema.NullOr(NonNegativeInt),
+  usageStatus: Schema.Literals(["complete", "partial", "unknown"]),
+  pausedCount: NonNegativeInt,
+  ackRuns: NonNegativeInt,
+});
+export type RunLedgerRollup = typeof RunLedgerRollup.Type;
+
 export const OrchestrationV2ThreadProjection = Schema.Struct({
+  runLedger: Schema.optionalKey(RunLedgerRollup),
+  waveRunLedgers: Schema.optionalKey(Schema.Record(Schema.String, RunLedgerRollup)),
   thread: OrchestrationV2AppThread,
   runs: Schema.Array(OrchestrationV2Run),
   attempts: Schema.Array(OrchestrationV2RunAttempt),
@@ -2386,7 +2425,7 @@ export const SHELL_PENDING_OPERATOR_ACTIONS_MAX_ITEMS = 8;
 export const SHELL_PENDING_OPERATOR_ACTION_SUMMARY_MAX_CHARS = 160;
 
 export const OrchestrationV2PendingOperatorAction = Schema.Struct({
-  kind: Schema.Literals(["approval", "question", "secret"]),
+  kind: Schema.Literals(["approval", "question", "secret", "paused_task"]),
   id: TrimmedNonEmptyString,
   summary: Schema.String.check(Schema.isMaxLength(SHELL_PENDING_OPERATOR_ACTION_SUMMARY_MAX_CHARS)),
   createdAt: IsoDateTime,
@@ -2517,13 +2556,18 @@ const LIVE_SHELL_STATUSES: ReadonlySet<OrchestrationV2ShellThreadStatus> = new S
 export function isLiveSubagentShell(
   thread: Pick<
     OrchestrationV2ThreadShell,
-    "activityRunStatus" | "status" | "pendingRuntimeRequest" | "pendingBackgroundTasks"
+    | "activityRunStatus"
+    | "status"
+    | "pendingRuntimeRequest"
+    | "pendingOperatorActionCount"
+    | "pendingBackgroundTasks"
   >,
 ): boolean {
   return (
     (thread.activityRunStatus ?? null) !== null ||
     LIVE_SHELL_STATUSES.has(thread.status) ||
     thread.pendingRuntimeRequest !== null ||
+    (thread.pendingOperatorActionCount ?? 0) > 0 ||
     (thread.pendingBackgroundTasks?.length ?? 0) > 0
   );
 }
@@ -3244,6 +3288,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("delegated_task.paused"),
+    payload: OrchestrationV2SubagentJson,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literals(["provider-session.attached", "provider-session.updated"]),
     payload: OrchestrationV2ProviderSessionJson,
   }),
@@ -3528,12 +3577,27 @@ const PublicMessageDispatchCommandFields = {
   ]),
 } as const;
 
-const PublicMessageDispatchCommand = Schema.Struct(PublicMessageDispatchCommandFields);
+const PublicMessageDispatchCommand = Schema.Struct({
+  ...PublicMessageDispatchCommandFields,
+  turnLimitContinuation: Schema.optionalKey(Schema.Never),
+});
 
-const InternalMessageDispatchCommand = Schema.Struct({
+const MessageDispatchCommand = Schema.Struct({
   ...PublicMessageDispatchCommandFields,
   /** Sends this pending guest message; the server uses the guest's text, not `text`. */
   guestMessageId: Schema.optional(GuestMessageId),
+});
+
+const InternalMessageDispatchCommand = Schema.Struct({
+  ...MessageDispatchCommand.fields,
+  turnLimitContinuation: Schema.optionalKey(
+    Schema.Struct({
+      taskId: NodeId,
+      sourceRunId: RunId,
+      requiredNativeSessionId: TrimmedNonEmptyString,
+      startedModes: DelegatedTaskContinuationModes,
+    }),
+  ),
 });
 
 const PreparedRunRetryCommand = Schema.Struct({
@@ -3648,7 +3712,17 @@ const ProviderSwitchCommand = Schema.Struct({
 });
 
 /** Browser-callable command allowlist accepted by `orchestration.dispatchCommand` over WS. */
+const DelegatedTaskResumeCommand = Schema.Struct({
+  type: Schema.Literal("thread.delegatedTask.resume"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  taskId: NodeId,
+  expectedSourceRunId: RunId,
+  prompt: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120_000))),
+});
+
 export const PublicOrchestrationV2Command = Schema.Union([
+  DelegatedTaskResumeCommand,
   ThreadCreateCommand,
   PublicMessageDispatchCommand,
   RunInterruptCommand,
@@ -3844,7 +3918,11 @@ export const OrchestrationV2Command = Schema.Union([
     providerSessionId: ProviderSessionId,
     reason: Schema.optional(Schema.String),
   }),
-  InternalMessageDispatchCommand,
+  MessageDispatchCommand,
+  Schema.Struct({
+    ...DelegatedTaskResumeCommand.fields,
+    automatic: Schema.optionalKey(Schema.Literal(true)),
+  }),
   Schema.Struct({
     type: Schema.Literal("prepared-run.release"),
     commandId: CommandId,
@@ -3894,6 +3972,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     parentThreadId: ThreadId,
@@ -3945,6 +4024,7 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  InternalMessageDispatchCommand,
   Schema.Struct({
     type: Schema.Literal("wave.request"),
     commandId: CommandId,
@@ -4298,7 +4378,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   generateTitle: Schema.optional(Schema.Boolean),
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
-  interactionMode: ProviderInteractionMode,
+  interactionMode: Schema.optional(ProviderInteractionMode),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   initialMessage: Schema.optional(
     Schema.Struct({
@@ -4464,6 +4544,7 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   /** The client restores `*Omitted` bodies from records it already holds. */
   acceptDedupedBodies: Schema.optionalKey(Schema.Boolean),
   acceptCompactIds: Schema.optionalKey(Schema.Boolean),
+  acceptRunLedgerUpdates: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
@@ -4586,6 +4667,11 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       kind: Schema.Literal("event"),
       sequence: NonNegativeInt,
       event: OrchestrationV2DomainEvent,
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("run-ledger"),
+      runLedger: RunLedgerRollup,
+      waveRunLedgers: Schema.Record(Schema.String, RunLedgerRollup),
     }),
     OrchestrationV2UnknownThreadStreamEvent,
   ]),

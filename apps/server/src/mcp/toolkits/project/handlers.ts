@@ -118,24 +118,17 @@ const projectWorktreePath = Effect.fn("mcp.assertProjectWorktree")(function* (
 });
 
 /** The composer falls back to the project's hobotnica.json (or t3.json) when no setting picks the mode. */
-const projectFileThreadEnvMode = Effect.fn("mcp.projectFileThreadEnvMode")(function* (
-  workspaceRoot: string,
-) {
+const loadProjectFile = Effect.fn("mcp.loadProjectFile")(function* (workspaceRoot: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   for (const fileName of PROJECT_FILE_NAMES) {
     const raw = yield* fileSystem
       .readFileString(`${workspaceRoot}/${fileName}`)
       .pipe(Effect.option);
     if (Option.isSome(raw)) {
-      return resolveProjectFileBackedSetting(
-        "defaultThreadEnvMode",
-        null,
-        parseProjectFile(raw.value),
-        fileName,
-      ).value;
+      return parseProjectFile(raw.value);
     }
   }
-  return resolveProjectFileBackedSetting("defaultThreadEnvMode", null, null).value;
+  return null;
 });
 
 // Anchored to the fatal line: other diagnostics, such as a dubious-ownership refusal, quote the path.
@@ -406,13 +399,18 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               );
         // An outside caller that names no workspace follows the new-threads-in-a-worktree
         // default, as the composer does.
+        const projectFile =
+          projectSettings === undefined || project === undefined
+            ? null
+            : yield* loadProjectFile(project.workspaceRoot);
         const requestedStrategy =
           workspaceStrategy === undefined &&
           caller === undefined &&
           project !== undefined &&
           projectSettings !== undefined &&
           (projectSettings.defaultThreadEnvMode ??
-            (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree"
+            resolveProjectFileBackedSetting("defaultThreadEnvMode", null, projectFile).value) ===
+            "worktree"
             ? yield* defaultWorktreeStrategy(project.workspaceRoot)
             : workspaceStrategy;
         // An omitted startFromOrigin follows the new-worktree setting, as the composer and
@@ -482,6 +480,16 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             )?.supportedRuntimeModes,
           });
         }
+        const preferredInteractionMode =
+          projectDefaults === undefined
+            ? undefined
+            : (projectDefaults.projectSettingsOverrides[projectId]?.defaultInteractionMode ??
+              projectFile?.defaultInteractionMode ??
+              projectDefaults.defaultInteractionMode);
+        const startedInteractionMode =
+          input.interactionMode === undefined && preferredInteractionMode === "plan"
+            ? "plan"
+            : interactionMode;
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
           threadId,
@@ -491,7 +499,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           ...(input.generateTitle === true ? {} : { titleRenamed: true }),
           modelSelection,
           runtimeMode: startedRuntimeMode,
-          interactionMode,
+          interactionMode: startedInteractionMode,
           workspaceStrategy: strategy ?? { type: "root" },
           ...(input.message === undefined && attachments.length === 0
             ? {}

@@ -11,6 +11,7 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpTaskCancelInput,
   OrchestratorMcpTaskCancelResult,
+  OrchestratorMcpTaskResumeInput,
   OrchestratorMcpTaskStatusInput,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
@@ -115,6 +116,17 @@ const TaskStatusTool = Tool.make("task_status", {
   .annotate(Tool.Title, "Get delegated task status")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const TaskResumeTool = Tool.make("task_resume", {
+  description: "Continue your paused child in its original session.",
+  parameters: OrchestratorMcpTaskResumeInput,
+  success: OrchestratorMcpDelegateTaskResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
@@ -287,6 +299,7 @@ export const OrchestratorToolkit = Toolkit.make(
   DelegateTaskTool,
   DelegateWaveTool,
   TaskStatusTool,
+  TaskResumeTool,
   TaskCancelTool,
   BackgroundWaitTool,
   RequestSecretTool,

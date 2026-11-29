@@ -65,6 +65,51 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("backfills started runs from a Wave database without inventing usage", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 4 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+        VALUES ('child', 'project', 'Delegate', 'codex', 'approval-required', 'default',
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:01.000Z',
+          '{"lineage":{"parentThreadId":"parent"}}')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, completed_at, payload_json)
+        VALUES ('known', 'child', 1, 'codex', 'codex-dev', 'completed',
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:01.000Z',
+          '{"startedAt":"2026-01-01T00:00:00.000Z","modelSelection":{"model":"model"}}'),
+          ('queued', 'child', 2, 'codex', 'codex-dev', 'queued',
+          '2026-01-01T00:00:00.000Z', NULL, '{}')
+      `;
+      assert.deepEqual(yield* runMigrations(), [[5, "RunLedger"]]);
+      assert.deepEqual(
+        yield* sql`
+        SELECT run_id, parent_thread_id, provider_instance_id, model, duration_ms, usage_status,
+          turn_count, input_tokens, cached_input_tokens, output_tokens
+        FROM orchestration_v2_run_ledger
+      `,
+        [
+          {
+            run_id: "known",
+            parent_thread_id: "parent",
+            provider_instance_id: "codex-dev",
+            model: "model",
+            duration_ms: 1000,
+            usage_status: "unknown",
+            turn_count: null,
+            input_tokens: null,
+            cached_input_tokens: null,
+            output_tokens: null,
+          },
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect(
     "creates the expected orchestration_events indexes without the unused correlation index",
     () =>
@@ -141,7 +186,7 @@ describe("runMigrations", () => {
         const added = after.filter((row) => !originalNames.has(row.name));
         assert.lengthOf(added, 5);
         assert.isTrue(added.every((row) => row.type === "index"));
-        assert.deepEqual(yield* runMigrations(), [[4, "Waves"]]);
+        assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 4 }), [[4, "Waves"]]);
         const withWaves = yield* schema;
         const waveColumns = yield* sql<{ readonly name: string; readonly notnull: number }>`
           PRAGMA table_info(orchestration_v2_projection_waves)

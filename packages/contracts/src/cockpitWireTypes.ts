@@ -783,6 +783,7 @@ export interface WireOrchestrationProjectShell {
   readonly autoPull?: boolean;
   readonly faviconPath?: string | null;
   readonly projectIcon?: WireProjectIcon | null;
+  readonly fileDefaultInteractionMode?: WireProviderInteractionMode | null;
   readonly repoTeamRosters?: ReadonlyArray<WireTeamRoster>;
   readonly scripts: ReadonlyArray<WireProjectScript>;
   readonly trackedFolders?: ReadonlyArray<WireProjectTrackedFolder>;
@@ -1291,6 +1292,7 @@ export type WireOrchestrationV2RuntimeRequestKind =
 
 export type WireOrchestrationV2ProviderFailureClass =
   | "usage_limit"
+  | "turn_limit_reached"
   | "provider_error"
   | "transport_error"
   | "permission_error"
@@ -1394,7 +1396,7 @@ export interface WireOrchestrationV2ThreadShell {
   readonly activeSubagentCount?: number;
   readonly pendingOperatorActionCount?: number;
   readonly pendingOperatorActions?: ReadonlyArray<{
-    readonly kind: "approval" | "question" | "secret";
+    readonly kind: "approval" | "question" | "secret" | "paused_task";
     readonly id: string;
     readonly summary: string;
     readonly createdAt: WireIsoDateTime;
@@ -1635,6 +1637,12 @@ export interface WireOrchestrationV2Run {
   readonly manualContinuationOfRunId?: string;
   readonly usageLimitContinuationOfRunId?: string;
   readonly delegatedTaskId?: string;
+  readonly turnLimitContinuationOfRunId?: string;
+  readonly requiredNativeSessionId?: string;
+  readonly turnLimitContinuationModes?: {
+    readonly runtimeMode: WireRuntimeMode;
+    readonly interactionMode: WireProviderInteractionMode;
+  };
   readonly workStartedAt?: WireIsoDateTime;
   readonly restartCancelledBackgroundWork?: ReadonlyArray<WireOrchestrationV2RestartCancelledBackgroundWork>;
   readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
@@ -1768,6 +1776,21 @@ export interface WireOrchestrationV2RemoteTaskChild {
 
 export type WireOrchestrationV2SubagentOrigin = "provider_native" | "app_owned";
 
+export interface WireDelegatedTaskPause {
+  readonly sourceRunId: string;
+  readonly reason: "turn_limit";
+  readonly partialSummary: string | null;
+  readonly requiredNativeSessionId: string | null;
+  readonly canContinueInSession: boolean;
+  readonly remainingContinuations: number;
+  readonly startedModes?: {
+    readonly runtimeMode: WireRuntimeMode;
+    readonly interactionMode: WireProviderInteractionMode;
+  };
+  readonly turnCount?: number;
+  readonly turnLimit?: number;
+}
+
 export type WireOrchestrationV2SubagentStatus =
   | "idle"
   | "pending"
@@ -1779,6 +1802,11 @@ export type WireOrchestrationV2SubagentStatus =
   | "interrupted";
 
 export interface WireOrchestrationV2Subagent {
+  readonly workState?: "paused";
+  readonly pause?: WireDelegatedTaskPause;
+  readonly remainingAutoContinuations?: number;
+  readonly autoResumePending?: boolean;
+  readonly cappedOutputDigest?: string;
   readonly id: string;
   readonly threadId: string;
   readonly runId: string | null;
@@ -2400,6 +2428,11 @@ export interface WireOrchestrationV2WebSearchResult {
 
 export interface WireOrchestrationV2ProviderFailure {
   readonly class: WireOrchestrationV2ProviderFailureClass;
+  readonly turnLimit?: {
+    readonly canContinueInSession: boolean;
+    readonly turnCount?: number;
+    readonly turnLimit?: number;
+  };
   readonly message: string;
   readonly code: string | null;
   readonly retryable: boolean | null;
@@ -2739,7 +2772,21 @@ export interface WireOrchestrationV2ProjectedTurnItem {
   readonly item: WireOrchestrationV2TurnItem;
 }
 
+export interface WireRunLedgerRollup {
+  readonly runs: number;
+  readonly wallMs: number;
+  readonly turnCount: number | null;
+  readonly inputTokens: number | null;
+  readonly cachedInputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly usageStatus: "complete" | "partial" | "unknown";
+  readonly pausedCount: number;
+  readonly ackRuns: number;
+}
+
 export interface WireOrchestrationV2ThreadProjection {
+  readonly runLedger?: WireRunLedgerRollup;
+  readonly waveRunLedgers?: Readonly<Record<string, WireRunLedgerRollup>>;
   readonly thread: WireOrchestrationV2AppThread;
   readonly runs: ReadonlyArray<WireOrchestrationV2Run>;
   readonly attempts: ReadonlyArray<WireOrchestrationV2RunAttempt>;
@@ -2851,6 +2898,7 @@ export type WireOrchestrationV2DomainEvent =
           readonly modelSelection: WireModelSelection;
           readonly runtimeMode: WireRuntimeMode;
           readonly interactionMode: WireProviderInteractionMode;
+          readonly maxAutoContinuations?: number;
           readonly workspaceStrategy?: WireOrchestrationV2ThreadLaunchWorkspaceStrategy;
         }>;
       };
@@ -2924,6 +2972,10 @@ export type WireOrchestrationV2DomainEvent =
     })
   | (WireOrchestrationV2DomainEventBase & {
       readonly type: "subagent.updated";
+      readonly payload: WireOrchestrationV2Subagent;
+    })
+  | (WireOrchestrationV2DomainEventBase & {
+      readonly type: "delegated_task.paused";
       readonly payload: WireOrchestrationV2Subagent;
     })
   | (WireOrchestrationV2DomainEventBase & {
@@ -3058,6 +3110,11 @@ export type WireOrchestrationV2ThreadStreamItem =
   | { readonly kind: "synchronized" }
   | WireOrchestrationV2ThreadSnapshotStreamItem
   | WireOrchestrationV2ThreadEventStreamItem
+  | {
+      readonly kind: "run-ledger";
+      readonly runLedger: WireRunLedgerRollup;
+      readonly waveRunLedgers: Readonly<Record<string, WireRunLedgerRollup>>;
+    }
   | WireOrchestrationV2UnknownThreadStreamItem;
 
 /**
@@ -3340,6 +3397,15 @@ export interface WireThreadVisitCommand {
   readonly searchQuery?: string;
 }
 
+export interface WireDelegatedTaskResumeCommand {
+  readonly type: "thread.delegatedTask.resume";
+  readonly commandId: string;
+  readonly threadId: string;
+  readonly taskId: string;
+  readonly expectedSourceRunId: string;
+  readonly prompt?: string;
+}
+
 export interface WireSubagentStopCommand {
   readonly type: "subagent.stop";
   readonly commandId: string;
@@ -3428,6 +3494,7 @@ export type WirePublicOrchestrationV2Command =
   | WireThreadRuntimeModeSetCommand
   | WireThreadInteractionModeSetCommand
   | WireThreadVisitCommand
+  | WireDelegatedTaskResumeCommand
   | WireSubagentStopCommand
   | WireQueuedRunStartCommand
   | WireQueuedRunReorderCommand
@@ -3665,6 +3732,7 @@ export interface WireProviderStatus {
   readonly auth: WireServerProviderAuth;
   readonly checkedAt: WireIsoDateTime;
   readonly message?: string;
+  readonly modelRefreshError?: string;
   readonly availability?: WireServerProviderAvailability;
   readonly unavailableReason?: string;
   readonly models: ReadonlyArray<WireServerProviderModel>;
@@ -3709,6 +3777,7 @@ export interface WireServerRefreshProvidersInput {
 }
 
 export interface WireServerProviderUpdatedPayload {
+  readonly modelRefreshErrors?: Readonly<Record<string, string>>;
   readonly providers: ReadonlyArray<WireProviderStatus>;
 }
 
@@ -4073,6 +4142,7 @@ export interface WireProjectSettingsOverrides {
   readonly worktreeCleanup?: WireWorktreeCleanup;
   readonly defaultModelSelection?: WireModelSelection | null;
   readonly defaultRuntimeMode?: WireRuntimeMode;
+  readonly defaultInteractionMode?: WireProviderInteractionMode;
   readonly defaultThreadEnvMode?: WireThreadEnvMode;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly worktreeSubmodules?: WireWorktreeSubmodules;
@@ -4179,6 +4249,7 @@ export interface WireServerSettings {
   readonly defaultModelSelection: WireModelSelection | null;
   readonly fallbackModelSelection: WireModelSelection | null;
   readonly defaultRuntimeMode: WireRuntimeMode;
+  readonly defaultInteractionMode?: WireProviderInteractionMode;
   readonly projectSettingsOverrides: Readonly<Record<string, WireProjectSettingsOverrides>>;
   readonly projectSettingsFolded: boolean;
   readonly enableAgentDeviceAccess: boolean;
@@ -4299,6 +4370,7 @@ export interface WireClientServerSettingsPatch {
   readonly projectAutoPullOverrides?: Readonly<Record<string, boolean | null>>;
   readonly defaultModelSelection?: WireModelSelection | null;
   readonly defaultRuntimeMode?: WireRuntimeMode;
+  readonly defaultInteractionMode?: WireProviderInteractionMode;
   readonly fallbackModelSelection?: WireModelSelection | null;
   readonly projectSettingsOverrides?: Readonly<
     Record<
@@ -4731,7 +4803,7 @@ export interface WireOrchestrationV2ThreadLaunchInput {
   readonly generateTitle?: boolean;
   readonly modelSelection: WireModelSelection;
   readonly runtimeMode: WireRuntimeMode;
-  readonly interactionMode: WireProviderInteractionMode;
+  readonly interactionMode?: WireProviderInteractionMode;
   readonly workspaceStrategy: WireOrchestrationV2ThreadLaunchWorkspaceStrategy;
   readonly initialMessage?: {
     readonly messageId?: string;
@@ -4797,6 +4869,7 @@ export interface WireOrchestrationV2SubscribeThreadInput {
   readonly acceptCompactTurnItems?: boolean;
   readonly acceptDedupedBodies?: boolean;
   readonly acceptCompactIds?: boolean;
+  readonly acceptRunLedgerUpdates?: boolean;
 }
 
 export type WireSubagentActivityOrigin = "app_owned" | "provider_native" | "root";
@@ -4872,6 +4945,8 @@ export interface WireSubagentTelemetryEntry {
   readonly cwd: string | null;
   readonly projectName: string | null;
   readonly phase: WireSubagentActivityPhase;
+  readonly workState?: "paused";
+  readonly pause?: WireDelegatedTaskPause;
   readonly activeToolName: string | null;
   readonly currentActivityLabel: string | null;
   readonly latestSnippet: string | null;
@@ -4927,6 +5002,8 @@ export interface WireOrchestrationV2SubagentSummary {
   readonly effort?: string | null;
   readonly status: WireOrchestrationV2SubagentStatus;
   readonly phase: WireSubagentActivityPhase;
+  readonly workState?: "paused";
+  readonly pause?: WireDelegatedTaskPause;
   readonly promptPreview: string;
   readonly resultPreview: string | null;
   readonly activeToolName: string | null;

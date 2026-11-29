@@ -630,6 +630,8 @@ describe("acpRegistrySnapshotReadiness", () => {
         }),
       });
 
+      expect(snapshot.modelRefreshError).toBe(snapshot.message);
+      expect(snapshot.modelRefreshError).toContain("Log in with Grok");
       expect(snapshot).toMatchObject({
         installed: true,
         version: source === "local" ? null : "1.0.0",

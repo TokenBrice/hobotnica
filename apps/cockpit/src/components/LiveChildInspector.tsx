@@ -72,6 +72,7 @@ import { AgentPortrait } from "./AgentPortrait.tsx";
 import { CommandRow } from "./CommandRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
+import { PausedTaskContinue, TurnProgress } from "./PausedTaskContinue.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
 
 export interface LiveChildInspectorProps {
@@ -1346,6 +1347,7 @@ function LiveChildInspectorBody({
             >
               {phasePill.label}
             </span>
+            <TurnProgress pause={matchedEntry?.pause ?? null} />
             {modelEffort ? <span className="min-w-0 truncate">{modelEffort}</span> : null}
             <ElapsedTimer
               startedAtMs={startedAtMs}
@@ -1363,6 +1365,28 @@ function LiveChildInspectorBody({
             ) : null}
           </div>
         </div>
+
+        {matchedEntry?.pause ? (
+          <div
+            data-inspector-paused-banner="true"
+            className="space-y-1 border-b border-[var(--hairline-subtle)]/60 bg-[var(--status-needs-you-surface)] px-3 py-1.5 text-xs"
+          >
+            <div className="font-medium text-[var(--status-needs-you)]">
+              Paused · Turn limit reached
+            </div>
+            {matchedEntry.pause.partialSummary ? (
+              <p className="line-clamp-2 text-[var(--ink-secondary)]">
+                {matchedEntry.pause.partialSummary}
+              </p>
+            ) : null}
+            <PausedTaskContinue
+              parentThreadId={matchedEntry.owningThreadId}
+              taskId={matchedEntry.subagentId}
+              pause={matchedEntry.pause}
+              withPrompt={true}
+            />
+          </div>
+        ) : null}
       </header>
 
       {/* Main scroll region wired to shared useFollowBottom + floating Jump to latest pill */}

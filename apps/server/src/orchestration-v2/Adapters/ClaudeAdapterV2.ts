@@ -5108,6 +5108,7 @@ function terminalStatusFromResult(
   OrchestrationV2ProviderTurn["status"],
   "completed" | "interrupted" | "failed" | "cancelled"
 > {
+  if (message.subtype === "error_max_turns") return "failed";
   // Explicit abort reasons override success envelopes with is_error=false.
   if (
     message.terminal_reason === "aborted_tools" ||
@@ -5294,6 +5295,19 @@ function providerFailureFromResult(
   failureHint?: string,
   usageLimited = false,
 ): OrchestrationV2ProviderFailure | null {
+  if (message.subtype === "error_max_turns") {
+    return makeProviderFailure({
+      class: "turn_limit_reached",
+      code: "error_max_turns",
+      message: "Claude reached its turn limit.",
+      turnLimit: {
+        canContinueInSession: true,
+        ...(Number.isSafeInteger(message.num_turns) && message.num_turns >= 0
+          ? { turnCount: message.num_turns }
+          : {}),
+      },
+    });
+  }
   const gatewayResetAt =
     failureHint === undefined &&
     message.subtype === "success" &&
@@ -15322,6 +15336,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             function* (threadInput: {
               readonly providerThread: OrchestrationV2ProviderThread;
               readonly importedNativeSession?: boolean;
+              readonly requireExistingNativeThread?: boolean;
             }) {
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
               if (nativeThreadId !== undefined && nativeThreadId !== null) {
@@ -15349,7 +15364,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 // Opening a missing imported session would start an empty one under its id.
                 if (
                   transcript === "empty" ||
-                  (transcript === "missing" && threadInput.importedNativeSession === true)
+                  (transcript === "missing" &&
+                    (threadInput.importedNativeSession === true ||
+                      threadInput.requireExistingNativeThread === true))
                 ) {
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CLAUDE_PROVIDER,

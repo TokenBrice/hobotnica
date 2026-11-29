@@ -1652,6 +1652,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     "child run completion",
     "child question",
     "child approval",
+    "parent commit after a child turn cap",
     "Node fetch's 300 s idle timeout",
   ] as const)("a task wait still returns on %s", (wake) =>
     Effect.gen(function* () {
@@ -1662,12 +1663,14 @@ describe("OrchestratorMcpService provider resolution", () => {
       let acknowledgements = 0;
       let holdAcknowledgement = wake === "interrupted completion delivery";
       const parentCompletion = wake === "parent completion" || holdAcknowledgement;
+      const turnCap = wake === "parent commit after a child turn cap";
       const nestedId = NodeId.make("node:mcp-wait-nested");
       const childRunId = RunId.make("run:mcp-wait-child");
       const childRootId = NodeId.make("node:mcp-wait-child-root");
-      const eventThreadId = parentCompletion ? parentThreadId : childThreadId;
-      const eventType =
-        wake === "child run completion"
+      const eventThreadId = parentCompletion || turnCap ? parentThreadId : childThreadId;
+      const eventType = turnCap
+        ? "delegated_task.paused"
+        : wake === "child run completion"
           ? "run.updated"
           : wake === "child question" || wake === "child approval"
             ? "runtime-request.updated"
@@ -1684,7 +1687,20 @@ describe("OrchestratorMcpService provider resolution", () => {
         driver: "codex",
         childThreadId,
         model: "gpt-5.4",
-        status: ready && terminal ? "completed" : "running",
+        status: ready && terminal ? "completed" : ready && turnCap ? "waiting" : "running",
+        ...(ready && turnCap
+          ? {
+              workState: "paused",
+              pause: {
+                sourceRunId: childRunId,
+                reason: "turn_limit",
+                partialSummary: "Partial report",
+                requiredNativeSessionId: null,
+                canContinueInSession: false,
+                remainingContinuations: 0,
+              },
+            }
+          : {}),
         result: ready && parentCompletion ? "done" : null,
       });
       const child = () =>
@@ -1694,8 +1710,12 @@ describe("OrchestratorMcpService provider resolution", () => {
             {
               id: childRunId,
               ordinal: 1,
-              status:
-                wake === "nested child completion" || (ready && terminal) ? "completed" : "running",
+              rootNodeId: childRootId,
+              status: turnCap
+                ? "failed"
+                : wake === "nested child completion" || (ready && terminal)
+                  ? "completed"
+                  : "running",
               startedAt: DateTime.makeUnsafe(0),
               completedAt: ready && terminal ? DateTime.makeUnsafe(1) : null,
             },
@@ -1705,8 +1725,20 @@ describe("OrchestratorMcpService provider resolution", () => {
               ? [{ id: nestedId, status: ready ? "completed" : "running" }]
               : [],
           nodes: [{ id: childRootId, runId: childRunId }],
+          turnItems: turnCap
+            ? [
+                {
+                  type: "error",
+                  runId: childRunId,
+                  nodeId: childRootId,
+                  ordinal: 1,
+                  status: "failed",
+                  failure: { class: "turn_limit_reached", message: "Reached the turn cap" },
+                },
+              ]
+            : [],
           runtimeRequests:
-            ready && !terminal
+            ready && !terminal && !turnCap
               ? [
                   {
                     id: "request:mcp-wait-answer",
@@ -1773,6 +1805,24 @@ describe("OrchestratorMcpService provider resolution", () => {
         const waiting = yield* service
           .delegateTask(scope, { task: "Review the change.", mode: "wait" })
           .pipe(Effect.forkChild);
+        if (turnCap) {
+          const first = yield* Effect.race(
+            Deferred.await(subscribed).pipe(Effect.as("subscribed")),
+            Fiber.join(waiting).pipe(Effect.map((result) => result.status)),
+          );
+          assert.equal(first, "subscribed");
+          ready = true;
+          yield* Queue.offer(events, {
+            sequence: 1,
+            event: { type: "delegated_task.paused", threadId: parentThreadId, payload: task() },
+          } as unknown as OrchestrationV2StoredEvent);
+          const result = yield* Fiber.join(waiting);
+          assert.equal(result.status, "paused");
+          assert.equal(result.summary, "Partial report");
+          assert.isNull(result.latestTerminalRunId);
+          assert.equal(acknowledgements, 0);
+          return;
+        }
         yield* Deferred.await(subscribed);
         if (wake === "Node fetch's 300 s idle timeout") {
           // Nothing is written during the wait, so undici drops the call at 300 s, before any handle.

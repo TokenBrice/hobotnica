@@ -2,6 +2,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { MaxAutoContinuations, RunLedgerRollup } from "./orchestrationV2.ts";
+import { DelegatedTaskPause } from "./subagentTelemetry.ts";
 import { WaveWakePolicy } from "./settings.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
@@ -153,6 +155,7 @@ export const OrchestratorMcpDelegatedTaskStatus = Schema.Literals([
   "starting",
   "running",
   "waiting",
+  "paused",
   "completed",
   "failed",
   "cancelled",
@@ -170,6 +173,7 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
@@ -223,6 +227,7 @@ const WaveTask = Schema.Struct({
 });
 
 export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
+  maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   clientRequestId: OrchestratorMcpClientRequestId,
   title: Schema.optional(OrchestratorMcpTitle),
   roster: Schema.optional(TrimmedNonEmptyString),
@@ -252,6 +257,7 @@ export type OrchestratorMcpDelegateWaveInput = typeof OrchestratorMcpDelegateWav
 export const OrchestratorMcpDelegateWaveResult = Schema.Struct({
   waveId: Schema.String,
   memberCount: PositiveInt,
+  warnings: Schema.optional(Schema.Array(Schema.String)),
 });
 export type OrchestratorMcpDelegateWaveResult = typeof OrchestratorMcpDelegateWaveResult.Type;
 
@@ -268,6 +274,7 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
 });
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  warnings: Schema.optional(Schema.Array(Schema.String)),
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
   childThreadId: Schema.NullOr(ThreadId),
@@ -282,7 +289,8 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
     description:
       "starting means the child's provider has not started its turn yet, so no work has begun.",
   }),
-  workState: Schema.Literals(["working", "waiting_for_children", "result_available"]),
+  workState: Schema.Literals(["working", "waiting_for_children", "paused", "result_available"]),
+  pause: Schema.optionalKey(DelegatedTaskPause),
   hasPendingChildRuns: Schema.Boolean,
   latestTerminalRunId: Schema.NullOr(RunId),
   latestTerminalStatus: Schema.NullOr(OrchestratorMcpTerminalDelegatedTaskStatus),
@@ -309,6 +317,14 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
+
+export const OrchestratorMcpTaskResumeInput = Schema.Struct({
+  taskId: NodeId,
+  expectedSourceRunId: RunId,
+  prompt: Schema.optionalKey(OrchestratorMcpPrompt),
+  clientRequestId: OrchestratorMcpClientRequestId,
+});
+export type OrchestratorMcpTaskResumeInput = typeof OrchestratorMcpTaskResumeInput.Type;
 
 export const OrchestratorMcpTaskStatusInput = Schema.Struct({
   taskId: NodeId,
@@ -593,6 +609,8 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
+  runLedger: Schema.optionalKey(RunLedgerRollup),
+  waveRunLedgers: Schema.optionalKey(Schema.Record(Schema.String, RunLedgerRollup)),
   thread: OrchestratorMcpThreadDetail,
   recentRuns: Schema.Array(OrchestratorMcpThreadRun),
   items: Schema.Array(OrchestratorMcpThreadTimelineItem),

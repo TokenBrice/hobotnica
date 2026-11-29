@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - runs before `vp i`, so only Node built-ins exist.
+// @effect-diagnostics nodeBuiltinImport:off -- Runs before `vp i`, so only Node built-ins exist.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -41,47 +42,95 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
-const projectRoot = process.env.HOBOTNICA_PROJECT_ROOT ?? process.env.T3CODE_PROJECT_ROOT;
+const hobotnicaProjectRoot = process.env.HOBOTNICA_PROJECT_ROOT;
+const projectRoot = hobotnicaProjectRoot ?? process.env.T3CODE_PROJECT_ROOT;
 if (!projectRoot) {
   throw new Error(
     "HOBOTNICA_PROJECT_ROOT is not set. Run this through the hobotnica.json setup action.",
   );
 }
 
-// Use the shell for Windows vp shims. Unattended installs need pnpm's confirmation
-// flag and closed stdin so other prompts fail. A stale lockfile must fail, not be rewritten.
-// Pipe output so the failure marker can keep its tail.
-const install = NodeChildProcess.spawn("vp i --frozen-lockfile -- --yes", {
-  cwd: worktree,
-  shell: true,
-  stdio: ["ignore", "pipe", "pipe"],
-});
-activeInstall = install;
-let installOutput = "";
-for (const [source, target] of [
-  [install.stdout, process.stdout],
-  [install.stderr, process.stderr],
-] as const) {
-  source.setEncoding("utf8");
-  source.on("data", (chunk: string) => {
-    target.write(chunk);
-    installOutput = (installOutput + chunk).slice(-8_000);
+function readStoreDir(checkout: string): unknown {
+  return JSON.parse(
+    NodeFS.readFileSync(NodePath.join(checkout, "node_modules", ".modules.yaml"), "utf8"),
+  ).storeDir;
+}
+
+function canInstallOffline(parent: string): boolean {
+  try {
+    const device = NodeFS.statSync(worktree).dev;
+    if (NodeFS.statSync(parent).dev !== device) return false;
+    const storeDir = readStoreDir(parent);
+    if (typeof storeDir !== "string" || NodeFS.statSync(storeDir).dev !== device) return false;
+
+    const storeFiles = NodePath.join(storeDir, "files");
+    const hasCachedFiles = NodeFS.readdirSync(storeFiles, { withFileTypes: true }).some(
+      (prefix) =>
+        prefix.isDirectory() &&
+        NodeFS.readdirSync(NodePath.join(storeFiles, prefix.name)).length > 0,
+    );
+    if (!hasCachedFiles) return false;
+
+    const lockfileHash = (checkout: string) =>
+      NodeCrypto.hash("sha256", NodeFS.readFileSync(NodePath.join(checkout, "pnpm-lock.yaml")));
+    return lockfileHash(parent) === lockfileHash(worktree);
+  } catch {
+    return false;
+  }
+}
+
+async function runInstall(command: string) {
+  // Windows needs the shell for vp shims. On POSIX, exec lets vp receive cancellation directly.
+  // oxlint-disable-next-line hobotnica/no-global-process-runtime -- Runs before workspace dependencies exist.
+  const invocation = process.platform === "win32" ? command : `exec ${command}`;
+  const install = NodeChildProcess.spawn(invocation, {
+    cwd: worktree,
+    shell: true,
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  activeInstall = install;
+  let installOutput = "";
+  for (const [source, target] of [
+    [install.stdout, process.stdout],
+    [install.stderr, process.stderr],
+  ] as const) {
+    source.setEncoding("utf8");
+    source.on("data", (chunk: string) => {
+      target.write(chunk);
+      installOutput = (installOutput + chunk).slice(-8_000);
+    });
+  }
+  const { status, signal } = await new Promise<{
+    status: number | null;
+    signal: NodeJS.Signals | null;
+  }>((resolve) => {
+    install.on("error", (error) => {
+      installOutput += error.message;
+    });
+    install.once("close", (status, signal) => resolve({ status, signal }));
+  });
+  activeInstall = undefined;
+  if (cancelSignal || signal) {
+    failureDetail = `Cancelled by ${cancelSignal ?? signal}.`;
+    process.exit(status || 1);
+  }
+  if (status !== 0) failureDetail = installOutput.trimEnd().split("\n").slice(-30).join("\n");
+  return status;
 }
-const installStatus = await new Promise<number | null>((resolve) => install.on("close", resolve));
-activeInstall = undefined;
-if (installStatus !== 0 || cancelSignal) {
-  failureDetail = cancelSignal
-    ? `Cancelled by ${cancelSignal}.`
-    : installOutput.trimEnd().split("\n").slice(-30).join("\n");
-  process.exit(installStatus || 1);
+
+// pnpm needs --yes because stdin is closed during worktree setup.
+let installStatus: number | null = null;
+if (hobotnicaProjectRoot && canInstallOffline(hobotnicaProjectRoot)) {
+  installStatus = await runInstall("vp i --frozen-lockfile --offline --prefer-offline -- --yes");
+  if (installStatus !== 0)
+    process.stderr.write("Offline install failed. Retrying standard install.\n");
 }
+if (installStatus !== 0) installStatus = await runInstall("vp i --frozen-lockfile -- --yes");
+if (installStatus !== 0) process.exit(installStatus || 1);
 
 // pnpm cannot clone or hardlink across filesystems, so a store on another
 // device silently turns every worktree install into a full copy.
-const storeDir: unknown = JSON.parse(
-  NodeFS.readFileSync(NodePath.join(worktree, "node_modules", ".modules.yaml"), "utf8"),
-).storeDir;
+const storeDir = readStoreDir(worktree);
 if (
   typeof storeDir === "string" &&
   NodeFS.statSync(storeDir).dev !== NodeFS.statSync(NodePath.join(worktree, "node_modules")).dev

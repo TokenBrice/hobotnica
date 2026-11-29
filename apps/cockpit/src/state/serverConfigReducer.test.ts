@@ -10,6 +10,7 @@ import {
   applyProviderStatusDeltas,
   applyRefreshedProviders,
   applyServerConfigEvent,
+  clearRecoveredModelRefreshErrors,
   createInitialServerConfigState,
 } from "./serverConfigReducer.ts";
 
@@ -271,5 +272,31 @@ describe("serverConfigReducer", () => {
       payload: { providers: [] },
     });
     expect(state.providers).toEqual([]);
+  });
+
+  it("clears only recovered providers' stale model refresh errors on pushed provider state", () => {
+    const errors = { codex: "boom", claudeAgent: "nope" };
+    const claude = makeProvider({ instanceId: "claudeAgent", driver: "claudeAgent" });
+    expect(
+      clearRecoveredModelRefreshErrors(errors, {
+        version: 1,
+        type: "snapshot",
+        config: makeConfig([makeProvider(), { ...claude, modelRefreshError: "still down" }]),
+      }),
+    ).toEqual({ claudeAgent: "nope" });
+    expect(
+      clearRecoveredModelRefreshErrors(errors, {
+        version: 1,
+        type: "providerStatuses",
+        payload: { providers: [makeProvider({ instanceId: "other" })] },
+      }),
+    ).toBe(errors);
+    expect(
+      clearRecoveredModelRefreshErrors(errors, {
+        version: 1,
+        type: "settingsUpdated",
+        payload: { settings: {} as WireServerSettings },
+      }),
+    ).toBe(errors);
   });
 });

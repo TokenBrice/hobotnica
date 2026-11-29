@@ -88,6 +88,9 @@ export const layer = HttpApiBuilder.group(
               Effect.map((enrichment) => ({
                 ...project,
                 repositoryIdentity: enrichment.repositoryIdentity,
+                ...(enrichment.fileDefaultInteractionMode === undefined
+                  ? {}
+                  : { fileDefaultInteractionMode: enrichment.fileDefaultInteractionMode }),
                 ...(enrichment.repoTeamRosters === undefined
                   ? {}
                   : { repoTeamRosters: enrichment.repoTeamRosters }),

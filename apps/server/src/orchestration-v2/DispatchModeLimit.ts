@@ -28,6 +28,12 @@ export const DispatchModeLimit = Context.Reference<DispatchModeLimitValue | unde
   { defaultValue: () => undefined },
 );
 
+// Older capped attempts can lack recorded modes. They can only continue under the lowest authority.
+export const unrecordedContinuationModes = {
+  runtimeMode: "approval-required",
+  interactionMode: "plan",
+} as const satisfies DispatchModes;
+
 const interactionModeRank: Record<ProviderInteractionMode, number> = { plan: 0, default: 1 };
 
 export const exceededDispatchModeLimit = (

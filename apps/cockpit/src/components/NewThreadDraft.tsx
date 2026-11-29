@@ -257,8 +257,8 @@ export function NewThreadDraft({
   const [modelSelectionOverride, setModelSelectionOverride] = useState<WireModelSelection | null>(
     null,
   );
-  const [interactionMode, setInteractionMode] =
-    useState<WireProviderInteractionMode>(DEFAULT_INTERACTION_MODE);
+  const [interactionModeOverride, setInteractionModeOverride] =
+    useState<WireProviderInteractionMode | null>(null);
   // Keep null until user explicitly picks a runtime mode so late-arriving settings apply cleanly.
   const [runtimeModeOverride, setRuntimeModeOverride] = useState<WireRuntimeMode | null>(null);
 
@@ -318,6 +318,14 @@ export function NewThreadDraft({
       pickDefaultModelSelection(providers, settings, projectDefaultModelSelection),
     [modelSelectionOverride, projectDefaultModelSelection, providers, settings],
   );
+
+  // A project-file default resolves on the server, so launch omits the mode unless picked or saved.
+  const launchInteractionMode = interactionModeOverride ?? projectOverrides?.defaultInteractionMode;
+  const interactionMode =
+    launchInteractionMode ??
+    effectiveProject?.fileDefaultInteractionMode ??
+    settings?.defaultInteractionMode ??
+    DEFAULT_INTERACTION_MODE;
 
   const effectiveRuntimeMode = useMemo(
     () =>
@@ -495,7 +503,7 @@ export function NewThreadDraft({
         generateTitle: true,
         modelSelection: payload.modelSelection,
         runtimeMode: effectiveRuntimeMode,
-        interactionMode,
+        ...(launchInteractionMode === undefined ? {} : { interactionMode: launchInteractionMode }),
         workspaceStrategy,
         initialMessage: {
           messageId: newClientId("msg"),
@@ -685,7 +693,7 @@ export function NewThreadDraft({
               modelPickerOpenNonce={modelPickerOpenNonce}
               onChangeModelSelection={setModelSelectionOverride}
               onChangeRuntimeMode={setRuntimeModeOverride}
-              onChangeInteractionMode={setInteractionMode}
+              onChangeInteractionMode={setInteractionModeOverride}
               onSubmitMessage={handleLaunchSubmit}
             />
 

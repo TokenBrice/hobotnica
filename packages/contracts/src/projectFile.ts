@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
+import { ProviderInteractionMode } from "./providerPolicy.ts";
 import { ProjectScriptIcon } from "./project.ts";
 import { TeamRoster, type ProjectScopedServerSettingKey, type ServerSettings } from "./settings.ts";
 
@@ -69,6 +70,7 @@ export const ProjectFileScript = Schema.Struct({
 export type ProjectFileScript = typeof ProjectFileScript.Type;
 
 export const ProjectFile = Schema.Struct({
+  defaultInteractionMode: Schema.optionalKey(ProviderInteractionMode),
   teamRosters: Schema.optionalKey(Schema.Array(TeamRoster)),
   $schema: Schema.optionalKey(
     Schema.String.annotate({

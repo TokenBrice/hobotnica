@@ -28,6 +28,7 @@ import {
 } from "../state/subagentDetails.ts";
 import {
   describeAgentStatus,
+  formatRunLedger,
   summarizeFleet,
   type AgentStatusDescription,
 } from "../state/subagentFormat.ts";
@@ -44,6 +45,7 @@ import { selectPendingOperatorActions } from "../state/threadSync.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { resolveDynamicToolDisplayLabel } from "./CommandRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { PausedTaskContinue } from "./PausedTaskContinue.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
 import { RosterEditor } from "./RosterEditor.tsx";
 
@@ -434,7 +436,21 @@ const SubagentChildRow = memo(function SubagentChildRow({
             </span>
           </button>
 
-          {status.needsOperatorAttention ? (
+          {agent.pause !== null ? (
+            <span className="flex shrink-0 items-center gap-1.5">
+              <span
+                data-wave-paused-badge=""
+                className="rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1 py-0.5 font-mono text-2xs font-medium text-[var(--status-needs-you)]"
+              >
+                Paused
+              </span>
+              <PausedTaskContinue
+                parentThreadId={agent.owningThreadId}
+                taskId={agent.subagentId}
+                pause={agent.pause}
+              />
+            </span>
+          ) : status.needsOperatorAttention ? (
             <button
               type="button"
               onClick={(event) => {
@@ -773,6 +789,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   const runningDisplayCount = wave.activeCount > 0 ? wave.activeCount : waveSummary.running;
   const needsYouDisplayCount = waveSummary.needsYou > 0 ? waveSummary.needsYou : wave.needsYouCount;
   const failedDisplayCount = waveSummary.failed > 0 ? waveSummary.failed : wave.failedCount;
+  const ledgerText = formatRunLedger(activeThreadProjection?.waveRunLedgers?.[wave.waveId]);
 
   return (
     <div
@@ -923,6 +940,15 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
             ) : null}
           </div>
         </div>
+
+        {ledgerText !== null ? (
+          <div
+            data-wave-run-ledger="true"
+            className="tabular-nums truncate px-2.5 pb-1 font-mono text-2xs text-[var(--ink-muted)]"
+          >
+            {ledgerText}
+          </div>
+        ) : null}
 
         {isWaveLive ? (
           <div

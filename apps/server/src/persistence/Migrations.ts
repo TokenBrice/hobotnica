@@ -16,11 +16,14 @@ import Migration0003 from "./Migrations/003_PerformanceHotQueryIndexes.ts";
 
 import Migration0004 from "./Migrations/004_Waves.ts";
 
+import Migration0005 from "./Migrations/005_RunLedger.ts";
+
 const migrationEntries = [
   [1, "HobotnicaInitial", Migration0001],
   [2, "ActiveShellIndexDelegatedAndWorkflowStep", Migration0002],
   [3, "PerformanceHotQueryIndexes", Migration0003],
   [4, "Waves", Migration0004],
+  [5, "RunLedger", Migration0005],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

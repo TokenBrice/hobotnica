@@ -88,7 +88,7 @@ const layerLaunches = Layer.effect(
             title: input.title,
             modelSelection: input.modelSelection,
             runtimeMode: input.runtimeMode,
-            interactionMode: input.interactionMode,
+            interactionMode: input.interactionMode ?? "default",
             branch: null,
             worktreePath: null,
             ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),

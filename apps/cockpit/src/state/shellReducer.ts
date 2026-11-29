@@ -589,6 +589,7 @@ export function selectChildPendingOperatorActionsForRoot(
 
     if (Array.isArray(thread.pendingOperatorActions)) {
       for (const action of thread.pendingOperatorActions) {
+        if (action.kind === "paused_task") continue;
         results.push({
           threadId: thread.id,
           title: thread.title,

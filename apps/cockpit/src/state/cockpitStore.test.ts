@@ -895,6 +895,37 @@ describe("cockpitStore", () => {
     });
     expect(store.getState().providers).toHaveLength(2);
 
+    // A provider push without modelRefreshError clears that provider's stale refresh error.
+    store.setState({ modelRefreshErrors: { codex: "boom", claudeAgent: "nope" } });
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: cfgReq.id,
+      values: [
+        {
+          version: 1,
+          type: "providerStatusDeltas",
+          payload: { providers: [makeProvider("codex", "codex")] },
+        },
+      ],
+    });
+    expect(store.getState().modelRefreshErrors).toEqual({ claudeAgent: "nope" });
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: cfgReq.id,
+      values: [
+        {
+          version: 1,
+          type: "providerStatuses",
+          payload: {
+            providers: [
+              { ...makeProvider("claudeAgent", "claudeAgent"), modelRefreshError: "still down" },
+            ],
+          },
+        },
+      ],
+    });
+    expect(store.getState().modelRefreshErrors).toEqual({ claudeAgent: "nope" });
+
     // Shell snapshot with pendingOperatorActionCount updates global badge + document.title.
     const shellReq = ws.findRequests("orchestration.subscribeShell")[0]!;
     ws.receiveJson({
@@ -924,6 +955,7 @@ describe("cockpitStore", () => {
       requestCompletionMarker: true,
       acceptBoundedSnapshot: true,
       acceptDeferredWork: true,
+      acceptRunLedgerUpdates: true,
     });
 
     const anchor = makeCmd("cmd-anchor", 10, {
@@ -943,6 +975,35 @@ describe("cockpitStore", () => {
         },
       ],
     });
+
+    // A live run-ledger frame replaces both ledgers without advancing the event cursor.
+    const liveLedger = {
+      runs: 2,
+      wallMs: 5_000,
+      turnCount: null,
+      inputTokens: 100,
+      cachedInputTokens: null,
+      outputTokens: 10,
+      usageStatus: "complete" as const,
+      pausedCount: 1,
+      ackRuns: 0,
+    };
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: threadReq.id,
+      values: [
+        {
+          kind: "run-ledger",
+          runLedger: liveLedger,
+          waveRunLedgers: { "run-1:wave-0": liveLedger },
+        },
+      ],
+    });
+    expect(store.getState().activeThread.projection?.runLedger).toEqual(liveLedger);
+    expect(store.getState().activeThread.projection?.waveRunLedgers).toEqual({
+      "run-1:wave-0": liveLedger,
+    });
+    expect(store.getState().activeThread.lastSequence).toBe(10);
 
     await store.getState().loadOlderHistory();
     await store.getState().expandDeferredWork("work-cursor-1");

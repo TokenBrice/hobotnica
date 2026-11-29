@@ -1,8 +1,12 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { CodexSettings } from "@hobotnica/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Schema from "effect/Schema";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
@@ -13,11 +17,30 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 
 import {
   applyPreferredCodexDefaultModel,
+  checkCodexProviderStatus,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
 } from "./CodexProvider.ts";
+
+const decodeCodexSettings = Schema.decodeEffect(CodexSettings);
+
+it.effect("reports a model refresh error when the entire Codex probe times out", () =>
+  Effect.gen(function* () {
+    const probeStarted = yield* Deferred.make<number>();
+    const probe = yield* checkCodexProviderStatus(
+      yield* decodeCodexSettings({}),
+      ({ probeTimeoutMs }) =>
+        Deferred.succeed(probeStarted, probeTimeoutMs).pipe(Effect.andThen(Effect.never)),
+      {},
+    ).pipe(Effect.forkScoped);
+    yield* TestClock.adjust(yield* Deferred.await(probeStarted));
+    const snapshot = yield* Fiber.join(probe);
+    assert.isEmpty(snapshot.models);
+    assert.isString(snapshot.modelRefreshError);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 function makeFakeCodexAppServers() {
   const helpers: Array<{

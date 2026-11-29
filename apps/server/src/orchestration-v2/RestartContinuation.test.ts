@@ -12,7 +12,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
@@ -933,7 +933,8 @@ const continuationDispatches = (
   sourceRunId: RunId = runId,
 ) =>
   Effect.gen(function* () {
-    const dispatches: Array<Extract<OrchestrationV2Command, { type: "message.dispatch" }>> = [];
+    const dispatches: Array<Extract<OrchestrationV2ServerCommand, { type: "message.dispatch" }>> =
+      [];
     yield* continueRestartedRun({ threadId, sourceRunId }).pipe(
       Effect.provide(
         Layer.merge(
@@ -1151,6 +1152,38 @@ it("backs off twice from a continuation the provider never took, then lets it fa
     ),
   );
 });
+
+it.effect(
+  "retains the capped source, native session, and mode ceiling in a restart successor",
+  () =>
+    Effect.gen(function* () {
+      const cut = cutMidTurn();
+      const taskId = NodeId.make("task:capped");
+      const sourceRunId = RunId.make("run:capped");
+      const startedModes = { runtimeMode: "approval-required", interactionMode: "plan" } as const;
+      const [restart] = yield* continuationDispatches({
+        ...cut,
+        runs: [
+          {
+            ...cut.runs[0]!,
+            delegatedTaskId: taskId,
+            turnLimitContinuationOfRunId: sourceRunId,
+            requiredNativeSessionId: "native-thread",
+            turnLimitContinuationModes: startedModes,
+          },
+        ],
+      });
+      assert.deepInclude(restart, {
+        restartContinuationOfRunId: runId,
+        turnLimitContinuation: {
+          taskId,
+          sourceRunId,
+          requiredNativeSessionId: "native-thread",
+          startedModes,
+        },
+      });
+    }),
+);
 
 it.effect("continues again after a continuation fails before its prompt", () =>
   Effect.gen(function* () {

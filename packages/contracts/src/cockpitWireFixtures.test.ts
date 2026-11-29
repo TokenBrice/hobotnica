@@ -362,6 +362,7 @@ function buildCockpitWireGoldenFixtures() {
       options: [{ id: "reasoningEffort", value: "high" }],
     },
     defaultThreadEnvMode: "worktree",
+    fileDefaultInteractionMode: "plan",
     autoPull: false,
     faviconPath: null,
     projectIcon: null,
@@ -445,7 +446,15 @@ function buildCockpitWireGoldenFixtures() {
       userOnly: false,
     },
     activeSubagentCount: 1,
-    pendingOperatorActionCount: 1,
+    pendingOperatorActionCount: 2,
+    pendingOperatorActions: [
+      {
+        kind: "paused_task",
+        id: "node-subagent-paused",
+        summary: "Delegated task paused",
+        createdAt: DateTime.formatIso(T5),
+      },
+    ],
     latestVisibleMessage: {
       id: MSG_ASSISTANT_1_ID,
       role: "assistant",
@@ -1071,7 +1080,22 @@ function buildCockpitWireGoldenFixtures() {
     streaming: false,
   };
 
+  const runLedger = {
+    runs: 1,
+    wallMs: 10_000,
+    turnCount: 1,
+    inputTokens: 240,
+    cachedInputTokens: null,
+    outputTokens: 17,
+    usageStatus: "complete",
+    pausedCount: 0,
+    ackRuns: 0,
+  } as const;
   const fullProjection: OrchestrationV2ThreadProjection = {
+    runLedger,
+    waveRunLedgers: {
+      "wave:wire-schema-review": { ...runLedger, pausedCount: 1, usageStatus: "partial" },
+    },
     thread: baseAppThread,
     runs: [run1],
     attempts: [attempt1],
@@ -1155,6 +1179,9 @@ function buildCockpitWireGoldenFixtures() {
     startedAt: T2,
     completedAt: null,
     contextHandoffId: HANDOFF_1_ID,
+    turnLimitContinuationOfRunId: RUN_1_ID,
+    requiredNativeSessionId: "session-native-child",
+    turnLimitContinuationModes: { runtimeMode: "approval-required", interactionMode: "plan" },
     outputSchema: {
       type: "object",
       properties: { status: { type: "string" } },
@@ -2248,6 +2275,36 @@ function buildCockpitWireGoldenFixtures() {
         payload: { waveId: "wave:wire-schema-review" },
       },
     },
+    {
+      kind: "event",
+      sequence: 154,
+      event: {
+        id: EventId.make("evt-154"),
+        threadId: THREAD_ID,
+        runId: RUN_2_ID,
+        occurredAt: T5,
+        type: "delegated_task.paused",
+        payload: {
+          ...subagentAppOwned,
+          id: NodeId.make("node-subagent-paused"),
+          childThreadId: ThreadId.make("thread-subagent-paused"),
+          workState: "paused",
+          status: "waiting",
+          pause: {
+            sourceRunId: RunId.make("run-child-1"),
+            reason: "turn_limit",
+            partialSummary: "Verified the wire keys.",
+            requiredNativeSessionId: "session-native-child",
+            canContinueInSession: true,
+            remainingContinuations: 3,
+            startedModes: { runtimeMode: "approval-required", interactionMode: "plan" },
+            turnCount: 9,
+            turnLimit: 9,
+          },
+          updatedAt: T5,
+        },
+      },
+    },
   ];
 
   const encodedSnapshotFull = toPlainJson(encodeThreadStreamItem(snapshotFullItem));
@@ -2879,6 +2936,13 @@ function buildCockpitWireGoldenFixtures() {
       snapshotBounded: encodedSnapshotBounded,
       snapshotBoundedWithIdTable: encodedSnapshotBoundedWithIdTable,
       synchronized: toPlainJson(encodeThreadStreamItem({ kind: "synchronized" })),
+      runLedger: toPlainJson(
+        encodeThreadStreamItem({
+          kind: "run-ledger",
+          runLedger,
+          waveRunLedgers: { "wave:wire-schema-review": { ...runLedger, pausedCount: 1 } },
+        }),
+      ),
       events: encodedThreadEvents,
       forwardCompatibility,
     },
@@ -3051,6 +3115,10 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
     });
 
     // Thread stream events & coverage of every kept OrchestrationV2TurnItem variant
+    expect(decodeThreadStreamItem(committed.threadStream.runLedger)).toMatchObject({
+      kind: "run-ledger",
+      waveRunLedgers: { "wave:wire-schema-review": { pausedCount: 1 } },
+    });
     const decodedEvents = committed.threadStream.events.map((raw) => decodeThreadStreamItem(raw));
     const eventTypes = new Set(
       decodedEvents.flatMap((item) => (item.kind === "event" ? [item.event.type] : [])),
@@ -3066,6 +3134,7 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
         "run-attempt.updated",
         "node.updated",
         "subagent.updated",
+        "delegated_task.paused",
         "wave.created",
         "wave.member.launched",
         "wave.member.settled",

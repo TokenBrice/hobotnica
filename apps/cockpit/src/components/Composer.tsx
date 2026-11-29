@@ -18,6 +18,7 @@ import {
   CornerDownRight,
   ImagePlus,
   ListPlus,
+  ListTodo,
   RotateCw,
   Shield,
   Sparkles,
@@ -1418,9 +1419,21 @@ export const Composer = memo(function Composer({
                   onClick={() => onChangeInteractionMode?.("default")}
                   aria-pressed={true}
                   aria-label="Plan mode active, click to switch to Default"
+                  title="Plan mode"
                   className="h-7 shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
                 >
                   Plan
+                </button>
+              ) : onChangeInteractionMode ? (
+                <button
+                  type="button"
+                  onClick={() => onChangeInteractionMode("plan")}
+                  aria-pressed={false}
+                  aria-label="Plan mode"
+                  title="Plan mode"
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <ListTodo className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               ) : null}
 

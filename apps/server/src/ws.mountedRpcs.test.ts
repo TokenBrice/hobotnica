@@ -23,7 +23,6 @@ import {
   type OrchestrationV2Command,
   type ServerProvider,
 } from "@hobotnica/contracts";
-import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -149,6 +148,7 @@ const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
   "thread.active.reorder",
   "thread.auto-settle.set",
   "thread.create",
+  "thread.delegatedTask.resume",
   "thread.delete",
   "thread.fork",
   "thread.interaction-mode.set",
@@ -307,8 +307,38 @@ describe("mounted WS RPC surface", () => {
     ).toBe(true);
   });
 
+  it("rejects internal turn-cap continuation fields in the mounted public RPC payload", () => {
+    const dispatchRpc = ServerWsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.dispatchCommand)!;
+    const decode = Schema.decodeUnknownExit(dispatchRpc.payloadSchema);
+    const message = {
+      type: "message.dispatch",
+      commandId: "cmd-public-message",
+      threadId: "thread-1",
+      messageId: "msg-1",
+      text: "Continue",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    };
+    expect(Exit.isSuccess(decode(message))).toBe(true);
+    expect(
+      Exit.isFailure(
+        decode({
+          ...message,
+          turnLimitContinuation: {
+            taskId: "node-1",
+            sourceRunId: "run-1",
+            requiredNativeSessionId: "session-1",
+            startedModes: { runtimeMode: "approval-required", interactionMode: "plan" },
+          },
+        }),
+      ),
+    ).toBe(true);
+  });
+
   it.effect(
-    "rejects non-public commands and guestMessageId in ThreadMessageIntake for WS callers",
+    "keeps non-public commands, guest messages, and turn-cap continuations from dispatching",
     () =>
       Effect.gen(function* () {
         let dispatched = 0;
@@ -360,7 +390,23 @@ describe("mounted WS RPC surface", () => {
           },
         ];
 
-        for (const command of rejectedCommands) {
+        const capContinuation = {
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd-turn-cap"),
+          threadId: ThreadId.make("thread-1"),
+          messageId: MessageId.make("msg-turn-cap"),
+          text: "Continue",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          turnLimitContinuation: {
+            taskId: "node-1",
+            sourceRunId: "run-1",
+            requiredNativeSessionId: "session-1",
+          },
+          createdBy: "user",
+          creationSource: "web",
+        } as const;
+        for (const command of [...rejectedCommands, capContinuation]) {
           const error = yield* ThreadMessageIntake.dispatchCommand(command, {
             managesProviders: true,
             publicOnly: true,
@@ -539,127 +585,123 @@ describe("server.refreshProviders", () => {
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
 
-  it.effect(
-    "isolates per-instance refreshModels errors when refreshing all providers, but fails explicit instanceId",
-    () =>
-      Effect.gen(function* () {
-        const antigravityId = ProviderInstanceId.make("antigravity");
-        const glmId = GLM_ACP_INSTANCE_ID;
-        const codexId = ProviderInstanceId.make("codex");
+  it.effect.each([
+    ["bulk", false],
+    ["targeted", true],
+  ] as const)("returns per-instance model diagnostics on a %s refresh", ([, targeted]) =>
+    Effect.gen(function* () {
+      const antigravityId = ProviderInstanceId.make("antigravity");
+      const glmId = GLM_ACP_INSTANCE_ID;
+      const codexId = ProviderInstanceId.make("codex");
 
-        const providers: ReadonlyArray<ServerProvider> = [
-          makeProvider(antigravityId, ProviderDriverKind.make("antigravity")),
-          makeProvider(glmId, ProviderDriverKind.make("acpRegistry")),
-          makeProvider(codexId, ProviderDriverKind.make("codex")),
-        ];
+      const providers: ReadonlyArray<ServerProvider> = [
+        makeProvider(antigravityId, ProviderDriverKind.make("antigravity")),
+        {
+          ...makeProvider(glmId, ProviderDriverKind.make("acpRegistry")),
+          modelRefreshError: "GLM timed out.",
+        },
+        makeProvider(codexId, ProviderDriverKind.make("codex")),
+      ];
 
-        const refreshModelsCalls: Array<ProviderInstanceId> = [];
-        const refreshInstanceCalls: Array<ProviderInstanceId> = [];
+      const refreshModelsCalls: Array<ProviderInstanceId> = [];
+      const refreshInstanceCalls: Array<ProviderInstanceId> = [];
 
-        const services = makeUnusedWsServices({
-          providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({
-            invalidateModelCaches: () => Effect.void,
-            refresh: () => Effect.succeed(providers),
-            refreshInstance: (instanceId) =>
-              Effect.sync(() => {
-                refreshInstanceCalls.push(instanceId);
-                return providers;
-              }),
-          }),
-          providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-            listInstances: Effect.succeed([
-              {
-                instanceId: antigravityId,
-                refreshModels: () =>
-                  Effect.sync(() => refreshModelsCalls.push(antigravityId)).pipe(
-                    Effect.andThen(
-                      Effect.fail(
-                        new ProviderDriverError({
-                          driver: ProviderDriverKind.make("antigravity"),
-                          instanceId: antigravityId,
-                          detail: "Antigravity is not signed in.",
-                        }),
-                      ),
+      const services = makeUnusedWsServices({
+        providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({
+          invalidateModelCaches: () => Effect.void,
+          refresh: () => Effect.succeed(providers),
+          refreshInstance: (instanceId) =>
+            Effect.sync(() => {
+              refreshInstanceCalls.push(instanceId);
+              return providers;
+            }),
+        }),
+        providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed([
+            {
+              instanceId: antigravityId,
+              refreshModels: () =>
+                Effect.sync(() => refreshModelsCalls.push(antigravityId)).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new ProviderDriverError({
+                        driver: ProviderDriverKind.make("antigravity"),
+                        instanceId: antigravityId,
+                        detail: "Antigravity is not signed in.",
+                      }),
                     ),
                   ),
-              },
-              {
-                instanceId: glmId,
-                refreshModels: () =>
-                  Effect.sync(() => {
-                    refreshModelsCalls.push(glmId);
-                  }),
-              },
-              {
-                instanceId: codexId,
-                refreshModels: () =>
-                  Effect.sync(() => {
-                    refreshModelsCalls.push(codexId);
-                  }),
-              },
-            ] as never),
-          }),
-        });
+                ),
+            },
+            {
+              instanceId: glmId,
+              refreshModels: () =>
+                Effect.sync(() => {
+                  refreshModelsCalls.push(glmId);
+                }),
+            },
+            {
+              instanceId: codexId,
+              refreshModels: () =>
+                Effect.sync(() => {
+                  refreshModelsCalls.push(codexId);
+                }),
+            },
+          ] as never),
+        }),
+      });
 
-        const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
-        const server = yield* RpcServer.makeNoSerialization(
-          RpcGroup.make(WsServerRefreshProvidersRpc),
-          {
-            ...WS_RPC_SERVER_OPTIONS,
-            onFromServer: (response) =>
-              response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+      const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+      const server = yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsServerRefreshProvidersRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("refresh-isolation-test"),
+              subject: "refresh-isolation-test",
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            { secretReferences: true },
+          ).pipe(Layer.provide(services)),
+        ),
+      );
+
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("refresh-models"),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload: { refreshModels: true, ...(targeted ? { instanceId: antigravityId } : {}) },
+        headers: Headers.empty,
+      });
+      const exit = yield* Queue.take(exits);
+      expect(Exit.isSuccess(exit)).toBe(true);
+      if (Exit.isSuccess(exit)) {
+        expect(exit.value).toMatchObject({
+          modelRefreshErrors: {
+            [antigravityId]: "Antigravity is not signed in.",
+            ...(targeted ? {} : { [glmId]: "GLM timed out." }),
           },
-        ).pipe(
-          Effect.provide(
-            layerWsRpc(
-              {
-                sessionId: AuthSessionId.make("refresh-isolation-test"),
-                subject: "refresh-isolation-test",
-                method: "browser-session-cookie",
-                scopes: [],
-              },
-              { secretReferences: true },
-            ).pipe(Layer.provide(services)),
-          ),
-        );
-
-        // Refreshing all providers must isolate Antigravity's failure and continue to GLM & Codex.
-        yield* server.write(0, {
-          _tag: "Request",
-          id: RpcMessage.RequestId("refresh-all"),
-          tag: WS_METHODS.serverRefreshProviders,
-          payload: { refreshModels: true },
-          headers: Headers.empty,
+          providers: expect.arrayContaining([
+            expect.objectContaining({
+              instanceId: antigravityId,
+              modelRefreshError: "Antigravity is not signed in.",
+            }),
+          ]),
         });
-        const allExit = yield* Queue.take(exits);
-        expect(Exit.isSuccess(allExit)).toBe(true);
-        expect(refreshModelsCalls).toEqual([antigravityId, glmId, codexId]);
-        expect(refreshInstanceCalls).toEqual([glmId, codexId]);
-
-        // Refreshing a single explicit instance must still surface its ProviderSetupError.
-        refreshModelsCalls.length = 0;
-        refreshInstanceCalls.length = 0;
-        yield* server.write(0, {
-          _tag: "Request",
-          id: RpcMessage.RequestId("refresh-one"),
-          tag: WS_METHODS.serverRefreshProviders,
-          payload: { instanceId: antigravityId, refreshModels: true },
-          headers: Headers.empty,
-        });
-        const singleExit = yield* Queue.take(exits);
-        expect(Exit.isFailure(singleExit)).toBe(true);
-        if (Exit.isFailure(singleExit)) {
-          const failure = Cause.squash(singleExit.cause);
-          expect(failure).toMatchObject({
-            _tag: "ProviderSetupError",
-            instanceId: antigravityId,
-            operation: "refresh-models",
-            detail: "Antigravity is not signed in.",
-          });
-        }
-        expect(refreshModelsCalls).toEqual([antigravityId]);
-        expect(refreshInstanceCalls).toEqual([antigravityId]);
-      }).pipe(Effect.scoped),
+        if (targeted) expect(exit.value).not.toHaveProperty(`modelRefreshErrors.${glmId}`);
+      }
+      expect(refreshModelsCalls).toEqual(
+        targeted ? [antigravityId] : [antigravityId, glmId, codexId],
+      );
+      expect(refreshInstanceCalls).toEqual(targeted ? [antigravityId] : [glmId, codexId]);
+    }).pipe(Effect.scoped),
   );
 
   it.effect(

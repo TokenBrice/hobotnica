@@ -74,9 +74,12 @@ it.effect("reads repo rosters on the first project metadata read", () =>
       path.join(root, "hobotnica.json"),
       JSON.stringify({
         teamRosters: repoTeamRosters,
+        defaultInteractionMode: "plan",
       }),
     );
-    assert.deepEqual((yield* service.getAvailable(root)).repoTeamRosters, repoTeamRosters);
+    const enrichment = yield* service.getAvailable(root);
+    assert.deepEqual(enrichment.repoTeamRosters, repoTeamRosters);
+    assert.equal(enrichment.fileDefaultInteractionMode, "plan");
   }).pipe(
     Effect.provide(
       Layer.merge(

@@ -349,6 +349,7 @@ export function makeLiveBodyDeduper(): (
       case "message.updated":
         remember(messageText, event.payload.id, event.payload.text);
         return item;
+      case "delegated_task.paused":
       case "subagent.updated": {
         const payload = dedupeSubagentBodies(event.payload, subagents.get(event.payload.id));
         rememberSubagent(event.payload);

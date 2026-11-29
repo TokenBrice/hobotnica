@@ -187,6 +187,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "runtime-request.respond":
     case "thread.user-input.dismiss":
     case "provider.switch":
+    case "thread.delegatedTask.resume":
       return [command.threadId];
     case "delegated_task.request":
     case "delegated_task.wake-policy":

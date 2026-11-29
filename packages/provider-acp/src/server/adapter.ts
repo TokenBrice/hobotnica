@@ -6521,10 +6521,42 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             class: "provider_error",
           });
 
+        let canContinueCappedSession = false;
+        const turnLimitFailure = (
+          stopReason: EffectAcpSchema.StopReason | null | undefined,
+          errorData: unknown,
+          meta?: unknown,
+        ) => {
+          const data = unknownRecord(errorData);
+          if (stopReason !== "max_turn_requests" && data?.code !== "max_turn_requests") {
+            return undefined;
+          }
+          const metadata = unknownRecord(meta);
+          const turnCount = data?.turnCount ?? metadata?.turnCount;
+          const turnLimit = data?.turnLimit ?? metadata?.turnLimit;
+          return makeProviderFailure({
+            class: "turn_limit_reached",
+            code: "max_turn_requests",
+            message: acpUnfinishedStopMessage("max_turn_requests"),
+            turnLimit: {
+              canContinueInSession: canContinueCappedSession,
+              ...(typeof turnCount === "number" && Number.isSafeInteger(turnCount) && turnCount >= 0
+                ? { turnCount }
+                : {}),
+              ...(typeof turnLimit === "number" && Number.isSafeInteger(turnLimit) && turnLimit > 0
+                ? { turnLimit }
+                : {}),
+            },
+          });
+        };
+
         const stopReasonFailure = (
           stopReason: EffectAcpSchema.StopReason | null | undefined,
           error: EffectAcpSchema.PromptResponse["error"],
+          meta?: unknown,
         ) => {
+          const capped = turnLimitFailure(stopReason, error?.data, meta);
+          if (capped !== undefined) return capped;
           if (stopReason === "error") return idleErrorFailure(error);
           const message = acpUnfinishedStopMessage(stopReason);
           return message === undefined
@@ -6550,7 +6582,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           const failure = context.interrupted
             ? undefined
-            : stopReasonFailure(work.stopReason, work.error);
+            : stopReasonFailure(work.stopReason, work.error, work._meta);
           if (failure !== undefined) yield* terminalizeOpenForegroundTools(context, "failed");
           yield* finalizeTurn(
             context,
@@ -8970,6 +9002,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const failedMethod =
                 "method" in initialStart.failure ? initialStart.failure.method : undefined;
               if (
+                input.requireInitialNativeThread === true ||
                 input.initialNativeThreadId === undefined ||
                 (failedMethod !== "session/load" && failedMethod !== "session/resume")
               ) {
@@ -9000,6 +9033,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const canLoadSession = started.initializeResult.agentCapabilities?.loadSession === true;
         const canResumeSession =
           started.initializeResult.agentCapabilities?.sessionCapabilities?.resume != null;
+        canContinueCappedSession = canLoadSession || canResumeSession;
         const supportsImagePrompts = acpSupportsImagePrompts({
           flavorSupportsImagePrompts: flavor.supportsImagePrompts,
           negotiatedImage:
@@ -10269,8 +10303,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                   if (context.finalized || followsAgentWorkState || superseded()) return;
                   // ACP v2 reports a failed prompt through its idle stop reason, not an RPC error.
+                  const reportedCap = context.interrupted
+                    ? undefined
+                    : turnLimitFailure(result.stopReason, result.error?.data, result._meta);
                   const hiddenFailure =
                     settle.checkPromptOutcome === undefined ||
+                    reportedCap !== undefined ||
                     context.interrupted ||
                     result.stopReason === "error" ||
                     result.stopReason === "cancelled"
@@ -10317,10 +10355,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     yield* Ref.set(runtimeRestartRequired, true);
                   }
                   const failure =
+                    reportedCap ??
                     hiddenFailure?.failure ??
                     (context.interrupted
                       ? undefined
-                      : stopReasonFailure(result.stopReason, result.error));
+                      : stopReasonFailure(result.stopReason, result.error, result._meta));
                   const status =
                     failure !== undefined
                       ? "failed"
@@ -10418,7 +10457,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   yield* finalizeTurn(
                     context,
                     interrupted ? "interrupted" : "failed",
-                    flavor.promptFailure?.(failure) ??
+                    (Result.isSuccess(error) && error.success._tag === "AcpRequestError"
+                      ? turnLimitFailure(undefined, error.success.data)
+                      : undefined) ??
+                      flavor.promptFailure?.(failure) ??
                       makeProviderFailure({
                         cause: failure,
                         class: "provider_error",

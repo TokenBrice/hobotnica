@@ -971,6 +971,7 @@ interface ProvidersTabProps {
 
 function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersTabProps) {
   const providers = useCockpitStore((state) => state.providers);
+  const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const settings = useCockpitStore((state) => state.settings);
   const providerAuthByInstanceId = useCockpitStore((state) => state.providerAuthByInstanceId);
   const subscribeProviderAuth = useCockpitStore((state) => state.subscribeProviderAuth);
@@ -1160,6 +1161,10 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
         (value): value is string => typeof value === "string" && value.trim().length > 0,
       ) ?? null;
     const diagnosticText = provider?.unavailableReason ?? provider?.message ?? null;
+    const modelRefreshError =
+      provider === null
+        ? null
+        : (modelRefreshErrors[provider.instanceId] ?? provider.modelRefreshError ?? null);
     const binaryMissing = isBinaryMissing(provider);
     const expectedBinary =
       configuredCommandPath ?? (canonicalKey ? DEFAULT_PROVIDER_BINARY[canonicalKey] : null);
@@ -1294,6 +1299,16 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
             ) : null}
           </p>
         ) : null}
+
+        {modelRefreshError !== null ? (
+          <p
+            role="status"
+            data-model-refresh-error="true"
+            className="mt-2 break-words rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-needs-you)]"
+          >
+            Model refresh failed: {modelRefreshError}
+          </p>
+        ) : null}
       </li>
     );
   };
@@ -1403,6 +1418,7 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
   const currentRuntimeMode: WireRuntimeMode = settings?.defaultRuntimeMode ?? "auto";
   const currentRuntimeMeta = RUNTIME_MODE_OPTIONS.find((opt) => opt.id === currentRuntimeMode);
   const currentEnvMode: WireThreadEnvMode = settings?.defaultThreadEnvMode ?? "local";
+  const currentInteractionMode = settings?.defaultInteractionMode ?? "default";
   const currentStreamWidth: CockpitStreamWidth = uiPrefs.streamWidth ?? "comfortable";
   const newWorktreesStartFromOrigin = settings?.newWorktreesStartFromOrigin ?? true;
   const sidebarAutoSettleOnMerge = settings?.sidebarAutoSettleOnMerge ?? false;
@@ -1624,6 +1640,47 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
                       if (!selected) {
                         void runSettingsPatch("defaultThreadEnvMode", {
                           defaultThreadEnvMode: option.id,
+                        });
+                      }
+                    }}
+                    className={`cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-2xs font-medium transition-colors ${
+                      selected
+                        ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3">
+            <div>
+              <div className="font-medium text-[var(--ink-primary)]">Default interaction mode</div>
+              <div className="text-2xs text-[var(--ink-muted)]">
+                Start new threads in Plan mode or work directly. Project defaults still apply.
+              </div>
+            </div>
+            <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5">
+              {(
+                [
+                  { id: "default", label: "Default" },
+                  { id: "plan", label: "Plan" },
+                ] as const
+              ).map((option) => {
+                const selected = currentInteractionMode === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={savingField === "defaultInteractionMode"}
+                    onClick={() => {
+                      if (!selected) {
+                        void runSettingsPatch("defaultInteractionMode", {
+                          defaultInteractionMode: option.id,
                         });
                       }
                     }}

@@ -27,6 +27,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
+import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import {
   buildSecretRequestAnswerPayload,
   buildUserInputAnswersPayload,
@@ -43,6 +44,7 @@ import {
   selectPendingOperatorActions,
   type ThreadPendingOperatorAction,
 } from "../state/threadSync.ts";
+import { PausedTaskContinue } from "./PausedTaskContinue.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
 export interface NeedsYouTrayProps {
@@ -64,10 +66,12 @@ interface ChildSubagentProvenance {
   readonly inspectTarget: InspectedChildTarget;
 }
 
+type TrayCardKind = "approval" | "question" | "secret" | "paused";
+
 interface TrayCardDescriptor {
   readonly cardId: string;
   readonly renderKey: string;
-  readonly kind: "approval" | "question" | "secret";
+  readonly kind: TrayCardKind;
   readonly requestId: string;
   readonly sourceLabel: string;
   readonly chipLabel: string;
@@ -76,6 +80,9 @@ interface TrayCardDescriptor {
   readonly ownAction: ThreadPendingOperatorAction | null;
   readonly childAction: ChildPendingOperatorAction | null;
   readonly provenance: ChildSubagentProvenance | null;
+  readonly pausedAgent?: FleetAgentEntry & {
+    readonly pause: NonNullable<FleetAgentEntry["pause"]>;
+  };
 }
 
 const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
@@ -156,8 +163,10 @@ function toChildCardRuntimeRequest(
   };
 }
 
-function formatKindLabel(kind: "approval" | "question" | "secret"): string {
+function formatKindLabel(kind: TrayCardKind): string {
   switch (kind) {
+    case "paused":
+      return "Paused";
     case "approval":
       return "Approval";
     case "question":
@@ -171,12 +180,14 @@ function formatCollapsedSummary(cards: ReadonlyArray<TrayCardDescriptor>): strin
   let approvals = 0;
   let questions = 0;
   let secrets = 0;
+  let paused = 0;
   const childNames: string[] = [];
   const seenChildNames = new Set<string>();
 
   for (const card of cards) {
     if (card.kind === "approval") approvals += 1;
     else if (card.kind === "question") questions += 1;
+    else if (card.kind === "paused") paused += 1;
     else secrets += 1;
 
     if (card.childThreadId !== null && !seenChildNames.has(card.sourceLabel)) {
@@ -189,6 +200,7 @@ function formatCollapsedSummary(cards: ReadonlyArray<TrayCardDescriptor>): strin
   if (approvals > 0) parts.push(`${approvals} ${approvals === 1 ? "approval" : "approvals"}`);
   if (questions > 0) parts.push(`${questions} ${questions === 1 ? "question" : "questions"}`);
   if (secrets > 0) parts.push(`${secrets} ${secrets === 1 ? "secret" : "secrets"}`);
+  if (paused > 0) parts.push(`${paused} paused`);
 
   const countsText = parts.join(", ");
   if (childNames.length === 0) return countsText;
@@ -232,6 +244,53 @@ function SubagentProvenanceHeader({
       >
         Inspect ↗
       </button>
+    </div>
+  );
+}
+
+function PausedTaskCard({
+  threadId,
+  agent,
+}: {
+  readonly threadId: string;
+  readonly agent: NonNullable<TrayCardDescriptor["pausedAgent"]>;
+}) {
+  const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
+  return (
+    <div className={CARD_SHELL_NEEDS_YOU} data-paused-task={agent.subagentId}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 text-xs">
+          <div className="truncate font-medium text-[var(--ink-primary)]">{agent.title}</div>
+          <div className="text-2xs text-[var(--status-needs-you)]">Turn limit reached</div>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            inspectSubagent({
+              key: agent.key,
+              owningThreadId: agent.owningThreadId,
+              subagentId: agent.subagentId,
+              childThreadId: agent.childThreadId,
+              origin: agent.origin,
+            })
+          }
+          className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        >
+          Inspect ↗
+        </button>
+      </div>
+      {agent.pause.partialSummary ? (
+        <p className="mt-1.5 line-clamp-2 text-xs text-[var(--ink-secondary)]">
+          {agent.pause.partialSummary}
+        </p>
+      ) : null}
+      <div className="mt-2">
+        <PausedTaskContinue
+          parentThreadId={threadId}
+          taskId={agent.subagentId}
+          pause={agent.pause}
+        />
+      </div>
     </div>
   );
 }
@@ -1147,6 +1206,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     (state) => state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES,
   );
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
+  const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const focusNeedsYouNonce = useCockpitStore((state) => state.focusNeedsYouNonce);
   const focusNeedsYouTarget = useCockpitStore((state) => state.focusNeedsYouTarget);
   const consumedFocusNeedsYouNonce = useCockpitStore((state) => state.consumedFocusNeedsYouNonce);
@@ -1375,9 +1435,30 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
         provenance: childProvenanceByThreadId.get(child.threadId) ?? null,
       });
     }
+    for (const agent of fleetAgents) {
+      if (agent.pause === null) continue;
+      const pause = agent.pause;
+      cards.push({
+        cardId: `paused:${agent.subagentId}:${pause.sourceRunId}`,
+        renderKey: `paused:${agent.subagentId}:${pause.sourceRunId}`,
+        kind: "paused",
+        requestId: pause.sourceRunId,
+        sourceLabel: agent.title,
+        chipLabel: `Paused · ${agent.title}`,
+        childThreadId: agent.childThreadId,
+        childKeys: new Set(
+          [agent.key, agent.subagentId, agent.childThreadId].filter((id) => id !== null),
+        ),
+        ownAction: null,
+        childAction: null,
+        provenance: null,
+        pausedAgent: { ...agent, pause },
+      });
+    }
     return cards;
   }, [
     actions,
+    fleetAgents,
     childAliasesByThreadId,
     childItemsByKey,
     childPendingActions,
@@ -1623,6 +1704,9 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
   };
 
   const renderCardContent = (card: TrayCardDescriptor) => {
+    if (card.pausedAgent !== undefined) {
+      return <PausedTaskCard threadId={threadId} agent={card.pausedAgent} />;
+    }
     if (card.ownAction !== null) {
       const action = card.ownAction;
       if (action.kind === "approval") {

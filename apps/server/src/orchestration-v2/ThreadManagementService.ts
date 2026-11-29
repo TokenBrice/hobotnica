@@ -521,6 +521,7 @@ export interface ThreadManagementServiceShape {
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
   readonly delegatedTaskResultPending: Orchestrator.OrchestratorV2["Service"]["delegatedTaskResultPending"];
   readonly streamStoredEvents: Orchestrator.OrchestratorV2["Service"]["streamStoredEvents"];
+  readonly streamRunLedgerChanges: Orchestrator.OrchestratorV2["Service"]["streamRunLedgerChanges"];
   readonly streamStoredEventsFrom: Orchestrator.OrchestratorV2["Service"]["streamStoredEventsFrom"];
   readonly streamDomainEvents: Orchestrator.OrchestratorV2["Service"]["streamDomainEvents"];
 }
@@ -1754,6 +1755,23 @@ const make = Effect.gen(function* () {
         );
         continue;
       }
+      if (task.workState === "paused" && task.runId !== null) {
+        yield* (input.remoteDispatch ?? dispatch)({
+          type: "subagent.stop",
+          commandId: CommandId.make(`${input.commandId}:stop:${task.id}`),
+          threadId: input.threadId,
+          runId: task.runId,
+          subagentId: task.id,
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Unable to cancel a paused delegated task", {
+              parentThreadId: input.threadId,
+              taskId: task.id,
+              error,
+            }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
+          ),
+        );
+      }
       const threadId = task.childThreadId;
       // Follow-up tasks reuse a child thread; walk its subtree only once.
       if (stoppedChildThreadIds.has(threadId)) continue;
@@ -1853,6 +1871,7 @@ const make = Effect.gen(function* () {
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,
     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
     streamStoredEvents: orchestrator.streamStoredEvents,
+    streamRunLedgerChanges: orchestrator.streamRunLedgerChanges,
     streamStoredEventsFrom: orchestrator.streamStoredEventsFrom,
     streamDomainEvents: orchestrator.streamDomainEvents,
   });

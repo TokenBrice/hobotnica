@@ -1,0 +1,197 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Runs the dependency-free setup script in isolated fixture checkouts.
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { describe, expect, it } from "vite-plus/test";
+
+const offline = "i --frozen-lockfile --offline --prefer-offline -- --yes";
+const standard = "i --frozen-lockfile -- --yes";
+const contractLink = "packages/provider-acp/node_modules/@hobotnica/contracts";
+const { packageManager } = JSON.parse(
+  NodeFS.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+);
+
+function write(path: string, content: string, mode?: number) {
+  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+  NodeFS.writeFileSync(path, content, { mode });
+}
+
+function fixture(root: string) {
+  const parent = NodePath.join(root, "parent");
+  const worktree = NodePath.join(root, "worktree");
+  for (const checkout of [parent, worktree]) {
+    write(
+      NodePath.join(checkout, "package.json"),
+      JSON.stringify({
+        private: true,
+        type: "module",
+        packageManager,
+        dependencies: { "fixture-dependency": "file:../fixture-dependency.tgz" },
+      }),
+    );
+    write(
+      NodePath.join(checkout, "pnpm-workspace.yaml"),
+      "packages:\n  - packages/*\nstoreDir: ../store\noffline: true\n",
+    );
+    write(
+      NodePath.join(checkout, "packages/contracts/package.json"),
+      '{"name":"@hobotnica/contracts","version":"1.0.0"}',
+    );
+    write(
+      NodePath.join(checkout, "packages/contracts/index.js"),
+      `module.exports = ${JSON.stringify(NodePath.basename(checkout))};\n`,
+    );
+    write(
+      NodePath.join(checkout, "packages/provider-acp/package.json"),
+      '{"name":"@hobotnica/provider-acp","version":"1.0.0","dependencies":{"@hobotnica/contracts":"workspace:*"}}',
+    );
+  }
+  write(
+    NodePath.join(root, "package/package.json"),
+    '{"name":"fixture-dependency","version":"1.0.0"}',
+  );
+  NodeChildProcess.execFileSync("tar", ["-czf", "fixture-dependency.tgz", "package"], {
+    cwd: root,
+  });
+  NodeChildProcess.execFileSync("vp", ["i", "--no-frozen-lockfile", "--offline", "--", "--yes"], {
+    cwd: parent,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const lockfile = NodePath.join(worktree, "pnpm-lock.yaml");
+  NodeFS.copyFileSync(NodePath.join(parent, "pnpm-lock.yaml"), lockfile);
+  NodeFS.mkdirSync(NodePath.join(worktree, "scripts"));
+  NodeFS.copyFileSync(
+    new URL("./setup-worktree.ts", import.meta.url),
+    NodePath.join(worktree, "scripts/setup-worktree.ts"),
+  );
+  write(
+    NodePath.join(root, "bin/vp"),
+    String.raw`#!/usr/bin/env node
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { MessageChannel } = require('node:worker_threads');
+const args = process.argv.slice(2);
+const setupPid = Number(fs.readFileSync('.hobotnica/setup-running', 'utf8'));
+assert.ok(!fs.existsSync('.hobotnica/setup-done'));
+assert.ok(!fs.existsSync('.hobotnica/setup-failed'));
+fs.appendFileSync('install-calls', args.join(' ') + '\n');
+if (args.includes('--offline')) {
+  if (process.env.FIXTURE_MODE === 'cancelled') {
+    process.on('SIGTERM', () => process.exit(0));
+    new MessageChannel().port1.on('message', () => {});
+    process.kill(setupPid, 'SIGTERM');
+    return;
+  }
+  if (process.env.FIXTURE_MODE === 'signaled') {
+    process.kill(process.pid, 'SIGTERM');
+    return;
+  }
+  if (process.env.FIXTURE_MODE === 'cache miss') {
+    console.error('ERR_PNPM_NO_OFFLINE_TARBALL');
+    process.exit(23);
+  }
+}
+const result = spawnSync('vp', args, {
+  stdio: 'inherit',
+  env: { ...process.env, PATH: process.env.FIXTURE_ORIGINAL_PATH },
+});
+if (result.error) throw result.error;
+process.exitCode = result.status ?? 1;
+`,
+    0o755,
+  );
+
+  return {
+    parent,
+    worktree,
+    lockfile,
+    run(mode: string) {
+      write(NodePath.join(worktree, ".hobotnica/setup-done"), "stale");
+      write(NodePath.join(worktree, ".hobotnica/setup-failed"), "stale");
+      const result = NodeChildProcess.spawnSync(process.execPath, ["scripts/setup-worktree.ts"], {
+        cwd: worktree,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          HOBOTNICA_PROJECT_ROOT: parent,
+          PATH: [NodePath.join(root, "bin"), process.env.PATH].join(NodePath.delimiter),
+          FIXTURE_ORIGINAL_PATH: process.env.PATH,
+          FIXTURE_MODE: mode,
+        },
+      });
+      if (result.error) throw result.error;
+      expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-running"))).toBe(false);
+      return {
+        ...result,
+        calls: NodeFS.readFileSync(NodePath.join(worktree, "install-calls"), "utf8")
+          .trimEnd()
+          .split("\n"),
+        done: NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-done")),
+        failed: NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-failed")),
+      };
+    },
+  };
+}
+
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("setup-worktree", () => {
+  it.each([
+    { mode: "matching lockfile", calls: [offline] },
+    { mode: "cache miss", calls: [offline, standard] },
+    { mode: "mismatched lockfile", calls: [standard] },
+    { mode: "cold store", calls: [standard] },
+  ])("installs checkout-local dependencies with $mode", ({ mode, calls }) => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+    const { parent, worktree, lockfile, run } = fixture(temp.path);
+    if (mode === "mismatched lockfile")
+      NodeFS.appendFileSync(lockfile, "\n# Different lockfile hash\n");
+    if (mode === "cold store")
+      NodeFS.rmSync(NodePath.join(temp.path, "store"), { recursive: true });
+    const parentLink = NodePath.join(parent, contractLink);
+    const parentLinkBefore = NodeFS.lstatSync(parentLink);
+
+    const result = run(mode);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toEqual(calls);
+    expect(result.done).toBe(true);
+    expect(result.failed).toBe(false);
+    if (mode === "cache miss") {
+      expect(result.stderr).toContain("ERR_PNPM_NO_OFFLINE_TARBALL");
+      expect(result.stderr).toContain("Retrying standard install.");
+    }
+    const resolveContract = (checkout: string) =>
+      NodeChildProcess.execFileSync(
+        process.execPath,
+        ["-p", "require.resolve('@hobotnica/contracts')"],
+        {
+          cwd: NodePath.join(checkout, "packages/provider-acp"),
+          encoding: "utf8",
+        },
+      ).trim();
+    expect(resolveContract(worktree)).toBe(
+      NodeFS.realpathSync(NodePath.join(worktree, "packages/contracts/index.js")),
+    );
+    expect(resolveContract(parent)).toBe(
+      NodeFS.realpathSync(NodePath.join(parent, "packages/contracts/index.js")),
+    );
+    expect(NodeFS.lstatSync(parentLink).ino).toBe(parentLinkBefore.ino);
+  });
+
+  it.each(["cancelled", "signaled"])("aborts a %s offline attempt without falling back", (mode) => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+    const { worktree, run } = fixture(temp.path);
+
+    const result = run(mode);
+
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.calls).toEqual([offline]);
+    expect(result.done).toBe(false);
+    expect(
+      NodeFS.readFileSync(NodePath.join(worktree, ".hobotnica/setup-failed"), "utf8"),
+    ).toContain("Cancelled by SIGTERM.");
+  });
+});

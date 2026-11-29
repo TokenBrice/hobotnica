@@ -12,9 +12,11 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderTurnId,
   RuntimeRequestId,
   OrchestratorMcpDelegateWaveInput,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2Subagent,
 } from "@hobotnica/contracts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -27,6 +29,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
@@ -39,6 +42,8 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -46,6 +51,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import { matchedRosterContext } from "./MatchedRosterContext.ts";
@@ -188,6 +194,157 @@ const finish = Effect.fn("WaveTest.finish")(function* (
   yield* orchestrator.recoverDelegatedTask(threadId, { completedRunId: run.id });
 });
 
+const capRun = Effect.fn("WaveTest.capRun")(function* (
+  threadId: ThreadId,
+  text: string,
+  options?: {
+    readonly deferPause?: boolean;
+    readonly toolStatus?: "failed" | "cancelled";
+    readonly evidence?: { readonly turnCount?: number; readonly turnLimit?: number };
+  },
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const { thread, runs, providerThreads, attempts } = yield* orchestrator.getThreadRecords(
+    threadId,
+    ["runs", "providerThreads", "attempts"],
+  );
+  const run = runs.at(-1)!;
+  const providerThread = providerThreads.find((thread) => thread.id === run.providerThreadId)!;
+  const attempt = attempts.find((attempt) => attempt.id === run.activeAttemptId)!;
+  const startedAt = yield* DateTime.now;
+  yield* TestClock.adjust("250 millis");
+  const now = yield* DateTime.now;
+  const event = {
+    threadId,
+    runId: run.id,
+    occurredAt: now,
+  };
+  yield* sink.write({
+    ...(options?.deferPause === true
+      ? { commandId: CommandId.make(`command:runtime-reconcile:test:${run.id}`) }
+      : {}),
+    events: [
+      {
+        ...event,
+        id: EventId.make(`event:${run.id}:native-session`),
+        type: "provider-thread.updated",
+        payload: {
+          ...providerThread,
+          nativeThreadRef: {
+            driver: providerThread.driver,
+            nativeId: "capped-native-session",
+            strength: "strong",
+          },
+        },
+      },
+      {
+        ...event,
+        id: EventId.make(`event:${run.id}:capped-text`),
+        type: "message.updated",
+        payload: {
+          id: MessageId.make(`message:${run.id}:partial`),
+          threadId,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          role: "assistant",
+          text,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "provider",
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+      {
+        ...event,
+        id: EventId.make(`event:${run.id}:cap`),
+        type: "turn-item.updated",
+        payload: {
+          id: TurnItemId.make(`item:${run.id}:cap`),
+          threadId,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "failed",
+          title: "Request limit reached",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "error",
+          failure: {
+            class: "turn_limit_reached",
+            code: "max_turn_requests",
+            message: "Request limit reached",
+            retryable: null,
+            turnLimit: {
+              canContinueInSession: true,
+              ...(options?.evidence ?? { turnCount: 9, turnLimit: 9 }),
+            },
+          },
+        },
+      },
+      {
+        ...event,
+        id: EventId.make(`event:${run.id}:attempt`),
+        type: "run-attempt.updated",
+        payload: {
+          ...attempt,
+          status: "failed",
+          startedAt,
+          completedAt: now,
+          startedModes: {
+            runtimeMode: thread.runtimeMode,
+            interactionMode: thread.interactionMode,
+          },
+        },
+      },
+      ...(options?.toolStatus === undefined
+        ? []
+        : [
+            {
+              ...event,
+              id: EventId.make(`event:${run.id}:incomplete-tool`),
+              type: "turn-item.updated" as const,
+              payload: {
+                id: TurnItemId.make(`item:${run.id}:incomplete-tool`),
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                providerThreadId: run.providerThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 3,
+                status: options.toolStatus,
+                title: "Unfinished tool work",
+                startedAt,
+                completedAt: now,
+                updatedAt: now,
+                type: "dynamic_tool" as const,
+                toolName: "Review",
+                input: {},
+              },
+            },
+          ]),
+      {
+        ...event,
+        id: EventId.make(`event:${run.id}:capped`),
+        type: "run.updated",
+        payload: { ...run, status: "failed", startedAt, completedAt: now },
+      },
+    ],
+  });
+  if (options?.deferPause !== true)
+    yield* orchestrator.recoverDelegatedTask(threadId, { completedRunId: run.id });
+  return run;
+});
+
 const childId = (result: Orchestrator.OrchestratorV2DispatchResult) => {
   const event = result.storedEvents.find(
     ({ event }) => event.type === "wave.member.launched",
@@ -223,7 +380,674 @@ const deliver = Effect.fn("WaveTest.deliver")(function* (run: OrchestrationV2Run
   return messageId;
 });
 
+const mcpScope = (parentThreadId: ThreadId) =>
+  ({
+    environmentId: EnvironmentId.make("wave-cap"),
+    requestNamespace: "wave-cap",
+    thread: {
+      threadId: parentThreadId,
+      providerSessionId: "session:turn-cap",
+      providerInstanceId: instanceId,
+    },
+    client: undefined,
+    capabilities: new Set(["orchestration"] as const),
+    issuedAt: 1,
+  }) satisfies McpInvocationScope;
+
+const makeMcpLayer = (orchestrator: Orchestrator.OrchestratorV2["Service"]) =>
+  OrchestratorMcpService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: orchestrator.getThreadRecords,
+          delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
+          dispatch: orchestrator.dispatch,
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        settingsLayer,
+      ),
+    ),
+  );
+
 it.layer(layerTest)("durable wave coordinator", (it) => {
+  it.effect(
+    "keeps one ledger row across late accounting, duplicate terminal events, rollback, and event pruning",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+        const sql = yield* SqlClient.SqlClient;
+        const parent = yield* seed("run-ledger");
+        const { runs, attempts, messages } = yield* orchestrator.getThreadRecords(parent.threadId, [
+          "runs",
+          "attempts",
+          "messages",
+        ]);
+        const run = runs[0]!;
+        const attempt = attempts[0]!;
+        const prompt = messages.find((message) => message.id === run.userMessageId)!;
+        const startedAt = yield* DateTime.now;
+        yield* TestClock.adjust("2 seconds");
+        const completedAt = yield* DateTime.now;
+        const scope = { threadId: parent.threadId, runId: run.id, occurredAt: completedAt };
+        const finished = { ...run, status: "completed" as const, startedAt, completedAt };
+        const turn = {
+          id: ProviderTurnId.make("turn:run-ledger"),
+          providerThreadId: attempt.providerThreadId,
+          nodeId: parent.rootNodeId,
+          runAttemptId: attempt.id,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "completed" as const,
+          startedAt,
+          completedAt,
+          tokenUsage: { usedTokens: 999_999, updatedAt: DateTime.formatIso(completedAt) },
+        };
+        yield* sink.write({
+          events: [
+            {
+              ...scope,
+              type: "run.updated",
+              id: EventId.make("event:ledger:terminal"),
+              payload: finished,
+            },
+            {
+              ...scope,
+              type: "message.updated",
+              id: EventId.make("event:ledger:child-wake"),
+              payload: {
+                ...prompt,
+                delegatedCompletion: { parentRunId: run.id, generation: 1, taskIds: [] },
+              },
+            },
+            {
+              ...scope,
+              type: "message.updated",
+              id: EventId.make("event:ledger:ack"),
+              payload: {
+                ...prompt,
+                id: MessageId.make("message:ledger:ack"),
+                role: "assistant",
+                text: "Thanks!",
+                createdBy: "agent",
+                creationSource: "provider",
+                updatedAt: completedAt,
+              },
+            },
+          ],
+        });
+        const totals = orchestrator
+          .getThreadRecords(parent.threadId, ["runLedger"])
+          .pipe(Effect.map(({ runLedger }) => runLedger));
+        assert.deepEqual(yield* totals, {
+          runs: 1,
+          wallMs: 2000,
+          turnCount: null,
+          inputTokens: null,
+          cachedInputTokens: null,
+          outputTokens: null,
+          usageStatus: "unknown",
+          pausedCount: 0,
+          ackRuns: 1,
+        });
+        yield* sink.write({
+          events: [
+            {
+              ...scope,
+              id: EventId.make("event:ledger:usage-partial"),
+              type: "provider-turn.updated",
+              payload: {
+                ...turn,
+                turnTokenUsage: {
+                  usageScope: "main_agent",
+                  usageStatus: "partial",
+                  hasSubagents: false,
+                  outputTokens: 8,
+                },
+              },
+            },
+          ],
+        });
+        assert.deepInclude(yield* totals, {
+          runs: 1,
+          turnCount: 1,
+          inputTokens: null,
+          outputTokens: 8,
+          usageStatus: "partial",
+        });
+        yield* sink.write({
+          events: [
+            {
+              ...scope,
+              id: EventId.make("event:ledger:usage-unavailable"),
+              type: "provider-turn.updated",
+              payload: {
+                ...turn,
+                turnTokenUsage: {
+                  usageScope: "main_agent",
+                  usageStatus: "unavailable",
+                  hasSubagents: false,
+                },
+              },
+            },
+          ],
+        });
+        assert.deepInclude(yield* totals, {
+          outputTokens: 8,
+          inputTokens: null,
+          usageStatus: "partial",
+        });
+        yield* sink.write({
+          events: [
+            {
+              ...scope,
+              type: "run.updated",
+              id: EventId.make("event:ledger:duplicate-terminal"),
+              payload: finished,
+            },
+            {
+              ...scope,
+              id: EventId.make("event:ledger:usage-complete"),
+              type: "provider-turn.updated",
+              payload: {
+                ...turn,
+                turnTokenUsage: {
+                  usageScope: "main_agent",
+                  usageStatus: "complete",
+                  hasSubagents: false,
+                  inputTokens: 40,
+                  cachedInputTokens: 12,
+                  outputTokens: 8,
+                },
+              },
+            },
+          ],
+        });
+        assert.deepInclude(yield* totals, {
+          runs: 1,
+          turnCount: 1,
+          inputTokens: 40,
+          cachedInputTokens: 12,
+          outputTokens: 8,
+          usageStatus: "complete",
+        });
+        yield* sink.write({
+          events: [
+            {
+              ...scope,
+              id: EventId.make("event:ledger:late-context"),
+              type: "provider-turn.updated",
+              payload: turn,
+            },
+          ],
+        });
+        assert.deepInclude(yield* totals, { inputTokens: 40, usageStatus: "complete" });
+        yield* TestClock.adjust("1 second");
+        const rolledBackAt = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              ...scope,
+              occurredAt: rolledBackAt,
+              id: EventId.make("event:ledger:rolled-back"),
+              type: "run.updated",
+              payload: { ...finished, status: "rolled_back", completedAt: rolledBackAt },
+            },
+          ],
+        });
+        assert.deepEqual(
+          yield* sql`SELECT status, completed_at, duration_ms FROM orchestration_v2_run_ledger WHERE run_id = ${run.id}`,
+          [
+            {
+              status: "rolled_back",
+              completed_at: DateTime.formatIso(rolledBackAt),
+              duration_ms: 3000,
+            },
+          ],
+        );
+        yield* maintenance.pruneEventStore();
+        yield* TestClock.adjust("2 hours");
+        assert.isAbove((yield* maintenance.pruneEventStore()).deletedEventCount, 0);
+        assert.deepInclude(yield* totals, { runs: 1, inputTokens: 40, wallMs: 3000, ackRuns: 0 });
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("command:ledger:delete"),
+          threadId: parent.threadId,
+        });
+        yield* maintenance.purgeDeletedThread(parent.threadId);
+        assert.deepEqual(
+          yield* sql`SELECT run_id FROM orchestration_v2_run_ledger WHERE thread_id = ${parent.threadId}`,
+          [],
+        );
+      }),
+  );
+
+  it.effect(
+    "keeps a capped seat outstanding, makes resume idempotent, and permits a retry after startup failure",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const hub = yield* SubagentActivityHub.SubagentActivityHub;
+        const parent = yield* seed("manual-turn-cap");
+        const { wave } = yield* orchestrator.dispatch(request(parent, "manual", "all_settled", 1));
+        const waveId = wave!.waveId;
+        const child = childId(yield* launch(parent.threadId, waveId, 0));
+        const source = yield* capRun(child, "Partial report", {
+          deferPause: true,
+          evidence: { turnCount: 9 },
+        });
+        const getTask = orchestrator
+          .getThreadRecords(parent.threadId, ["subagents"])
+          .pipe(Effect.map(({ subagents }) => subagents[0]!));
+        const status = (task: OrchestrationV2Subagent) =>
+          OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
+            mcp.taskStatus(mcpScope(parent.threadId), task.id),
+          ).pipe(Effect.provide(makeMcpLayer(orchestrator)));
+        const inFlight = yield* status(yield* getTask);
+        assert.equal(inFlight.status, "running");
+        assert.isNull(inFlight.latestTerminalRunId);
+        yield* orchestrator.recoverDelegatedTask(child, { completedRunId: source.id });
+        const paused = yield* getTask;
+        assert.equal((yield* status(paused)).status, "paused");
+        assert.equal(paused.workState, "paused");
+        assert.deepInclude(paused.pause, {
+          sourceRunId: source.id,
+          requiredNativeSessionId: "capped-native-session",
+          canContinueInSession: true,
+          partialSummary: "Partial report",
+          turnCount: 9,
+        });
+        assert.isUndefined(paused.pause?.turnLimit);
+        assert.equal((yield* sink.waves!.find(parent.threadId, { waveId }))?.settled_members, 0);
+        const snapshot = yield* orchestrator.getThreadSnapshot(parent.threadId);
+        assert.equal(snapshot.projection.waveRunLedgers?.[waveId]?.pausedCount, 1);
+        assert.equal(
+          ProjectionStore.threadShellFromProjection(snapshot.projection).pendingOperatorActionCount,
+          1,
+        );
+        assert.equal(
+          (yield* orchestrator.getThreadShell(parent.threadId))?.pendingOperatorActionCount,
+          1,
+        );
+        yield* hub.ingestDomainEvent({
+          type: "delegated_task.paused",
+          id: EventId.make("event:test-turn-cap-telemetry"),
+          threadId: parent.threadId,
+          occurredAt: yield* DateTime.now,
+          payload: paused,
+        });
+        assert.deepInclude((yield* hub.getSnapshot({ parentThreadId: parent.threadId }))[0], {
+          workState: "paused",
+          phase: "interrupted",
+        });
+        const reconnected = yield* Effect.gen(function* () {
+          const restored = yield* SubagentActivityHub.SubagentActivityHub;
+          return yield* restored.getSnapshot({ parentThreadId: parent.threadId });
+        }).pipe(Effect.provide(Layer.fresh(SubagentActivityHub.layer)));
+        assert.equal(reconnected[0]?.pause?.sourceRunId, source.id);
+        const command = {
+          type: "thread.delegatedTask.resume" as const,
+          commandId: CommandId.make("command:manual-turn-cap:resume"),
+          threadId: parent.threadId,
+          taskId: paused.id,
+          expectedSourceRunId: source.id,
+        };
+        const unrelated = yield* seed("unrelated-turn-cap-parent");
+        assert.isDefined(
+          yield* orchestrator
+            .dispatch({
+              ...command,
+              commandId: CommandId.make("command:manual-turn-cap:wrong-parent"),
+              threadId: unrelated.threadId,
+            })
+            .pipe(Effect.flip),
+        );
+        const resumed = yield* orchestrator.dispatch(command);
+        const repeated = yield* orchestrator.dispatch(command);
+        assert.isTrue(repeated.replayed);
+        assert.equal(resumed.sequence, repeated.sequence);
+        const [first, successor] = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs;
+        assert.equal(first?.id, source.id);
+        assert.equal(successor?.requiredNativeSessionId, "capped-native-session");
+        const crashedAt = yield* DateTime.now;
+        yield* sink.write({
+          commandId: CommandId.make("command:runtime-reconcile:test:server-restart"),
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make(`event:${successor!.id}:server-restart`),
+              threadId: child,
+              runId: successor!.id,
+              occurredAt: crashedAt,
+              payload: { ...successor!, status: "cancelled", completedAt: crashedAt },
+            },
+          ],
+        });
+        yield* continueRestartedRun({ threadId: child, sourceRunId: successor!.id }).pipe(
+          Effect.provide(
+            Layer.merge(
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadRecords: orchestrator.getThreadRecords,
+                dispatch: orchestrator.dispatch,
+                recoverDelegatedTask: orchestrator.recoverDelegatedTask,
+              }),
+              ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+            ),
+          ),
+        );
+        const restarted = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs.at(-1)!;
+        assert.deepInclude(restarted, {
+          status: "starting",
+          restartContinuationOfRunId: successor!.id,
+          requiredNativeSessionId: "capped-native-session",
+          turnLimitContinuationOfRunId: source.id,
+          turnLimitContinuationModes: paused.pause!.startedModes!,
+        });
+        assert.equal((yield* getTask).status, "running");
+        yield* sink.write({
+          commandId: CommandId.make("command:runtime-reconcile:test:startup-failed"),
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make(`event:${restarted.id}:restart-startup-failed`),
+              threadId: child,
+              runId: restarted.id,
+              occurredAt: crashedAt,
+              payload: { ...restarted, status: "failed", completedAt: crashedAt },
+            },
+          ],
+        });
+        const pendingStartupFailure = yield* status(yield* getTask);
+        assert.equal(pendingStartupFailure.status, "running");
+        assert.isNull(pendingStartupFailure.latestTerminalRunId);
+        yield* orchestrator.recoverDelegatedTask(child, { completedRunId: restarted.id });
+        assert.deepEqual((yield* getTask).pause, paused.pause);
+        assert.equal((yield* getTask).workState, "paused");
+        assert.equal((yield* sink.waves!.find(parent.threadId, { waveId }))?.settled_members, 0);
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const scope = mcpScope(parent.threadId);
+          const input = {
+            taskId: paused.id,
+            expectedSourceRunId: source.id,
+            clientRequestId: "retry",
+          };
+          const started = yield* mcp.resumeTask(scope, input);
+          const duplicate = yield* mcp.resumeTask(scope, input);
+          assert.equal(duplicate.childRunId, started.childRunId);
+          assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 4);
+        }).pipe(Effect.provide(makeMcpLayer(orchestrator)));
+        yield* finish(child);
+        assert.equal((yield* getTask).status, "completed");
+        assert.equal((yield* sink.waves!.find(parent.threadId, { waveId }))?.status, "settled");
+        assert.equal(
+          (yield* orchestrator.getThreadSnapshot(parent.threadId)).projection.waveRunLedgers?.[
+            waveId
+          ]?.pausedCount,
+          0,
+        );
+        assert.equal(
+          (yield* orchestrator.getThreadShell(parent.threadId))?.pendingOperatorActionCount,
+          0,
+        );
+
+        const initialLedgerSent = yield* Deferred.make<void>();
+        const lateLedger = yield* subscribeOrchestrationV2Thread({
+          threadId: parent.threadId,
+          acceptRunLedgerUpdates: true,
+        }).pipe(
+          Effect.provide(
+            Layer.merge(
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadSnapshot: orchestrator.getThreadSnapshot,
+                getThreadRecords: orchestrator.getThreadRecords,
+                streamStoredEventsFrom: orchestrator.streamStoredEventsFrom,
+                streamRunLedgerChanges: orchestrator.streamRunLedgerChanges,
+              }),
+              Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
+            ),
+          ),
+          Effect.flatMap((stream) =>
+            stream.pipe(
+              Stream.filter((item) => item.kind === "run-ledger"),
+              Stream.tap(() => Deferred.succeed(initialLedgerSent, undefined)),
+              Stream.filter((item) => item.waveRunLedgers[waveId]?.outputTokens === 42),
+              Stream.runHead,
+            ),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(initialLedgerSent);
+        const now = yield* DateTime.now;
+        const providerTurnId = ProviderTurnId.make("turn:late-capped-seat-accounting");
+        yield* sink.write({
+          events: [
+            {
+              type: "provider-turn.updated",
+              id: EventId.make("event:late-capped-seat-accounting"),
+              threadId: child,
+              runId: source.id,
+              occurredAt: now,
+              payload: {
+                id: providerTurnId,
+                nodeId: source.rootNodeId!,
+                providerThreadId: source.providerThreadId!,
+                runAttemptId: source.activeAttemptId,
+                ordinal: 1,
+                nativeTurnRef: null,
+                status: "failed",
+                startedAt: now,
+                completedAt: now,
+                turnTokenUsage: {
+                  usageScope: "main_agent",
+                  usageStatus: "partial",
+                  hasSubagents: false,
+                  outputTokens: 42,
+                },
+              },
+            },
+          ],
+        });
+        const update = Option.getOrThrow(yield* Fiber.join(lateLedger));
+        assert.deepInclude(update.waveRunLedgers[waveId], { outputTokens: 42, pausedCount: 0 });
+      }),
+  );
+
+  it.effect.each(["runtime", "interaction"] as const)(
+    "rechecks %s authority for auto and manual continuation, then stops on repeated output after recovery",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = yield* seed(`turn-cap-${mode}`);
+        const waveCommand = request(parent, "auto", "all_settled", 1);
+        const { wave } = yield* orchestrator.dispatch({
+          ...waveCommand,
+          manifest: {
+            ...waveCommand.manifest,
+            seats: waveCommand.manifest.seats.map((seat) => ({ ...seat, maxAutoContinuations: 2 })),
+          },
+        });
+        const child = childId(yield* launch(parent.threadId, wave!.waveId, 0));
+        const narrowed =
+          mode === "runtime"
+            ? ({ type: "thread.runtime-mode.set", runtimeMode: "approval-required" } as const)
+            : ({ type: "thread.interaction-mode.set", interactionMode: "plan" } as const);
+        yield* orchestrator.dispatch({
+          ...narrowed,
+          commandId: CommandId.make(`command:turn-cap-${mode}:parent-mode`),
+          threadId: parent.threadId,
+        });
+        const first = yield* capRun(child, "Same partial report");
+        const getTask = orchestrator
+          .getThreadRecords(parent.threadId, ["subagents"])
+          .pipe(Effect.map(({ subagents }) => subagents[0]!));
+        const task = yield* getTask;
+        assert.equal(task.workState, "paused");
+        assert.equal(task.remainingAutoContinuations, 2);
+        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+        yield* orchestrator.dispatch({
+          ...narrowed,
+          threadId: child,
+          commandId: CommandId.make(`command:turn-cap-${mode}:child-narrow-before-elevation`),
+        });
+        const elevated =
+          mode === "runtime"
+            ? ({ type: "thread.runtime-mode.set", runtimeMode: "full-access" } as const)
+            : ({ type: "thread.interaction-mode.set", interactionMode: "default" } as const);
+        yield* orchestrator.dispatch({
+          ...elevated,
+          threadId: child,
+          commandId: CommandId.make(`command:turn-cap-${mode}:child-elevated-while-paused`),
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+        const rejected = yield* orchestrator
+          .dispatch({
+            type: "thread.delegatedTask.resume",
+            commandId: CommandId.make(`command:turn-cap-${mode}:manual`),
+            threadId: parent.threadId,
+            taskId: task.id,
+            expectedSourceRunId: first.id,
+          })
+          .pipe(Effect.flip);
+        assert.equal(rejected._tag, "OrchestratorThreadAboveModeLimitError");
+        yield* orchestrator.dispatch({
+          ...narrowed,
+          commandId: CommandId.make(`command:turn-cap-${mode}:child-mode`),
+          threadId: child,
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 2);
+        const second = yield* capRun(child, "Same partial report", {
+          toolStatus: mode === "runtime" ? "failed" : "cancelled",
+          evidence: { turnLimit: 9 },
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        const stopped = yield* getTask;
+        assert.equal(stopped.workState, "paused");
+        assert.equal(stopped.remainingAutoContinuations, 1);
+        assert.equal(stopped.pause?.sourceRunId, second.id);
+        assert.equal(stopped.pause?.turnLimit, 9);
+        assert.isUndefined(stopped.pause?.turnCount);
+        assert.isFalse(stopped.autoResumePending);
+        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 2);
+        yield* orchestrator.dispatch({
+          type: "subagent.stop",
+          commandId: CommandId.make(`command:turn-cap-${mode}:cancel`),
+          threadId: parent.threadId,
+          runId: parent.runId,
+          subagentId: task.id,
+        });
+        assert.equal((yield* getTask).status, "cancelled");
+        assert.equal(
+          (yield* orchestrator.getThreadSnapshot(parent.threadId)).projection.waveRunLedgers?.[
+            wave!.waveId
+          ]?.pausedCount,
+          0,
+        );
+        const sink = yield* EventSink.EventSinkV2;
+        assert.equal(
+          (yield* sink.waves!.find(parent.threadId, { waveId: wave!.waveId }))?.status,
+          "settled",
+        );
+      }),
+  );
+
+  it.effect("refuses a paused supervised child's elevation even under a full-access parent", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("supervised-cap");
+      const waveCommand = request(parent, "supervised", "all_settled", 1);
+      const { wave } = yield* orchestrator.dispatch({
+        ...waveCommand,
+        manifest: {
+          ...waveCommand.manifest,
+          seats: waveCommand.manifest.seats.map((seat) => ({
+            ...seat,
+            runtimeMode: "approval-required",
+          })),
+        },
+      });
+      const child = childId(yield* launch(parent.threadId, wave!.waveId, 0));
+      const first = yield* capRun(child, "Partial supervised report");
+      const { subagents } = yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]);
+      const task = subagents[0]!;
+      assert.equal(task.pause?.startedModes?.runtimeMode, "approval-required");
+      yield* orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        threadId: child,
+        commandId: CommandId.make("command:supervised-cap:elevate"),
+        runtimeMode: "full-access",
+      });
+      const command = {
+        taskId: task.id,
+        expectedSourceRunId: first.id,
+      };
+      const rejected = yield* orchestrator
+        .dispatch({
+          ...command,
+          type: "thread.delegatedTask.resume",
+          threadId: parent.threadId,
+          commandId: CommandId.make("command:supervised-cap:resume"),
+        })
+        .pipe(Effect.flip);
+      assert.equal(rejected._tag, "OrchestratorThreadAboveModeLimitError");
+      const mcpError = yield* OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
+        mcp.resumeTask(mcpScope(parent.threadId), { ...command, clientRequestId: "elevated" }),
+      ).pipe(Effect.provide(makeMcpLayer(orchestrator)), Effect.flip);
+      assert.isDefined(mcpError);
+      assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+    }),
+  );
+
+  it.effect("keeps wave pauses and continuation allowance off a new follow-up task", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("followup-cap");
+      const waveCommand = request(parent, "followup", "all_settled", 1);
+      const { wave } = yield* orchestrator.dispatch({
+        ...waveCommand,
+        manifest: {
+          ...waveCommand.manifest,
+          seats: waveCommand.manifest.seats.map((seat) => ({ ...seat, maxAutoContinuations: 2 })),
+        },
+      });
+      const child = childId(yield* launch(parent.threadId, wave!.waveId, 0));
+      yield* capRun(child, "Partial report");
+      yield* finish(child);
+      const task = (yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]))
+        .subagents[0]!;
+      assert.equal(task.remainingAutoContinuations, 1);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:followup-cap:child-followup"),
+        threadId: child,
+        messageId: MessageId.make("message:followup-cap:child-followup"),
+        text: "Review the next section.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const followup = (yield* orchestrator.getThreadRecords(parent.threadId, [
+        "subagents",
+      ])).subagents.find((candidate) => candidate.id !== task.id);
+      assert.isDefined(followup);
+      assert.isUndefined(followup?.remainingAutoContinuations);
+      assert.isUndefined(followup?.pause);
+      assert.isUndefined(followup?.cappedOutputDigest);
+      assert.isUndefined(followup?.autoResumePending);
+    }),
+  );
+
   it.effect(
     "expands local roster briefs and names an unavailable seat before admitting anything",
     () =>
@@ -279,6 +1103,18 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             },
           ],
         });
+        const workspaceProject = {
+          id: parentThread.projectId,
+          title: "Wave repository",
+          workspaceRoot: "/wave-repository",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: DateTime.formatIso(now),
+          updatedAt: DateTime.formatIso(now),
+          deletedAt: null,
+        };
+        const parentShell = (yield* orchestrator.getThreadShell(parent.threadId))!;
+        let archivedBusy = false;
         const rosters = [
           {
             id: "review",
@@ -301,7 +1137,31 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               Layer.mock(ThreadManagementService.ThreadManagementService)({
                 getThreadRecords: orchestrator.getThreadRecords,
                 dispatch: orchestrator.dispatch,
+                hasReceipt: () => Effect.succeed(false),
                 assertProviderInstanceEnabled: () => Effect.void,
+                getShellSnapshot: () =>
+                  Effect.sync(() => ({
+                    schemaVersion: 2,
+                    snapshotSequence: 0,
+                    threads: [
+                      {
+                        ...parentShell,
+                        title: "Delegating parent",
+                        activityRunStatus: "running" as const,
+                      },
+                    ],
+                    archivedThreads: archivedBusy
+                      ? [
+                          {
+                            ...parentShell,
+                            id: ThreadId.make("thread:archived-shared"),
+                            title: "Archived active sibling",
+                            activityRunStatus: "running" as const,
+                            archivedAt: now,
+                          },
+                        ]
+                      : [],
+                  })),
               }),
               Layer.mock(ProviderRegistry.ProviderRegistry)({
                 getProviders: providers,
@@ -311,23 +1171,25 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               ProviderAdapterRegistry.layerFromAdapters([adapter]),
               Layer.mock(ProjectService.ProjectService)({
                 workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
-                getById: () =>
-                  Effect.succeedSome({
-                    id: parentThread.projectId,
-                    title: "Wave repository",
-                    workspaceRoot: "/wave-repository",
-                    defaultModelSelection: null,
-                    scripts: [],
-                    createdAt: DateTime.formatIso(now),
-                    updatedAt: DateTime.formatIso(now),
-                    deletedAt: null,
-                  }),
+                getById: () => Effect.succeedSome(workspaceProject),
+                snapshot: Effect.succeed({
+                  projects: [workspaceProject],
+                  updatedAt: workspaceProject.updatedAt,
+                }),
               }),
               Layer.mock(ThreadLaunchService.ThreadLaunchService)({
                 isNonGitProject: () => Effect.succeed(false),
               }),
               Layer.mock(GitVcsDriver.GitVcsDriver)({
                 resolveCommit: () => Effect.sync(() => ({ commitSha: head })),
+                execute: () =>
+                  Effect.succeed({
+                    exitCode: 0 as never,
+                    stdout: "/wave-repository\n",
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                  }),
               }),
               Layer.mock(SecretRequests.SecretRequests)({}),
               ServerSettings.layerTest({ teamRosters: rosters }),
@@ -364,6 +1226,22 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             roster: "review",
             brief: "read the diff",
           });
+          assert.lengthOf(shared.warnings ?? [], 1);
+          assert.include(shared.warnings?.[0], 'Use isolation: "worktree"');
+          assert.notInclude(shared.warnings?.[0], "Delegating parent");
+          archivedBusy = true;
+          const checkout = yield* mcp.delegateWave(scope, {
+            clientRequestId: "one-shared-seat",
+            tasks: [{ task: "Review the repository" }],
+          });
+          assert.lengthOf(checkout.warnings ?? [], 1);
+          assert.include(checkout.warnings?.[0], "Archived active sibling");
+          assert.notInclude(checkout.warnings?.[0], "Delegating parent");
+          const sharedTask = yield* mcp.delegateTask(scope, {
+            task: "Review in the current checkout",
+            clientRequestId: "shared-single-task",
+          });
+          assert.deepEqual(sharedTask.warnings, checkout.warnings);
           const individual = yield* mcp.delegateWave(scope, {
             clientRequestId: "individual",
             roster: "review",
@@ -408,7 +1286,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               roster: "review",
               brief: "read the diff",
             }),
-            shared,
+            { waveId: shared.waveId, memberCount: shared.memberCount },
           );
         }).pipe(Effect.provide(live));
       }),
@@ -1112,4 +1990,10 @@ it("validates the mutually exclusive wave inputs at the MCP schema boundary", ()
   );
   assert.throws(() => decode({ ...key, roster: "review", seatBriefs: [] }));
   assert.throws(() => decode({ ...key, roster: "review", brief: "Review", maxParallel: 0 }));
+  assert.equal(decode({ ...key, tasks: [{ task: "Review" }] }).maxAutoContinuations ?? 0, 0);
+  assert.equal(
+    decode({ ...key, tasks: [{ task: "Review" }], maxAutoContinuations: 2 }).maxAutoContinuations,
+    2,
+  );
+  assert.throws(() => decode({ ...key, tasks: [{ task: "Review" }], maxAutoContinuations: 3 }));
 });

@@ -30,6 +30,7 @@ import {
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
   type OrchestratorMcpTarget,
+  type OrchestratorMcpTaskResumeInput,
   type OrchestratorMcpTaskCancelInput,
   type OrchestratorMcpTaskCancelResult,
   type ProjectId,
@@ -68,7 +69,9 @@ import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import { latestRootProviderFailure } from "@hobotnica/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -99,6 +102,7 @@ import type {
 } from "../orchestration-v2/ProjectionStore.ts";
 import {
   delegatedTaskAwaitsWork,
+  isUndeliveredCapContinuationFailure,
   delegatedTaskResultRun,
   delegatedTaskRuns,
   runOutcome,
@@ -108,6 +112,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import { findBusyCheckoutThreads } from "../git/sharedCheckoutGuard.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -135,6 +140,7 @@ const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
 const TASK_WAKE_EVENTS = [
   { thread: "parent", eventType: "subagent.updated" },
+  { thread: "parent", eventType: "delegated_task.paused" },
   { thread: "child", eventType: "run.updated" },
   { thread: "child", eventType: "subagent.updated" },
   { thread: "child", eventType: "provider-thread.updated" },
@@ -150,6 +156,8 @@ const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
 const THREAD_READ_RESULT_MAX_BYTES = 30_000;
+const THREAD_READ_WAVE_LEDGER_LIMIT = 10;
+const THREAD_READ_WAVE_LEDGER_MAX_BYTES = 4_000;
 
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
@@ -173,6 +181,10 @@ export interface OrchestratorMcpServiceShape {
   readonly delegateTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpDelegateTaskInput,
+  ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  readonly resumeTask: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpTaskResumeInput,
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
   readonly taskStatus: (
     scope: McpInvocationScope,
@@ -622,6 +634,7 @@ function isTerminalTaskStatus(
 
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   return (
+    result.status === "paused" ||
     result.hasPendingQuestion ||
     result.pendingApproval !== null ||
     isTerminalTaskStatus(result.status)
@@ -1559,22 +1572,33 @@ const make = Effect.gen(function* () {
       shell.lineage.relationshipToParent === "subagent"
     ) {
       const target = yield* threadManagement
-        .getProjectThreadRecords(input, [
-          "runs",
-          "providerTurns",
-          "runtimeRequests",
-          "contextTransfers",
-        ])
+        .getProjectThreadRecords(
+          input,
+          [
+            "runs",
+            "providerTurns",
+            "runtimeRequests",
+            "contextTransfers",
+            "runLedger",
+            "waveRunLedgers",
+          ],
+          { waveLedgerLimit: THREAD_READ_WAVE_LEDGER_LIMIT },
+        )
         .pipe(Effect.mapError(threadManagementFailure));
       return { parent, target, shell, runCount: target.runs.length } as const;
     }
     // Long threads hold thousands of runs; the read shows only the recent and active ones.
     const [records, runCount] = yield* Effect.all([
-      threadManagement.getProjectThreadRecords(input, ["runs", "runtimeRequests"], {
-        latestRunLimit: runLimit,
-        runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
-        runtimeRequestStatuses: ["pending"],
-      }),
+      threadManagement.getProjectThreadRecords(
+        input,
+        ["runs", "runtimeRequests", "runLedger", "waveRunLedgers"],
+        {
+          latestRunLimit: runLimit,
+          waveLedgerLimit: THREAD_READ_WAVE_LEDGER_LIMIT,
+          runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+          runtimeRequestStatuses: ["pending"],
+        },
+      ),
       threadManagement.getRunCount(threadId),
     ]).pipe(Effect.mapError(threadManagementFailure));
     const { providerTurns } = yield* threadManagement
@@ -1598,6 +1622,33 @@ const make = Effect.gen(function* () {
           ),
           Effect.orElseSucceed(() => undefined),
         );
+
+  const sharedCheckoutWarnings = Effect.fn("OrchestratorMcpService.sharedCheckoutWarnings")(
+    function* (parentThreadId: ThreadId, cwd: string | undefined) {
+      if (cwd === undefined) return [];
+      const busy = yield* findBusyCheckoutThreads(cwd, (cwd) =>
+        gitDriver
+          .execute({
+            operation: "OrchestratorMcpService.checkoutRoot",
+            cwd,
+            args: ["rev-parse", "--show-toplevel"],
+          })
+          .pipe(Effect.map(({ stdout }) => stdout.replace(/\n$/, "") || null)),
+      ).pipe(
+        Effect.provideService(ProjectService.ProjectService, projects),
+        Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed([]),
+        ),
+      );
+      return busy
+        .filter(({ id }) => id !== parentThreadId)
+        .map(
+          ({ title, id }) =>
+            `Thread "${title}" (${id}) is active in this checkout. Use isolation: "worktree" to avoid concurrent edits.`,
+        );
+    },
+  );
 
   const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string) =>
     projects
@@ -1872,16 +1923,20 @@ const make = Effect.gen(function* () {
             ? "waiting_for_children"
             : "result_available";
     const heldForRestart =
+      task.workState !== "paused" &&
       task.result === null &&
       taskWorkState === "result_available" &&
       (yield* threadManagement
         .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
         .pipe(Effect.mapError(threadManagementFailure)));
-    const terminalRun = latestTerminalResultRun(
-      childControls,
-      childRun,
-      heldForRestart ? taskResultRun : undefined,
-    );
+    const terminalCandidate =
+      task.workState === "paused"
+        ? undefined
+        : latestTerminalResultRun(
+            childControls,
+            childRun,
+            heldForRestart ? taskResultRun : undefined,
+          );
     // Only the task's own result looks back for its report, and only among its own runs.
     const reportRuns =
       task.result === null && taskResultRun !== undefined
@@ -1889,7 +1944,7 @@ const make = Effect.gen(function* () {
         : [];
     const resultRunIds = [
       ...new Set(
-        [taskResultRun?.id, terminalRun?.id, ...reportRuns.map((run) => run.id)].filter(
+        [taskResultRun?.id, terminalCandidate?.id, ...reportRuns.map((run) => run.id)].filter(
           (id): id is RunId => id !== undefined,
         ),
       ),
@@ -1902,6 +1957,17 @@ const make = Effect.gen(function* () {
         turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
       })
       .pipe(Effect.mapError(threadManagementFailure));
+    // The child's end event commits before the parent's pause. Keep waiting for that pause.
+    const heldForPause =
+      task.workState !== "paused" &&
+      task.result === null &&
+      task.cancelledRunId === undefined &&
+      taskWorkState === "result_available" &&
+      taskResultRun !== undefined &&
+      (latestRootProviderFailure(taskResultRun, resultRecords.turnItems)?.class ===
+        "turn_limit_reached" ||
+        isUndeliveredCapContinuationFailure(taskResultRun, task, childControls.providerTurns));
+    const terminalRun = heldForPause ? undefined : terminalCandidate;
     const childProjection = {
       ...childControls,
       messages: [...childControls.messages, ...resultRecords.messages],
@@ -1913,32 +1979,42 @@ const make = Effect.gen(function* () {
         run,
       ).text;
     const workState =
-      task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
+      task.workState === "paused"
+        ? "paused"
+        : task.result !== null
+          ? "result_available"
+          : heldForRestart || heldForPause
+            ? "working"
+            : taskWorkState;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
     const status =
-      task.result !== null
-        ? taskStatusForRun(
-            task.status === "completed" ||
-              task.status === "failed" ||
-              task.status === "cancelled" ||
-              task.status === "interrupted"
-              ? { status: task.status }
-              : childRun,
-          )
-        : workState === "result_available"
-          ? // A cancelled task's finished turn settles it as interrupted.
-            task.cancelledRunId !== undefined && runStatus === "completed"
-            ? "interrupted"
-            : runStatus
-          : runStatus === "queued" || runStatus === "starting"
-            ? runStatus
-            : "running";
+      task.workState === "paused"
+        ? "paused"
+        : task.result !== null
+          ? taskStatusForRun(
+              task.status === "completed" ||
+                task.status === "failed" ||
+                task.status === "cancelled" ||
+                task.status === "interrupted"
+                ? { status: task.status }
+                : childRun,
+            )
+          : workState === "result_available"
+            ? // A cancelled task's finished turn settles it as interrupted.
+              task.cancelledRunId !== undefined && runStatus === "completed"
+              ? "interrupted"
+              : runStatus
+            : runStatus === "queued" || runStatus === "starting"
+              ? runStatus
+              : "running";
     const derivedResult =
-      task.result !== null
-        ? task.result
-        : taskResultRun !== undefined && isTerminalTaskStatus(status)
-          ? resultText(taskResultRun)
-          : null;
+      task.workState === "paused"
+        ? (task.pause?.partialSummary ?? null)
+        : task.result !== null
+          ? task.result
+          : taskResultRun !== undefined && isTerminalTaskStatus(status)
+            ? resultText(taskResultRun)
+            : null;
     const resultTransfers = childControls.contextTransfers.filter(
       (transfer) =>
         transfer.type === "subagent_result" &&
@@ -1983,6 +2059,7 @@ const make = Effect.gen(function* () {
       childNodeId: task.id,
       status,
       workState,
+      ...(task.workState !== "paused" || task.pause === undefined ? {} : { pause: task.pause }),
       hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
@@ -2228,7 +2305,7 @@ const make = Effect.gen(function* () {
               Stream.filter(
                 ({ event }) =>
                   thread === "child" ||
-                  event.type !== "subagent.updated" ||
+                  (event.type !== "subagent.updated" && event.type !== "delegated_task.paused") ||
                   event.payload.id === taskId,
               ),
             ),
@@ -2773,6 +2850,9 @@ const make = Effect.gen(function* () {
             task.isolation === "worktree" ? yield* worktreeStrategy : undefined;
           return {
             brief: taskPrompt(task),
+            ...(input.maxAutoContinuations === undefined
+              ? {}
+              : { maxAutoContinuations: input.maxAutoContinuations }),
             ...(task.title === undefined ? {} : { label: task.title }),
             modelSelection: target.modelSelection,
             runtimeMode,
@@ -2788,6 +2868,18 @@ const make = Effect.gen(function* () {
           ),
         ),
       );
+      const sharedSeats = seats.flatMap((seat, index) =>
+        seat.workspaceStrategy === undefined
+          ? [`Seat ${index + 1}${seat.label === undefined ? "" : ` (${seat.label})`}`]
+          : [],
+      );
+      const warnings =
+        sharedSeats.length === 0 ? [] : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
+      if (maxParallel > 1 && sharedSeats.length > 1) {
+        warnings.push(
+          `Wave seats ${sharedSeats.join(", ")} can share this checkout concurrently. Use isolation: "worktree" to avoid concurrent edits.`,
+        );
+      }
       const result = yield* dispatch({
         parentRunId: parentRun.id,
         parentNodeId: parentRun.rootNodeId,
@@ -2799,7 +2891,7 @@ const make = Effect.gen(function* () {
       });
       if (result.wave === undefined)
         return yield* failure("orchestration_error", "Wave was not recorded.");
-      return result.wave;
+      return warnings.length === 0 ? result.wave : { ...result.wave, warnings };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       if (
@@ -2839,11 +2931,12 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      const cwd = yield* parentWorkspaceCwd(parent);
       const target = yield* resolveTargetRechecking({
         parent,
         target: input.target,
         providers,
-        cwd: yield* parentWorkspaceCwd(parent),
+        cwd,
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
@@ -2860,6 +2953,10 @@ const make = Effect.gen(function* () {
         input.isolation === "worktree" && !isRetryOfAcceptedDelegation
           ? yield* delegatedWorkspaceStrategy(parent)
           : undefined;
+      const warnings =
+        input.isolation === "worktree" || isRetryOfAcceptedDelegation
+          ? []
+          : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
@@ -2878,6 +2975,9 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               task: taskPrompt(input),
+              ...(input.maxAutoContinuations === undefined
+                ? {}
+                : { maxAutoContinuations: input.maxAutoContinuations }),
               ...(input.title === undefined ? {} : { title: input.title }),
               modelSelection: target.modelSelection,
               runtimeMode,
@@ -2926,11 +3026,30 @@ const make = Effect.gen(function* () {
               runId: childRunEvent.event.payload.id,
             });
           }
-          return yield* input.mode === "wait"
+          const task = yield* input.mode === "wait"
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));
+          return warnings.length === 0 ? task : { ...task, warnings };
         }),
       );
+    }),
+    resumeTask: Effect.fn("OrchestratorMcpService.resumeTask")(function* (callerScope, input) {
+      const scope = yield* requireThreadScope(callerScope, "task_resume");
+      yield* threadManagement
+        .dispatch({
+          type: "thread.delegatedTask.resume",
+          commandId: stableCommandId({
+            scope,
+            requestKey: input.clientRequestId,
+            operation: `task-resume:${input.taskId}`,
+          }),
+          threadId: scope.thread.threadId,
+          taskId: input.taskId,
+          expectedSourceRunId: input.expectedSourceRunId,
+          ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+      return yield* readTask(scope, input.taskId);
     }),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
@@ -3287,8 +3406,28 @@ const make = Effect.gen(function* () {
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, runLimit)
         .map((run) => threadRun(target, run));
+      const waveRunLedgers = Object.fromEntries(
+        Object.entries(target.waveRunLedgers ?? {})
+          .slice(0, THREAD_READ_WAVE_LEDGER_LIMIT)
+          .filter(
+            ([id, rollup]) =>
+              jsonBytes({ [id]: rollup }) <=
+              THREAD_READ_WAVE_LEDGER_MAX_BYTES / THREAD_READ_WAVE_LEDGER_LIMIT,
+          ),
+      );
+      const ledger = {
+        ...(target.runLedger === undefined ? {} : { runLedger: target.runLedger }),
+        ...(target.waveRunLedgers === undefined ? {} : { waveRunLedgers }),
+      };
       const { items, start } = timelineItemsWithinBudget(
-        { thread, recentRuns, nextPosition: null, hasMore: false, earlierPosition: null },
+        {
+          thread,
+          recentRuns,
+          ...ledger,
+          nextPosition: null,
+          hasMore: false,
+          earlierPosition: null,
+        },
         timeline.items.map((row) => ({
           row,
           maxChars,
@@ -3351,6 +3490,7 @@ const make = Effect.gen(function* () {
       return {
         thread,
         recentRuns,
+        ...ledger,
         items,
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),

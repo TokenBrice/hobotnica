@@ -671,8 +671,23 @@ it("readThread returns the newest items that fit the response budget", async () 
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-it("readThread keeps an activity page within an MCP client's output limit and pages the rest", async () => {
+it("readThread bounds activity pages and wave history to fit the MCP response limit", async () => {
+  const emptyRollup = {
+    runs: 0,
+    wallMs: 0,
+    turnCount: null,
+    inputTokens: null,
+    cachedInputTokens: null,
+    outputTokens: null,
+    usageStatus: "unknown",
+    pausedCount: 0,
+    ackRuns: 0,
+  };
   const projection = {
+    runLedger: emptyRollup,
+    waveRunLedgers: Object.fromEntries(
+      Array.from({ length: 300 }, (_, index) => [`wave:history:${index}`, emptyRollup]),
+    ),
     thread: baseThread({
       threadId: parentThreadId,
       title: "Parent",
@@ -755,8 +770,8 @@ it("readThread keeps an activity page within an MCP client's output limit and pa
         maxCharsPerItem: 1_500,
         afterPosition: afterPosition ?? -1,
       });
-      // Claude Code rejects MCP results over 25k tokens; CJK text is about a token per char.
-      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(50_000);
+      expect(Object.keys(result.waveRunLedgers ?? {})).toHaveLength(10);
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(30_000);
       if (page === 0) expect(result.hasMore).toBe(true);
       positions.push(...result.items.map((item) => item.position));
       if (!result.hasMore) break;

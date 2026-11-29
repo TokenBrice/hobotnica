@@ -46,6 +46,8 @@ function makeAgent(overrides: Partial<FleetAgentEntry>): FleetAgentEntry {
     isActive: false,
     isFailed: false,
     isStopped: false,
+    isPaused: false,
+    pause: null,
     activeToolName: null,
     currentActivityLabel: null,
     latestSnippet: null,
@@ -120,6 +122,7 @@ describe("DelegationWaveCard Save as roster", () => {
       completedCount: 3,
       failedCount: 0,
       stoppedCount: 0,
+      pausedCount: 0,
       needsYouCount: 0,
       startedAtMs: T0_MS,
     };
@@ -230,6 +233,7 @@ describe("DelegationWaveCard Save as roster", () => {
       completedCount: 1,
       failedCount: 0,
       stoppedCount: 0,
+      pausedCount: 0,
       needsYouCount: 0,
       startedAtMs: T0_MS,
     };

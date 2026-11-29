@@ -31,6 +31,8 @@ function makeEntry(
     isActive: false,
     isFailed: false,
     isStopped: false,
+    isPaused: false,
+    pause: null,
     activeToolName: null,
     currentActivityLabel: null,
     latestSnippet: null,

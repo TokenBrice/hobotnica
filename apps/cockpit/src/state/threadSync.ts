@@ -156,6 +156,7 @@ const KNOWN_DOMAIN_EVENT_TYPES = {
   "run-attempt.updated": true,
   "node.updated": true,
   "subagent.updated": true,
+  "delegated_task.paused": true,
   "wave.created": true,
   "wave.member.launched": true,
   "wave.member.settled": true,
@@ -327,6 +328,18 @@ export function applyThreadStreamItem(
   if (item.kind === "synchronized") {
     if (state.error === UNEXPECTED_COMPACTED_SNAPSHOT) return state;
     return { ...state, synchronized: true, error: null };
+  }
+
+  if (item.kind === "run-ledger") {
+    if (state.projection === null) return state;
+    return {
+      ...state,
+      projection: {
+        ...state.projection,
+        runLedger: item.runLedger,
+        waveRunLedgers: item.waveRunLedgers,
+      },
+    };
   }
 
   if (item.kind === "unknown-event") {

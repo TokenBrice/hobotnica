@@ -81,7 +81,11 @@ import {
   resolveContextMenuCoords,
   useContextMenuState,
 } from "./state/contextMenu.ts";
-import { selectThreadFleet, type FleetAgentEntry } from "./state/fleetReducer.ts";
+import {
+  hasPausedDelegatedTask,
+  selectThreadFleet,
+  type FleetAgentEntry,
+} from "./state/fleetReducer.ts";
 import { selectActiveRun } from "./state/threadSync.ts";
 import {
   HALF_TILE_BREAKPOINT_PX,
@@ -280,7 +284,8 @@ function CockpitWorkspace() {
     (state) =>
       state.activeThreadId !== null &&
       (indexChildNeedsYouCounts(state.shell.threadsById).has(state.activeThreadId) ||
-        hasPendingOperatorActions(state.activeThread.projection)),
+        hasPendingOperatorActions(state.activeThread.projection) ||
+        hasPausedDelegatedTask(state, state.activeThreadId)),
   );
   const hasBlockingModalOpen = settingsModalOpen || addProjectModalOpen || commandPaletteOpen;
   const hasPendingInUnloadedActiveThread = Boolean(

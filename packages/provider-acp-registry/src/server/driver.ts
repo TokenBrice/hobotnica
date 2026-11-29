@@ -277,6 +277,7 @@ function baseSnapshot(
     readonly auth: ServerProvider["auth"];
     readonly documentationUrl?: string;
     readonly message?: string;
+    readonly modelRefreshError?: string;
     readonly probe?: AcpRegistryConfigurationProbeResult;
     readonly probeError?: AcpRegistryOperationError;
   },
@@ -311,6 +312,7 @@ function baseSnapshot(
             : input.settings.agentId.length > 0),
     },
     ...(input.message ? { message: input.message } : {}),
+    ...(input.modelRefreshError ? { modelRefreshError: input.modelRefreshError } : {}),
     models: modelsFromDiscovery(input.probe?.probe, input.settings.customModels),
     ...(input.probe === undefined
       ? {}
@@ -494,7 +496,10 @@ export function buildCheckedAcpRegistrySnapshot(
           }
         : { status: "unknown" },
     ...(input.probeError
-      ? { message: authenticationMessage ?? input.probeError.message }
+      ? {
+          message: authenticationMessage ?? input.probeError.message,
+          modelRefreshError: authenticationMessage ?? input.probeError.message,
+        }
       : readiness.message
         ? { message: readiness.message }
         : {}),

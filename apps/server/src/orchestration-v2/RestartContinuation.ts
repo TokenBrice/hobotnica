@@ -11,6 +11,7 @@ import {
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { unrecordedContinuationModes } from "./DispatchModeLimit.ts";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -356,6 +357,18 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         createdBy: "agent",
         creationSource: "server",
         restartContinuationOfRunId: input.sourceRunId,
+        ...(source.requiredNativeSessionId === undefined ||
+        source.turnLimitContinuationOfRunId === undefined ||
+        source.delegatedTaskId === undefined
+          ? {}
+          : {
+              turnLimitContinuation: {
+                taskId: source.delegatedTaskId,
+                sourceRunId: source.turnLimitContinuationOfRunId,
+                requiredNativeSessionId: source.requiredNativeSessionId,
+                startedModes: source.turnLimitContinuationModes ?? unrecordedContinuationModes,
+              },
+            }),
       })
       .pipe(
         // Disabled instances, and threads above a policy ceiling, cannot resume; still run success

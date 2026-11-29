@@ -51,6 +51,7 @@ import { selectActiveRun } from "../state/threadSync.ts";
 import { RIGHT_PANEL_OVERLAY_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { TurnProgress } from "./PausedTaskContinue.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
 
 export interface FleetRailProps {
@@ -112,7 +113,12 @@ function resolveTotalTokens(usage: WireSubagentTokenUsage | null | undefined): n
 }
 
 function resolveWaveCompletedAtMs(wave: FleetWaveGroup): number | null {
-  if (wave.activeCount > 0 || wave.needsYouCount > 0 || wave.agents.length === 0) {
+  if (
+    wave.activeCount > 0 ||
+    wave.needsYouCount > 0 ||
+    wave.pausedCount > 0 ||
+    wave.agents.length === 0
+  ) {
     return null;
   }
   let maxCompletedAt: number | null = null;
@@ -514,6 +520,15 @@ const FleetAgentRow = memo(function FleetAgentRow({
               WT
             </span>
           ) : null}
+          {agent.pause !== null ? (
+            <span
+              data-fleet-paused-badge=""
+              className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1 py-0.5 font-medium text-[var(--status-needs-you)]"
+            >
+              Paused
+            </span>
+          ) : null}
+          <TurnProgress pause={agent.pause} />
           {status.isTerminal ? (
             <span
               className={`shrink-0 font-medium ${
@@ -1101,7 +1116,11 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
             const isHighlighted = highlightedWaveId === wave.waveId;
             const override = expandedOverrides[wave.waveId];
             const defaultExpanded =
-              filter !== "all" || index === 0 || wave.activeCount > 0 || wave.needsYouCount > 0;
+              filter !== "all" ||
+              index === 0 ||
+              wave.activeCount > 0 ||
+              wave.needsYouCount > 0 ||
+              wave.pausedCount > 0;
             const isExpanded =
               isHighlighted && override?.forHighlightId !== highlightedWaveId
                 ? true
@@ -1119,6 +1138,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
               wave.completedCount > 0 ? `${wave.completedCount} done` : null,
               wave.failedCount > 0 ? `${wave.failedCount} failed` : null,
               wave.needsYouCount > 0 ? `${wave.needsYouCount} needs you` : null,
+              wave.pausedCount > 0 ? `${wave.pausedCount} paused` : null,
             ]
               .filter((part) => part !== null)
               .join(" · ");
@@ -1191,6 +1211,14 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                       {wave.needsYouCount > 0 ? (
                         <span className="font-medium text-[var(--status-needs-you)]">
                           {wave.needsYouCount} needs you
+                        </span>
+                      ) : null}
+                      {wave.pausedCount > 0 ? (
+                        <span
+                          data-wave-paused-count=""
+                          className="font-medium text-[var(--status-needs-you)]"
+                        >
+                          {wave.pausedCount} paused
                         </span>
                       ) : null}
                     </span>

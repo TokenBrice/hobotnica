@@ -22,6 +22,21 @@ import {
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 type Attempt = Pick<OrchestrationV2RunAttempt, "id" | "runId">;
 
+export function isUndeliveredCapContinuationFailure(
+  run: OrchestrationV2Run,
+  task: OrchestrationV2Subagent,
+  turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
+): boolean {
+  return (
+    (run.status === "failed" || run.status === "interrupted") &&
+    run.turnLimitContinuationOfRunId !== undefined &&
+    task.pause?.sourceRunId === run.turnLimitContinuationOfRunId &&
+    !turns.some(
+      (turn) => turn.runAttemptId === run.activeAttemptId && isDeliveredProviderTurn(turn),
+    )
+  );
+}
+
 const MAX_LABEL_LENGTH = 160;
 
 function compactLabel(value: unknown, maxLength = MAX_LABEL_LENGTH): string | undefined {
@@ -411,7 +426,11 @@ export function continuationStartRetryDelayMs(
     readonly turnItems: Parameters<typeof latestRootProviderFailure>[1];
   },
 ): number | undefined {
-  if (!continuationFailedBeforePrompt(run, projection.providerTurns)) return;
+  if (
+    run.turnLimitContinuationOfRunId !== undefined ||
+    !continuationFailedBeforePrompt(run, projection.providerTurns)
+  )
+    return;
   // These fail the same way however often they start.
   const failureClass = latestRootProviderFailure(run, projection.turnItems)?.class;
   if (

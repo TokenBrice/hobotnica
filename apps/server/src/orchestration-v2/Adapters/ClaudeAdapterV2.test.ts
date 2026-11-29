@@ -15446,6 +15446,38 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("reports the native turn count when Claude caps a turn without a reported limit", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* startScheduleWakeupTurn(
+        harness,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000002104",
+          result: "",
+          subtype: "error_max_turns",
+          isError: true,
+          numTurns: 7,
+          terminalReason: "max_turns",
+        }),
+      );
+      const terminal = harness.terminalEvents()[0];
+      assert.equal(terminal?.status, "failed");
+      assert.deepInclude(terminal?.failure, {
+        class: "turn_limit_reached",
+        turnLimit: { canContinueInSession: true, turnCount: 7 },
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // An API error fails the turn, but the CLI process and its background tasks keep running.
   const liveProcessFailedResult = makeResultFrame({
     uuid: "00000000-0000-4000-8000-000000000311",

@@ -32,6 +32,7 @@ import * as SqlError from "effect/sql/SqlError";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
+import { projectRunLedger, runLedgerChangedThreads } from "./RunLedger.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
@@ -121,6 +122,7 @@ export interface EventSinkV2Shape {
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
+  readonly pausedDelegatedTasks?: ProjectionStore.ProjectionStoreV2["Service"]["listPausedDelegatedTasks"];
   readonly waves?: Pick<
     Effect.Success<typeof WaveCoordinator.make>,
     "find" | "active" | "hasOutstanding" | "members" | "seat"
@@ -264,6 +266,7 @@ export interface EventSinkV2Shape {
     /** Bound RPC subscribers; internal workers must not drop their subscription under load. */
     readonly bounded?: boolean;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
+  readonly streamRunLedgerChanges: (threadId: ThreadId) => Stream.Stream<void>;
   /** Listeners enqueue work synchronously after commit, without a global event subscription. */
   readonly listen: <Type extends OrchestrationV2DomainEvent["type"]>(
     type: Type,
@@ -281,11 +284,8 @@ export class EventSinkV2 extends Context.Service<EventSinkV2, EventSinkV2Shape>(
   "hobotnica/orchestration-v2/EventSink/EventSinkV2",
 ) {}
 
-export function makeThreadEventRoutes() {
-  const routes = new Map<
-    ThreadId,
-    { readonly pubsub: PubSub.PubSub<OrchestrationV2StoredEvent>; subscribers: number }
-  >();
+function makeThreadRoutes<A>(makePubSub: Effect.Effect<PubSub.PubSub<A>>) {
+  const routes = new Map<ThreadId, { readonly pubsub: PubSub.PubSub<A>; subscribers: number }>();
   const subscribe = (threadId: ThreadId) =>
     Effect.acquireRelease(
       Effect.gen(function* () {
@@ -294,7 +294,7 @@ export function makeThreadEventRoutes() {
           existing.subscribers += 1;
           return existing.pubsub;
         }
-        const created = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
+        const created = yield* makePubSub;
         const route = routes.get(threadId) ?? { pubsub: created, subscribers: 0 };
         route.subscribers += 1;
         routes.set(threadId, route);
@@ -307,14 +307,28 @@ export function makeThreadEventRoutes() {
           if (route.subscribers === 0) routes.delete(threadId);
         }),
     ).pipe(Effect.flatMap(PubSub.subscribe));
-  const publish = Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2StoredEvent>) {
-    if (routes.size === 0) return;
-    for (const stored of events) {
-      const route = routes.get(stored.event.threadId);
-      if (route !== undefined) yield* PubSub.publish(route.pubsub, stored);
-    }
-  });
-  return { subscribe, publish, has: (threadId: ThreadId) => routes.has(threadId) };
+  const notify = (threadId: ThreadId, item: A) =>
+    Effect.suspend(() => {
+      const route = routes.get(threadId);
+      return route === undefined ? Effect.void : PubSub.publish(route.pubsub, item);
+    });
+  return {
+    subscribe,
+    notify,
+    has: (threadId: ThreadId) => routes.has(threadId),
+    active: () => routes.size > 0,
+  };
+}
+
+export function makeThreadEventRoutes() {
+  const routes = makeThreadRoutes(PubSub.unbounded<OrchestrationV2StoredEvent>());
+  const publish = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
+    routes.active()
+      ? Effect.forEach(events, (stored) => routes.notify(stored.event.threadId, stored), {
+          discard: true,
+        })
+      : Effect.void;
+  return { subscribe: routes.subscribe, publish, has: routes.has };
 }
 
 const layerBase: Layer.Layer<
@@ -342,6 +356,7 @@ const layerBase: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
     const threadRoutes = makeThreadEventRoutes();
+    const ledgerRoutes = makeThreadRoutes(PubSub.sliding<void>(1));
     const listeners = new Map<
       OrchestrationV2DomainEvent["type"],
       Set<(event: OrchestrationV2DomainEvent) => void>
@@ -378,6 +393,19 @@ const layerBase: Layer.Layer<
           );
         }
         yield* threadRoutes.publish(events);
+        if (ledgerRoutes.active()) {
+          yield* runLedgerChangedThreads(
+            sql,
+            events.map(({ event }) => event),
+          ).pipe(
+            Effect.flatMap((ids) =>
+              Effect.forEach(ids, (id) => ledgerRoutes.notify(id, undefined), { discard: true }),
+            ),
+            Effect.catch((cause) =>
+              Effect.logWarning("orchestration-v2.run-ledger-notification-failed", { cause }),
+            ),
+          );
+        }
         for (const { event } of events) {
           for (const notify of listeners.get(event.type) ?? []) {
             yield* Effect.try({
@@ -545,6 +573,10 @@ const layerBase: Layer.Layer<
             if (event.type === "thread.deleted") yield* waves.purgeDeletedThread(event.threadId);
           }
         }
+        yield* projectRunLedger(
+          sql,
+          storedEvents.map(({ event }) => event),
+        );
         const sequence = storedEvents.at(-1)?.sequence;
         if (sequence !== undefined) {
           const batch = yield* CurrentProviderBatch;
@@ -1281,6 +1313,17 @@ const layerBase: Layer.Layer<
     );
 
     return EventSinkV2.of({
+      pausedDelegatedTasks: projectionStore.listPausedDelegatedTasks,
+      streamRunLedgerChanges: (threadId) =>
+        Stream.unwrap(
+          ledgerRoutes
+            .subscribe(threadId)
+            .pipe(
+              Effect.map((subscription) =>
+                Stream.make(undefined).pipe(Stream.concat(Stream.fromSubscription(subscription))),
+              ),
+            ),
+        ),
       waves,
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,

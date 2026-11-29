@@ -661,6 +661,7 @@ function resolveCompareSeatStatusLabel(
   verdict: CouncilVerdictSummary,
 ): string {
   if (entry.isFailed) return "Failed";
+  if (entry.isPaused) return "Paused";
   if (entry.isStopped) return entry.status === "cancelled" ? "Stopped" : "Interrupted";
   if (entry.isActive) return "Running";
   if (verdict.kind !== "neutral") return verdict.label;
@@ -694,6 +695,7 @@ function pluralize(count: number, singular: string, plural: string): string {
 
 function resolveMissingReportReason(seat: CouncilDigestSeat): string {
   if (seat.entry.isActive) return "still running";
+  if (seat.entry.isPaused) return "paused";
   return nonEmptyString(seat.markdown) !== null ? "preview only" : "no report";
 }
 

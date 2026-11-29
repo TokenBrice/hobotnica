@@ -1,10 +1,13 @@
+import type { WireRunLedgerRollup } from "@hobotnica/contracts/cockpitWireTypes";
 import { useEffect, useRef, type RefObject } from "react";
 
+import { formatRunLedger } from "../state/subagentFormat.ts";
 import type { ThreadContextWindowUsage } from "../state/threadSync.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
 
 export interface ContextBreakdownPopoverProps {
   readonly usage: ThreadContextWindowUsage;
+  readonly runLedger?: WireRunLedgerRollup | undefined;
   readonly containerRef?: RefObject<HTMLElement | null> | undefined;
   readonly onClose: (options?: { readonly restoreFocus?: boolean }) => void;
 }
@@ -16,9 +19,11 @@ function clampPercent(value: number): number {
 
 export function ContextBreakdownPopover({
   usage,
+  runLedger,
   containerRef,
   onClose,
 }: ContextBreakdownPopoverProps) {
+  const ledgerText = formatRunLedger(runLedger);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const shiftX = useViewportClampX(
     true,
@@ -238,6 +243,15 @@ export function ContextBreakdownPopover({
           </div>
         ))}
       </dl>
+
+      {ledgerText !== null ? (
+        <p
+          data-run-ledger="true"
+          className="tabular-nums mt-2.5 font-mono text-2xs text-[var(--ink-muted)]"
+        >
+          {ledgerText}
+        </p>
+      ) : null}
 
       <p className="mt-3 border-t border-[var(--hairline-subtle)] pt-2 text-2xs text-[var(--ink-muted)]">
         Type /clear in composer for fresh context.

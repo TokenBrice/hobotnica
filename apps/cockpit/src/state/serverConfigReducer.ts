@@ -161,6 +161,25 @@ export function applyServerSettings(
   };
 }
 
+export function clearRecoveredModelRefreshErrors(
+  errors: Readonly<Record<string, string>>,
+  event: WireServerConfigStreamEvent,
+): Readonly<Record<string, string>> {
+  const pushed: ReadonlyArray<Pick<WireProviderStatus, "instanceId" | "modelRefreshError">> =
+    event.type === "snapshot"
+      ? event.config.providers
+      : event.type === "providerStatuses" || event.type === "providerStatusDeltas"
+        ? event.payload.providers
+        : [];
+  let next: Record<string, string> | null = null;
+  for (const provider of pushed) {
+    if (provider.modelRefreshError !== undefined || !(provider.instanceId in errors)) continue;
+    next ??= { ...errors };
+    delete next[provider.instanceId];
+  }
+  return next ?? errors;
+}
+
 export function applyServerConfigEvent(
   state: ServerConfigState,
   event: WireServerConfigStreamEvent,

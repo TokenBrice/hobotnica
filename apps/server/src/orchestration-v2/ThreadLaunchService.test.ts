@@ -1165,6 +1165,40 @@ it.effect("renames a temporary branch with a configured prefix when generation s
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect.each([
+  ["global default", undefined, undefined, "plan"],
+  ["project override", "default", undefined, "default"],
+  ["explicit pick", "default", "plan", "plan"],
+] as const)(
+  "uses the %s when choosing a new thread's interaction mode",
+  ([, projectMode, pick, expected]) => {
+    const harness = makeHarness({
+      serverSettings: {
+        defaultInteractionMode: "plan",
+        ...(projectMode === undefined
+          ? {}
+          : {
+              projectSettingsOverrides: { [projectId]: { defaultInteractionMode: projectMode } },
+            }),
+      },
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const { interactionMode: _mode, ...input } = launchInput({
+        command: "command:launch:interaction-default",
+        thread: "thread:launch:interaction-default",
+      });
+      const launched = yield* launches.launch({
+        ...input,
+        ...(pick === undefined ? {} : { interactionMode: pick }),
+      });
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { thread } = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(thread.interactionMode, expected);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
 it.effect("records the checkout's branch on a root launch that names none", () => {
   const harness = makeHarness({
     git: { currentBranch: () => Effect.succeed("fix/checkout-total") },

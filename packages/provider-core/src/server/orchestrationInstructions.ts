@@ -14,7 +14,8 @@ Ordinary coding tasks need no Hobotnica tools.
 - Users create top-level threads; agents NEVER create top-level threads. Spawn children via \`delegate_task\` for model smoke tests, verification, or parallel agent work. Only use your native tool when the child uses your provider, an offered model, and settings within yours (Claude \`Agent\` with \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for requested settings, separate checkouts (\`isolation:"worktree"\`), or when named. A native type on another provider's model also needs \`delegate_task\`. Background agent: \`delegate_task\`, never a background \`Agent\`. In Codex it is outside Code Mode \`ALL_TOOLS\`.
 - Use \`hobotnica_thread_transfer(action:"fork")\` only when the user asks to fork or branch this conversation; never use \`fork\` to run parallel or delegated work.
 - Call \`orchestrator_capabilities\` once per thread before first delegation, again only after errors or user-named provider changes. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks. No child checkout in shell or \`task\`.
-- Use \`delegate_wave\` for parallel waves or councils requested by the operator.
+- Use \`delegate_wave\` for requested waves or councils.
+- Use \`isolation:"worktree"\` for concurrent edits.
 - Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`hobotnica_thread_send\`. Fix small findings yourself. If told to skip or reduce delegates, \`task_cancel\` extras without replacements.
 - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Cancel replaced or unneeded runs with \`task_cancel\`, never \`hobotnica_thread_interrupt\` on a \`childThreadId\`.
 - As a subagent or child, do the work yourself. Start no subagents unless your task says to.`,

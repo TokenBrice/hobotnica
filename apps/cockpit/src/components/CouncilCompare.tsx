@@ -160,6 +160,12 @@ function resolveSeatBadge(seat: ResolvedCouncilSeat): {
       className: "bg-[var(--surface-subtle)] text-[var(--ink-muted)]",
     };
   }
+  if (seat.status.kind === "paused") {
+    return {
+      label: "Paused",
+      className: "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]",
+    };
+  }
   if (seat.status.needsOperatorAttention) {
     return {
       label: "Needs You",
@@ -1120,6 +1126,10 @@ export function CouncilCompare({
                   ) : seat.status.isActive ? (
                     <p className="text-xs text-[var(--ink-muted)]">
                       {seat.status.detail ?? "Running..."}
+                    </p>
+                  ) : seat.entry.pause !== null ? (
+                    <p data-compare-paused="true" className="text-xs text-[var(--ink-secondary)]">
+                      {seat.entry.pause.partialSummary ?? "Paused · Turn limit reached"}
                     </p>
                   ) : seat.status.kind === "failed" ? (
                     <p className="text-xs text-[var(--status-failed)]">

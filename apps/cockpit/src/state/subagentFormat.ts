@@ -1,7 +1,12 @@
 import type {
+  WireDelegatedTaskPause,
   WireOrchestrationV2ThreadShell,
+  WireRunLedgerRollup,
   WireSubagentPendingAction,
 } from "@hobotnica/contracts/cockpitWireTypes";
+
+import { formatCompactTokens } from "./cockpitHelpers.ts";
+import { formatDurationMs } from "./elapsedTimer.ts";
 
 import type { FleetAgentEntry } from "./fleetReducer.ts";
 
@@ -13,6 +18,7 @@ export type CanonicalAgentStatusKind =
   | "needs_you"
   | "asked_parent"
   | "done"
+  | "paused"
   | "failed"
   | "stopped"
   | "interrupted";
@@ -209,6 +215,13 @@ export function describeAgentStatus(
   agent: FleetAgentEntry,
   childShell?: WireOrchestrationV2ThreadShell | null,
 ): AgentStatusDescription {
+  if (agent.pause !== null) {
+    return buildStatus("paused", "needs_you", "Paused", "Turn limit reached", {
+      isTerminal: false,
+      isActive: false,
+      needsOperatorAttention: true,
+    });
+  }
   const isTerminal = !agent.isActive;
   if (isTerminal) {
     if (agent.isFailed || agent.status === "failed" || agent.phase === "failed") {
@@ -415,4 +428,39 @@ export function summarizeFleet(
     done,
     worstTone,
   };
+}
+
+export function describePausedContinueBlock(pause: WireDelegatedTaskPause): string | null {
+  if (!pause.canContinueInSession) return "Its original session can no longer continue.";
+  if (pause.remainingContinuations <= 0) return "No continuations left for this task.";
+  return null;
+}
+
+export function formatTurnProgress(
+  pause: WireDelegatedTaskPause | null,
+): { readonly label: string; readonly warn: boolean } | null {
+  if (pause?.turnCount === undefined || pause.turnLimit === undefined || pause.turnLimit <= 0) {
+    return null;
+  }
+  return {
+    label: `${pause.turnCount}/${pause.turnLimit} turns`,
+    warn: pause.turnCount / pause.turnLimit >= 0.85,
+  };
+}
+
+export function formatRunLedger(ledger: WireRunLedgerRollup | undefined): string | null {
+  if (ledger === undefined || ledger.runs <= 0) return null;
+  const parts = [
+    `${ledger.runs} ${ledger.runs === 1 ? "run" : "runs"}`,
+    formatDurationMs(Math.floor(ledger.wallMs / 1_000) * 1_000),
+  ];
+  if (
+    ledger.usageStatus !== "unknown" &&
+    (ledger.inputTokens !== null || ledger.outputTokens !== null)
+  ) {
+    const tokens = formatCompactTokens((ledger.inputTokens ?? 0) + (ledger.outputTokens ?? 0));
+    parts.push(`${tokens} tok${ledger.usageStatus === "partial" ? " (partial)" : ""}`);
+  }
+  if (ledger.pausedCount > 0) parts.push(`${ledger.pausedCount} paused`);
+  return parts.join(" · ");
 }

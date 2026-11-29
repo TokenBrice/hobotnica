@@ -102,6 +102,7 @@ import {
   applyRefreshedProviders,
   applyServerConfigEvent,
   applyServerSettings,
+  clearRecoveredModelRefreshErrors,
   createInitialServerConfigState,
   type ServerConfigState,
 } from "./serverConfigReducer.ts";
@@ -241,6 +242,8 @@ export interface CockpitStoreState {
   readonly serverConfig: ServerConfigState;
   readonly environment: WireExecutionEnvironmentDescriptor | null;
   readonly providers: ReadonlyArray<WireProviderStatus>;
+  readonly modelRefreshErrors: Readonly<Record<string, string>>;
+  readonly resumingTaskIds: Readonly<Record<string, true>>;
   readonly settings: WireServerSettings | null;
   readonly shell: ShellState;
   readonly globalNeedsYouCount: number;
@@ -346,6 +349,12 @@ export interface CockpitStoreState {
   readonly clearFocusNeedsYou: () => void;
   readonly consumeModelPickerOpenNonce: (nonce: number) => void;
   readonly stopSubagent: (threadId: string, target: StopSubagentTarget) => Promise<void>;
+  readonly resumeDelegatedTask: (
+    parentThreadId: string,
+    taskId: string,
+    expectedSourceRunId: string,
+    prompt?: string,
+  ) => Promise<void>;
   readonly stopSubagentWave: (
     threadId: string,
     subagentIds: ReadonlyArray<string>,
@@ -1406,6 +1415,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                 environment: serverConfig.environment,
                 providers: serverConfig.providers,
                 settings: serverConfig.settings,
+                modelRefreshErrors: clearRecoveredModelRefreshErrors(
+                  state.modelRefreshErrors,
+                  event,
+                ),
               };
             });
           },
@@ -1465,6 +1478,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           requestCompletionMarker: true,
           acceptBoundedSnapshot: true,
           acceptDeferredWork: true,
+          acceptRunLedgerUpdates: true,
           ...(canResume ? { afterSequence: cursor } : {}),
         },
         {
@@ -1539,6 +1553,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           requestCompletionMarker: true,
           acceptBoundedSnapshot: true,
           acceptDeferredWork: true,
+          acceptRunLedgerUpdates: true,
           ...(canResume ? { afterSequence: cursor } : {}),
         },
         {
@@ -2065,6 +2080,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       serverConfig: initialServerConfig,
       environment: null,
       providers: [],
+      modelRefreshErrors: {},
+      resumingTaskIds: {},
       settings: null,
       shell: initialShell,
       globalNeedsYouCount: 0,
@@ -2174,6 +2191,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             serverConfig: createInitialServerConfigState(),
             environment: null,
             providers: [],
+            modelRefreshErrors: {},
             settings: null,
             ...syncShellDerived(resetShell),
             activeThread: {
@@ -3174,6 +3192,27 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         );
       },
 
+      resumeDelegatedTask: async (parentThreadId, taskId, expectedSourceRunId, prompt) => {
+        if (get().resumingTaskIds[taskId]) return;
+        set((state) => ({ resumingTaskIds: { ...state.resumingTaskIds, [taskId]: true } }));
+        const trimmed = prompt?.trim();
+        try {
+          await get().dispatchCommand({
+            type: "thread.delegatedTask.resume",
+            commandId: newClientId("cmd"),
+            threadId: parentThreadId,
+            taskId,
+            expectedSourceRunId,
+            ...(trimmed ? { prompt: trimmed } : {}),
+          });
+        } finally {
+          set((state) => {
+            const { [taskId]: _done, ...resumingTaskIds } = state.resumingTaskIds;
+            return { resumingTaskIds };
+          });
+        }
+      },
+
       stopSubagent: async (threadId, target) => {
         const client = requireConnectedClient();
         const state = get();
@@ -3443,9 +3482,16 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const response = await client.callUnary("server.refreshProviders", input);
         set((state) => {
           const serverConfig = applyRefreshedProviders(state.serverConfig, response.providers);
+          if (input.refreshModels !== true) {
+            return { serverConfig, providers: serverConfig.providers };
+          }
+          const modelRefreshErrors: Record<string, string> =
+            input.instanceId === undefined ? {} : { ...state.modelRefreshErrors };
+          if (input.instanceId !== undefined) delete modelRefreshErrors[input.instanceId];
           return {
             serverConfig,
             providers: serverConfig.providers,
+            modelRefreshErrors: { ...modelRefreshErrors, ...response.modelRefreshErrors },
           };
         });
         return get().providers;
@@ -3982,6 +4028,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           serverConfig: createInitialServerConfigState(),
           environment: null,
           providers: [],
+          modelRefreshErrors: {},
           settings: null,
           ...syncShellDerived(resetShell),
           activeThreadId: null,

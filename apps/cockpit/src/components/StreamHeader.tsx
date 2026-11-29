@@ -127,6 +127,7 @@ export const StreamHeader = memo(function StreamHeader({
     thread ? (state.shell.projectsById[thread.projectId] ?? null) : null,
   );
   const activeRun = useCockpitStore((state) => selectActiveRun(state.activeThread.projection));
+  const runLedger = useCockpitStore((state) => state.activeThread.projection?.runLedger);
   const contextUsage = useCockpitStore(
     useShallow((state) => selectContextWindowUsage(state.activeThread.projection)),
   );
@@ -149,11 +150,17 @@ export const StreamHeader = memo(function StreamHeader({
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
   const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
+  const listVcsRefs = useCockpitStore((state) => state.listVcsRefs);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [stopping, setStopping] = useState(false);
   const [contextPopoverThreadId, setContextPopoverThreadId] = useState<string | null>(null);
+  const [observedCheckout, setObservedCheckout] = useState<{
+    readonly cwd: string;
+    readonly branch: string | null;
+    readonly isRepo: boolean;
+  } | null>(null);
 
   const menuWasOpenOnPressRef = useRef(false);
   const contextContainerRef = useRef<HTMLDivElement | null>(null);
@@ -182,6 +189,34 @@ export const StreamHeader = memo(function StreamHeader({
     }
   }, [editingTitle]);
 
+  const cwd = thread ? (thread.worktreePath ?? project?.workspaceRoot ?? null) : null;
+  const activeRunId = activeRun?.id ?? null;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- reads the live Git checkout for drift against the recorded branch; re-reads after each run and reconnect
+  useEffect(() => {
+    if (cwd === null || connectionState !== "connected") return;
+    let cancelled = false;
+    void listVcsRefs(cwd, { refKind: "local", limit: 1 })
+      .then((result) => {
+        if (cancelled) return;
+        const ref = result.refs[0];
+        // An unborn HEAD lists no refs, so only a listed non-current ref means detached.
+        if (result.isRepo && ref === undefined) {
+          setObservedCheckout(null);
+          return;
+        }
+        setObservedCheckout({
+          cwd,
+          branch: ref?.current === true ? ref.name : null,
+          isRepo: result.isRepo,
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [cwd, activeRunId, connectionState, listVcsRefs]);
+
   const fleetSummary = useMemo(
     () => summarizeFleet(fleetAgents, threadsById),
     [fleetAgents, threadsById],
@@ -203,7 +238,6 @@ export const StreamHeader = memo(function StreamHeader({
   const stopRequested =
     shellThread?.latestRunStopRequested === true ||
     (thread as { readonly latestRunStopRequested?: boolean }).latestRunStopRequested === true;
-  const cwd = thread.worktreePath ?? project?.workspaceRoot ?? null;
   const totalAgentCount = fleetSummary.total;
   const activeAgentCount = fleetSummary.running + fleetSummary.needsYou;
   const compareCandidateCount = compareCandidateKeys.length;
@@ -325,6 +359,19 @@ export const StreamHeader = memo(function StreamHeader({
       ? Math.round(contextUsage.percent)
       : null;
 
+  const observed =
+    observedCheckout?.cwd === cwd && observedCheckout.isRepo ? observedCheckout : null;
+  const checkoutDrift =
+    thread.branch !== null && observed !== null && observed.branch !== thread.branch
+      ? `Launched on ${thread.branch}`
+      : null;
+  const checkoutLabel =
+    checkoutDrift !== null
+      ? (observed?.branch ?? "detached HEAD")
+      : thread.branch ||
+        observed?.branch ||
+        (observed ? "detached HEAD" : thread.worktreePath ? "worktree" : null);
+
   const fleetNeedsYouTint =
     totalAgentCount > 0 && fleetSummary.worstTone === "needs_you" && !effectiveFleetVisible;
   const showFleetToggle = totalAgentCount > 0 || effectiveFleetVisible;
@@ -375,13 +422,10 @@ export const StreamHeader = memo(function StreamHeader({
 
             {project ? (
               <>
-                <span className="hidden max-w-[140px] shrink-0 truncate text-xs text-[var(--ink-muted)] @[840px]/header:inline">
+                <span className="min-w-0 max-w-[140px] truncate text-xs text-[var(--ink-muted)]">
                   {project.title}
                 </span>
-                <span
-                  aria-hidden="true"
-                  className="hidden shrink-0 text-xs text-[var(--ink-faint)] @[840px]/header:inline"
-                >
+                <span aria-hidden="true" className="shrink-0 text-xs text-[var(--ink-faint)]">
                   /
                 </span>
               </>
@@ -441,19 +485,27 @@ export const StreamHeader = memo(function StreamHeader({
               </span>
             ) : null}
 
-            {thread.branch || thread.worktreePath ? (
+            {checkoutLabel !== null ? (
               <button
                 type="button"
                 onClick={handleOpenWorkspace}
                 aria-label="Open thread workspace in editor"
-                className="hidden max-w-[150px] shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 font-mono text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] @[640px]/header:inline-flex"
+                title={checkoutDrift ?? undefined}
+                data-checkout-drift={checkoutDrift !== null ? "true" : undefined}
+                className={`inline-flex min-w-0 max-w-[150px] cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 font-mono text-xs ${
+                  checkoutDrift !== null
+                    ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
+                    : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                }`}
               >
-                {thread.worktreePath ? (
+                {checkoutDrift !== null ? (
+                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                ) : thread.worktreePath ? (
                   <FolderGit2 className="h-3 w-3 shrink-0" />
                 ) : (
                   <GitBranch className="h-3 w-3 shrink-0" />
                 )}
-                <span className="truncate">{thread.branch || "worktree"}</span>
+                <span className="truncate">{checkoutLabel}</span>
               </button>
             ) : null}
 
@@ -547,6 +599,7 @@ export const StreamHeader = memo(function StreamHeader({
                     <Suspense fallback={null}>
                       <ContextBreakdownPopover
                         usage={contextUsage}
+                        runLedger={runLedger}
                         containerRef={contextContainerRef}
                         onClose={closeContextPopover}
                       />

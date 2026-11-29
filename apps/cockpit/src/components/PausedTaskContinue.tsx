@@ -1,0 +1,98 @@
+import type { WireDelegatedTaskPause } from "@hobotnica/contracts/cockpitWireTypes";
+import { useState, type FormEvent } from "react";
+
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { describePausedContinueBlock, formatTurnProgress } from "../state/subagentFormat.ts";
+
+export interface PausedTaskContinueProps {
+  readonly parentThreadId: string;
+  readonly taskId: string;
+  readonly pause: WireDelegatedTaskPause;
+  readonly withPrompt?: boolean;
+}
+
+export function PausedTaskContinue({
+  parentThreadId,
+  taskId,
+  pause,
+  withPrompt = false,
+}: PausedTaskContinueProps) {
+  const resumeDelegatedTask = useCockpitStore((state) => state.resumeDelegatedTask);
+  const pending = useCockpitStore((state) => state.resumingTaskIds[taskId] === true);
+  const [prompt, setPrompt] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const blocked = describePausedContinueBlock(pause);
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (blocked !== null || pending) return;
+    setError(null);
+    try {
+      await resumeDelegatedTask(parentThreadId, taskId, pause.sourceRunId, prompt);
+      setPrompt("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  return (
+    <form
+      onSubmit={(event) => void handleSubmit(event)}
+      data-paused-continue="true"
+      className="flex min-w-0 flex-wrap items-center gap-1.5"
+    >
+      {withPrompt && blocked === null ? (
+        <input
+          type="text"
+          value={prompt}
+          onChange={(event) => setPrompt(event.target.value)}
+          placeholder="Optional follow-up"
+          aria-label="Continue follow-up prompt"
+          className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2 py-0.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+        />
+      ) : null}
+      <button
+        type="submit"
+        disabled={blocked !== null || pending}
+        title={blocked ?? `Continue in its original session (${pause.remainingContinuations} left)`}
+        className="shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2 py-0.5 text-2xs font-medium text-[var(--status-needs-you)] transition-colors hover:bg-[var(--status-needs-you)]/20 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {pending ? "Continuing..." : "Continue"}
+      </button>
+      {blocked !== null ? (
+        <span className="text-2xs text-[var(--ink-muted)]">{blocked}</span>
+      ) : null}
+      {error !== null ? (
+        <span role="alert" className="text-2xs text-[var(--status-failed)]">
+          {error}
+        </span>
+      ) : null}
+    </form>
+  );
+}
+
+export function TurnProgress({ pause }: { readonly pause: WireDelegatedTaskPause | null }) {
+  const progress = formatTurnProgress(pause);
+  if (progress === null || pause?.turnCount === undefined || pause.turnLimit === undefined) {
+    return null;
+  }
+  const percent = Math.min(100, Math.max(0, Math.round((pause.turnCount / pause.turnLimit) * 100)));
+  return (
+    <span
+      data-turn-progress={progress.warn ? "warn" : "ok"}
+      className={`tabular-nums inline-flex shrink-0 items-center gap-1 font-mono text-2xs ${
+        progress.warn ? "text-[var(--status-needs-you)]" : "text-[var(--ink-muted)]"
+      }`}
+    >
+      <span className="h-[2px] w-14 shrink-0 overflow-hidden rounded-full bg-[var(--surface-active)]">
+        <span
+          className={`block h-full rounded-full ${
+            progress.warn ? "bg-[var(--status-needs-you)]" : "bg-[var(--status-working)]"
+          }`}
+          style={{ width: `${percent}%` }}
+        />
+      </span>
+      {progress.label}
+    </span>
+  );
+}

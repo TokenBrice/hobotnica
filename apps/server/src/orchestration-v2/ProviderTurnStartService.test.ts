@@ -3425,6 +3425,69 @@ effectIt.effect("checks the run's status without loading the thread's history", 
   }),
 );
 
+effectIt.effect(
+  "does not replace a delegated continuation's required native session after an ordinary resume failure",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        resumeFailure: new ProviderAdapter.ProviderAdapterEventStreamError({
+          driver: ProviderDriverKind.make("codex"),
+          providerSessionId: ProviderSessionId.make("new-provider-session"),
+          cause: new Error("Native session was removed"),
+        }),
+      });
+      const projection = harness.projection();
+      harness.setProjection({
+        ...projection,
+        runs: projection.runs.map((run) => ({
+          ...run,
+          requiredNativeSessionId: "native-resume-thread",
+          turnLimitContinuationModes: { runtimeMode: "full-access", interactionMode: "default" },
+        })),
+      });
+      yield* harness.start;
+      expect(harness.open).toHaveBeenCalledWith(
+        expect.objectContaining({
+          initialNativeThreadId: "native-resume-thread",
+          requireInitialNativeThread: true,
+          runtimePolicy: expect.objectContaining({ maxRuntimeMode: "full-access" }),
+        }),
+      );
+      expect(harness.fallbackEnsureThread).not.toHaveBeenCalled();
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      expect(harness.projection().runs.at(-1)).toMatchObject({
+        status: "failed",
+        requiredNativeSessionId: "native-resume-thread",
+      });
+      expect(harness.projection().providerThreads.at(-1)?.nativeThreadRef?.nativeId).toBe(
+        "native-resume-thread",
+      );
+    }),
+);
+
+effectIt.effect("refuses a capped continuation whose modes rose before provider startup", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({ text: "Continue" });
+    const projection = harness.projection();
+    harness.setProjection({
+      ...projection,
+      runs: projection.runs.map((run) => ({
+        ...run,
+        requiredNativeSessionId: "native-resume-thread",
+        turnLimitContinuationModes: {
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+        },
+      })),
+    });
+    yield* harness.start;
+    expect(harness.open).not.toHaveBeenCalled();
+    expect(harness.startRootRun).not.toHaveBeenCalled();
+    expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+  }),
+);
+
 effectIt.effect("fails the run instead of replacing a native thread another client holds", () =>
   Effect.gen(function* () {
     const detail = "This conversation is open in another Codex client.";
