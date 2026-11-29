@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Console from "effect/Console";
 import * as FileSystem from "effect/FileSystem";
@@ -110,13 +111,15 @@ const atomicReplace = (file: string, write: (temporary: string) => void) => {
   }
 };
 
-const pointer = (dir: string, name: "current" | "previousRelease") => {
+type ReleasePointerName = "current" | "previousRelease" | "staged";
+
+const pointer = (dir: string, name: ReleasePointerName) => {
   const sha = readOptional(() => NodeFS.readlinkSync(NodePath.join(dir, name)));
   if (sha === undefined) return null;
   releasePath(dir, sha);
   return sha;
 };
-const setPointer = (dir: string, name: "current" | "previousRelease", sha: string | null) => {
+const setPointer = (dir: string, name: ReleasePointerName, sha: string | null) => {
   const file = NodePath.join(dir, name);
   if (sha === null) NodeFS.rmSync(file, { force: true });
   else atomicReplace(file, (temporary) => NodeFS.symlinkSync(sha, temporary));
@@ -217,6 +220,31 @@ const run = Effect.fn("ReleaseUpdate.command")(function* (
 const serviceUnit = "hobotnica.service";
 const systemctl = (action: string, ...options: ReadonlyArray<string>) =>
   run("systemctl", ["--user", action, ...options, serviceUnit]);
+
+const isShutdownSignalError = (error: unknown): boolean => {
+  if (!PlatformError.isPlatformError(error)) return false;
+  const { reason } = error;
+  if (
+    reason._tag !== "Unknown" ||
+    reason.module !== "ChildProcess" ||
+    reason.method !== "exitCode"
+  ) {
+    return false;
+  }
+  const { cause } = reason;
+  return cause instanceof Error && cause.message.includes("SIGTERM");
+};
+
+// Ignore SIGTERM in the short-lived restart client: under KillMode=control-group, systemd broadcasts
+// SIGTERM to this service's cgroup as soon as the restart job is queued, before systemctl exits.
+const systemctlRestartNoBlock = () =>
+  run("sh", [
+    "-c",
+    'trap "" TERM; exec systemctl --user restart --no-block "$1"',
+    "hobotnica",
+    serviceUnit,
+  ]).pipe(Effect.catchIf(isShutdownSignalError, () => Effect.void));
+
 const serviceProperty = (key: string) =>
   capture("systemctl", ["--user", "show", "-p", key, "--value", serviceUnit]).pipe(
     Effect.timeout("3 seconds"),
@@ -264,18 +292,10 @@ export const stagedBuildMetadata = Effect.fn("ReleaseUpdate.stagedBuildMetadata"
   const config = yield* ServerConfig.ServerConfig;
   return yield* io(() => {
     const dir = safePath(assertNotStockT3HomeSync(config.baseDir), "releases");
-    return (readOptional(() => NodeFS.readdirSync(dir, { withFileTypes: true })) ?? [])
-      .filter((entry) => entry.isDirectory() && /^[0-9a-f]{40}$/.test(entry.name))
-      .flatMap(({ name }) => {
-        try {
-          if (name === pointer(dir, "previousRelease")) return [];
-          const metadata = releaseMetadata(dir, name);
-          return metadata.artifactId === runningArtifactId ? [] : [metadata];
-        } catch {
-          return [];
-        }
-      })
-      .sort((a, b) => b.builtAt.localeCompare(a.builtAt))[0];
+    const staged = pointer(dir, "staged");
+    if (staged === null || staged === pointer(dir, "current")) return undefined;
+    const metadata = releaseMetadata(dir, staged);
+    return metadata.artifactId === runningArtifactId ? undefined : metadata;
   }).pipe(Effect.orElseSucceed(() => undefined));
 });
 
@@ -534,7 +554,10 @@ export const stage = Effect.fn("ReleaseUpdate.stage")(function* (from: string | 
     yield* stageArtifact(dir, app, metadata, sha, publish);
   }
   const retired = yield* fs.makeTempDirectoryScoped({ directory: dir, prefix: ".retired-" });
-  yield* publish(() => prune(dir, sha, retired));
+  yield* publish(() => {
+    setPointer(dir, "staged", pointer(dir, "current") === sha ? null : sha);
+    prune(dir, sha, retired);
+  });
   yield* Console.log(`Staged ${sha} in ${dir}.`);
 }, Effect.scoped);
 
@@ -626,6 +649,8 @@ const prepareActivation = Effect.fn("ReleaseUpdate.prepareActivation")(function*
     if (pending === "handoff")
       NodeFS.writeFileSync(handoffMarker(dir), "", { mode: 0o600, flag: "wx" });
     setPointer(dir, "current", to);
+    const staged = pointer(dir, "staged");
+    if (staged === to || staged === from) setPointer(dir, "staged", null);
     return { activation, metadata };
   });
 });
@@ -705,6 +730,7 @@ const restoreActivation = (
   setPointer(dir, "current", from);
   // A re-activation of the failed build must take a new backup.
   setPointer(dir, "previousRelease", null);
+  if (pointer(dir, "staged") === from) setPointer(dir, "staged", null);
   removeHandoffMarker(dir);
   NodeFS.rmSync(activationPath(dir), { force: true });
   return previous;
@@ -929,7 +955,7 @@ export const restartAfterDrain = Effect.fn("ReleaseUpdate.restartAfterDrain")(fu
     } finally {
       db.close();
     }
-  }).pipe(Effect.andThen(systemctl("restart", "--no-block")));
+  }).pipe(Effect.andThen(systemctlRestartNoBlock()));
   if (sha === null) return yield* restartCurrent;
   return yield* withReleaseLock((dir) =>
     Effect.gen(function* () {
@@ -941,13 +967,15 @@ export const restartAfterDrain = Effect.fn("ReleaseUpdate.restartAfterDrain")(fu
       if (current === null)
         return yield* failure("Install a baseline release before activating a staged build.");
       if (current === sha) return yield* restartCurrent;
+      const previousStaged = yield* io(() => pointer(dir, "staged"));
       const { activation } = yield* prepareActivation(config, dir, sha, "handoff");
-      yield* systemctl("restart", "--no-block").pipe(
+      yield* systemctlRestartNoBlock().pipe(
         Effect.tapError(() =>
           io(() => {
             removeHandoffMarker(dir);
             setPointer(dir, "current", activation.from);
             setPointer(dir, "previousRelease", existing?.from ?? null);
+            setPointer(dir, "staged", previousStaged);
             if (existing === undefined) NodeFS.rmSync(activationPath(dir), { force: true });
             else writeActivation(dir, existing);
           }),

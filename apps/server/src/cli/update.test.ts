@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -20,9 +21,11 @@ import {
   activate,
   assertManagedRestart,
   checkHandoff,
+  restartAfterDrain,
   rollback,
   stage,
   stageArtifact,
+  stagedBuildMetadata,
 } from "./update.ts";
 
 const oldSha = "a".repeat(40);
@@ -448,7 +451,183 @@ it.live(
           yield* fs.readFileString(NodePath.join(releases, target, "dist/bin.mjs")),
           "export {};",
         );
+        assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "staged")), target);
       }).pipe(Effect.provide(ServerConfig.layerTest(repo, home)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("advertises stagedBuildMetadata only from the explicit staged pointer", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-staged-pointer-" });
+    const releases = NodePath.join(home, "releases");
+    const retainedSha = "c".repeat(40);
+    yield* Effect.sync(() => {
+      for (const [sha, schemaVersion] of [
+        [oldSha, 5],
+        [newSha, 6],
+        [retainedSha, 6],
+      ] as const) {
+        const dir = NodePath.join(releases, sha);
+        writeArtifact(dir, "export {};");
+        NodeFS.writeFileSync(
+          NodePath.join(dir, "release.json"),
+          JSON.stringify({
+            ...metadata(sha, schemaVersion),
+            artifactId: `artifact-${sha.slice(0, 6)}`,
+          }),
+        );
+      }
+      NodeFS.symlinkSync(oldSha, NodePath.join(releases, "current"));
+      NodeFS.symlinkSync(retainedSha, NodePath.join(releases, "previousRelease"));
+    });
+    yield* Effect.gen(function* () {
+      assert.isUndefined(yield* stagedBuildMetadata(`artifact-${oldSha.slice(0, 6)}`));
+      NodeFS.symlinkSync(newSha, NodePath.join(releases, "staged"));
+      const staged = yield* stagedBuildMetadata(`artifact-${oldSha.slice(0, 6)}`);
+      assert.equal(staged?.commitSha, newSha);
+      assert.equal(staged?.artifactId, `artifact-${newSha.slice(0, 6)}`);
+      assert.isUndefined(yield* stagedBuildMetadata(`artifact-${newSha.slice(0, 6)}`));
+      NodeFS.unlinkSync(NodePath.join(releases, "staged"));
+      NodeFS.symlinkSync(oldSha, NodePath.join(releases, "staged"));
+      assert.isUndefined(yield* stagedBuildMetadata("different-artifact"));
+    }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live(
+  "preserves drain handoff on SIGTERM during restart and rolls back only on real restart errors",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-drain-restart-" });
+      const releases = NodePath.join(home, "releases");
+      const currentEntry = NodePath.join(releases, "current", "dist", "bin.mjs");
+      yield* Effect.sync(() => {
+        for (const [sha, schemaVersion] of [
+          [oldSha, 6],
+          [newSha, 6],
+        ] as const) {
+          const dir = NodePath.join(releases, sha);
+          writeArtifact(dir, "export {};");
+          NodeFS.writeFileSync(
+            NodePath.join(dir, "release.json"),
+            JSON.stringify(metadata(sha, schemaVersion)),
+          );
+        }
+        NodeFS.symlinkSync(oldSha, NodePath.join(releases, "current"));
+        NodeFS.symlinkSync(newSha, NodePath.join(releases, "staged"));
+      });
+      const makeHandle = (options: {
+        readonly exitCode?: Effect.Effect<
+          ChildProcessSpawner.ExitCode,
+          PlatformError.PlatformError
+        >;
+        readonly stdout?: string;
+      }) =>
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: options.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout:
+            options.stdout === undefined ? Stream.empty : Stream.make(Buffer.from(options.stdout)),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        });
+      const makeSpawner = (
+        restartOutcome: Effect.Effect<ChildProcessSpawner.ExitCode, PlatformError.PlatformError>,
+        recorded: Array<{ readonly command: string; readonly args: ReadonlyArray<string> }>,
+      ) =>
+        ChildProcessSpawner.make((command) =>
+          Effect.sync(() => {
+            if (!ChildProcess.isStandardCommand(command)) {
+              throw new Error("Expected standard command invocation.");
+            }
+            const args = command.args.map(String);
+            recorded.push({ command: command.command, args });
+            if (command.command === "systemctl" && args.includes("MainPID")) {
+              return makeHandle({ stdout: `${process.pid}\n` });
+            }
+            if (command.command === "systemctl" && args.includes("ExecStart")) {
+              return makeHandle({ stdout: `node ${currentEntry} serve\n` });
+            }
+            if (command.command === "systemctl" && args.includes("reset-failed")) {
+              return makeHandle({});
+            }
+            if (command.command === "sh") {
+              return makeHandle({ exitCode: restartOutcome });
+            }
+            throw new Error(`Unexpected command: ${command.command} ${args.join(" ")}`);
+          }),
+        );
+      const managedEnv = Effect.provideService(HostProcess.Environment, {
+        HOBOTNICA_SERVICE_MANAGED: "1",
+      });
+
+      yield* Effect.gen(function* () {
+        // 1. Real restart failure (exit status 1) must roll back current, staged, and handoff files.
+        const failCalls: Array<{ readonly command: string; readonly args: ReadonlyArray<string> }> =
+          [];
+        const failure = yield* restartAfterDrain(newSha).pipe(
+          managedEnv,
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            makeSpawner(Effect.succeed(ChildProcessSpawner.ExitCode(1)), failCalls),
+          ),
+          Effect.flip,
+        );
+        assert.include(failure.message, "exited with status 1");
+        assert.deepEqual(
+          failCalls.find((call) => call.command === "sh"),
+          {
+            command: "sh",
+            args: [
+              "-c",
+              'trap "" TERM; exec systemctl --user restart --no-block "$1"',
+              "hobotnica",
+              "hobotnica.service",
+            ],
+          },
+        );
+        assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), oldSha);
+        assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "staged")), newSha);
+        assert.isFalse(yield* fs.exists(NodePath.join(releases, "previousRelease")));
+        assert.isFalse(yield* fs.exists(NodePath.join(releases, "handoff.pending")));
+        assert.isFalse(yield* fs.exists(NodePath.join(releases, "activation.json")));
+
+        // 2. SIGTERM to the restart client during cgroup shutdown must succeed without rolling back.
+        const sigtermCalls: Array<{
+          readonly command: string;
+          readonly args: ReadonlyArray<string>;
+        }> = [];
+        const sigtermError = PlatformError.systemError({
+          _tag: "Unknown",
+          module: "ChildProcess",
+          method: "exitCode",
+          pathOrDescriptor: "sh -c ...",
+          cause: new Error("Process interrupted due to receipt of signal: 'SIGTERM'"),
+        });
+        yield* restartAfterDrain(newSha).pipe(
+          managedEnv,
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            makeSpawner(Effect.fail(sigtermError), sigtermCalls),
+          ),
+        );
+        assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), newSha);
+        assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "previousRelease")), oldSha);
+        assert.isFalse(yield* fs.exists(NodePath.join(releases, "staged")));
+        assert.isTrue(yield* fs.exists(NodePath.join(releases, "handoff.pending")));
+        assert.include(
+          yield* fs.readFileString(NodePath.join(releases, "activation.json")),
+          '"pending":"handoff"',
+        );
+      }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 

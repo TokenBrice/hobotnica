@@ -500,6 +500,33 @@ describe("App-level status banner", () => {
     expect(status.textContent).toContain("Restarting server...");
     expect(status.textContent).not.toContain("Restarts when idle");
   });
+
+  it("displays Restart failed and stops the countdown when drain reason holds a restart error", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-11-29T10:03:30.000Z"));
+    useCockpitStore.setState({
+      serverConfig: withConfig({
+        buildInfo,
+        drainState: {
+          ...drainState,
+          activeCount: 0,
+          blockers: [],
+          reason: "systemctl exited with status 1.",
+        },
+      }),
+    });
+    await renderApp();
+    const status = banner()!;
+    expect(status.textContent).toContain("Restart failed: systemctl exited with status 1.");
+    expect(status.textContent).not.toContain("Deadline in");
+    expect(status.textContent).not.toContain("Drain deadline reached");
+    expect(findButton(status, "Cancel drain")).toBeDefined();
+    act(() => {
+      vi.advanceTimersByTime(300_000);
+    });
+    expect(status.textContent).toContain("Restart failed: systemctl exited with status 1.");
+    expect(status.textContent).not.toContain("Drain deadline reached");
+  });
 });
 
 describe("operator surfaces while draining", () => {

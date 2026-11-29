@@ -86,7 +86,7 @@ function DrainDeadline({ drain }: { readonly drain: WireServerDrainState }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- ticks the wall clock once a second for the drain deadline countdown
   useEffect(() => {
-    if (deadlineMs === null || drain.reason === "deadline" || drain.reason === "restart") return;
+    if (deadlineMs === null || drain.reason !== null) return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [deadlineMs, drain.reason]);
@@ -94,7 +94,17 @@ function DrainDeadline({ drain }: { readonly drain: WireServerDrainState }) {
   if (drain.reason === "restart") {
     return <span className="font-medium">Restarting server...</span>;
   }
-  if (drain.reason === "deadline" || (deadlineMs !== null && deadlineMs <= nowMs)) {
+  if (drain.reason === "deadline") {
+    return <span className="font-medium">Drain deadline reached</span>;
+  }
+  if (drain.reason !== null) {
+    return (
+      <span className="font-medium text-[var(--status-failed)]">
+        Restart failed: {drain.reason}
+      </span>
+    );
+  }
+  if (deadlineMs !== null && deadlineMs <= nowMs) {
     return <span className="font-medium">Drain deadline reached</span>;
   }
   if (deadlineMs === null || Number.isNaN(deadlineMs)) return <span>Restarts when idle</span>;
