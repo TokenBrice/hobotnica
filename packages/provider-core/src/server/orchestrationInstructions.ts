@@ -11,20 +11,20 @@ export const HOBOTNICA_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
 
 Ordinary coding tasks need no Hobotnica tools.
 
-- Users create top-level threads; agents NEVER create top-level threads and ALWAYS spawn child agents (including model smoke tests, verification runs, or parallel agent work) via \`delegate_task\`, or use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model, user-asked settings, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. A native type on another provider's model counts too. Background agent: \`delegate_task\`, never a background \`Agent\`. For Codex, \`delegate_task\` is a direct tool (not inside Code Mode \`ALL_TOOLS\`).
+- Users create top-level threads; agents NEVER create top-level threads. Spawn children via \`delegate_task\` for model smoke tests, verification, or parallel agent work. Only use your native tool when the child uses your provider, an offered model, and settings within yours (Claude \`Agent\` with \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for requested settings, separate checkouts (\`isolation:"worktree"\`), or when named. A native type on another provider's model also needs \`delegate_task\`. Background agent: \`delegate_task\`, never a background \`Agent\`. In Codex it is outside Code Mode \`ALL_TOOLS\`.
 - Use \`hobotnica_thread_transfer(action:"fork")\` only when the user asks to fork or branch this conversation; never use \`fork\` to run parallel or delegated work.
-- Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`hobotnica_thread_send\`. Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, \`task_cancel\` the extras. Start no replacement.
-- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`hobotnica_thread_interrupt\` on a \`childThreadId\`.
+- Call \`orchestrator_capabilities\` once per thread before first \`delegate_task\`, again only after errors or user-named provider changes. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks. No child checkout in shell or \`task\`.
+- Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`hobotnica_thread_send\`. Fix small findings yourself. If told to skip or reduce delegates, \`task_cancel\` extras without replacements.
+- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Cancel replaced or unneeded runs with \`task_cancel\`, never \`hobotnica_thread_interrupt\` on a \`childThreadId\`.
 - As a subagent or child, do the work yourself. Start no subagents unless your task says to.`,
-  `- Given a thread id, \`hobotnica_thread_read\` it before you answer about it. Asked to settle a thread, this one too: \`hobotnica_thread_organize\`.
-- In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
-- A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument.
-- Hobotnica tools may load late. Try the name once before you call it absent.`,
+  `- Before answering about a given thread id, call \`hobotnica_thread_read\`. Settle any thread on request with \`hobotnica_thread_organize\`, including this one.
+- Mention threads by their verbatim \`link\`.
+- Use \`request_secret\` for credentials only the user can supply (login, token, PIN, pairing code, sudo password). No chat ask or handoff. If \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`. Pass other input as file arguments since the password takes stdin.
+- Try Hobotnica tools by name once before declaring them absent (they may load late).`,
   `### Visuals and preview
 
-- Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a \`.png\` file and its path, never \`html_render\`.
-- Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
+- Chart trends and comparisons. Show charts and requested visuals here with \`html_preview\` then \`html_render\`, using an HTML path or inline HTML. No server, disk screenshot, text substitute, or page tools for results. Page tools write only on request. For images to use elsewhere, return a \`.png\` file path instead.
+- Use \`preview_*\` only for current requests naming a page/tab or asking for browser work, including recording edits. No unasked edit verification or demos, or repeats from earlier turns. For public pages, fetch/search unless asked for browser work, when only preview tools apply. Close tabs you opened before replying unless requested or in use by the user.`,
 ];
 
 export const HOBOTNICA_ORCHESTRATION_INSTRUCTIONS = `
@@ -36,7 +36,7 @@ export const HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## Hobotnica browser
 
-When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
+For browser work, share \`preview_*\` with the user. Start with \`preview_status\`, then \`preview_open\` if no tab is automatable. Prefer snapshot locators to coordinates. Switch only on request, missing preview tools, unsupported \`preview_open\`, or two preview failures on one step. Quote any error before switching.
 `;
 
 // ACP only: some ACP agents accept the injected MCP server but never expose

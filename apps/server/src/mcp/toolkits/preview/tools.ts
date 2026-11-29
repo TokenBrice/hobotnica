@@ -59,7 +59,7 @@ const readonlyBrowserTool = <T extends Tool.Any>(tool: T): T =>
 
 const PreviewStatusTool = Tool.make("preview_status", {
   description:
-    "Report preview tab state: owner, pending dialog, URL, title, loading, viewport, and size. `tabs` lists this thread's tabs. `profiles` lists logins for `preview_open`. Read any listed tab. Act only on your tab, or an unclaimed tab with no human in control.",
+    "Preview state, thread `tabs`, and login `profiles` for `preview_open`. Read any listed tab. Act only on yours or unclaimed tabs without human control.",
   parameters: PreviewAutomationTabTargetInput,
   success: PreviewAutomationStatus,
   failure: PreviewToolFailure,
@@ -71,15 +71,40 @@ const PreviewStatusTool = Tool.make("preview_status", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-// `url` already covers websites, so open only adds the dev-server target.
-const EnvironmentPortTarget = BrowserNavigationTarget.members[1];
+const [WebsiteTarget, EnvironmentPort] = BrowserNavigationTarget.members;
+const EnvironmentPortTarget = EnvironmentPort.mapFields((fields) => ({
+  ...fields,
+  port: fields.port.annotate({ description: "Dev port." }),
+  path: fields.path.annotate({ description: "Path, query, and fragment." }),
+}));
+const WebsiteNavigationTarget = WebsiteTarget.mapFields((fields) => ({
+  ...fields,
+  url: fields.url.annotate({ description: "HTTP(S) URL or bare host (HTTPS, HTTP on loopback)." }),
+}));
 
 const PreviewOpenTool = browserTool(
   Tool.make("preview_open", {
     description:
-      "Open a preview tab in this thread and show it. For a dev server, pass `target` instead of `url`. `open=false` keeps it in the background. Reuses your current tab unless `tabId` or `reuseExistingTab=false` says otherwise. Parallel subagents in one session must each use `reuseExistingTab=false`, then their own returned `tabId`.",
+      "Open a preview (dev server: `target`). Parallel subagents in one session each need `reuseExistingTab=false` and their returned `tabId`.",
     parameters: PreviewAutomationOpenInput.mapFields(
-      (fields) => ({ ...fields, target: Schema.optional(EnvironmentPortTarget) }),
+      (fields) => ({
+        ...fields,
+        // `url` already covers websites.
+        target: Schema.optional(EnvironmentPortTarget),
+        url: fields.url.annotate({
+          description: "HTTP(S) or bare host (HTTPS, HTTP on loopback). Blank if omitted.",
+        }),
+        open: fields.open.annotate({
+          description: "Omit for user preference. True forces show, false keeps background.",
+        }),
+        reuseExistingTab: fields.reuseExistingTab.annotate({
+          description: "Reuse tabId or current tab (default true); false opens new.",
+        }),
+        profileId: fields.profileId.annotate({
+          description:
+            "New tab profile ID/name from preview_status. Defaults to user's; fixed per tab.",
+        }),
+      }),
       { unsafePreserveChecks: true },
     ),
     success: PreviewAutomationStatus,
@@ -93,7 +118,7 @@ const PreviewOpenTool = browserTool(
 const PreviewDialogTool = browserTool(
   Tool.make("preview_dialog", {
     description:
-      "Accept or dismiss the dialog `preview_status` reports. Pass `promptText` to accept a prompt. Needs your own tab, or an unclaimed one. Desktop hosts may not support this.",
+      "Accept or dismiss a `preview_status` dialog on your or an unclaimed tab. Accept prompts with `promptText`. May be unsupported on desktop.",
     parameters: PreviewAutomationDialogInput,
     success: PreviewAutomationStatus,
     failure: PreviewToolFailure,
@@ -104,8 +129,18 @@ const PreviewDialogTool = browserTool(
 const PreviewNavigateTool = safeBrowserTool(
   Tool.make("preview_navigate", {
     description:
-      "Navigate the chosen tab. Pass `url` for a website, or `target:{kind:'environment-port',port}` for a dev server. Exactly one of `url` and `target`.",
-    parameters: PreviewAutomationNavigateInput,
+      "Navigate a tab. Exactly one of website `url` or dev-server `target:{kind:'environment-port',port}`.",
+    parameters: PreviewAutomationNavigateInput.mapFields(
+      (fields) => ({
+        ...fields,
+        url: fields.url.annotate({
+          description: "Public HTTP(S) or bare host (HTTPS, HTTP on loopback).",
+        }),
+        target: Schema.optional(Schema.Union([WebsiteNavigationTarget, EnvironmentPortTarget])),
+        readiness: fields.readiness.annotate({ description: "Default load. none returns now." }),
+      }),
+      { unsafePreserveChecks: true },
+    ),
     success: PreviewAutomationStatus,
     failure: PreviewToolFailure,
     dependencies,
@@ -115,7 +150,7 @@ const PreviewNavigateTool = safeBrowserTool(
 const PreviewResizeTool = safeBrowserTool(
   Tool.make("preview_resize", {
     description:
-      "Resize the chosen tab: {mode:'fill'}, {mode:'freeform',width,height}, or {mode:'preset',preset,orientation}. Changes CSS size only, not the user agent.",
+      "Set tab CSS size (user agent unchanged): fill, freeform (width/height), or preset (preset/orientation).",
     parameters: PreviewAutomationResizeInput,
     success: Schema.Struct({ ...PreviewAutomationResizeResult.fields, ...presentationFields }),
     failure: PreviewToolFailure,
@@ -127,8 +162,7 @@ const PreviewResizeTool = safeBrowserTool(
 
 const PreviewSetAppearanceTool = safeBrowserTool(
   Tool.make("preview_set_appearance", {
-    description:
-      "Set `prefers-color-scheme` for the chosen tab: 'dark', 'light', or 'system' to clear the override.",
+    description: "Set tab `prefers-color-scheme`: dark, light, or system (clear override).",
     parameters: PreviewAutomationSetColorSchemeInput,
     success: Schema.Struct({
       ...PreviewAutomationSetColorSchemeResult.fields,
@@ -145,17 +179,17 @@ const PreviewSetAppearanceTool = safeBrowserTool(
 export const PreviewSnapshotTool = safeBrowserTool(
   Tool.make("preview_snapshot", {
     description:
-      "Use it only when the current request asks for browser work, including checking an edit in the browser. Never use it unasked to verify your own edit, or to repeat a snapshot from an earlier turn. Works on a tab the user is driving. Returns page state, elements, diagnostics, and screenshot size. Target one element with `locator='aria-ref=<ref>'` from `accessibilityTree`, even in frames. Refs die on navigation, a new snapshot, or handoff. Text caps near 20 KB; on your own or an unclaimed tab, `preview_evaluate` reads more. To show a screenshot when asked: `save=true`, then embed ![alt](screenshotPath).",
+      "Inspect page, elements, diagnostics, and screenshot size, including user-driven tabs. Only for browser work requested this turn. Don't repeat earlier turns' snapshots. Target one element (even in frames) with `locator='aria-ref=<ref>'` from `accessibilityTree`. Refs expire on navigation, snapshot, or handoff. Text ~20 KB; for more on your/unclaimed tab use `preview_evaluate`. Requested screenshot: `save=true`, embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
       includeImage: Schema.optional(
         Schema.Boolean.annotate({
-          description: "Default false. True only to see the page.",
+          description: "Default false. True to view page.",
         }),
       ),
       save: Schema.optional(
         Schema.Boolean.annotate({
-          description: "Write PNG, return `screenshotPath`.",
+          description: "Save PNG to `screenshotPath`.",
         }),
       ),
     }),
@@ -168,7 +202,7 @@ export const PreviewSnapshotTool = safeBrowserTool(
 const PreviewActTool = browserTool(
   Tool.make("preview_act", {
     description:
-      "Act on the chosen tab. Target with `locator='aria-ref=<ref>'` from `preview_snapshot`; `x` and `y` go together. `timeoutMs` defaults to 15000. click: `button`, `clickCount` 1 to 3. type: literal `text`, `clear=true` replaces it. hover: shows menus or tooltips. select: `values` in one native <select>, by value or label; for a custom dropdown, click it open, then click the option. drag: `source` onto `target`. upload: absolute `paths` answer the file picker `preview_status` reports, [] cancels it, or a `locator` sets an <input type=file>. press: one `key`, such as 'Enter', with `modifiers`, to the focused element; click a field first to focus it. scroll: the tab, or one container with a locator; positive `deltaY` scrolls down, positive `deltaX` right.",
+      "Act using snapshot `locator='aria-ref=<ref>'` or paired x/y. Default `timeoutMs=15000`. Click: button, clickCount 1–3. Type literal text; clear=true replaces. Hover for menus/tooltips. Select native options by value/label; click custom dropdown then option. Drag source to target. Upload absolute paths via preview_status picker ([] cancels) or file input locator. Press one key with modifiers; click to focus. Scroll tab/container; +deltaY down, +deltaX right.",
     parameters: PreviewAutomationActInput,
     success: Schema.Union([
       Schema.Struct({ ...PreviewAutomationSelectResult.fields, ...presentationFields }),
@@ -190,7 +224,7 @@ export const PreviewEvaluateResult = Schema.Struct({
 const PreviewEvaluateTool = browserTool(
   Tool.make("preview_evaluate", {
     description:
-      "Run JavaScript in the page. It can change page state. Returns `{value}`, up to 64 KB. Needs your tab, or an unclaimed one. To read a tab the user drives, use `preview_snapshot`. Page tools write only on user request. Show results with `html_render`, never page tools.",
+      "Run JS on your/unclaimed tab, returning `{value}` up to 64 KB. Write only on request. For user-driven tabs use `preview_snapshot`. Show results via `html_render`.",
     parameters: PreviewAutomationEvaluateInput,
     success: PreviewEvaluateResult,
     failure: PreviewToolFailure,
@@ -200,8 +234,7 @@ const PreviewEvaluateTool = browserTool(
 
 const PreviewWaitForTool = readonlyBrowserTool(
   Tool.make("preview_wait_for", {
-    description:
-      "Wait until all given locator, selector, text, and URL conditions match in the chosen tab.",
+    description: "Wait for all given locator, selector, text, and URL matches.",
     parameters: PreviewAutomationWaitForInput,
     success: PreviewActionResult,
     failure: PreviewToolFailure,
@@ -211,7 +244,7 @@ const PreviewWaitForTool = readonlyBrowserTool(
 
 const PreviewRecordingStartTool = safeBrowserTool(
   Tool.make("preview_recording_start", {
-    description: "Start recording the chosen tab.",
+    description: "Start recording a tab.",
     parameters: PreviewAutomationTabTargetInput,
     success: Schema.Struct({ ...PreviewAutomationRecordingStatus.fields, ...presentationFields }),
     failure: PreviewToolFailure,
@@ -221,8 +254,7 @@ const PreviewRecordingStartTool = safeBrowserTool(
 
 const PreviewRecordingStopTool = safeBrowserTool(
   Tool.make("preview_recording_stop", {
-    description:
-      "Stop recording the chosen tab. Returns a local path to the recording file (max 50 MiB).",
+    description: "Stop tab recording. Returns its local path (max 50 MiB).",
     parameters: PreviewAutomationTabTargetInput,
     success: Schema.Struct({ ...PreviewAutomationRecordingArtifact.fields, ...presentationFields }),
     failure: PreviewToolFailure,

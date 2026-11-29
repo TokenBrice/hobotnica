@@ -37,15 +37,16 @@ export const ProjectScript = Schema.Struct({
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
   command: TrimmedNonEmptyString,
-  icon: ProjectScriptIcon,
+  /** @deprecated Retained for historical scripts. */
+  icon: Schema.optional(ProjectScriptIcon),
   runOnWorktreeCreate: Schema.Boolean,
   runOnSettle: Schema.optional(Schema.Boolean),
   stopOnSettle: Schema.optional(Schema.Boolean),
   async: Schema.optional(Schema.Boolean),
-  previewUrl: Schema.optional(TrimmedNonEmptyString),
-  autoOpenPreview: Schema.optional(Schema.Boolean),
 });
 export type ProjectScript = typeof ProjectScript.Type;
+
+const ProjectScriptInput = ProjectScript.mapFields(Struct.omit(["icon"]));
 
 export const PROJECT_TRACKED_FOLDERS_MAX = 128;
 
@@ -211,7 +212,7 @@ export const ProjectCreatePayload = Schema.Struct({
   workspaceRoot: TrimmedNonEmptyString,
   createWorkspaceRootIfMissing: Schema.optional(Schema.Boolean),
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
-  scripts: Schema.optional(Schema.Array(ProjectScript)),
+  scripts: Schema.optional(Schema.Array(ProjectScriptInput)),
   trackedFolders: Schema.optional(ProjectAddedFolders),
 });
 export type ProjectCreatePayload = typeof ProjectCreatePayload.Type;
@@ -224,7 +225,7 @@ export const ProjectUpdatePayload = Schema.Struct({
   projectIcon: Schema.optional(Schema.NullOr(ProjectIconOverride)),
   faviconPath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
-  scripts: Schema.optional(Schema.Array(ProjectScript)),
+  scripts: Schema.optional(Schema.Array(ProjectScriptInput)),
   trackedFolders: Schema.optional(
     ProjectAddedFolders.annotate({
       description: "Extra folders by absolute path. Replaces the whole list.",

@@ -726,14 +726,15 @@ export interface WireProjectScript {
   readonly id: string;
   readonly name: string;
   readonly command: string;
-  readonly icon: WireProjectScriptIcon;
+  /** @deprecated Retained for historical scripts. */
+  readonly icon?: WireProjectScriptIcon;
   readonly runOnWorktreeCreate: boolean;
   readonly runOnSettle?: boolean;
   readonly stopOnSettle?: boolean;
   readonly async?: boolean;
-  readonly previewUrl?: string;
-  readonly autoOpenPreview?: boolean;
 }
+
+type WireProjectScriptInput = Omit<WireProjectScript, "icon">;
 
 export interface WireProjectTrackedFolder {
   readonly path: string;
@@ -823,7 +824,7 @@ export type WireProjectMutation =
       readonly workspaceRoot: string;
       readonly createWorkspaceRootIfMissing?: boolean;
       readonly defaultModelSelection?: WireModelSelection | null;
-      readonly scripts?: ReadonlyArray<WireProjectScript>;
+      readonly scripts?: ReadonlyArray<WireProjectScriptInput>;
       readonly trackedFolders?: ReadonlyArray<WireProjectAddedFolder>;
     }
   | {
@@ -837,7 +838,7 @@ export type WireProjectMutation =
       readonly projectIcon?: WireProjectIcon | null;
       readonly faviconPath?: string | null;
       readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
-      readonly scripts?: ReadonlyArray<WireProjectScript>;
+      readonly scripts?: ReadonlyArray<WireProjectScriptInput>;
       readonly trackedFolders?: ReadonlyArray<WireProjectAddedFolder>;
       readonly pinned?: boolean;
       readonly archived?: boolean;

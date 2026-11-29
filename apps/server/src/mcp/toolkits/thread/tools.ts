@@ -30,7 +30,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("hobotnica_thread_organize", {
   description:
-    "Pin, snooze, settle, or mark a thread unread. Omit `threadId` for this thread. `snooze` needs `snoozedUntil`. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
+    "Pin, snooze, settle, or mark unread. Default: current thread. Snooze needs `snoozedUntil`. Self-settle at turn end unless failure or queued message.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -80,7 +80,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("hobotnica_queue", {
   ...commandTool,
   description:
-    "Manage a thread's queued messages. Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId`, or to the end with null. promote_to_steer: send it now as steering to active `targetRunId`. Writes fail once the run is no longer queued.",
+    "Manage queued messages (current thread by default). list: send order, cursor/limit. read: up to 16,000 chars. edit: replace text, keep attachments. cancel. reorder: before `beforeRunId` or end if null. promote_to_steer: steer active `targetRunId` now. Writes require a still-queued run.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -125,7 +125,7 @@ const question = Schema.Struct({
 const PendingRequestTool = Tool.make("hobotnica_pending_request", {
   ...commandTool,
   description:
-    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
+    "Current thread's pending questions by default. list: IDs. read/respond: `requestId`; respond: `answers`. Excludes approvals.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -151,7 +151,7 @@ const threadConfiguration = Schema.Struct({
 const ThreadConfigureTool = Tool.make("hobotnica_thread_configure", {
   ...commandTool,
   description:
-    "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`.",
+    "Read provider/model/modes (default: current thread). Update via `modelSelection` from `orchestrator_capabilities`. Modes stay.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -164,7 +164,7 @@ const ThreadConfigureTool = Tool.make("hobotnica_thread_configure", {
 const ThreadTransferTool = Tool.make("hobotnica_thread_transfer", {
   ...commandTool,
   description:
-    "Move context between threads. Omit `threadId` for this thread. fork: ONLY when the user explicitly asks to fork or branch this conversation; copies context from `sourcePoint` (default latest stable run) into a new thread with the same setup (no turn runs yet). Parallel, independent, or delegated agent work uses `delegate_task`, never `fork`. merge_back: merge context from `sourcePoint` into a related `targetThreadId` in the same project. status: its context transfers.",
+    "Transfer context (default: current thread). fork: ONLY when the user explicitly asks to fork or branch this conversation. Copy `sourcePoint` (default: latest stable run) to new idle thread with same setup. Parallel, independent, or delegated work: `delegate_task`, never `fork`. merge_back: send `sourcePoint` to related `targetThreadId` in same project. status: list transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -191,7 +191,7 @@ const ThreadTransferTool = Tool.make("hobotnica_thread_transfer", {
 const ThreadSearchTool = Tool.make("hobotnica_thread_search", {
   ...commandTool,
   description:
-    "Search active threads by title, branch, PR, project, then message text. Skips subagent threads. `projectId`: one project, else yours, else all outside a thread. Not exhaustive.",
+    "Search active non-child threads by title, branch, PR, project, then messages. Scope: `projectId`, else current project, else all. Partial results.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,
@@ -219,7 +219,7 @@ const ThreadSearchTool = Tool.make("hobotnica_thread_search", {
 const SubmitOutputTool = Tool.make("hobotnica_submit_output", {
   ...commandTool,
   description:
-    "Return this turn's result as data, when the message asked for one. `json`: JSON text matching the schema it gave. A rejection says what did not fit; fix it and call again.",
+    "Return requested structured output as `json` text matching the message schema. On rejection, fix the reported mismatch and retry.",
   // Stored on the run, which every client of the thread holds.
   parameters: Schema.Struct({ json: Schema.String.check(Schema.isMaxLength(200000)) }),
   success: Schema.Struct({ runId: RunId }),

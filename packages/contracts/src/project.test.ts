@@ -21,6 +21,7 @@ import {
   ProjectWriteFileInput,
   ProjectWriteFileResult,
 } from "./project.ts";
+import { ProjectFile } from "./projectFile.ts";
 
 const decodeProjectCreatePayload = Schema.decodeUnknownSync(ProjectCreatePayload);
 const decodeProjectUpdatePayload = Schema.decodeUnknownSync(ProjectUpdatePayload);
@@ -137,6 +138,21 @@ describe("project RPC errors", () => {
 });
 
 describe("shared project payloads", () => {
+  it("accepts scripts without icons and omits icons from create and update inputs", () => {
+    const script = { id: "dev", name: "Dev", command: "pnpm dev", runOnWorktreeCreate: false };
+    const legacyScript = { ...script, icon: "play" };
+    const create = { title: "Example", workspaceRoot: "/workspace", scripts: [script] };
+
+    expect(decodeProjectCreatePayload(create).scripts).toEqual([script]);
+    expect(decodeProjectUpdatePayload({ scripts: [legacyScript] }).scripts).toEqual([script]);
+    for (const input of [ProjectCreatePayload, ProjectUpdatePayload]) {
+      const { schema } = Schema.toJsonSchemaDocument(input);
+      const item = ["properties", "scripts", "anyOf", "0", "items", "properties"];
+      expect(schema).toHaveProperty([...item, "command"]);
+      expect(schema).not.toHaveProperty([...item, "icon"]);
+    }
+  });
+
   it("preserves omitted, false, and null values through RPC envelopes", () => {
     const create = decodeProjectCreatePayload({
       title: " Example ",
@@ -169,6 +185,28 @@ describe("shared project payloads", () => {
       decodeProjectMutation({ type: "project.update", ...envelope, title: undefined }),
     ).toHaveProperty("title", undefined);
   });
+});
+
+it("reads old hobotnica.json scripts while dropping removed preview fields", () => {
+  const decode = Schema.decodeUnknownSync(Schema.fromJsonString(ProjectFile));
+  expect(
+    decode(`{
+      "scripts": [
+        {
+          "name": "Dev",
+          "command": "pnpm dev",
+          "icon": "play",
+          "previewUrl": "http://localhost:3000",
+          "autoOpenPreview": true,
+          "stopOnSettle": true
+        },
+        { "name": "Setup", "command": "pnpm install", "runOnWorktreeCreate": true, "async": false }
+      ]
+    }`).scripts,
+  ).toEqual([
+    { name: "Dev", command: "pnpm dev", icon: "play", stopOnSettle: true },
+    { name: "Setup", command: "pnpm install", runOnWorktreeCreate: true, async: false },
+  ]);
 });
 
 const decodeFaviconPath = Schema.decodeUnknownEffect(ProjectFaviconPath);

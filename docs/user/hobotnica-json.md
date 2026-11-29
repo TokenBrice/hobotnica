@@ -26,20 +26,17 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
     {
       "name": "Setup",
       "command": "pnpm install",
-      "icon": "configure",
       "runOnWorktreeCreate": true,
       "async": false
     },
     {
       "name": "Dev",
       "command": "pnpm dev",
-      "icon": "play",
       "stopOnSettle": true
     },
     {
       "name": "Clean",
       "command": "cargo clean",
-      "icon": "build",
       "runOnSettle": true
     }
   ]
@@ -66,10 +63,12 @@ An optional `"$schema"` string may be included if you generate a local JSON Sche
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `name`                | Display name for the script.                                                                                                 |
 | `command`             | Shell command run at the project or worktree root.                                                                           |
-| `icon`                | `"play"` (default), `"test"`, `"lint"`, `"configure"`, `"build"`, or `"debug"`.                                              |
+| `icon`                | Optional and deprecated. Accepted for compatibility with older project files.                                                |
 | `runOnWorktreeCreate` | Runs automatically when a new worktree is created. Skipped for agent-initiated worktrees below **Full access**.              |
 | `async`               | For `runOnWorktreeCreate` only: `true` (default) starts the agent immediately; `false` waits for the script to finish first. |
 | `stopOnSettle`        | Stops this action's child processes when its thread settles.                                                                 |
 | `runOnSettle`         | Runs in the thread's worktree whenever the thread settles (skipped in main checkouts).                                       |
+
+Hobotnica ignores the removed `previewUrl` and `autoOpenPreview` fields when it reads older project files (your editor's `$schema` validation may still flag them).
 
 > Note: In multi-repo projects, only the project folder's `hobotnica.json` (or fallback `t3.json`) is read—nested repo config files are ignored.

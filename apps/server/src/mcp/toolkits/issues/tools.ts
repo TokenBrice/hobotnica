@@ -40,26 +40,24 @@ const dependencies = [
 export const IssueTargetInput = Schema.Struct({
   url: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description: "The issue's web URL. Preferred when you have it.",
+      description: "Issue URL, preferred.",
     }),
   ),
   key: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description: "The issue's key in the project's tracker, such as its number.",
+      description: "Tracker key, e.g. issue number.",
     }),
   ),
   projectId: Schema.optional(
     ProjectId.annotate({
-      description: "Project whose tracker holds key. Defaults to this thread's project.",
+      description: "Key's project. Default: current thread's project.",
     }),
   ),
 });
 export type IssueTargetInput = typeof IssueTargetInput.Type;
 
 const ThreadTargetInput = Schema.Struct({
-  threadId: Schema.optional(
-    ThreadId.annotate({ description: "Thread to act on. Omit for this thread." }),
-  ),
+  threadId: Schema.optional(ThreadId.annotate({ description: "Default: current thread." })),
 });
 
 export class IssueTargetIncompleteError extends Schema.TaggedError<IssueTargetIncompleteError>()(
@@ -239,16 +237,13 @@ export const ListThreadIssuesResult = Schema.Struct({
 export type ListThreadIssuesResult = typeof ListThreadIssuesResult.Type;
 
 const ListIssuesTool = Tool.make("list_issues", {
-  description:
-    "List issues in a project's tracker, newest updated first. Pass the returned nextCursors as cursors for the next page.",
+  description: "List project issues by latest update. Page with `cursors=nextCursors`.",
   parameters: Schema.Struct({
-    projectId: Schema.optional(
-      ProjectId.annotate({ description: "Defaults to this thread's project." }),
-    ),
-    state: Schema.optional(IssueListState.annotate({ description: "Defaults to open." })),
+    projectId: Schema.optional(ProjectId.annotate({ description: "Default: thread project." })),
+    state: Schema.optional(IssueListState.annotate({ description: "Default: open." })),
     query: Schema.optional(
       TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
-        description: "Free text the tracker matches itself.",
+        description: "Tracker text query.",
       }),
     ),
     limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
@@ -266,7 +261,7 @@ const ListIssuesTool = Tool.make("list_issues", {
 
 const ReadIssueTool = Tool.make("read_issue", {
   description:
-    "Read an issue: body, state, labels, assignees, recent comments and linked pull requests. Pass its url, or its key.",
+    "Read body, state, labels, assignees, recent comments, and linked PRs by issue URL or key.",
   parameters: IssueTargetInput,
   success: ReadIssueResult,
   failure: IssueToolError,
@@ -279,14 +274,12 @@ const ReadIssueTool = Tool.make("read_issue", {
   .annotate(Tool.OpenWorld, true);
 
 const CreateIssueTool = Tool.make("create_issue", {
-  description: "File an issue in a project's tracker.",
+  description: "File a project tracker issue.",
   parameters: Schema.Struct({
-    projectId: Schema.optional(
-      ProjectId.annotate({ description: "Defaults to this thread's project." }),
-    ),
+    projectId: Schema.optional(ProjectId.annotate({ description: "Default: thread project." })),
     scope: Schema.optional(
       TrimmedNonEmptyString.annotate({
-        description: "A bound team or repository, such as OPS. Defaults to the project's first.",
+        description: "Bound team/repo, e.g. OPS. Default: project's first.",
       }),
     ),
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
@@ -305,7 +298,7 @@ const CreateIssueTool = Tool.make("create_issue", {
   .annotate(Tool.OpenWorld, true);
 
 const CommentOnIssueTool = Tool.make("comment_on_issue", {
-  description: "Post a comment on an issue.",
+  description: "Post an issue comment.",
   parameters: Schema.Struct({
     ...IssueTargetInput.fields,
     body: Schema.String.check(Schema.isNonEmpty()).check(Schema.isMaxLength(65_536)),
@@ -321,11 +314,11 @@ const CommentOnIssueTool = Tool.make("comment_on_issue", {
   .annotate(Tool.OpenWorld, true);
 
 const SetIssueStateTool = Tool.make("set_issue_state", {
-  description: "Move an issue to one of its states. read_issue lists them under states.",
+  description: "Move an issue to a state from `read_issue`.",
   parameters: Schema.Struct({
     ...IssueTargetInput.fields,
     state: TrimmedNonEmptyString.annotate({
-      description: "A state name from read_issue's states.",
+      description: "Name in `read_issue.states`.",
     }),
   }),
   success: IssueWriteResult,
@@ -339,8 +332,7 @@ const SetIssueStateTool = Tool.make("set_issue_state", {
   .annotate(Tool.OpenWorld, true);
 
 const LinkIssueTool = Tool.make("link_issue", {
-  description:
-    "Link an issue to a thread so Hobotnica shows it beside the thread. Link every issue you work on or file.",
+  description: "Show an issue beside the thread. Link every issue you work on or file.",
   parameters: Schema.Struct({ ...IssueTargetInput.fields, ...ThreadTargetInput.fields }),
   success: LinkIssueResult,
   failure: IssueToolError,
@@ -353,7 +345,7 @@ const LinkIssueTool = Tool.make("link_issue", {
   .annotate(Tool.OpenWorld, false);
 
 const UnlinkIssueTool = Tool.make("unlink_issue", {
-  description: "Remove an issue link from a thread. The issue itself is not changed.",
+  description: "Unlink an issue from a thread without editing it.",
   parameters: Schema.Struct({ ...IssueTargetInput.fields, ...ThreadTargetInput.fields }),
   success: UnlinkIssueResult,
   failure: IssueToolError,
@@ -366,7 +358,7 @@ const UnlinkIssueTool = Tool.make("unlink_issue", {
   .annotate(Tool.OpenWorld, false);
 
 const ListThreadIssuesTool = Tool.make("list_thread_issues", {
-  description: "List the issues linked to a thread.",
+  description: "List issues linked to a thread.",
   parameters: ThreadTargetInput,
   success: ListThreadIssuesResult,
   failure: IssueToolError,

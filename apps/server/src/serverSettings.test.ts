@@ -2267,6 +2267,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect(
+    "folds legacy projectScriptOverrides entries with removed preview keys while preserving command, icon, and lifecycle flags",
+    () =>
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const legacyFileProject = ProjectId.make("project-legacy-file-script");
+        yield* fileSystem.writeFileString(
+          serverConfig.settingsPath,
+          JSON.stringify({
+            projectScriptOverrides: {
+              [legacyFileProject]: [
+                {
+                  id: "setup",
+                  name: "Setup",
+                  command: "vp i",
+                  icon: "configure",
+                  runOnWorktreeCreate: true,
+                  runOnSettle: false,
+                  stopOnSettle: true,
+                  async: false,
+                  previewUrl: "http://127.0.0.1:5173",
+                  autoOpenPreview: true,
+                },
+              ],
+            },
+          }),
+        );
+
+        const settings = yield* serverSettings.getSettings;
+        assert.isTrue(settings.projectSettingsFolded);
+        assert.deepEqual(
+          settings.projectSettingsOverrides[legacyFileProject]?.defaultProjectScripts,
+          [
+            {
+              id: "setup",
+              name: "Setup",
+              command: "vp i",
+              icon: "configure",
+              runOnWorktreeCreate: true,
+              runOnSettle: false,
+              stopOnSettle: true,
+              async: false,
+            },
+          ],
+        );
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect.each([
     { label: "malformed JSON", broken: '{"defaultAutoPull": tru' },
     { label: "invalid retention", broken: '{"usageHistoryRetentionDays": 0}' },

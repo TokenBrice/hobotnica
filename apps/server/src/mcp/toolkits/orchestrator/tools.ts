@@ -46,7 +46,7 @@ const threadMetadataDependencies = [
 
 const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   description:
-    "List providers, models, options, and runtime modes for `delegate_task`. Short list. `search` finds others. Any catalog model works.",
+    "List providers, models, options, and modes for `delegate_task`. `search` finds more. Any catalog model works.",
   parameters: OrchestratorMcpCapabilitiesInput,
   success: OrchestratorMcpCapabilitiesResult,
   failure: OrchestratorMcpFailure,
@@ -60,8 +60,25 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task` to spawn, test, or delegate work (another provider, model, settings, or worktree), tracked in Fleet. No parent history. Separate checkout/PR: `isolation:'worktree'`. Keep `taskId` for `task_status`/`task_cancel`. No secrets.",
-  parameters: OrchestratorMcpDelegateTaskInput,
+    "Start one child agent with only `task` to spawn, test, or delegate work in Fleet. No parent history or secrets. Keep `taskId` for `task_status`/`task_cancel`.",
+  parameters: OrchestratorMcpDelegateTaskInput.mapFields((fields) => ({
+    ...fields,
+    isolation: fields.isolation.annotate({
+      description:
+        "shared (default): parent checkout. worktree: separate checkout/PR from parent commit. No uncommitted edits.",
+    }),
+    mode: fields.mode.annotate({
+      description:
+        "Default async. wait only for a result needed this turn; questions/approvals end wait.",
+    }),
+    timeoutMs: fields.timeoutMs.annotate({
+      description: "wait only, max 45 s. Child keeps running.",
+    }),
+    runtimeMode: fields.runtimeMode.annotate({
+      description:
+        "Only for user-requested supervision. Narrow modes pause for approval, not read-only. Above yours fails.",
+    }),
+  })),
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -74,7 +91,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
-    "Read one delegated task you started. Do not call it on a running task before its completion wakes you. `workState`: working, waiting_for_children, result_available. A finished turn with live child work is not done. `summary`: final result. Reading it marks it delivered.",
+    "Read your delegated task. Do not call it on a running task before its completion wakes you. `workState`: working, waiting_for_children, result_available. Live child work keeps it open. Reading final `summary` marks delivery.",
   parameters: OrchestratorMcpTaskStatusInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -89,7 +106,7 @@ const TaskStatusTool = Tool.make("task_status", {
 
 const TaskCancelTool = Tool.make("task_cancel", {
   description:
-    "Stop one delegated task by `taskId`. Stops its running and queued turns, its delegates, and its PR watches, including later runs in its child thread. A finished task keeps its result.",
+    "Cancel by `taskId`, including child thread's current/queued/later runs, delegates, and PR watches. Finished results stay.",
   parameters: OrchestratorMcpTaskCancelInput,
   success: OrchestratorMcpTaskCancelResult,
   failure: OrchestratorMcpFailure,
@@ -102,7 +119,7 @@ const TaskCancelTool = Tool.make("task_cancel", {
 
 const BackgroundWaitTool = Tool.make("hobotnica_background_wait", {
   description:
-    "Keep this thread in Working while background work runs. Pass its task ID once started. Not for work left running (dev server, watcher). `waiting=false` clears. Doesn't stop tasks.",
+    "Keep thread Working by started task ID. Skip persistent servers/watchers. `waiting=false` clears without stopping tasks.",
   parameters: Schema.Struct({
     taskIds: Schema.Array(TrimmedNonEmptyString).check(
       Schema.isMinLength(1),
@@ -126,8 +143,18 @@ const BackgroundWaitTool = Tool.make("hobotnica_background_wait", {
 
 const RequestSecretTool = Tool.make("request_secret", {
   description:
-    'Ask for secrets in a private card, one value per single-line input; never combine values in one. Open it, don\'t offer it. Returns one-use `secretRef`, or `delivery: "file"` a file read only in its command, e.g. `adb pair <ip:port> "$(cat <file>)"`. Asked how: call now. Sign-in link: `url`. Pasted secret for child/script: `value`. Never from an old thread.',
-  parameters: OrchestratorMcpRequestSecretInput,
+    'Open a private card now, even if asked how. One value per single-line input. Returns one-use `secretRef` or `delivery:"file"` for command-only reads (e.g. `adb pair <ip:port> "$(cat <file>)"`). Sign-in: `url`. Pasted secret for child/script: `value`. Never reuse old thread secrets.',
+  parameters: OrchestratorMcpRequestSecretInput.mapFields((fields) => ({
+    ...fields,
+    url: fields.url.annotate({ description: "Sign-in/setup page, shown as a button." }),
+    delivery: fields.delivery.annotate({
+      description: "secretRef (default) for tools; file for commands.",
+    }),
+    fields: fields.fields.annotate({
+      description:
+        'User-only values in one card, e.g. email + password. Use delivery "file"; returns files by name.',
+    }),
+  })),
   success: OrchestratorMcpRequestSecretResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -140,8 +167,7 @@ const RequestSecretTool = Tool.make("request_secret", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ThreadListTool = Tool.make("hobotnica_thread_list", {
-  description:
-    "List threads newest first, in one project or with `allProjects`. Page with `cursor`.",
+  description: "List threads newest first by project or `allProjects`. Page with `cursor`.",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,
@@ -155,7 +181,7 @@ const ThreadListTool = Tool.make("hobotnica_thread_list", {
 
 const ThreadReadTool = Tool.make("hobotnica_thread_read", {
   description:
-    "Read any thread by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Cut-off text: `itemId`, `textOffset=nextTextOffset`. Reading a child's final result marks it delivered. In your reply, name it as its `link` verbatim.",
+    "Read thread by ID, newest first. `messages` default; `activity` all items. Older: `beforePosition=earlierPosition`. From start: `afterPosition=-1`, then `nextPosition`. More text: `itemId`, `textOffset=nextTextOffset`. Reading child's final result marks delivery. Cite verbatim `link`.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadResult,
   failure: OrchestratorMcpFailure,
@@ -170,7 +196,7 @@ const ThreadReadTool = Tool.make("hobotnica_thread_read", {
 
 const ThreadUpdateTool = Tool.make("hobotnica_thread_update", {
   description:
-    "Rename a thread (`action:'rename'` with `title`) or regenerate its title. Omit `threadId` for this thread. Workspace and branch cannot change here.",
+    "Rename (action rename + title) or regenerate a thread title. Default: current thread. Workspace/branch stay.",
   // Keeps the input's action/field check, which rebuilding the struct would drop.
   parameters: ThreadMetadataMcpUpdateInput.mapFields(
     Struct.assign({ environmentId: OrchestratorMcpEnvironmentTarget }),
@@ -187,8 +213,17 @@ const ThreadUpdateTool = Tool.make("hobotnica_thread_update", {
 
 const ThreadSendTool = Tool.make("hobotnica_thread_send", {
   description:
-    "Send a message to any thread. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: mid-turn update. `restart`: interrupt and restart. A send to a finished child thread starts a fresh task and returns its `taskId`. In your reply, name it as its `link` verbatim.",
-  parameters: OrchestratorMcpThreadSendInput,
+    "Message a thread within your mode limits. auto: start idle, steer active, or queue. queue: new turn. steer: mid-turn update. restart: interrupt then start. Sending to a finished child starts a fresh task and returns `taskId`. Cite verbatim `link`.",
+  parameters: OrchestratorMcpThreadSendInput.mapFields((fields) => ({
+    ...fields,
+    freshContext: fields.freshContext.annotate({
+      description: "New provider session without earlier context (like /clear). Never steers.",
+    }),
+    outputSchema: fields.outputSchema.annotate({
+      description:
+        "Required JSON result schema; read output via hobotnica_thread_wait. Never steers.",
+    }),
+  })),
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -200,8 +235,17 @@ const ThreadSendTool = Tool.make("hobotnica_thread_send", {
 
 const ThreadWaitTool = Tool.make("hobotnica_thread_wait", {
   description:
-    "Wait for a thread's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
-  parameters: OrchestratorMcpThreadWaitInput,
+    "Wait for run completion (latest by default). Idle returns immediately. Timeout: end turn if `next`, else retry.",
+  parameters: OrchestratorMcpThreadWaitInput.mapFields((fields) => ({
+    ...fields,
+    untilDelegatedWorkSettled: fields.untilDelegatedWorkSettled.annotate({
+      description:
+        "Wait for child/background work and completions. resultRun names the final-answer run.",
+    }),
+    untilOutput: fields.untilOutput.annotate({
+      description: "Also wait for requested output, even from a later turn.",
+    }),
+  })),
   success: OrchestratorMcpThreadWaitResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -214,7 +258,7 @@ const ThreadWaitTool = Tool.make("hobotnica_thread_wait", {
 
 const ThreadInterruptTool = Tool.make("hobotnica_thread_interrupt", {
   description:
-    "Interrupt a top-level thread's running turn. No `runId`: newest running turn. No effect when idle. For a delegate, use `task_cancel`.",
+    "Interrupt top-level turn (latest running by default). Idle is a no-op. For delegates use `task_cancel`.",
   parameters: OrchestratorMcpThreadInterruptInput,
   success: OrchestratorMcpThreadInterruptResult,
   failure: OrchestratorMcpFailure,

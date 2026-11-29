@@ -1,16 +1,72 @@
 import { assert, it } from "@effect/vitest";
-import { EventId, ProjectId, ProviderInstanceId } from "@hobotnica/contracts";
+import {
+  ApplicationProjectCreatedEvent,
+  EventId,
+  ProjectId,
+  ProviderInstanceId,
+} from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
+const decodeProjectCreatedEvent = Schema.decodeEffect(ApplicationProjectCreatedEvent);
+
 it.layer(ProjectStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)))(
   "ProjectStoreV2",
   (it) => {
+    it.effect("reads legacy script fields from project events and SQLite rows", () =>
+      Effect.gen(function* () {
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const projectId = ProjectId.make("project-legacy-scripts");
+        const at = "2026-03-24T00:00:00.000Z";
+        const script = {
+          id: "dev",
+          name: "Dev",
+          command: "pnpm dev",
+          icon: "play",
+          runOnWorktreeCreate: false,
+          stopOnSettle: true,
+        } as const;
+        const scripts = [{ ...script, previewUrl: "http://localhost:3000", autoOpenPreview: true }];
+        const event = yield* decodeProjectCreatedEvent({
+          sequence: 1,
+          eventId: "event-legacy-scripts",
+          aggregateKind: "project",
+          aggregateId: projectId,
+          occurredAt: at,
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "project.created",
+          payload: {
+            projectId,
+            title: "Legacy scripts",
+            workspaceRoot: "/tmp/project-legacy-scripts",
+            defaultModelSelection: null,
+            scripts,
+            createdAt: at,
+            updatedAt: at,
+          },
+        });
+        assert.deepStrictEqual(event.payload.scripts, [script]);
+        yield* projects.apply(event);
+
+        yield* sql`
+          UPDATE projection_projects SET scripts_json = ${JSON.stringify(scripts)}
+          WHERE project_id = ${projectId}
+        `;
+        const project = Option.getOrThrow(yield* projects.get(projectId));
+        assert.deepStrictEqual(project.scripts, [script]);
+      }),
+    );
+
     it.effect("stores a model selection without options as JSON without an options key", () =>
       Effect.gen(function* () {
         const projects = yield* ProjectStore.ProjectStoreV2;

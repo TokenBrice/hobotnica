@@ -257,7 +257,6 @@ it.layer(layerTest)("ProjectService", (it) => {
             id: "setup",
             name: "Setup",
             command: "vp install",
-            icon: "configure",
             runOnWorktreeCreate: true,
           },
         ],

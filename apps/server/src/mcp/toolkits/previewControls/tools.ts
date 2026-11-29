@@ -26,7 +26,7 @@ const shared = {
 const PreviewListTool = Tool.make("hobotnica_preview_list", {
   ...shared,
   description:
-    "List this thread's preview tabs. Only `runtime:'server'` entries can be automated here. Others are in the user's local desktop app. Never pass a non-server `tabId` to a `preview_*` tool. Tell the user that tab is on their local desktop and this environment cannot reach it.",
+    "List thread preview tabs. Pass only `runtime:'server'` tab IDs to `preview_*`. Report other tabs as unreachable here on the user's desktop.",
   parameters: Schema.Struct({
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(50)),
@@ -41,8 +41,7 @@ const PreviewListTool = Tool.make("hobotnica_preview_list", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 const PreviewCloseTool = Tool.make("hobotnica_preview_close", {
   ...shared,
-  description:
-    "Close one preview tab this thread owns. Use it on a tab you opened for your own check when you finish.",
+  description: "Close a thread-owned preview tab, including your own check tab when done.",
   parameters: Schema.Struct({ tabId: PreviewTabId }),
   success: Schema.Struct({}),
 })

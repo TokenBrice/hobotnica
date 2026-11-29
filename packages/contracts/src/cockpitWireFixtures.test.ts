@@ -370,7 +370,6 @@ function buildCockpitWireGoldenFixtures() {
         id: "setup",
         name: "Install deps",
         command: "vp i",
-        icon: "configure",
         runOnWorktreeCreate: true,
       },
     ],
