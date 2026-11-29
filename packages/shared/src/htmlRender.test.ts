@@ -1,9 +1,18 @@
-import { describe, expect, it } from "vite-plus/test";
+import * as NodeVM from "node:vm";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  FILE_PREVIEW_SCROLL_SCRIPT,
+  HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
+  filePreviewRestoreScrollMessage,
   htmlRenderFileName,
+  htmlRenderShortcutsMessage,
+  htmlRenderThemeFragment,
   injectHtmlRenderBootstrap,
+  isFilePreviewScrollRestored,
+  readFilePreviewScroll,
   readHtmlRenderImageRequest,
+  readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
 } from "./htmlRender.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
@@ -24,11 +33,74 @@ describe("injectHtmlRenderBootstrap", () => {
     const html =
       "<!doctype html><html><head><style>:root{--background:red}</style></head><body>x</body></html>";
     const injected = injectHtmlRenderBootstrap(html);
-    const themeAt = injected.indexOf('<style id="t3-theme">');
+    const themeAt = injected.indexOf('<style id="hobotnica-theme">');
     expect(themeAt).toBeGreaterThan(injected.indexOf("<head>"));
     expect(themeAt).toBeLessThan(injected.indexOf(":root{--background:red}"));
     expect(injected).toContain('<meta charset="utf-8">');
     expect(injected).toContain('name="viewport"');
+  });
+
+  it.each([
+    { styleId: "hobotnica-theme", fragment: "hobotnica", shortcuts: "hobotnica" },
+    { styleId: "t3-theme", fragment: "t3", shortcuts: "t3" },
+    { styleId: "hobotnica-theme", fragment: "hobotnica", shortcuts: "t3" },
+  ])("applies the $fragment theme and accepts $shortcuts shortcut settings", (input) => {
+    const theme = { appearance: "light" as const, variables: { "--background": "#fff" } };
+    const canonicalHash = htmlRenderThemeFragment(theme) + HTML_RENDER_CONTAIN_SCROLL_FRAGMENT;
+    expect(canonicalHash).toMatch(/^#hobotnica-theme=.+&hobotnica-contain-scroll$/);
+    const hash =
+      input.fragment === "t3" ? canonicalHash.replaceAll("hobotnica-", "t3-") : canonicalHash;
+    const html = injectHtmlRenderBootstrap("<p>Report</p>");
+    const script = html.slice(html.indexOf("<script>") + 8, html.indexOf("</script>"));
+    const parent = { postMessage: vi.fn() };
+    const style = { textContent: "" };
+    const history = { replaceState: vi.fn() };
+    const scrollIntoView = vi.fn();
+    const Element = { prototype: { scrollIntoView } };
+    const addEventListener = vi.fn<(type: string, listener: (event: unknown) => void) => void>();
+    NodeVM.runInNewContext(script, {
+      document: {
+        getElementById: (id: string) => (id === input.styleId ? style : null),
+        addEventListener: vi.fn(),
+      },
+      window: { parent, addEventListener, removeEventListener: vi.fn() },
+      location: { hash, pathname: "/chart.html", search: "" },
+      history,
+      Element,
+      setTimeout: vi.fn(),
+    });
+    expect(style.textContent).toContain(":root{color-scheme:light;--background:#fff;}");
+    expect(history.replaceState).toHaveBeenCalledWith(undefined, "", "/chart.html");
+    expect(Element.prototype.scrollIntoView).not.toBe(scrollIntoView);
+
+    const shortcut = { key: "k", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false };
+    const message = htmlRenderShortcutsMessage([shortcut], []);
+    expect(message.method).toBe("hobotnica/notifications/shortcuts");
+    for (const [type, listener] of addEventListener.mock.calls) {
+      if (type === "message")
+        listener({
+          source: parent,
+          data: { ...message, method: `${input.shortcuts}/notifications/shortcuts` },
+        });
+    }
+    const event = {
+      ...shortcut,
+      isTrusted: true,
+      code: "KeyK",
+      composedPath: () => [],
+      getModifierState: () => false,
+      preventDefault: vi.fn(),
+    };
+    for (const [type, listener] of addEventListener.mock.calls) {
+      if (type === "keydown") listener(event);
+    }
+    expect(parent.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: `${input.fragment}/notifications/keydown`,
+      }),
+      "*",
+    );
+    expect(readHtmlRenderKeyDown(parent.postMessage.mock.calls[0]?.[0])).toMatchObject(shortcut);
   });
 
   it.each([
@@ -42,7 +114,7 @@ describe("injectHtmlRenderBootstrap", () => {
     const content = `${head ? "" : "<title>Report</title></head>"}<body><p>Report</p></body></html>`;
     const injected = injectHtmlRenderBootstrap(prefix + content);
     expect(injected.startsWith(`${prefix}${head}<meta charset="utf-8">`)).toBe(true);
-    expect(injected.indexOf('<style id="t3-theme">')).toBeGreaterThan(prefix.length);
+    expect(injected.indexOf('<style id="hobotnica-theme">')).toBeGreaterThan(prefix.length);
     expect(injected).toContain("<script>");
     expect(injected.endsWith(content)).toBe(true);
   });
@@ -61,7 +133,9 @@ describe("injectHtmlRenderBootstrap", () => {
     const fragment = `<${tag}><head><meta name="viewport"></head></${tag}>`;
     const injected = injectHtmlRenderBootstrap(fragment);
     expect(injected.startsWith("<!doctype html><head>")).toBe(true);
-    expect(injected.indexOf('<style id="t3-theme">')).toBeLessThan(injected.indexOf(`<${tag}>`));
+    expect(injected.indexOf('<style id="hobotnica-theme">')).toBeLessThan(
+      injected.indexOf(`<${tag}>`),
+    );
     expect(injected).toContain('<meta name="viewport" content="width=device-width');
     expect(injected.endsWith(fragment)).toBe(true);
   });
@@ -73,7 +147,9 @@ describe("injectHtmlRenderBootstrap", () => {
   ])("keeps the bootstrap outside inert template content: %s", (fragment) => {
     const injected = injectHtmlRenderBootstrap(fragment);
     expect(injected.startsWith("<!doctype html><head>")).toBe(true);
-    expect(injected.indexOf('<style id="t3-theme">')).toBeLessThan(injected.indexOf("<template"));
+    expect(injected.indexOf('<style id="hobotnica-theme">')).toBeLessThan(
+      injected.indexOf("<template"),
+    );
     expect(injected).toContain('<meta name="viewport" content="width=device-width');
     expect(injected.endsWith(fragment)).toBe(true);
   });
@@ -99,7 +175,7 @@ describe("injectHtmlRenderBootstrap", () => {
       '<!-- copy <head> and <meta name="viewport"> here --><html><head>' +
       "<script>const tag = '<meta name=\"viewport\">';</script></head><body>x</body></html>";
     const injected = injectHtmlRenderBootstrap(html);
-    expect(injected.indexOf('<style id="t3-theme">')).toBeGreaterThan(
+    expect(injected.indexOf('<style id="hobotnica-theme">')).toBeGreaterThan(
       injected.indexOf("<html><head>"),
     );
     expect(injected).toContain('<meta name="viewport" content="width=device-width');
@@ -139,10 +215,10 @@ describe("readHtmlRenderLinkRequest", () => {
 });
 
 describe("readHtmlRenderImageRequest", () => {
-  it("accepts http(s) and inline image URLs in an open-image notification", () => {
+  it.each(["hobotnica", "t3"])("accepts image URLs in a %s open-image notification", (prefix) => {
     const image = (params: unknown) => ({
       jsonrpc: "2.0",
-      method: "t3/notifications/open-image",
+      method: `${prefix}/notifications/open-image`,
       params,
     });
     expect(
@@ -172,7 +248,7 @@ describe("readHtmlRenderImageRequest", () => {
     const request = (overrides: object) =>
       readHtmlRenderImageRequest({
         jsonrpc: "2.0",
-        method: "t3/notifications/open-image",
+        method: "hobotnica/notifications/open-image",
         params: { ...params, ...overrides },
       });
     expect(request({})).toEqual({
@@ -182,6 +258,68 @@ describe("readHtmlRenderImageRequest", () => {
     // An index that does not point at the clicked image falls back to that image alone.
     expect(request({ index: 0 })).toEqual({ images: [b], index: 0 });
     expect(request({ index: -1 })).toEqual({ images: [b], index: 0 });
+  });
+});
+
+describe("file preview scroll bridge", () => {
+  it.each(["hobotnica", "t3"])("reads %s scroll and restore messages", (prefix) => {
+    const parent = { postMessage: vi.fn() };
+    const addEventListener = vi.fn<(type: string, listener: (event: unknown) => void) => void>();
+    const scrollTo = vi.fn();
+    let pendingFrame: (() => void) | null = null;
+    NodeVM.runInNewContext(FILE_PREVIEW_SCROLL_SCRIPT.slice(8, -9), {
+      window: { parent },
+      addEventListener,
+      scrollTo,
+      scrollX: 4,
+      scrollY: 12,
+      requestAnimationFrame: (callback: () => void) => {
+        pendingFrame = callback;
+        return 1;
+      },
+    });
+    const triggerScroll = () => {
+      addEventListener.mock.calls.find(([event]) => event === "scroll")?.[1]({});
+      pendingFrame?.();
+      pendingFrame = null;
+    };
+
+    // Before any restore message, scroll reports using the legacy method both hosts accept.
+    triggerScroll();
+    expect(parent.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "t3/notifications/file-preview-scroll",
+        params: { x: 4, y: 12 },
+      }),
+      "*",
+    );
+
+    const scroll = { x: 10, y: 20 };
+    const restore = filePreviewRestoreScrollMessage(scroll);
+    expect(restore.method).toBe("hobotnica/file-preview/restore-scroll");
+    addEventListener.mock.calls.find(([event]) => event === "message")?.[1]({
+      source: parent,
+      data: { ...restore, method: `${prefix}/file-preview/restore-scroll` },
+    });
+    expect(scrollTo).toHaveBeenCalledWith({ left: 10, top: 20, behavior: "instant" });
+    expect(isFilePreviewScrollRestored(parent.postMessage.mock.calls[1]?.[0])).toBe(true);
+
+    // After restore, subsequent scroll notifications match the host's protocol prefix.
+    triggerScroll();
+    expect(parent.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: `${prefix}/notifications/file-preview-scroll`,
+        params: { x: 4, y: 12 },
+      }),
+      "*",
+    );
+    expect(
+      readFilePreviewScroll({
+        jsonrpc: "2.0",
+        method: `${prefix}/notifications/file-preview-scroll`,
+        params: scroll,
+      }),
+    ).toEqual(scroll);
   });
 });
 

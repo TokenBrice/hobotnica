@@ -45,10 +45,10 @@ function makeServerConfig(overrides?: Partial<WireServerConfig>): WireServerConf
       policy: "loopback-browser",
       bootstrapMethods: [],
       sessionMethods: [],
-      sessionCookieName: "t3_session",
+      sessionCookieName: "hobotnica_session_13873",
     },
     cwd: "/home/dev/workspace",
-    keybindingsConfigPath: "/home/dev/.t3/keybindings.json",
+    keybindingsConfigPath: "/home/dev/.local/share/hobotnica/userdata/keybindings.json",
     keybindings: [],
     issues: [],
     providers: [],
@@ -196,7 +196,11 @@ describe("ProjectSwitcher", () => {
   it("renders No project / Scratch workspace in draft mode and never Ensure Scratch", () => {
     const projects: ReadonlyArray<WireProject> = [
       makeProject({ id: "p1", title: "hobotnica", workspaceRoot: "/home/dev/git/hobotnica" }),
-      makeProject({ id: "p-scratch", title: "Scratch", workspaceRoot: "/home/dev/.t3/scratch" }),
+      makeProject({
+        id: "p-scratch",
+        title: "Scratch",
+        workspaceRoot: "/home/dev/.local/share/hobotnica/userdata/scratch",
+      }),
     ];
     const onSelectProject = vi.fn();
 

@@ -46,7 +46,7 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 }
 ```
 
-An optional `"$schema"` string may be included if you generate a local JSON Schema from `packages/contracts/src/t3ProjectFile.ts`.
+An optional `"$schema"` string may be included if you generate a local JSON Schema from `packages/contracts/src/projectFile.ts`.
 
 ### Top-level fields
 

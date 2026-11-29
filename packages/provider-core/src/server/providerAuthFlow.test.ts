@@ -216,6 +216,7 @@ it.effect.each([
         Stream.runHead,
         Effect.map(Option.getOrThrow),
       );
+      assert.strictEqual(pending.credentialOwner, "hobotnica");
       assert.deepStrictEqual(pending.interaction, interaction);
       const hidden = yield* controller
         .subscribe("other")

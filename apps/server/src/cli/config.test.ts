@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as TestConsole from "effect/testing/TestConsole";
 
 import {
   DesktopBackendBootstrap,
@@ -82,6 +83,18 @@ const liveProcess = Effect.acquireRelease(
 );
 
 it.layer(NodeServices.layer)("cli config resolution", (it) => {
+  it.effect("hides internal launch flags from server help", () =>
+    Effect.gen(function* () {
+      const run = Command.runWith(makeCli(), { version: "0.0.0" });
+      for (const command of ["start", "serve"]) {
+        yield* run([command, "--help"]);
+      }
+      const help = (yield* TestConsole.logLines).join("\n");
+      expect(help).toContain("--port");
+      expect(help).not.toMatch(/--(?:mode|dev-url|bootstrap-fd)\b/);
+    }).pipe(Effect.provide(Layer.mergeAll(TestConsole.layer, NodeCrypto.layer, NetService.layer))),
+  );
+
   const defaultObservabilityConfig = {
     traceMinLevel: "Info",
     traceTimingEnabled: true,

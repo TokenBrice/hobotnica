@@ -1044,7 +1044,7 @@ export type WireProviderAuthPhase =
   | "failed"
   | "cancelled";
 
-export type WireProviderCredentialOwner = "provider" | "t3";
+export type WireProviderCredentialOwner = "provider" | "hobotnica";
 
 export interface WireProviderAuthState {
   readonly instanceId: string;

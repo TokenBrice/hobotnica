@@ -8500,7 +8500,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect("resolves the submodule mode from the option, then t3.json", () =>
+    it.effect("resolves the submodule mode from the option, then the project file", () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const pathService = yield* Path.Path;
@@ -8528,12 +8528,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           fileMode: WorktreeSubmodules,
           branch: string,
           submodules: WorktreeSubmodules | null = null,
+          fileName = "t3.json",
         ) {
-          yield* writeTextFile(cwd, "t3.json", `{ "worktreeSubmodules": "${fileMode}" }`);
-          yield* git(cwd, ["add", "t3.json"]);
+          yield* writeTextFile(cwd, fileName, `{ "worktreeSubmodules": "${fileMode}" }`);
+          yield* git(cwd, ["add", fileName]);
           yield* git(cwd, ["commit", "--allow-empty", "-m", `submodules: ${fileMode}`]);
           const worktreePath = pathService.join(worktreesDir, branch);
-          const disabled = yield* Ref.make<"settings" | "t3.json" | false>(false);
+          const disabled = yield* Ref.make<string | false>(false);
           yield* driver.createWorktree(
             { cwd, path: worktreePath, refName: initialBranch, newRefName: branch },
             {
@@ -8572,6 +8573,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         });
         assert.deepEqual(yield* createWithMode("none", "none"), {
           disabled: "t3.json",
+          inner: false,
+          nested: false,
+        });
+        assert.deepEqual(yield* createWithMode("none", "primary", null, "hobotnica.json"), {
+          disabled: "hobotnica.json",
           inner: false,
           nested: false,
         });

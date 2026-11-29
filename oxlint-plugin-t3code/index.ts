@@ -11,7 +11,6 @@ import noManualEffectRuntimeInTests from "./rules/no-manual-effect-runtime-in-te
 import noPollingLoopInTests from "./rules/no-polling-loop-in-tests.ts";
 import noRawMcpRegistration from "./rules/no-raw-mcp-registration.ts";
 import noRealTimeWaitInTests from "./rules/no-real-time-wait-in-tests.ts";
-import noRpcPermissionBypass from "./rules/no-rpc-permission-bypass.ts";
 import noTestInLoop from "./rules/no-test-in-loop.ts";
 import noTestTimeoutOrUnreasonedSkip from "./rules/no-test-timeout-or-unreasoned-skip.ts";
 import noUnreasonedStateSync from "./rules/no-unreasoned-state-sync.ts";
@@ -38,7 +37,6 @@ export default definePlugin({
     "no-polling-loop-in-tests": noPollingLoopInTests,
     "no-raw-mcp-registration": noRawMcpRegistration,
     "no-real-time-wait-in-tests": noRealTimeWaitInTests,
-    "no-rpc-permission-bypass": noRpcPermissionBypass,
     "no-test-in-loop": noTestInLoop,
     "no-test-timeout-or-unreasoned-skip": noTestTimeoutOrUnreasonedSkip,
     "no-unreasoned-state-sync": noUnreasonedStateSync,

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import { withAgentDeviceEnvironment } from "./mcpSession.ts";
+import { MCP_TOOL_EXPOSURE_HEADER, withAgentDeviceEnvironment } from "./mcpSession.ts";
+
+it("uses the Hobotnica tool exposure header for provider requests", () => {
+  expect(MCP_TOOL_EXPOSURE_HEADER).toBe("hobotnica-tool-exposure");
+});
 
 describe("device CLI environment", () => {
   it("preserves provider credentials and commands while routing devices to the owned daemon", () => {

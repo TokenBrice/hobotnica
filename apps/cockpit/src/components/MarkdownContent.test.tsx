@@ -715,7 +715,7 @@ describe("MarkdownContent XSS and link hardening", () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Expand rendered HTML"]'),
     ).not.toBeNull();
     expect(COCKPIT_HTML_RENDER_THEME.appearance).toBe("dark");
-    expect(buildCockpitHtmlRenderThemeFragment()).toContain("#t3-theme=");
+    expect(buildCockpitHtmlRenderThemeFragment()).toContain("#hobotnica-theme=");
   });
 
   it("lazily loads highlightBridge for fenced code blocks and renders subsequent blocks synchronously with zero flash", async () => {

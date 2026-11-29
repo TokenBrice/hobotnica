@@ -174,7 +174,7 @@ function makeServerConfig(
       policy: "loopback-browser",
       bootstrapMethods: ["one-time-token"],
       sessionMethods: ["browser-session-cookie"],
-      sessionCookieName: "t3_session",
+      sessionCookieName: "hobotnica_session_13873",
     },
     cwd: "/home/dev/git/hobotnica",
     keybindingsConfigPath: "/home/dev/.hobotnica/userdata/keybindings.json",

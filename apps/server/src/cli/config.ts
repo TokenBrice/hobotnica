@@ -31,7 +31,7 @@ import { isLoopbackHost } from "../startupAccess.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 
 const modeFlag = Flag.Literals("mode", ServerConfig.RuntimeMode.literals).pipe(
-  Flag.withDescription("Runtime mode. `desktop` keeps loopback defaults unless overridden."),
+  Flag.withHidden,
   Flag.optional,
 );
 const portFlag = Flag.Int("port").pipe(
@@ -53,7 +53,7 @@ export const baseDirFlag = Flag.String("base-dir").pipe(
 );
 const devUrlFlag = Flag.String("dev-url").pipe(
   Flag.withSchema(Schema.URLFromString),
-  Flag.withDescription("Dev web URL to proxy/redirect to (equivalent to VITE_DEV_SERVER_URL)."),
+  Flag.withHidden,
   Flag.optional,
 );
 const noBrowserFlag = Flag.Boolean("no-browser").pipe(
@@ -62,7 +62,7 @@ const noBrowserFlag = Flag.Boolean("no-browser").pipe(
 );
 const bootstrapFdFlag = Flag.Int("bootstrap-fd").pipe(
   Flag.withSchema(Schema.Int),
-  Flag.withDescription("Read one-time bootstrap secrets from the given file descriptor."),
+  Flag.withHidden,
   Flag.optional,
 );
 const autoBootstrapProjectFromCwdFlag = Flag.Boolean("auto-bootstrap-project-from-cwd").pipe(

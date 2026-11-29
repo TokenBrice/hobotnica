@@ -26,7 +26,7 @@ import {
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { windowsSystem32Path } from "@hobotnica/shared/windowsSystem";
 import * as KeyedLock from "@hobotnica/shared/KeyedLock";
-import { parseT3ProjectFile } from "@hobotnica/shared/t3ProjectFile";
+import { parseProjectFile } from "@hobotnica/shared/projectFile";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -384,7 +384,7 @@ const make = Effect.gen(function* () {
       const contents = yield* fileSystem
         .readFileString(path.join(projectRoot, fileName))
         .pipe(Effect.option);
-      if (Option.isSome(contents)) return parseT3ProjectFile(contents.value);
+      if (Option.isSome(contents)) return parseProjectFile(contents.value);
     }
     return null;
   });

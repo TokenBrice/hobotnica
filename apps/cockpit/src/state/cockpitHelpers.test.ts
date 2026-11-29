@@ -218,7 +218,7 @@ describe("cockpitHelpers", () => {
     expect(
       parseHtmlRenderBridgeMessage({
         jsonrpc: "2.0",
-        method: "t3/notifications/open-image",
+        method: "hobotnica/notifications/open-image",
         params: {
           src: "/api/assets/tok/chart.png",
           name: "Chart",
@@ -236,7 +236,7 @@ describe("cockpitHelpers", () => {
     expect(
       parseHtmlRenderBridgeMessage({
         jsonrpc: "2.0",
-        method: "t3/notifications/open-image",
+        method: "hobotnica/notifications/open-image",
         params: {
           src: "https://evil.example/tracker.png",
           name: "Tracker",
@@ -265,7 +265,7 @@ describe("cockpitHelpers", () => {
     expect(
       parseHtmlRenderBridgeMessage({
         jsonrpc: "2.0",
-        method: "t3/notifications/keydown",
+        method: "hobotnica/notifications/keydown",
         params: {
           key: "u",
           code: "KeyU",
@@ -290,7 +290,7 @@ describe("cockpitHelpers", () => {
     expect(
       parseHtmlRenderBridgeMessage({
         jsonrpc: "2.0",
-        method: "t3/notifications/keydown",
+        method: "hobotnica/notifications/keydown",
         params: {
           key: "a",
           code: "KeyA",
@@ -333,7 +333,7 @@ describe("cockpitHelpers", () => {
       expect(
         parseHtmlRenderBridgeMessage({
           jsonrpc: "2.0",
-          method: "t3/notifications/keydown",
+          method: "hobotnica/notifications/keydown",
           params: shortcut,
         }),
       ).toEqual({ kind: "keydown", shortcut });
@@ -349,6 +349,32 @@ describe("cockpitHelpers", () => {
         { key: "b", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
       ]),
     );
+  });
+
+  it("reads legacy t3 notifications from already published HTML renders", () => {
+    const shortcut = {
+      key: "k",
+      code: "KeyK",
+      altKey: false,
+      ctrlKey: true,
+      metaKey: false,
+      shiftKey: false,
+    };
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "t3/notifications/keydown",
+        params: shortcut,
+      }),
+    ).toEqual({ kind: "keydown", shortcut });
+    const image = { src: "/api/assets/tok/chart.png", name: "Chart" };
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "t3/notifications/open-image",
+        params: image,
+      }),
+    ).toEqual({ kind: "open-image", images: [image], index: 0 });
   });
 
   it("extracts htmlRender metadata, resolves send/steer/queue intents, and parses slash commands", () => {

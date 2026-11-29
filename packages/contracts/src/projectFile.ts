@@ -8,12 +8,13 @@ import type { ProjectScopedServerSettingKey, ServerSettings } from "./settings.t
 export const HOBOTNICA_PROJECT_FILE_NAME = "hobotnica.json";
 export const T3_PROJECT_FILE_NAME = "t3.json";
 export const PROJECT_FILE_NAMES = [HOBOTNICA_PROJECT_FILE_NAME, T3_PROJECT_FILE_NAME] as const;
+export type ProjectFileName = (typeof PROJECT_FILE_NAMES)[number];
 
-export const T3_PROJECT_FILE_SCHEMA_URL = "https://hobotnica.local/schema/hobotnica.json";
+export const PROJECT_FILE_SCHEMA_URL = "https://hobotnica.local/schema/hobotnica.json";
 
-const T3_PROJECT_FILE_PATH_MAX_LENGTH = 512;
-const T3_PROJECT_FILE_COMMAND_MAX_LENGTH = 4096;
-const T3_PROJECT_FILE_MAX_SCRIPTS = 50;
+const PROJECT_FILE_PATH_MAX_LENGTH = 512;
+const PROJECT_FILE_COMMAND_MAX_LENGTH = 4096;
+const PROJECT_FILE_MAX_SCRIPTS = 50;
 
 // Encoded-side annotations survive into JSON Schema; decoding still trims and rejects empty strings.
 const trimmedNonEmpty = (annotations: { readonly description: string }, maxLength?: number) => {
@@ -25,7 +26,7 @@ const trimmedNonEmpty = (annotations: { readonly description: string }, maxLengt
   return encoded.pipe(Schema.decodeTo(encoded, SchemaTransformation.trim()));
 };
 
-export const T3ProjectFileScript = Schema.Struct({
+export const ProjectFileScript = Schema.Struct({
   name: trimmedNonEmpty({
     description: "Display name for the script, shown in the Hobotnica scripts menu.",
   }),
@@ -76,12 +77,12 @@ export const T3ProjectFileScript = Schema.Struct({
 }).annotate({
   description: "A project script that team members can import into Hobotnica.",
 });
-export type T3ProjectFileScript = typeof T3ProjectFileScript.Type;
+export type ProjectFileScript = typeof ProjectFileScript.Type;
 
-export const T3ProjectFile = Schema.Struct({
+export const ProjectFile = Schema.Struct({
   $schema: Schema.optionalKey(
     Schema.String.annotate({
-      description: `URL of the JSON Schema for this file, typically "${T3_PROJECT_FILE_SCHEMA_URL}".`,
+      description: `URL of the JSON Schema for this file, typically "${PROJECT_FILE_SCHEMA_URL}".`,
     }),
   ),
   iconPath: Schema.optionalKey(
@@ -90,7 +91,7 @@ export const T3ProjectFile = Schema.Struct({
         description:
           'Workspace-relative path to the project icon (e.g. "assets/logo.svg"). Checked before Hobotnica\'s built-in icon locations.',
       },
-      T3_PROJECT_FILE_PATH_MAX_LENGTH,
+      PROJECT_FILE_PATH_MAX_LENGTH,
     ),
   ),
   defaultThreadEnvMode: Schema.optionalKey(
@@ -118,7 +119,7 @@ export const T3ProjectFile = Schema.Struct({
           description:
             "Shell command that lays out a thread's folder for a project tracking several repositories, in place of Hobotnica's own worktrees and links. It runs in the project folder with HOBOTNICA_WORKTREE_ROOT (the folder to fill), HOBOTNICA_WORKTREE_PROJECT_PATH (where the project folder goes inside it), HOBOTNICA_WORKTREE_BRANCH, HOBOTNICA_WORKTREE_BASE, HOBOTNICA_WORKTREE_REPOSITORIES (the chosen repositories, one path per line) and HOBOTNICA_PROJECT_ROOT set. Each of the project's repositories it checks out at the same relative place is adopted as the thread's checkout of it, and must be a git worktree of that repository on HOBOTNICA_WORKTREE_BRANCH. It runs again when the folder goes missing, so it must cope with the branch already existing. It has ten minutes.",
         },
-        T3_PROJECT_FILE_COMMAND_MAX_LENGTH,
+        PROJECT_FILE_COMMAND_MAX_LENGTH,
       ),
       remove: Schema.optionalKey(
         trimmedNonEmpty(
@@ -126,7 +127,7 @@ export const T3ProjectFile = Schema.Struct({
             description:
               "Shell command that takes the thread's folder down again, with the same variables. It can run on a folder that is partly gone, and should delete what create generated. Hobotnica removes the checkouts it leaves behind.",
           },
-          T3_PROJECT_FILE_COMMAND_MAX_LENGTH,
+          PROJECT_FILE_COMMAND_MAX_LENGTH,
         ),
       ),
     }).annotate({
@@ -140,24 +141,24 @@ export const T3ProjectFile = Schema.Struct({
         description:
           'Repository-relative path to a git sparse-checkout pattern file in non-cone syntax (e.g. ".hobotnica/sparse-checkout"). New worktrees check out only the files it matches. Both files are read from the branch being checked out; a missing pattern file fails the worktree instead of checking out everything.',
       },
-      T3_PROJECT_FILE_PATH_MAX_LENGTH,
+      PROJECT_FILE_PATH_MAX_LENGTH,
     ),
   ),
   scripts: Schema.optionalKey(
-    Schema.Array(T3ProjectFileScript)
+    Schema.Array(ProjectFileScript)
       .annotate({
         description: "Project scripts shared with everyone who opens this repository in Hobotnica.",
       })
-      .check(Schema.isMaxLength(T3_PROJECT_FILE_MAX_SCRIPTS)),
+      .check(Schema.isMaxLength(PROJECT_FILE_MAX_SCRIPTS)),
   ),
 }).annotate({
   title: "Hobotnica project file",
   description:
     "Checked-in project configuration for Hobotnica (hobotnica.json, with t3.json fallback at the repository root).",
 });
-export type T3ProjectFile = typeof T3ProjectFile.Type;
+export type ProjectFile = typeof ProjectFile.Type;
 
-/** Keys must be nullable in ServerSettings so both environment and project overrides can inherit t3.json. */
+/** Keys must be nullable in ServerSettings so environment and project overrides can inherit the project file. */
 export const PROJECT_FILE_BACKED_SETTINGS = {
   defaultThreadEnvMode: { field: "defaultThreadEnvMode", builtIn: "local" },
   worktreeSubmodules: { field: "worktreeSubmodules", builtIn: "recursive" },
@@ -165,12 +166,12 @@ export const PROJECT_FILE_BACKED_SETTINGS = {
   // providerInstances overrides individual fields, so it cannot use whole-setting file inheritance.
   readonly [K in ProjectScopedServerSettingKey & keyof ServerSettings]?: {
     readonly field: {
-      readonly [F in keyof T3ProjectFile]: T3ProjectFile[F] extends
+      readonly [F in keyof ProjectFile]: ProjectFile[F] extends
         | Exclude<ServerSettings[K], null>
         | undefined
         ? F
         : never;
-    }[keyof T3ProjectFile];
+    }[keyof ProjectFile];
     readonly builtIn: Exclude<ServerSettings[K], null>;
   };
 };

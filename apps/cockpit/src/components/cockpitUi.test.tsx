@@ -170,7 +170,11 @@ describe("cockpit core MVP components", () => {
     expect(iframe).not.toBeNull();
     expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
     expect(iframe?.getAttribute("sandbox")).not.toContain("allow-same-origin");
-    expect(iframe?.getAttribute("src")).toContain("/api/assets/tok-html/chart.html#t3-theme=");
+    expect(iframe?.getAttribute("src")).toContain(
+      "/api/assets/tok-html/chart.html#hobotnica-theme=",
+    );
+    expect(iframe?.getAttribute("src")).toContain("&hobotnica-contain-scroll");
+    expect(iframe?.getAttribute("src")).toMatch(/&t3-theme=.+&t3-contain-scroll$/);
 
     const postMessageSpy = vi.fn();
     const fakeFrameWindow = { postMessage: postMessageSpy } as unknown as Window;
@@ -178,6 +182,14 @@ describe("cockpit core MVP components", () => {
       value: fakeFrameWindow,
       configurable: true,
     });
+    act(() => {
+      iframe!.dispatchEvent(new Event("load"));
+    });
+    expect(postMessageSpy.mock.calls.map(([message]) => message.method)).toEqual([
+      "ui/notifications/host-context-changed",
+      "t3/notifications/shortcuts",
+      "hobotnica/notifications/shortcuts",
+    ]);
 
     // Foreign event.source must be ignored completely.
     act(() => {
@@ -262,7 +274,7 @@ describe("cockpit core MVP components", () => {
           source: fakeFrameWindow,
           data: {
             jsonrpc: "2.0",
-            method: "t3/notifications/keydown",
+            method: "hobotnica/notifications/keydown",
             params: {
               key: "k",
               code: "KeyK",
@@ -309,7 +321,7 @@ describe("cockpit core MVP components", () => {
           source: fakeFrameWindow,
           data: {
             jsonrpc: "2.0",
-            method: "t3/notifications/open-image",
+            method: "hobotnica/notifications/open-image",
             params: { src: "https://evil.example/track.png", name: "Blocked" },
           },
         }),
@@ -319,7 +331,7 @@ describe("cockpit core MVP components", () => {
           source: fakeFrameWindow,
           data: {
             jsonrpc: "2.0",
-            method: "t3/notifications/open-image",
+            method: "hobotnica/notifications/open-image",
             params: { src: "/api/assets/tok-img/chart.png", name: "Chart" },
           },
         }),
@@ -329,7 +341,7 @@ describe("cockpit core MVP components", () => {
           source: fakeFrameWindow,
           data: {
             jsonrpc: "2.0",
-            method: "t3/notifications/keydown",
+            method: "hobotnica/notifications/keydown",
             params: {
               key: "u",
               code: "KeyU",
@@ -347,7 +359,7 @@ describe("cockpit core MVP components", () => {
           source: fakeFrameWindow,
           data: {
             jsonrpc: "2.0",
-            method: "t3/notifications/keydown",
+            method: "hobotnica/notifications/keydown",
             params: {
               key: "k",
               code: "KeyK",

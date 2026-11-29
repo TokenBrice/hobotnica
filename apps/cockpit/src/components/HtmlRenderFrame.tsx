@@ -64,7 +64,9 @@ export const COCKPIT_HTML_RENDER_THEME = {
 } as const;
 
 export function buildCockpitHtmlRenderThemeFragment(): string {
-  return `#t3-theme=${encodeURIComponent(JSON.stringify(COCKPIT_HTML_RENDER_THEME))}&t3-contain-scroll`;
+  const theme = encodeURIComponent(JSON.stringify(COCKPIT_HTML_RENDER_THEME));
+  // Published attachments keep the bootstrap they were created with.
+  return `#hobotnica-theme=${theme}&hobotnica-contain-scroll&t3-theme=${theme}&t3-contain-scroll`;
 }
 
 const MAX_ASSET_FILE_NAME_LENGTH = 255;
@@ -228,7 +230,9 @@ export function HtmlRenderFrame({
       },
       "*",
     );
-    frameWindow.postMessage(buildCockpitHtmlRenderShortcutsMessage(), "*");
+    const shortcuts = buildCockpitHtmlRenderShortcutsMessage();
+    frameWindow.postMessage({ ...shortcuts, method: "t3/notifications/shortcuts" }, "*");
+    frameWindow.postMessage(shortcuts, "*");
   };
 
   const handleReload = () => {

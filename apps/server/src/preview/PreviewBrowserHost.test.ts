@@ -1,11 +1,49 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
+
+describe("AppArmor profile detection", () => {
+  const canonical = "/etc/apparmor.d/hobotnica-chrome-headless-shell";
+  const legacy = "/etc/apparmor.d/t3-chrome-headless-shell";
+
+  it("includes both local overrides in the Hobotnica profile", () => {
+    expect(PreviewBrowserHost.APPARMOR_PROFILE).toContain(
+      "profile hobotnica-chrome-headless-shell ",
+    );
+    expect(PreviewBrowserHost.APPARMOR_PROFILE).toContain(
+      "include if exists <local/hobotnica-chrome-headless-shell>",
+    );
+    expect(PreviewBrowserHost.APPARMOR_PROFILE).toContain(
+      "include if exists <local/t3-chrome-headless-shell>",
+    );
+  });
+
+  it.effect.each([
+    { profiles: [], expected: undefined },
+    { profiles: [legacy], expected: legacy },
+    { profiles: [legacy, canonical], expected: canonical },
+  ])("finds $expected in $profiles", ({ profiles, expected }) =>
+    Effect.gen(function* () {
+      expect(yield* PreviewBrowserHost.existingAppArmorProfile()).toBe(expected);
+      expect(yield* PreviewBrowserHost.sandboxBlocked).toBe(expected === undefined);
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop({
+          exists: (path) => Effect.succeed(profiles.some((profile) => profile === path)),
+          readFileString: () => Effect.succeed("1\n"),
+        }),
+      ),
+    ),
+  );
+});
 
 // What `ldd` printed for the pinned headless shell in a bare debian:trixie-slim container.
 const LDD_IN_BARE_DEBIAN = `\tlinux-vdso.so.1 (0x00007ffd2d1f8000)
@@ -60,9 +98,10 @@ const diagnose = (input: {
     version: input.version ?? LOADER_ERROR,
   });
   return PreviewBrowserHost.diagnoseLaunchFailure({
-    executable: "/home/me/.t3/tools/chrome-headless-shell/linux64/154/chrome-headless-shell",
+    executable:
+      "/home/me/.local/share/hobotnica/tools/chrome-headless-shell/linux64/154/chrome-headless-shell",
     output: input.output,
-    setupCommand: "sudo t3 browser setup",
+    setupCommand: "sudo hobotnica browser setup",
   }).pipe(
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     Effect.provideService(HostProcess.Platform, input.platform),
@@ -98,7 +137,7 @@ describe("diagnoseLaunchFailure", () => {
         ldd: "",
       });
       expect(error).toBeInstanceOf(PreviewBrowserHost.PreviewBrowserSandboxError);
-      expect(error?.message).toContain("Run `sudo t3 browser setup` on the host");
+      expect(error?.message).toContain("Run `sudo hobotnica browser setup` on the host");
     }),
   );
 
@@ -113,7 +152,7 @@ describe("diagnoseLaunchFailure", () => {
         _tag: "PreviewBrowserLibrariesError",
         libraries: ["libglib-2.0.so.0", "libnss3.so", "libX11.so.6"],
       });
-      expect(error?.message).toContain("Run `sudo t3 browser setup` on the host");
+      expect(error?.message).toContain("Run `sudo hobotnica browser setup` on the host");
     }),
   );
 

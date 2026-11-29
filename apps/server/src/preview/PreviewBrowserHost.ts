@@ -1,6 +1,7 @@
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -16,17 +17,20 @@ export const sandboxDisabled = (env: Readonly<Record<string, string | undefined>
 
 /** Set on Ubuntu 23.10+: unprivileged user namespaces need an AppArmor profile. */
 const USERNS_RESTRICTION = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
-export const APPARMOR_PROFILE_PATH = "/etc/apparmor.d/t3-chrome-headless-shell";
+const LEGACY_APPARMOR_PROFILE_NAME = "t3-chrome-headless-shell";
+const APPARMOR_PROFILE_NAME = "hobotnica-chrome-headless-shell";
+export const APPARMOR_PROFILE_PATH = `/etc/apparmor.d/${APPARMOR_PROFILE_NAME}`;
 
 /** Match Ubuntu's Chrome profile; unconfined adds nothing beyond userns. */
 export const APPARMOR_PROFILE = `# Written by \`hobotnica browser setup\`: lets Hobotnica's headless browser use Chrome's sandbox.
 abi <abi/4.0>,
 include <tunables/global>
 
-profile t3-chrome-headless-shell /**/tools/chrome-headless-shell/*/*/chrome-headless-shell flags=(unconfined) {
+profile ${APPARMOR_PROFILE_NAME} /**/tools/chrome-headless-shell/*/*/chrome-headless-shell flags=(unconfined) {
   userns,
 
-  include if exists <local/t3-chrome-headless-shell>
+  include if exists <local/${LEGACY_APPARMOR_PROFILE_NAME}>
+  include if exists <local/${APPARMOR_PROFILE_NAME}>
 }
 `;
 
@@ -138,9 +142,18 @@ export const usernsRestricted = Effect.gen(function* () {
   );
 }).pipe(Effect.withSpan("PreviewBrowserHost.usernsRestricted"));
 
+export const existingAppArmorProfile = Effect.fn("PreviewBrowserHost.existingAppArmorProfile")(
+  function* () {
+    const fs = yield* FileSystem.FileSystem;
+    return yield* Effect.findFirst(
+      [APPARMOR_PROFILE_PATH, `/etc/apparmor.d/${LEGACY_APPARMOR_PROFILE_NAME}`],
+      (path) => fs.exists(path).pipe(Effect.orElseSucceed(() => false)),
+    ).pipe(Effect.map(Option.getOrUndefined));
+  },
+);
+
 /** A profile on disk can still be unloaded; only a failed launch shows that without root. */
 export const sandboxBlocked = Effect.gen(function* () {
   if (!(yield* usernsRestricted)) return false;
-  const fs = yield* FileSystem.FileSystem;
-  return !(yield* fs.exists(APPARMOR_PROFILE_PATH).pipe(Effect.orElseSucceed(() => false)));
+  return (yield* existingAppArmorProfile()) === undefined;
 }).pipe(Effect.withSpan("PreviewBrowserHost.sandboxBlocked"));

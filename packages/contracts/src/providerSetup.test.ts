@@ -4,8 +4,29 @@ import * as Schema from "effect/Schema";
 import { ProviderAuthState } from "./providerSetup.ts";
 
 const decodeState = Schema.decodeUnknownSync(ProviderAuthState);
+const encodeState = Schema.encodeSync(ProviderAuthState);
 
 describe("provider auth state", () => {
+  it.each([
+    ["t3", "hobotnica"],
+    ["hobotnica", "hobotnica"],
+    ["provider", "provider"],
+  ])("decodes credential owner %s and encodes it as %s", (credentialOwner, canonicalOwner) => {
+    const state = decodeState({
+      instanceId: "cursor",
+      phase: "idle",
+      flowId: null,
+      authorizationUrl: null,
+      expiresAt: null,
+      message: null,
+      credentialOwner,
+    });
+    expect(state.credentialOwner).toBe(canonicalOwner);
+    expect(encodeState(state)).toMatchObject({
+      credentialOwner: canonicalOwner,
+    });
+  });
+
   it("drops auth variants from newer servers instead of rejecting the state", () => {
     const method = { id: "browser", name: "Browser", description: null, type: "agent" };
     expect(

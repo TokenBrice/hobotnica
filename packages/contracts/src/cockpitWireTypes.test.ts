@@ -1550,8 +1550,9 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
         requiresConsent: true,
         acceptsCallback: true,
       },
-      credentialOwner: "provider",
+      credentialOwner: "hobotnica",
     } satisfies WireProviderAuthState;
     expect(decodeProviderAuthState(authState)).toEqual(authState);
+    expect(decodeProviderAuthState({ ...authState, credentialOwner: "t3" })).toEqual(authState);
   });
 });

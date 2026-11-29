@@ -878,12 +878,12 @@ describe("fleetReducer", () => {
     });
     const delegate2 = makeDynamicTool({
       id: "tool-del-2",
-      toolName: "mcp__t3-code__delegate_task",
+      toolName: "mcp__hobotnica__delegate_task",
       output: JSON.stringify({ taskId: "sub-claude-2" }),
     });
     const delegate3 = makeDynamicTool({
       id: "tool-del-3",
-      toolName: "t3-code:delegate_task",
+      toolName: "hobotnica:delegate_task",
       output: { content: [{ type: "text", text: JSON.stringify({ subagentId: "sub-claude-3" }) }] },
     });
     const delegate4 = makeDynamicTool({

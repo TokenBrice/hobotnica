@@ -43,7 +43,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { compactTraceAttributes } from "@hobotnica/shared/observability";
 import { decodeJsonResult } from "@hobotnica/shared/schemaJson";
 import { resolveSpawnCommand, runsGitWithoutConsole } from "@hobotnica/shared/shell";
-import { parseT3ProjectFile } from "@hobotnica/shared/t3ProjectFile";
+import { parseProjectFile } from "@hobotnica/shared/projectFile";
 import { resolveProjectFileBackedSetting } from "@hobotnica/shared/projectSettings";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
@@ -6464,7 +6464,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const ref = refName === "-" ? "@{-1}" : refName;
     const projectFile = yield* readProjectFileFromRef(cwd, ref);
     if (projectFile === null) return null;
-    const file = parseT3ProjectFile(projectFile.stdout);
+    const file = parseProjectFile(projectFile.stdout);
     if (file === null) {
       yield* Effect.logWarning(
         `${projectFile.fileName} is invalid; checking out the full worktree`,
@@ -6844,36 +6844,32 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.as(true),
       Effect.orElseSucceed(() => false),
     );
-    const submoduleMode = !hasSubmodules
-      ? { value: "none" as const, source: "environment" as const }
-      : resolveProjectFileBackedSetting(
-          "worktreeSubmodules",
-          options?.submodules ?? null,
-          options?.submodules != null
-            ? null
-            : // Read HEAD for the same reason: sparse patterns can leave the project file out too.
-              yield* readProjectFileFromRef(worktreePath, "HEAD").pipe(
-                Effect.flatMap((result) => {
-                  if (result === null) return Effect.succeed(null);
-                  const file = parseT3ProjectFile(result.stdout);
-                  return file === null
-                    ? Effect.logWarning(
-                        `${result.fileName} is invalid; initializing submodules recursively`,
-                        {
-                          worktreePath,
-                        },
-                      ).pipe(Effect.as(null))
-                    : Effect.succeed(file);
-                }),
-                Effect.orElseSucceed(() => null),
-              ),
-        );
+    // Read HEAD for the same reason: sparse patterns can leave the project file out too.
+    const projectFile =
+      hasSubmodules && options?.submodules == null
+        ? yield* readProjectFileFromRef(worktreePath, "HEAD").pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const file = projectFile === null ? null : parseProjectFile(projectFile.stdout);
+    if (projectFile !== null && file === null) {
+      yield* Effect.logWarning(
+        `${projectFile.fileName} is invalid; initializing submodules recursively`,
+        {
+          worktreePath,
+        },
+      );
+    }
+    const submoduleMode = resolveProjectFileBackedSetting(
+      "worktreeSubmodules",
+      options?.submodules ?? null,
+      file,
+      projectFile?.fileName,
+    );
     if (hasSubmodules && submoduleMode.value === "none" && progress?.onSubmodulesDisabled) {
       yield* progress.onSubmodulesDisabled({
-        source: submoduleMode.source === "t3.json" ? "t3.json" : "settings",
+        source: submoduleMode.source === "environment" ? "settings" : submoduleMode.source,
       });
     }
-    if (submoduleMode.value !== "none") {
+    if (hasSubmodules && submoduleMode.value !== "none") {
       if (progress?.onSubmodulesStarted) {
         yield* progress.onSubmodulesStarted();
       }

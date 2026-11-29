@@ -36,8 +36,8 @@ function makeProvider(overrides: Partial<WireProviderStatus> = {}): WireProvider
     slashCommands: [{ name: "review", description: "Review changes" }],
     skills: [
       {
-        name: "test-t3-app",
-        path: "/repo/.agents/skills/test-t3-app/SKILL.md",
+        name: "test-hobotnica-app",
+        path: "/repo/.agents/skills/test-hobotnica-app/SKILL.md",
         enabled: true,
       },
     ],

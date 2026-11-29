@@ -102,7 +102,10 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
       return null;
     }
 
-    if (record.method === "t3/notifications/open-image") {
+    if (
+      record.method === "hobotnica/notifications/open-image" ||
+      record.method === "t3/notifications/open-image"
+    ) {
       const clickedSrc = typeof params.src === "string" ? params.src : "";
       if (!isSafeLightboxImageUrl(clickedSrc)) return null;
       const clickedName =
@@ -131,7 +134,10 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
         : { kind: "open-image", images: [{ src: clickedSrc, name: clickedName }], index: 0 };
     }
 
-    if (record.method === "t3/notifications/keydown") {
+    if (
+      record.method === "hobotnica/notifications/keydown" ||
+      record.method === "t3/notifications/keydown"
+    ) {
       if (typeof params.key === "string" && typeof params.code === "string") {
         const shortcut: ForwardedShortcutEvent = {
           key: params.key,
@@ -203,7 +209,7 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
 export function buildCockpitHtmlRenderShortcutsMessage() {
   return {
     jsonrpc: "2.0" as const,
-    method: "t3/notifications/shortcuts" as const,
+    method: "hobotnica/notifications/shortcuts" as const,
     params: {
       shortcuts: [
         { key: "1", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },

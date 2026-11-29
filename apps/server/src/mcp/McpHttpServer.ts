@@ -44,7 +44,7 @@ import { HTML_RENDER_TOOL_NAME } from "@hobotnica/shared/htmlRender";
 import { MCP_SERVER_DISPLAY_NAME } from "@hobotnica/shared/mcpIdentity";
 import { compactHobotnicaMcpToolOutput } from "@hobotnica/shared/toolOutput";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
-import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/provider-core/server/mcpSession";
+import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
@@ -1182,7 +1182,8 @@ const layerDeferredListing = McpServer.visibility(
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
-      if (headers[MCP_TOOL_EXPOSURE_HEADER] !== "deferred" || providerSessionId === undefined) {
+      const requestedExposure = headers[MCP_TOOL_EXPOSURE_HEADER] ?? headers["t3-tool-exposure"];
+      if (requestedExposure !== "deferred" || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH;
       }
       return exposure.isListed(providerSessionId, target);

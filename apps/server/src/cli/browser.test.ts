@@ -16,6 +16,7 @@ import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 import { browserCommand } from "./browser.ts";
 
 const USERNS_RESTRICTION = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+const LEGACY_PROFILE_PATH = "/etc/apparmor.d/t3-chrome-headless-shell";
 const BROWSER_BASE_DIR = "/home/me/.local/share/hobotnica";
 const BROWSER_ROOT = `${BROWSER_BASE_DIR}/tools/chrome-headless-shell`;
 const BROWSER = `${BROWSER_ROOT}/linux64/154/chrome-headless-shell`;
@@ -31,6 +32,7 @@ const notFound = (method: string, path: string) =>
 /** An Ubuntu host with the userns restriction on, an optional local browser, and a system font. */
 const runSetupAsRoot = (input: {
   readonly profile: string | undefined;
+  readonly legacyProfile?: string;
   readonly hasBrowser?: boolean;
 }) => {
   const files = new Map<string, string>([[USERNS_RESTRICTION, "1\n"]]);
@@ -39,6 +41,9 @@ const runSetupAsRoot = (input: {
   }
   if (input.profile !== undefined) {
     files.set(PreviewBrowserHost.APPARMOR_PROFILE_PATH, input.profile);
+  }
+  if (input.legacyProfile !== undefined) {
+    files.set(LEGACY_PROFILE_PATH, input.legacyProfile);
   }
   const directories = new Map([
     [BROWSER_ROOT, ["linux64"]],
@@ -101,6 +106,7 @@ const runSetupAsRoot = (input: {
     return {
       output: (yield* TestConsole.logLines).join("\n"),
       profile: files.get(PreviewBrowserHost.APPARMOR_PROFILE_PATH),
+      legacyProfile: files.get(LEGACY_PROFILE_PATH),
       loads: commands.filter((command) => command.startsWith("apparmor_parser")),
     };
   }).pipe(
@@ -118,7 +124,7 @@ const LOAD = `apparmor_parser -r ${PreviewBrowserHost.APPARMOR_PROFILE_PATH}`;
 
 const CUSTOMIZED_PROFILE = PreviewBrowserHost.APPARMOR_PROFILE.replace(
   "  userns,\n",
-  "  userns,\n  deny /tmp/t3-admin-private/** rw,\n",
+  "  userns,\n  deny /tmp/admin-private/** rw,\n",
 );
 
 it.effect.each([
@@ -150,6 +156,20 @@ it.effect.each([
       `This host is ready for Hobotnica's headless browser (${BROWSER}).`,
     );
     expect(result.output).not.toContain("T3's browser");
+  }),
+);
+
+it.effect("reloads a legacy administrator profile without creating a duplicate", () =>
+  Effect.gen(function* () {
+    const legacyProfile = CUSTOMIZED_PROFILE.replaceAll(
+      "hobotnica-chrome-headless-shell",
+      "t3-chrome-headless-shell",
+    );
+    const result = yield* runSetupAsRoot({ profile: undefined, legacyProfile });
+    expect(result.loads).toEqual([`apparmor_parser -r ${LEGACY_PROFILE_PATH}`]);
+    expect(result.output).toContain(`Reloaded the AppArmor profile at ${LEGACY_PROFILE_PATH}`);
+    expect(result.legacyProfile).toBe(legacyProfile);
+    expect(result.profile).toBeUndefined();
   }),
 );
 

@@ -84,7 +84,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
     expiresAt: null,
     message: null,
     interaction: null,
-    credentialOwner: options.credentialBinding.owner,
+    credentialOwner: options.credentialBinding.owner === "t3" ? "hobotnica" : "provider",
   };
   const snapshot = yield* SubscriptionRef.make({ owner: null as string | null, state: empty });
   let active: Flow | undefined;

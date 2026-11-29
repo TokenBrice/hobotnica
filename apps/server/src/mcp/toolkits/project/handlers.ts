@@ -37,7 +37,7 @@ import {
   resolveProjectSettings,
 } from "@hobotnica/shared/projectSettings";
 import { resolveProjectScripts } from "@hobotnica/shared/projectScripts";
-import { parseT3ProjectFile } from "@hobotnica/shared/t3ProjectFile";
+import { parseProjectFile } from "@hobotnica/shared/projectFile";
 import {
   providerOptionDescriptors,
   refuseAgentModePick,
@@ -122,21 +122,20 @@ const projectFileThreadEnvMode = Effect.fn("mcp.projectFileThreadEnvMode")(funct
   workspaceRoot: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
-  let contents: string | null = null;
   for (const fileName of PROJECT_FILE_NAMES) {
     const raw = yield* fileSystem
       .readFileString(`${workspaceRoot}/${fileName}`)
       .pipe(Effect.option);
     if (Option.isSome(raw)) {
-      contents = raw.value;
-      break;
+      return resolveProjectFileBackedSetting(
+        "defaultThreadEnvMode",
+        null,
+        parseProjectFile(raw.value),
+        fileName,
+      ).value;
     }
   }
-  return resolveProjectFileBackedSetting(
-    "defaultThreadEnvMode",
-    null,
-    contents === null ? null : parseT3ProjectFile(contents),
-  ).value;
+  return resolveProjectFileBackedSetting("defaultThreadEnvMode", null, null).value;
 });
 
 // Anchored to the fatal line: other diagnostics, such as a dubious-ownership refusal, quote the path.

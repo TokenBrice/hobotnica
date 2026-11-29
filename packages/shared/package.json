@@ -153,9 +153,9 @@
       "types": "./src/projectSettings.ts",
       "import": "./src/projectSettings.ts"
     },
-    "./t3ProjectFile": {
-      "types": "./src/t3ProjectFile.ts",
-      "import": "./src/t3ProjectFile.ts"
+    "./projectFile": {
+      "types": "./src/projectFile.ts",
+      "import": "./src/projectFile.ts"
     },
     "./remote": {
       "types": "./src/remote.ts",

@@ -148,12 +148,16 @@ const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe
           : undefined;
 
       const restricted = yield* PreviewBrowserHost.usernsRestricted;
+      const existingProfile = restricted
+        ? yield* PreviewBrowserHost.existingAppArmorProfile()
+        : undefined;
+      const profilePath = existingProfile ?? PreviewBrowserHost.APPARMOR_PROFILE_PATH;
       // The kernel can lack a profile that is on disk, as on a host restored from an image,
       // and only root can read the loaded list, so root reloads it on every run.
-      const needsProfile = isRoot ? restricted : yield* PreviewBrowserHost.sandboxBlocked;
+      const needsProfile = restricted && (isRoot || existingProfile === undefined);
       const reloadHint =
         restricted && !isRoot
-          ? `\nIf the browser still reports a blocked sandbox, the AppArmor profile at ${PreviewBrowserHost.APPARMOR_PROFILE_PATH} is not loaded. To load it, run:\n\n  ${setupCommand}\n`
+          ? `\nIf the browser still reports a blocked sandbox, the AppArmor profile at ${profilePath} is not loaded. To load it, run:\n\n  ${setupCommand}\n`
           : "";
       const browser = yield* installedBrowser(baseDirPath, env);
       const missing = Option.isSome(browser)
@@ -190,33 +194,20 @@ const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe
 
       if (needsProfile) {
         // An existing profile may carry an administrator's edits, so it is reloaded as is.
-        const profileOnDisk = yield* fs
-          .exists(PreviewBrowserHost.APPARMOR_PROFILE_PATH)
-          .pipe(Effect.orElseSucceed(() => false));
-        if (!profileOnDisk) {
-          yield* fs
-            .writeFileString(
-              PreviewBrowserHost.APPARMOR_PROFILE_PATH,
-              PreviewBrowserHost.APPARMOR_PROFILE,
-            )
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new BrowserSetupStepError({
-                    step: `write ${PreviewBrowserHost.APPARMOR_PROFILE_PATH}`,
-                    detail: cause.message,
-                  }),
-              ),
-            );
+        if (existingProfile === undefined) {
+          yield* fs.writeFileString(profilePath, PreviewBrowserHost.APPARMOR_PROFILE).pipe(
+            Effect.mapError(
+              (cause) =>
+                new BrowserSetupStepError({
+                  step: `write ${profilePath}`,
+                  detail: cause.message,
+                }),
+            ),
+          );
         }
-        yield* runStep("load the AppArmor profile", "apparmor_parser", [
-          "-r",
-          PreviewBrowserHost.APPARMOR_PROFILE_PATH,
-        ]);
+        yield* runStep("load the AppArmor profile", "apparmor_parser", ["-r", profilePath]);
         yield* Console.log(
-          profileOnDisk
-            ? `Reloaded the AppArmor profile at ${PreviewBrowserHost.APPARMOR_PROFILE_PATH} that allows Chrome's sandbox for Hobotnica's headless browser.`
-            : `Wrote and loaded the AppArmor profile at ${PreviewBrowserHost.APPARMOR_PROFILE_PATH} that allows Chrome's sandbox for Hobotnica's headless browser.`,
+          `${existingProfile === undefined ? "Wrote and loaded" : "Reloaded"} the AppArmor profile at ${profilePath} that allows Chrome's sandbox for Hobotnica's headless browser.`,
         );
       }
 

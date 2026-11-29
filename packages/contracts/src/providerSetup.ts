@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
   EnvironmentId,
@@ -112,6 +113,16 @@ export const ProviderAuthRespondInput = Schema.Struct({
 });
 export type ProviderAuthRespondInput = typeof ProviderAuthRespondInput.Type;
 
+const CredentialOwner = Schema.Literals(["provider", "hobotnica", "t3"]).pipe(
+  Schema.decodeTo(
+    Schema.Literals(["provider", "hobotnica"]),
+    SchemaTransformation.transform({
+      decode: (owner) => (owner === "t3" ? "hobotnica" : owner),
+      encode: (owner) => owner,
+    }),
+  ),
+);
+
 export const ProviderAuthState = Schema.Struct({
   instanceId: ProviderInstanceId,
   phase: Schema.Literals([
@@ -132,7 +143,7 @@ export const ProviderAuthState = Schema.Struct({
     ForwardCompatibleArray(ProviderAuthMethod).check(Schema.isMaxLength(32)),
   ),
   interaction: ForwardCompatibleOptional(Schema.NullOr(ProviderAuthInteraction)),
-  credentialOwner: ForwardCompatibleOptional(Schema.Literals(["provider", "t3"])),
+  credentialOwner: ForwardCompatibleOptional(CredentialOwner),
 });
 export type ProviderAuthState = typeof ProviderAuthState.Type;
 

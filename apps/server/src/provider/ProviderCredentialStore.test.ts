@@ -31,16 +31,18 @@ it.effect("isolates provider bindings and preserves opaque credentials", () =>
       Effect.provideService(ServerSecretStore.ServerSecretStore, secretStore),
     );
     const bytes = Uint8Array.from([0, 255, 128, 1]);
-    yield* a.set(bytes);
+    // Seed credentials under the key written by older releases.
+    const storedKey =
+      "provider-auth-db3cc9436c8272847fe0c152ba8b0d4695af90acd916f555649e17ba6efe6094";
+    data.set(storedKey, bytes);
     assert.deepStrictEqual(Option.getOrThrow(yield* a.get), bytes);
+    const updated = Uint8Array.from([1, 128, 255, 0]);
+    yield* a.set(updated);
+    assert.deepStrictEqual(data.get(storedKey), updated);
     assert.isTrue(Option.isNone(yield* b.get));
     assert.isTrue(Option.isNone(yield* c.get));
     assert.isFalse(a.binding.key.includes("/"));
-    // Stored credentials are found by this name, so it must not change between releases.
-    assert.strictEqual(
-      a.binding.key,
-      "provider-auth-db3cc9436c8272847fe0c152ba8b0d4695af90acd916f555649e17ba6efe6094",
-    );
+    assert.strictEqual(a.binding.key, storedKey);
     const long = yield* ProviderCredentialStore.make("a".repeat(64), "b".repeat(64)).pipe(
       Effect.provideService(ServerSecretStore.ServerSecretStore, secretStore),
     );

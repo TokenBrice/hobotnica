@@ -688,7 +688,7 @@ const devRunnerCli = Command.make("dev-runner", {
   ),
   t3Home: Flag.String("home-dir").pipe(
     Flag.withDescription(
-      "Explicit Hobotnica data directory; runtime state is stored under userdata. Defaults to .hobotnica/dev inside the repo or worktree; ambient HOBOTNICA_HOME and T3CODE_HOME are ignored and stock ~/.t3 is always rejected.",
+      "Explicit Hobotnica data directory; runtime state is stored under userdata. Defaults to .hobotnica/dev inside the repo or worktree; ambient home settings are ignored and stock ~/.t3 is always rejected.",
     ),
     Flag.optional,
     Flag.map(Option.getOrUndefined),
@@ -720,7 +720,7 @@ const devRunnerCli = Command.make("dev-runner", {
   ),
   host: Flag.String("host").pipe(
     Flag.withDescription(
-      "Server host/interface override (forwards to HOBOTNICA_HOST). Ambient T3CODE_HOST / HOBOTNICA_HOST is ignored so enclosing servers never leak bind settings.",
+      "Server host/interface override (forwards to HOBOTNICA_HOST). Ambient server host settings are ignored so enclosing servers never leak bind settings.",
     ),
     Flag.optional,
     Flag.map(Option.getOrUndefined),
@@ -728,7 +728,7 @@ const devRunnerCli = Command.make("dev-runner", {
   port: Flag.Int("port").pipe(
     Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
     Flag.withDescription(
-      "Server port override (forwards to HOBOTNICA_PORT). Ambient T3CODE_PORT / HOBOTNICA_PORT is ignored.",
+      "Server port override (forwards to HOBOTNICA_PORT). Ambient server port settings are ignored.",
     ),
     Flag.optional,
     Flag.map(Option.getOrUndefined),

@@ -6,7 +6,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
-import { runSqliteState } from "./t3-sqlite-state.ts";
+import { runSqliteState } from "./hobotnica-sqlite-state.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
 
@@ -25,11 +25,13 @@ const createFixtureDatabase = Effect.fn("createSqliteStateFixtureDatabase")(func
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: databasePath })));
 });
 
-it.layer(NodeServices.layer)("t3-sqlite-state", (it) => {
+it.layer(NodeServices.layer)("hobotnica-sqlite-state", (it) => {
   it.effect("enables checkpoint_fullfsync on its direct connection", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-fsync-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({
+        prefix: "hobotnica-sqlite-state-fsync-",
+      });
       yield* createFixtureDatabase(baseDir);
 
       const result = yield* runSqliteState({
@@ -51,7 +53,9 @@ it.layer(NodeServices.layer)("t3-sqlite-state", (it) => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-exec-" });
+        const baseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "hobotnica-sqlite-state-exec-",
+        });
         yield* createFixtureDatabase(baseDir);
 
         const mutation = yield* runSqliteState({
@@ -75,7 +79,7 @@ it.layer(NodeServices.layer)("t3-sqlite-state", (it) => {
         assert.equal(error._tag, "SqliteStateSharedHomeMutationError");
 
         const aliasParent = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-sqlite-state-alias-",
+          prefix: "hobotnica-sqlite-state-alias-",
         });
         const aliasBaseDir = path.join(aliasParent, "shared-home-alias");
         yield* fs.symlink(baseDir, aliasBaseDir);
@@ -97,7 +101,7 @@ it.layer(NodeServices.layer)("t3-sqlite-state", (it) => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-state-stock-" });
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-sqlite-state-stock-" });
         const fakeHome = path.join(root, "home");
         const stockT3 = path.join(fakeHome, ".t3");
         yield* fs.makeDirectory(fakeHome, { recursive: true });
@@ -116,6 +120,47 @@ it.layer(NodeServices.layer)("t3-sqlite-state", (it) => {
           }
         }
         assert.isFalse(yield* fs.exists(stockT3));
+      }),
+  );
+
+  it.effect(
+    "rejects a database or WAL sidecar hardlinked to stock ~/.t3 before opening SQLite",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "hobotnica-sqlite-state-hardlink-",
+        });
+        const fakeHome = path.join(root, "home");
+        const stockDir = path.join(fakeHome, ".t3", "userdata");
+        const stockDb = path.join(stockDir, "statev2.sqlite");
+        const stockWal = `${stockDb}-wal`;
+        yield* fs.makeDirectory(stockDir, { recursive: true });
+        yield* fs.writeFileString(stockDb, "stock-db");
+        yield* fs.writeFileString(stockWal, "stock-wal");
+
+        const baseDirDbLink = path.join(root, "db-link");
+        yield* fs.makeDirectory(path.join(baseDirDbLink, "userdata"), { recursive: true });
+        yield* fs.link(stockDb, path.join(baseDirDbLink, "userdata", "statev2.sqlite"));
+
+        const dbLinkError = yield* runSqliteState({
+          operation: "query",
+          baseDir: baseDirDbLink,
+          sql: "SELECT 1",
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.flip);
+        assert.equal(dbLinkError._tag, "StockT3HomeForbiddenError");
+
+        const baseDirWalLink = path.join(root, "wal-link");
+        yield* createFixtureDatabase(baseDirWalLink);
+        yield* fs.link(stockWal, path.join(baseDirWalLink, "userdata", "statev2.sqlite-wal"));
+
+        const walLinkError = yield* runSqliteState({
+          operation: "exec",
+          baseDir: baseDirWalLink,
+          sql: "DELETE FROM fixtures",
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.flip);
+        assert.equal(walLinkError._tag, "StockT3HomeForbiddenError");
       }),
   );
 });

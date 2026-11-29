@@ -15,7 +15,7 @@ import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
 import { splitsSurrogatePair } from "@hobotnica/shared/assistantCitations";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { fromLenientJson } from "@hobotnica/shared/schemaJson";
-import { parseT3ProjectFile } from "@hobotnica/shared/t3ProjectFile";
+import { parseProjectFile } from "@hobotnica/shared/projectFile";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -335,7 +335,7 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
     }
   }
   const ignored = (
-    (projectFileContents === null ? null : parseT3ProjectFile(projectFileContents))
+    (projectFileContents === null ? null : parseProjectFile(projectFileContents))
       ?.ignoreRepositories ?? []
   ).map((entry) => path.resolve(root, entry));
   // Everything the scan could find would be dropped, so skip the walk.
