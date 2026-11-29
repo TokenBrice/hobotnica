@@ -54,8 +54,8 @@ export function pinOrderKeyBetween(before: string | null, after: string | null):
 }
 
 /** Key for a newly pinned thread at the top of the pinned run: before the
-    smallest existing key, or a fresh key when there is none. Null when the
-    smallest key is corrupt; callers then send no key. */
+    smallest existing key, or a fresh key when there is none. Null only when
+    no key sorts before a corrupt smallest key; callers then send no key. */
 export function topOfPinnedRunOrderKey(
   existingKeys: Iterable<string | null | undefined>,
 ): string | null {
@@ -64,7 +64,11 @@ export function topOfPinnedRunOrderKey(
     if (key == null) continue;
     if (firstKey === null || key < firstKey) firstKey = key;
   }
-  return pinOrderKeyBetween(null, firstKey);
+  const between = pinOrderKeyBetween(null, firstKey);
+  if (between !== null || firstKey === null) return between;
+  // Nothing fits below a corrupt minimum like "a"; the leading tier still sorts ahead of plain keys.
+  const leadingKey = LEADING_ORDER_TIER + pinOrderMidpoint("", "");
+  return leadingKey < firstKey ? leadingKey : null;
 }
 
 export function generateSpreadPinOrderKeys(count: number): string[] {

@@ -34,13 +34,10 @@ export function ImageLightbox({
 
   useRestoreFocus(true, closeButtonRef);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles Escape, Tab focus trap, and arrow keys on window while lightbox modal is open
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles Tab focus trap and arrow keys on window while lightbox modal is open; Escape is owned by the App capture-phase arbiter
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      } else if (event.key === "Tab") {
+      if (event.key === "Tab") {
         handleModalFocusTrap(event, dialogRef.current);
       } else if (event.key === "ArrowLeft" && images.length > 1) {
         event.preventDefault();
@@ -54,7 +51,7 @@ export function ImageLightbox({
     return () => {
       globalThis.window?.removeEventListener("keydown", handleKeyDown);
     };
-  }, [images.length, onClose]);
+  }, [images.length]);
 
   const current = images[index];
   if (!current) return null;

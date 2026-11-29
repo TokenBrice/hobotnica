@@ -114,7 +114,11 @@ export function topOfPinnedOrderKey(
       firstKey = key;
     }
   }
-  return orderKeyBetween(null, firstKey);
+  const between = orderKeyBetween(null, firstKey);
+  if (between !== null || firstKey === null) return between;
+  // Nothing fits below a corrupt minimum like "a"; the leading tier still sorts ahead of plain keys.
+  const leadingKey = LEADING_ORDER_TIER + orderMidpoint("", "");
+  return compareOrderKey(leadingKey, firstKey) < 0 ? leadingKey : null;
 }
 
 export function isNoOpVisibleReorder(

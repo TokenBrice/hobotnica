@@ -503,7 +503,7 @@ export function PullRequestPopover({
 
         <div className="flex flex-wrap items-center gap-1.5 font-mono text-2xs">
           {detailAdditions !== undefined || detailDeletions !== undefined ? (
-            <span className="tabular-nums rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-2 py-0.5">
+            <span className="tabular-nums rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-2 py-0.5">
               <span className="text-[var(--status-success)]">+{detailAdditions ?? 0}</span>
               {" / "}
               <span className="text-[var(--status-failed)]">-{detailDeletions ?? 0}</span>
@@ -515,7 +515,7 @@ export function PullRequestPopover({
 
           {detailReviewDecision ? (
             <span
-              className={`rounded-[var(--radius-control)] px-2 py-0.5 ${
+              className={`rounded-[var(--radius-chip)] px-2 py-0.5 ${
                 detailReviewDecision === "approved"
                   ? "bg-[var(--status-success-surface)] text-[var(--status-success)]"
                   : detailReviewDecision === "changes-requested"
@@ -529,7 +529,7 @@ export function PullRequestPopover({
 
           {detailMergeability && detailMergeability !== "unknown" ? (
             <span
-              className={`rounded-[var(--radius-control)] px-2 py-0.5 ${
+              className={`rounded-[var(--radius-chip)] px-2 py-0.5 ${
                 detailMergeability === "conflicting"
                   ? "bg-[var(--status-failed-surface)] text-[var(--status-failed)]"
                   : "bg-[var(--surface-subtle)] text-[var(--ink-secondary)]"
@@ -548,7 +548,7 @@ export function PullRequestPopover({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-2xs text-[var(--ink-muted)]">
-            <span className="font-medium text-[var(--ink-secondary)]">Checks</span>
+            <span className="font-medium tracking-wider uppercase">Checks</span>
             <span className="tabular-nums font-mono">
               {loading ? "Loading..." : activeChecks ? `${activeChecks.checks.length}` : "0"}
             </span>
@@ -623,7 +623,7 @@ export function PullRequestPopover({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void runAction("ready")}
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--ink-primary)] px-2.5 text-2xs font-medium text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:opacity-40"
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-2.5 text-2xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
               >
                 {busyAction === "ready" ? "Marking ready..." : "Mark ready"}
               </button>
@@ -699,7 +699,7 @@ export function PullRequestPopover({
                     type="button"
                     disabled={busyAction !== null || headSha === null}
                     onClick={handleConfirmMerge}
-                    className="h-7 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-success)] px-2.5 text-2xs font-semibold text-[var(--surface-rail)] hover:opacity-90 disabled:opacity-40"
+                    className="h-7 cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-2.5 text-2xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
                   >
                     {busyAction === "merge"
                       ? "Merging..."
@@ -711,7 +711,7 @@ export function PullRequestPopover({
                   type="button"
                   disabled={busyAction !== null || headSha === null}
                   onClick={handleRequestConfirmMerge}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--ink-primary)] px-2.5 text-2xs font-medium text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-2.5 text-2xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <GitMerge className="h-3 w-3" aria-hidden="true" />
                   {headSha === null

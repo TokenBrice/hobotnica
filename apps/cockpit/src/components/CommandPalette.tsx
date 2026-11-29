@@ -6,13 +6,20 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   Columns2,
   Command,
+  Cpu,
+  ExternalLink,
   FolderPlus,
+  GitFork,
   Keyboard,
   LayoutPanelLeft,
   ListTodo,
   PanelRight,
+  Pin,
+  PinOff,
   Plus,
   Radio,
   RefreshCw,
@@ -21,13 +28,27 @@ import {
   Settings,
   SplitSquareHorizontal,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
-import { selectNextNeedsYouThreadId } from "../state/cockpitHelpers.ts";
+import {
+  newClientId,
+  resolvePreferredEditor,
+  selectNextNeedsYouThreadId,
+} from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { resolveCompareCandidateKeys, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { isListedOrchestratorThread, isThreadSettled } from "../state/shellReducer.ts";
+import { topOfPinnedOrderKey } from "../state/threadOrder.ts";
+import { selectVisibleStickyTodoPlan } from "../state/threadSync.ts";
 import {
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
@@ -42,6 +63,7 @@ const MAX_REMOTE_SEARCH_LENGTH = 200;
 const EMPTY_QUERY_PRIMARY_ACTION_COUNT = 6;
 const EMPTY_SUBAGENTS: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const EMPTY_PINNED_KEYS: ReadonlyArray<string> = [];
+const ICON_CLASS = "h-3.5 w-3.5 text-[var(--ink-secondary)]";
 
 interface ScopedRemoteSearchResult {
   readonly query: string;
@@ -55,6 +77,7 @@ interface ScopedRemoteSearchError {
 
 export interface CommandPaletteProps {
   readonly onStartDraft: (projectId?: string | null) => void;
+  readonly onOpenModelPicker?: (() => void) | undefined;
 }
 
 interface QuickActionEntry {
@@ -83,6 +106,12 @@ interface ThreadResultEntry {
 
 type PaletteEntry = QuickActionEntry | ThreadResultEntry;
 
+interface PaletteSection {
+  readonly label: string;
+  readonly entries: ReadonlyArray<PaletteEntry>;
+  readonly offset: number;
+}
+
 function isEntryDisabled(entry: PaletteEntry): boolean {
   return entry.kind === "action" && entry.disabled === true;
 }
@@ -92,10 +121,14 @@ function findFirstEnabledIndex(entries: ReadonlyArray<PaletteEntry>): number {
   return index === -1 ? 0 : index;
 }
 
-export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
+export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPaletteProps) {
   const shell = useCockpitStore((state) => state.shell);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const activeProjection = useCockpitStore((state) => state.activeThread.projection);
+  const activeShellThread = useCockpitStore((state) =>
+    state.activeThreadId ? (state.shell.threadsById[state.activeThreadId] ?? null) : null,
+  );
+  const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
   const compareOpen = useCockpitStore((state) => state.compareOpen);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagents = useCockpitStore((state) =>
@@ -107,6 +140,11 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     state.activeThreadId
       ? (state.pinnedCompareKeysByThreadId[state.activeThreadId] ?? EMPTY_PINNED_KEYS)
       : EMPTY_PINNED_KEYS,
+  );
+  const dismissedPlanKey = useCockpitStore((state) =>
+    state.activeThreadId
+      ? (state.dismissedCompletedPlanKeyByThreadId[state.activeThreadId] ?? null)
+      : null,
   );
   const selectThread = useCockpitStore((state) => state.selectThread);
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
@@ -120,6 +158,8 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
   const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
   const searchThreads = useCockpitStore((state) => state.searchThreads);
+  const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
+  const openInEditor = useCockpitStore((state) => state.openInEditor);
 
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -127,6 +167,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
   const [remoteError, setRemoteError] = useState<ScopedRemoteSearchError | null>(null);
   const [searching, setSearching] = useState(false);
 
+  const listboxId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -136,6 +177,11 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
   useRestoreFocus(true, inputRef);
 
   const hasActiveThread = activeThreadId !== null;
+  const hasVisiblePlan = useMemo(
+    () =>
+      hasActiveThread && selectVisibleStickyTodoPlan(activeProjection, dismissedPlanKey) !== null,
+    [activeProjection, dismissedPlanKey, hasActiveThread],
+  );
   const compareCandidateCount = useMemo(() => {
     if (!activeThreadId) return 0;
     const agents = selectFleetAgentsForThread({
@@ -203,7 +249,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         id: "action:new-thread",
         label: "New thread",
         keywords: "draft create compose start",
-        icon: <Plus className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <Plus className={ICON_CLASS} />,
         run: () => {
           const scopeProjectId = useCockpitStore.getState().selectedProjectFilterId;
           close();
@@ -215,7 +261,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         id: "action:add-project",
         label: "Add project",
         keywords: "project folder repo clone github workspace",
-        icon: <FolderPlus className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <FolderPlus className={ICON_CLASS} />,
         run: () => {
           close();
           openAddProjectModal();
@@ -227,7 +273,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         label: "Open Settings",
         keywords: "settings preferences general configuration",
         shortcut: "Ctrl+,",
-        icon: <Settings className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <Settings className={ICON_CLASS} />,
         run: () => {
           close();
           openSettingsModal("general");
@@ -239,7 +285,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         label: "Toggle Navigation Rail",
         keywords: "sidebar drawer threads projects zone 1 collapse",
         shortcut: "Ctrl+B",
-        icon: <LayoutPanelLeft className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <LayoutPanelLeft className={ICON_CLASS} />,
         run: () => {
           const state = useCockpitStore.getState();
           if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
@@ -261,7 +307,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         shortcut: "Alt+3",
         disabled: !hasActiveThread,
         disabledReason: "No active thread",
-        icon: <PanelRight className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <PanelRight className={ICON_CLASS} />,
         run: () => {
           const state = useCockpitStore.getState();
           if (state.activeThreadId) {
@@ -325,20 +371,13 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         label: "Toggle Run Control Bar / Tasklist",
         keywords: "tasklist task list run bar plan checklist steps",
         shortcut: "Alt+T",
-        disabled: !hasActiveThread,
-        disabledReason: "No active thread",
-        icon: <ListTodo className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        disabled: !hasVisiblePlan,
+        disabledReason: hasActiveThread ? "No task list" : "No active thread",
+        icon: <ListTodo className={ICON_CLASS} />,
         run: () => {
+          const threadId = useCockpitStore.getState().activeThreadId;
           close();
-          globalThis.window?.dispatchEvent(
-            new KeyboardEvent("keydown", {
-              key: "t",
-              code: "KeyT",
-              altKey: true,
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
+          if (threadId) useCockpitStore.getState().toggleRunControlBar(threadId);
         },
       },
       {
@@ -349,7 +388,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         shortcut: "Alt+C",
         disabled: !canCompare,
         disabledReason: hasActiveThread ? "Needs 2+ agents" : "No active thread",
-        icon: <Columns2 className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <Columns2 className={ICON_CLASS} />,
         run: () => {
           const state = useCockpitStore.getState();
           if (state.activeThreadId) {
@@ -379,7 +418,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         shortcut: "Alt+]",
         disabled: !hasActiveThread,
         disabledReason: "No active thread",
-        icon: <SplitSquareHorizontal className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <SplitSquareHorizontal className={ICON_CLASS} />,
         run: () => {
           const state = useCockpitStore.getState();
           const nextMode = state.halfTileMode === "inspect" ? "orchestrate" : "inspect";
@@ -414,7 +453,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         id: "action:configure-providers",
         label: "Configure Providers",
         keywords: "providers auth codex claude antigravity gemini glm login models",
-        icon: <Server className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <Server className={ICON_CLASS} />,
         run: () => {
           close();
           openSettingsModal("providers");
@@ -425,7 +464,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         id: "action:keyboard-shortcuts",
         label: "Keyboard Shortcuts",
         keywords: "keybindings hotkeys shortcuts azerty keys",
-        icon: <Keyboard className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <Keyboard className={ICON_CLASS} />,
         run: () => {
           close();
           openSettingsModal("keybindings");
@@ -436,7 +475,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         id: "action:claudeville-bridge",
         label: "ClaudeVille Bridge",
         keywords: "claudeville hyprland bridge telemetry focus",
-        icon: <Radio className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <Radio className={ICON_CLASS} />,
         run: () => {
           close();
           openSettingsModal("bridge");
@@ -447,7 +486,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         id: "action:refresh-providers",
         label: "Refresh Providers",
         keywords: "models health quota reload status",
-        icon: <RefreshCw className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />,
+        icon: <RefreshCw className={ICON_CLASS} />,
         run: () => {
           close();
           void refreshProviders({ fresh: true, refreshModels: true }).catch(() => undefined);
@@ -459,6 +498,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     compareCandidateCount,
     compareOpen,
     hasActiveThread,
+    hasVisiblePlan,
     inspectSubagent,
     onStartDraft,
     openAddProjectModal,
@@ -475,28 +515,149 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     threadSubagents,
   ]);
 
+  const activeThread = activeProjection?.thread ?? activeShellThread;
+  const activeThreadCwd = activeThread
+    ? (activeThread.worktreePath ??
+      shell.projectsById[activeThread.projectId]?.workspaceRoot ??
+      null)
+    : null;
+
+  const threadActions = useMemo<ReadonlyArray<QuickActionEntry>>(() => {
+    const close = () => setCommandPaletteOpen(false);
+    const composerActions: Array<QuickActionEntry> = onOpenModelPicker
+      ? [
+          {
+            kind: "action",
+            id: "action:switch-model",
+            label: "Switch model",
+            keywords: "model provider picker effort runtime",
+            shortcut: "Alt+M",
+            icon: <Cpu className={ICON_CLASS} />,
+            run: () => {
+              close();
+              onOpenModelPicker();
+            },
+          },
+        ]
+      : [];
+    if (!activeThread) return composerActions;
+    const threadId = activeThread.id;
+    const settled = isThreadSettled(activeThread);
+    const pinned = (activeThread.pinnedAt ?? activeShellThread?.pinnedAt) != null;
+    const actions: Array<QuickActionEntry> = [
+      ...composerActions,
+      {
+        kind: "action",
+        id: "action:toggle-settle",
+        label: settled ? "Move thread to active" : "Settle thread",
+        keywords: "settle archive done unsettle restore active",
+        icon: settled ? (
+          <ArchiveRestore className={ICON_CLASS} />
+        ) : (
+          <Archive className={ICON_CLASS} />
+        ),
+        run: () => {
+          close();
+          void dispatchCommand(
+            settled
+              ? { type: "thread.unsettle", commandId: newClientId("cmd"), threadId, reason: "user" }
+              : { type: "thread.settle", commandId: newClientId("cmd"), threadId },
+          ).catch(() => undefined);
+        },
+      },
+    ];
+    if (pinned || !settled) {
+      actions.push({
+        kind: "action",
+        id: "action:toggle-pin",
+        label: pinned ? "Unpin thread" : "Pin thread",
+        keywords: "pin unpin favorite top",
+        icon: pinned ? <PinOff className={ICON_CLASS} /> : <Pin className={ICON_CLASS} />,
+        run: () => {
+          close();
+          if (pinned) {
+            void dispatchCommand({
+              type: "thread.unpin",
+              commandId: newClientId("cmd"),
+              threadId,
+            }).catch(() => undefined);
+            return;
+          }
+          const orderKey = topOfPinnedOrderKey(
+            Object.values(useCockpitStore.getState().shell.threadsById),
+          );
+          void dispatchCommand({
+            type: "thread.pin",
+            commandId: newClientId("cmd"),
+            threadId,
+            ...(orderKey ? { orderKey } : {}),
+          }).catch(() => undefined);
+        },
+      });
+    }
+    actions.push(
+      {
+        kind: "action",
+        id: "action:fork-thread",
+        label: "Fork thread",
+        keywords: "fork branch copy duplicate",
+        icon: <GitFork className={ICON_CLASS} />,
+        run: () => {
+          close();
+          const targetThreadId = newClientId("thread");
+          void dispatchCommand({
+            type: "thread.fork",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: newClientId("cmd"),
+            sourceThreadId: threadId,
+            targetThreadId,
+            sourcePoint: { type: "latest_stable" },
+          })
+            .then(() => selectThread(targetThreadId))
+            .catch(() => undefined);
+        },
+      },
+      {
+        kind: "action",
+        id: "action:open-in-editor",
+        label: "Open in editor",
+        keywords: "editor vscode cursor zed workspace worktree code",
+        disabled: activeThreadCwd === null,
+        disabledReason: "No workspace",
+        icon: <ExternalLink className={ICON_CLASS} />,
+        run: () => {
+          close();
+          if (!activeThreadCwd) return;
+          const editor = resolvePreferredEditor(availableEditors);
+          void openInEditor({ editor, cwd: activeThreadCwd }).catch(() => undefined);
+        },
+      },
+    );
+    return actions;
+  }, [
+    activeShellThread?.pinnedAt,
+    activeThread,
+    activeThreadCwd,
+    availableEditors,
+    dispatchCommand,
+    onOpenModelPicker,
+    openInEditor,
+    selectThread,
+    setCommandPaletteOpen,
+  ]);
+
   const trimmedQuery = query.trim();
   const isEmptyQuery = trimmedQuery.length === 0;
 
   const filteredActions = useMemo(() => {
     const lower = trimmedQuery.toLowerCase();
-    if (lower.length === 0) return quickActions;
-    return quickActions.filter(
-      (action) =>
-        action.label.toLowerCase().includes(lower) ||
-        action.keywords.toLowerCase().includes(lower) ||
-        (action.shortcut?.toLowerCase().includes(lower) ?? false),
-    );
-  }, [quickActions, trimmedQuery]);
-
-  const primaryEmptyActions = useMemo(
-    () => (isEmptyQuery ? filteredActions.slice(0, EMPTY_QUERY_PRIMARY_ACTION_COUNT) : []),
-    [filteredActions, isEmptyQuery],
-  );
-  const secondaryEmptyActions = useMemo(
-    () => (isEmptyQuery ? filteredActions.slice(EMPTY_QUERY_PRIMARY_ACTION_COUNT) : []),
-    [filteredActions, isEmptyQuery],
-  );
+    const matches = (action: QuickActionEntry) =>
+      action.label.toLowerCase().includes(lower) ||
+      action.keywords.toLowerCase().includes(lower) ||
+      (action.shortcut?.toLowerCase().includes(lower) ?? false);
+    return [...threadActions, ...quickActions].filter(matches);
+  }, [quickActions, threadActions, trimmedQuery]);
 
   const threadResults = useMemo<ReadonlyArray<ThreadResultEntry>>(() => {
     const trimmed = trimmedQuery.toLowerCase();
@@ -584,13 +745,32 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
       ? remoteError.message
       : null;
 
-  const allEntries = useMemo<ReadonlyArray<PaletteEntry>>(
-    () =>
-      isEmptyQuery
-        ? [...primaryEmptyActions, ...threadResults, ...secondaryEmptyActions]
-        : [...filteredActions, ...threadResults],
-    [filteredActions, isEmptyQuery, primaryEmptyActions, secondaryEmptyActions, threadResults],
-  );
+  const sections = useMemo<ReadonlyArray<PaletteSection>>(() => {
+    const groups: ReadonlyArray<Omit<PaletteSection, "offset">> = isEmptyQuery
+      ? [
+          {
+            label: "Quick Actions",
+            entries: quickActions.slice(0, EMPTY_QUERY_PRIMARY_ACTION_COUNT),
+          },
+          { label: activeThread ? "This Thread" : "Draft", entries: threadActions },
+          { label: "Recent Threads", entries: threadResults },
+          { label: "More Actions", entries: quickActions.slice(EMPTY_QUERY_PRIMARY_ACTION_COUNT) },
+        ]
+      : [
+          { label: "Actions", entries: filteredActions },
+          { label: "Threads", entries: threadResults },
+        ];
+    let offset = 0;
+    return groups
+      .filter((group) => group.entries.length > 0)
+      .map((group) => {
+        const section = { ...group, offset };
+        offset += group.entries.length;
+        return section;
+      });
+  }, [activeThread, filteredActions, isEmptyQuery, quickActions, threadActions, threadResults]);
+
+  const allEntries = useMemo(() => sections.flatMap((section) => section.entries), [sections]);
 
   const firstEnabledIndex = useMemo(() => findFirstEnabledIndex(allEntries), [allEntries]);
 
@@ -656,6 +836,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
       return;
     }
     if (event.key === "Enter") {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       executeEntry(allEntries[clampedIndex]);
     }
@@ -666,10 +847,12 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     return (
       <button
         key={action.id}
+        id={`${listboxId}-${flatIndex}`}
         ref={(el) => {
           optionRefs.current[flatIndex] = el;
         }}
         type="button"
+        tabIndex={-1}
         role="option"
         aria-selected={isActive}
         aria-disabled={action.disabled || undefined}
@@ -711,10 +894,12 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
     return (
       <button
         key={entry.id}
+        id={`${listboxId}-${flatIndex}`}
         ref={(el) => {
           optionRefs.current[flatIndex] = el;
         }}
         type="button"
+        tabIndex={-1}
         role="option"
         aria-selected={isActive}
         onMouseEnter={() => setSelectedIndex(flatIndex)}
@@ -800,6 +985,13 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
             }}
             placeholder="Type a command or search threads..."
             aria-label="Search commands and threads"
+            role="combobox"
+            aria-expanded={allEntries.length > 0}
+            aria-controls={listboxId}
+            aria-autocomplete="list"
+            aria-activedescendant={
+              allEntries.length > 0 ? `${listboxId}-${clampedIndex}` : undefined
+            }
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
           {searching && trimmedQuery.length >= MIN_REMOTE_SEARCH_LENGTH ? (
@@ -823,6 +1015,7 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
         ) : null}
 
         <div
+          id={listboxId}
           role="listbox"
           aria-label="Command palette results"
           className="max-h-[55vh] overflow-x-hidden overflow-y-auto p-1.5"
@@ -831,73 +1024,22 @@ export function CommandPalette({ onStartDraft }: CommandPaletteProps) {
             <div className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">
               No matching commands or threads.
             </div>
-          ) : isEmptyQuery ? (
-            <div className="space-y-2.5">
-              {primaryEmptyActions.length > 0 ? (
-                <div>
-                  <div className="px-2 py-1 text-2xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
-                    Quick Actions
-                  </div>
-                  <div className="space-y-0.5">
-                    {primaryEmptyActions.map((action, index) => renderActionRow(action, index))}
-                  </div>
-                </div>
-              ) : null}
-
-              {threadResults.length > 0 ? (
-                <div>
-                  <div className="px-2 py-1 text-2xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
-                    Recent Threads
-                  </div>
-                  <div className="space-y-0.5">
-                    {threadResults.map((entry, localIndex) =>
-                      renderThreadRow(entry, primaryEmptyActions.length + localIndex),
-                    )}
-                  </div>
-                </div>
-              ) : null}
-
-              {secondaryEmptyActions.length > 0 ? (
-                <div>
-                  <div className="px-2 py-1 text-2xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
-                    More Actions
-                  </div>
-                  <div className="space-y-0.5">
-                    {secondaryEmptyActions.map((action, localIndex) =>
-                      renderActionRow(
-                        action,
-                        primaryEmptyActions.length + threadResults.length + localIndex,
-                      ),
-                    )}
-                  </div>
-                </div>
-              ) : null}
-            </div>
           ) : (
             <div className="space-y-2.5">
-              {filteredActions.length > 0 ? (
-                <div>
-                  <div className="px-2 py-1 text-2xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
-                    Actions
+              {sections.map((section) => (
+                <div key={section.label} role="group" aria-label={section.label}>
+                  <div className="px-2 py-1 text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
+                    {section.label}
                   </div>
                   <div className="space-y-0.5">
-                    {filteredActions.map((action, index) => renderActionRow(action, index))}
-                  </div>
-                </div>
-              ) : null}
-
-              {threadResults.length > 0 ? (
-                <div>
-                  <div className="px-2 py-1 text-2xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
-                    Threads
-                  </div>
-                  <div className="space-y-0.5">
-                    {threadResults.map((entry, localIndex) =>
-                      renderThreadRow(entry, filteredActions.length + localIndex),
+                    {section.entries.map((entry, index) =>
+                      entry.kind === "action"
+                        ? renderActionRow(entry, section.offset + index)
+                        : renderThreadRow(entry, section.offset + index),
                     )}
                   </div>
                 </div>
-              ) : null}
+              ))}
             </div>
           )}
         </div>

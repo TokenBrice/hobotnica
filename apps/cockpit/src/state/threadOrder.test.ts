@@ -136,10 +136,50 @@ describe("threadOrder", () => {
     expect(key).not.toBeNull();
     expect(key! < "g").toBe(true);
 
-    // Trailing 'a' is corrupt because nothing can sort immediately before it; callers omit key.
+    expect(topOfPinnedOrderKey([makeThread("u-2", "proj-1", { pinOrderKey: "c" })])).toBe("n");
+  });
+
+  it("pins above the lowest lexical boundary key 'a' via the leading tier instead of dropping the key", () => {
+    const keyed = makeThread("p-a", "proj-1", { pinnedAt: T0, pinOrderKey: "a" });
+    const key = topOfPinnedOrderKey([keyed]);
+    expect(key).toBe("0n");
+
+    const pinned = makeThread("p-new", "proj-1", { pinnedAt: T0, pinOrderKey: key });
+    const flat = selectFlatNavThreads(makeShell([keyed, pinned]));
+    expect(flat.pinned.map((entry) => entry.thread.id)).toEqual(["p-new", "p-a"]);
+
+    // Uppercase or digit keys from foreign writers still get a strictly smaller leading-tier key.
+    for (const foreign of ["A", "1", "Zz"]) {
+      const next = topOfPinnedOrderKey([
+        makeThread("p-foreign", "proj-1", { pinnedAt: T0, pinOrderKey: foreign }),
+      ]);
+      expect(next).not.toBeNull();
+      expect(next! < foreign).toBe(true);
+    }
+
+    // Leading-tier minimum with no room below ("0a") yields no key rather than a colliding one.
     expect(
-      topOfPinnedOrderKey([makeThread("p-bad", "proj-1", { pinnedAt: T0, pinOrderKey: "a" })]),
+      topOfPinnedOrderKey([makeThread("p-0a", "proj-1", { pinnedAt: T0, pinOrderKey: "0a" })]),
     ).toBeNull();
+  });
+
+  it("keeps producing unique, strictly descending top keys across repeated pins from the 'a' boundary", () => {
+    const threads: WireOrchestrationV2ThreadShell[] = [
+      makeThread("p-0", "proj-1", { pinnedAt: T0, pinOrderKey: "a" }),
+    ];
+    let previous = "a";
+    for (let idx = 1; idx <= 40; idx += 1) {
+      const key = topOfPinnedOrderKey(threads);
+      expect(key, `pin #${idx}`).not.toBeNull();
+      expect(key! < previous).toBe(true);
+      expect(threads.some((thread) => thread.pinOrderKey === key)).toBe(false);
+      threads.push(makeThread(`p-${idx}`, "proj-1", { pinnedAt: T0, pinOrderKey: key }));
+      previous = key!;
+    }
+    const flat = selectFlatNavThreads(makeShell(threads));
+    expect(flat.pinned.map((entry) => entry.thread.id)).toEqual(
+      threads.map((thread) => thread.id).toReversed(),
+    );
   });
 
   it("reorders every (from, to, placement) pair in active lists across unkeyed, keyed, and mixed tiers", () => {

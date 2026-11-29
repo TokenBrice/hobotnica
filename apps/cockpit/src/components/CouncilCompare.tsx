@@ -63,6 +63,8 @@ const EMPTY_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const EMPTY_STRINGS: ReadonlyArray<string> = [];
 const SINGLE_COLUMN_MAX_WIDTH_PX = 780;
 const TWO_COLUMN_MAX_WIDTH_PX = 1240;
+const COLUMN_ICON_BUTTON_CLASS =
+  "inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]";
 
 const PRIORITY_HEADING_KEYS: ReadonlyArray<string> = [
   "verdict",
@@ -99,6 +101,12 @@ function resolveMaxColumnsForWidth(widthPx: number): 1 | 2 | 3 {
   if (widthPx < SINGLE_COLUMN_MAX_WIDTH_PX) return 1;
   if (widthPx < TWO_COLUMN_MAX_WIDTH_PX) return 2;
   return 3;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
 }
 
 function readIsHalfTileViewport(): boolean {
@@ -481,10 +489,21 @@ export function CouncilCompare({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes Council Compare takeover when Escape is pressed
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setCompareOpen(false);
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        isEditableElement(event.target) ||
+        useCockpitStore.getState().navOverlayOpen
+      ) {
+        return;
       }
+      event.preventDefault();
+      setCompareOpen(false);
     };
     globalThis.window?.addEventListener("keydown", handleKeyDown);
     return () => {
@@ -678,7 +697,7 @@ export function CouncilCompare({
                 type="button"
                 aria-label="Open navigation rail (Alt+1)"
                 onClick={handleOpenNav}
-                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 {isSidebarCollapsed ? (
                   <PanelLeftOpen className="h-4 w-4" />
@@ -703,7 +722,7 @@ export function CouncilCompare({
               disabled={visibleCount === 0}
               onClick={handleCopyDigest}
               aria-label={`Copy digest for ${visibleCount} visible ${visibleCount === 1 ? "column" : "columns"}`}
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
             >
               {copiedDigest ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               <span>{copiedDigest ? "Copied" : `Copy Digest (${visibleCount} visible)`}</span>
@@ -714,7 +733,7 @@ export function CouncilCompare({
               disabled={visibleCount === 0}
               onClick={handleInsertDigest}
               aria-label={`Insert digest for ${visibleCount} visible ${visibleCount === 1 ? "column" : "columns"} into Composer`}
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--ink-primary)] px-3 text-xs font-medium text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:opacity-40"
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
               <span>Insert Digest ({visibleCount} visible)</span>
@@ -722,11 +741,11 @@ export function CouncilCompare({
 
             <button
               type="button"
+              aria-label="Close Council Compare (Esc)"
               onClick={() => setCompareOpen(false)}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3.5 w-3.5" />
-              <span>Close (Esc)</span>
             </button>
           </div>
         </div>
@@ -755,7 +774,7 @@ export function CouncilCompare({
                   aria-pressed={isOpen}
                   data-verdict-seat-key={seat.entry.key}
                   onClick={() => handleToggleSeat(seat.entry.key)}
-                  className={`flex max-w-[260px] shrink-0 cursor-pointer items-stretch gap-2 rounded-lg px-2 py-1.5 text-left ${
+                  className={`flex max-w-[260px] shrink-0 cursor-pointer items-stretch gap-2 rounded-[var(--radius-card)] px-2 py-1.5 text-left ${
                     isOpen
                       ? "bg-[var(--surface-active)]"
                       : "bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)]"
@@ -833,14 +852,14 @@ export function CouncilCompare({
             <div
               role="status"
               aria-live="polite"
-              className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)]"
+              className="flex items-center justify-between gap-2 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)]"
             >
               <span className="min-w-0 truncate font-mono">{columnSelection.notice}</span>
               <button
                 type="button"
                 aria-label="Dismiss column limit notice"
                 onClick={() => setColumnSelection((prev) => ({ ...prev, notice: null }))}
-                className="shrink-0 cursor-pointer rounded-md p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -868,7 +887,7 @@ export function CouncilCompare({
                     key={pill.key}
                     type="button"
                     onClick={() => handleSyncAllToSection(pill.key)}
-                    className={`shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-2xs ${
+                    className={`shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs ${
                       active
                         ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
                         : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -931,56 +950,30 @@ export function CouncilCompare({
               <article
                 key={seat.entry.key}
                 data-compare-column-key={seat.entry.key}
-                className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]"
+                className="flex min-h-0 flex-col overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]"
               >
-                <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-panel)]/50 px-3 py-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <AgentPortrait
-                        provider={provider}
-                        model={seat.entry.model}
-                        effort={seat.entry.effort}
-                        threadId={seat.entry.childThreadId ?? seat.entry.owningThreadId}
-                        nativeSessionId={seat.entry.nativeSessionId}
-                        subagentId={seat.entry.subagentId}
-                        size={20}
-                        fallbackIconSize={12}
-                        framed={true}
-                        dimmed={seat.status.isTerminal}
-                        statusDotColorVar={seat.status.dotColorVar}
-                        statusActive={seat.status.isActive && !seat.status.needsOperatorAttention}
-                        statusRingClass="ring-[var(--surface-panel)]"
-                      />
-                      <h3 className="truncate text-xs font-medium text-[var(--ink-primary)]">
-                        {seat.entry.title}
-                      </h3>
-                      {modelEffort ? (
-                        <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-                          {modelEffort}
-                        </span>
-                      ) : null}
-                    </div>
+                <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-panel)]/50 px-3 py-2">
+                  <div className="flex items-center gap-1.5">
+                    <AgentPortrait
+                      provider={provider}
+                      model={seat.entry.model}
+                      effort={seat.entry.effort}
+                      threadId={seat.entry.childThreadId ?? seat.entry.owningThreadId}
+                      nativeSessionId={seat.entry.nativeSessionId}
+                      subagentId={seat.entry.subagentId}
+                      size={20}
+                      fallbackIconSize={12}
+                      framed={true}
+                      dimmed={seat.status.isTerminal}
+                      statusDotColorVar={seat.status.dotColorVar}
+                      statusActive={seat.status.isActive && !seat.status.needsOperatorAttention}
+                      statusRingClass="ring-[var(--surface-panel)]"
+                    />
+                    <h3 className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--ink-primary)]">
+                      {seat.entry.title}
+                    </h3>
 
-                    <div className="flex shrink-0 items-center gap-1">
-                      <span
-                        className={`rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs font-medium ${badge.className}`}
-                      >
-                        {badge.label}
-                      </span>
-
-                      <ElapsedTimer
-                        startedAtMs={seat.entry.startedAtMs}
-                        completedAtMs={effectiveCompletedAtMs}
-                        format={seat.status.isActive ? "detailed" : "compact"}
-                        className="font-mono text-2xs text-[var(--ink-muted)]"
-                      />
-
-                      {totalTokens !== null ? (
-                        <span className="tabular-nums font-mono text-2xs text-[var(--ink-muted)]">
-                          {formatCompactTokens(totalTokens)} tok
-                        </span>
-                      ) : null}
-
+                    <div className="flex shrink-0 items-center gap-0.5 text-[var(--ink-muted)]">
                       {seat.headings.length > 0 ? (
                         <button
                           type="button"
@@ -992,14 +985,14 @@ export function CouncilCompare({
                               [seat.entry.key]: !outlineOpen,
                             }))
                           }
-                          className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-2xs ${
+                          className={`${COLUMN_ICON_BUTTON_CLASS} ${
                             outlineOpen
                               ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                              : ""
                           }`}
                         >
                           <List className="h-3 w-3" />
-                          <span>Outline ({seat.headings.length})</span>
+                          <span className="sr-only">Outline ({seat.headings.length})</span>
                         </button>
                       ) : null}
 
@@ -1007,10 +1000,9 @@ export function CouncilCompare({
                         type="button"
                         aria-label={`Inspect ${seat.entry.title}`}
                         onClick={() => handleInspectSeat(seat.entry)}
-                        className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                        className={COLUMN_ICON_BUTTON_CLASS}
                       >
                         <Eye className="h-3 w-3" />
-                        <span>Inspect</span>
                       </button>
 
                       <button
@@ -1022,10 +1014,8 @@ export function CouncilCompare({
                             : `Pin ${seat.entry.title} for compare`
                         }
                         onClick={() => togglePinForCompare(threadId, seat.entry.key)}
-                        className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-md ${
-                          isPinned
-                            ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                            : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                        className={`${COLUMN_ICON_BUTTON_CLASS} ${
+                          isPinned ? "bg-[var(--surface-active)] text-[var(--ink-primary)]" : ""
                         }`}
                       >
                         <Pin className="h-3 w-3" />
@@ -1036,12 +1026,32 @@ export function CouncilCompare({
                           type="button"
                           aria-label={`Hide ${seat.entry.title} column`}
                           onClick={() => handleToggleSeat(seat.entry.key)}
-                          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                          className={COLUMN_ICON_BUTTON_CLASS}
                         >
                           <X className="h-3 w-3" />
                         </button>
                       ) : null}
                     </div>
+                  </div>
+
+                  <div className="flex min-w-0 items-center gap-1.5 pl-[26px] font-mono text-2xs text-[var(--ink-muted)]">
+                    <span
+                      className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 font-medium ${badge.className}`}
+                    >
+                      {badge.label}
+                    </span>
+                    {modelEffort ? <span className="min-w-0 truncate">{modelEffort}</span> : null}
+                    <ElapsedTimer
+                      startedAtMs={seat.entry.startedAtMs}
+                      completedAtMs={effectiveCompletedAtMs}
+                      format={seat.status.isActive ? "detailed" : "compact"}
+                      className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
+                    />
+                    {totalTokens !== null ? (
+                      <span className="tabular-nums shrink-0">
+                        {formatCompactTokens(totalTokens)} tok
+                      </span>
+                    ) : null}
                   </div>
 
                   {outlineOpen && seat.headings.length > 0 ? (
@@ -1056,7 +1066,7 @@ export function CouncilCompare({
                             key={heading.id}
                             type="button"
                             onClick={() => handleColumnOutlineClick(seat.entry.key, heading)}
-                            className={`cursor-pointer rounded-md px-1.5 py-0.5 text-2xs ${
+                            className={`cursor-pointer rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs ${
                               isFocused
                                 ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
                                 : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -1070,7 +1080,7 @@ export function CouncilCompare({
                         <button
                           type="button"
                           onClick={() => handleSyncAllToSection(focusedLocalHeading.normalizedKey)}
-                          className="ml-auto cursor-pointer rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                          className="ml-auto cursor-pointer rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                         >
                           Sync all
                         </button>

@@ -9,7 +9,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
@@ -214,17 +214,16 @@ describe("ModelPicker", () => {
             model: "claude-opus-4-6",
             options: [{ id: "effort", value: "xhigh" }],
           }}
-          runtimeMode="full-access"
           interactionMode="default"
           onChangeModelSelection={vi.fn()}
           onChangeInteractionMode={vi.fn()}
-          onChangeRuntimeMode={vi.fn()}
         />,
       );
     });
 
     const trigger = container.querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']");
     expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute("aria-label")).toBe("Select provider and model");
     const svg = trigger?.querySelector("svg[data-provider-icon='claude']");
     expect(svg).not.toBeNull();
     expect(trigger?.textContent).toContain("Opus 4.6");
@@ -246,11 +245,9 @@ describe("ModelPicker", () => {
         <ModelPicker
           providers={providers}
           modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
-          runtimeMode="auto"
           interactionMode="default"
           onChangeModelSelection={vi.fn()}
           onChangeInteractionMode={vi.fn()}
-          onChangeRuntimeMode={vi.fn()}
         />,
       );
     });
@@ -328,8 +325,8 @@ describe("ModelPicker", () => {
     expect(filteredRows).toHaveLength(2);
     expect(filteredRows[0]?.textContent).toContain("GPT-5.4");
     expect(filteredRows[1]?.textContent).toContain("GPT-5.4 Mini");
-    expect(filteredRows[0]?.textContent).toContain("Ctrl+1");
-    expect(filteredRows[1]?.textContent).toContain("Ctrl+2");
+    expect(filteredRows[0]?.textContent).not.toContain("Ctrl+");
+    expect(filteredRows[1]?.textContent).not.toContain("Ctrl+");
 
     // Starring calls toggleModelFavorite without closing or selecting.
     const starBtn = container.querySelector<HTMLButtonElement>(
@@ -391,13 +388,9 @@ describe("ModelPicker", () => {
     expect(bubbleSpy).not.toHaveBeenCalled();
   });
 
-  it("always keeps GLM discoverable when unconfigured and opens Settings to providers tab", async () => {
+  it("lists only configured providers in the rail, with no placeholder GLM tab", async () => {
     const providers = [makeCodexProvider(), makeClaudeProvider()];
-    const openSettingsModal = vi.fn();
-    useCockpitStore.setState({
-      settings: makeMinimalSettings([]),
-      openSettingsModal,
-    });
+    useCockpitStore.setState({ settings: makeMinimalSettings([]) });
 
     act(() => {
       root.render(
@@ -412,37 +405,20 @@ describe("ModelPicker", () => {
     const trigger = container.querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']")!;
     await openPopoverAndFlush(trigger);
 
-    const glmTab = container.querySelector<HTMLButtonElement>(
-      'button[role="tab"][data-rail-provider="glm"]',
-    );
-    expect(glmTab).not.toBeNull();
-    expect(glmTab?.getAttribute("title")).toBe("GLM (Z.AI): Not configured");
-    expect(glmTab?.className).toContain("opacity-60");
-
-    act(() => {
-      glmTab!.click();
-    });
-    expect(container.textContent).toContain("GLM (Z.AI) isn't configured yet");
-
-    const configureBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
-      btn.textContent?.includes("Configure GLM in Settings"),
-    );
-    expect(configureBtn).toBeDefined();
-
-    act(() => {
-      configureBtn!.click();
-    });
-    expect(openSettingsModal).toHaveBeenCalledWith("providers");
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('button[role="tab"][data-rail-provider="glm"]')).toBeNull();
+    expect(container.textContent).not.toContain("isn't configured yet");
+    const railProviders = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="tab"][data-rail-provider]'),
+    ).map((tab) => tab.dataset.railProvider);
+    expect(railProviders).toEqual(["codex", "claude"]);
   });
 
-  it("derives Pane 3 options from the highlighted/previewed model, sanitizes options across model switches, groups legacy models, and uses custom permissions menu", async () => {
+  it("derives Pane 3 options from the highlighted/previewed model, sanitizes options across model switches, groups legacy models, and leaves permissions to the Composer", async () => {
     const providers = [makeCodexProvider(), makeClaudeProvider()];
     const selectedHistory: WireModelSelection[] = [];
     const onChangeModelSelection = vi.fn((next: WireModelSelection) => {
       selectedHistory.push(next);
     });
-    const onChangeRuntimeMode = vi.fn();
     const onChangeInteractionMode = vi.fn();
     useCockpitStore.setState({ settings: makeMinimalSettings([]) });
 
@@ -458,10 +434,8 @@ describe("ModelPicker", () => {
               { id: "fastMode", value: true },
             ],
           }}
-          runtimeMode="full-access"
           interactionMode="default"
           onChangeModelSelection={onChangeModelSelection}
-          onChangeRuntimeMode={onChangeRuntimeMode}
           onChangeInteractionMode={onChangeInteractionMode}
         />,
       );
@@ -569,25 +543,8 @@ describe("ModelPicker", () => {
       options: [{ id: "reasoningEffort", value: "medium" }],
     });
 
-    // Footer custom upward-opening Permissions menu & Default | Plan segmented toggle.
-    const permBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Runtime permission mode"]',
-    )!;
-    act(() => {
-      permBtn.click();
-    });
-    expect(container.querySelector('[role="menu"]')).not.toBeNull();
-    expect(container.textContent).toContain(
-      "Approve routine edits and safe commands automatically.",
-    );
-    const autoModeItem = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
-    ).find((btn) => btn.textContent?.includes("Auto"))!;
-    act(() => {
-      autoModeItem.click();
-    });
-    expect(onChangeRuntimeMode).toHaveBeenCalledWith("auto");
-    expect(container.querySelector('[role="menu"]')).toBeNull();
+    // Permissions live only in the Composer pill; the footer keeps the Default | Plan segmented toggle.
+    expect(container.querySelector('button[aria-label="Runtime permission mode"]')).toBeNull();
 
     const planBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[aria-label="Interaction mode"] button'),
@@ -1090,7 +1047,7 @@ describe("ModelPicker", () => {
     }
   });
 
-  it("does not hijack Pane 3 options on diagonal mouse hover across Pane 2 rows, keeps shortcut legend visible with runtimeMode, honors compact trigger width, and keeps Favorite stars visible", async () => {
+  it("does not hijack Pane 3 options on diagonal mouse hover across Pane 2 rows, keeps shortcut legend visible, honors compact trigger width, and keeps Favorite stars visible", async () => {
     const providers = [makeCodexProvider(), makeClaudeProvider()];
     const onChangeModelSelection = vi.fn();
     useCockpitStore.setState({
@@ -1105,11 +1062,9 @@ describe("ModelPicker", () => {
         <ModelPicker
           providers={providers}
           modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
-          runtimeMode="auto"
           interactionMode="default"
           compact={true}
           onChangeModelSelection={onChangeModelSelection}
-          onChangeRuntimeMode={vi.fn()}
           onChangeInteractionMode={vi.fn()}
         />,
       );
@@ -1149,7 +1104,7 @@ describe("ModelPicker", () => {
     });
     expect(optionsHeader()).toBe("Configuring: 5.4 Mini");
 
-    // Keyboard shortcut legend renders visibly in footer even when runtimeMode selector is present.
+    // Keyboard shortcut legend renders visibly in footer as the single Ctrl+1-9 hint.
     const legend = container.querySelector('[data-shortcut-legend="true"]');
     expect(legend).not.toBeNull();
     expect(legend?.textContent).toContain("Ctrl+1–9");
@@ -1180,5 +1135,93 @@ describe("ModelPicker", () => {
     const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
     expect(listbox.className).toContain("overflow-x-hidden");
     expect(listbox.className).toContain("overflow-y-auto");
+  });
+
+  it("flips below the trigger when the top would clip and caps its height to the viewport at high zoom", async () => {
+    const providers = [makeCodexProvider(), makeClaudeProvider()];
+    useCockpitStore.setState({ settings: makeMinimalSettings([]) });
+    let anchorTop = 40;
+    let viewportHeight = 900;
+    let naturalHeight = 398;
+    const resizeCallbacks = new Map<Element, () => void>();
+    class MockResizeObserver {
+      readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element) {
+        resizeCallbacks.set(target, () => this.callback([], this as unknown as ResizeObserver));
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const originalInnerHeight = window.innerHeight;
+    onTestFinished(() => {
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
+      });
+    });
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      get: () => viewportHeight,
+    });
+    const rect = (top: number, height: number) =>
+      ({ top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top }) as DOMRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.getAttribute("aria-label") === "Model and execution settings") {
+        return rect(0, (this as HTMLElement).style.maxHeight ? 200 : naturalHeight);
+      }
+      if (this.querySelector('[aria-label="Model and execution settings"]')) {
+        return rect(anchorTop, 28);
+      }
+      return rect(0, 0);
+    });
+
+    act(() => {
+      root.render(
+        <ModelPicker
+          providers={providers}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          placement="top"
+          onChangeModelSelection={vi.fn()}
+        />,
+      );
+    });
+    const trigger = container.querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']")!;
+    await openPopoverAndFlush(trigger);
+    const dialog = () =>
+      container.querySelector<HTMLElement>(
+        '[role="dialog"][aria-label="Model and execution settings"]',
+      )!;
+
+    // Trigger near the top edge: not enough room above, plenty below -> flips under the trigger.
+    expect(dialog().className).toContain("top-full");
+    expect(dialog().className).not.toContain("bottom-full");
+    expect(dialog().style.maxHeight).toBe("");
+
+    // Short viewport (half-tile at 150% zoom): stays on the roomier top side and clamps its height.
+    anchorTop = 300;
+    viewportHeight = 420;
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(dialog().className).toContain("bottom-full");
+    expect(dialog().style.maxHeight).toBe("282px");
+
+    // Popover content shrinks (e.g. a filtered list) without a window resize: the cap is re-fit.
+    naturalHeight = 250;
+    act(() => {
+      resizeCallbacks.get(dialog())!();
+    });
+    expect(dialog().className).toContain("bottom-full");
+    expect(dialog().style.maxHeight).toBe("");
   });
 });

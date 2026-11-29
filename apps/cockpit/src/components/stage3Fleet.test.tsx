@@ -488,7 +488,9 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
 
     // Amber "Review" triggers targeted requestFocusNeedsYou with childKey + requestId.
     const beforeNonce = useCockpitStore.getState().focusNeedsYouNonce;
-    const reviewButton = findButtonByText(container, "Review");
+    const reviewButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Review",
+    );
     expect(reviewButton).toBeDefined();
     act(() => {
       reviewButton!.click();
@@ -601,7 +603,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(loadThreadSubagents).toHaveBeenCalledWith("thread-1");
   });
 
-  it("DelegationWaveCard uses state-driven expansion independent of fleetVisible, exposes Focus in Fleet, and persists user expand/collapse overrides", () => {
+  it("DelegationWaveCard defaults to a compact anchor while Fleet is visible, exposes Focus in Fleet, and persists user expand/collapse overrides", () => {
     const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
       "child-a": makeTelemetry({
         key: "child-a",
@@ -654,16 +656,16 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     const openCompareWithKeys = vi.fn();
     useCockpitStore.setState({ highlightWave, inspectSubagent, openCompareWithKeys });
 
-    // Active wave defaults expanded even when fleetVisible=true, and exposes Focus in Fleet.
+    // Fleet rail open: the active wave stays a compact anchor instead of duplicating the Fleet grid.
     act(() => {
       root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={true} />);
     });
     expect(container.querySelector('[data-wave-card-mode="anchor"]')).not.toBeNull();
-    expect(container.querySelector('[data-wave-expanded="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-wave-expanded="false"]')).not.toBeNull();
     expect(container.textContent).toContain("Wave 1");
     expect(container.textContent).toContain("2 agents");
-    expect(container.textContent).toContain("Seat Alpha");
-    expect(container.textContent).toContain("Seat Beta");
+    expect(container.textContent).not.toContain("Seat Alpha");
+    expect(useCockpitStore.getState().waveExpandedOverrideByKey["run-1:wave-0"]).toBeUndefined();
 
     const focusInFleetButton = findButtonByText(container, "Focus in Fleet");
     expect(focusInFleetButton).toBeDefined();
@@ -672,7 +674,16 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     });
     expect(highlightWave).toHaveBeenCalledWith("run-1:wave-0");
 
-    // Collapsing inline persists in waveExpandedOverrideByKey so toggling fleetVisible never explodes the wave.
+    // Fleet hidden: the same active wave expands its agent grid inline by default.
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />);
+    });
+    expect(container.querySelector('[data-wave-card-mode="grid"]')).not.toBeNull();
+    expect(container.querySelector('[data-wave-expanded="true"]')).not.toBeNull();
+    expect(container.textContent).toContain("Seat Alpha");
+    expect(container.textContent).toContain("Seat Beta");
+
+    // Collapsing inline persists in waveExpandedOverrideByKey and survives fleetVisible toggles.
     const toggleHeaderBtn = container.querySelector<HTMLButtonElement>(
       '[data-delegation-wave-id="run-1:wave-0"] button[aria-expanded]',
     )!;
@@ -682,16 +693,16 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(useCockpitStore.getState().waveExpandedOverrideByKey["run-1:wave-0"]).toBe(false);
     expect(container.textContent).not.toContain("Seat Alpha");
 
+    // An explicit expand wins over the compact default even while Fleet is visible.
     act(() => {
-      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />);
+      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={true} />);
     });
-    expect(container.querySelector('[data-wave-card-mode="grid"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Seat Alpha");
-
-    // Re-expanding reveals rows and clicking a child inspects it.
     act(() => {
       toggleHeaderBtn.click();
     });
+    expect(useCockpitStore.getState().waveExpandedOverrideByKey["run-1:wave-0"]).toBe(true);
+    expect(container.querySelector('[data-wave-card-mode="anchor"]')).not.toBeNull();
     expect(container.textContent).toContain("Seat Alpha");
     const alphaChipButton = findButtonByText(container, "Seat Alpha");
     expect(alphaChipButton).toBeDefined();
@@ -2103,7 +2114,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(container.textContent).toContain("launched");
   });
 
-  it("FleetRail renders calm Details + Thread Context + Lineage view when a thread has 0 subagents", () => {
+  it("FleetRail renders a calm empty state without duplicated thread details when a thread has 0 subagents", () => {
     const openInEditor = vi.fn().mockResolvedValue(undefined);
     useCockpitStore.setState({
       activeThreadId: "thread-empty",
@@ -2182,21 +2193,14 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
       root.render(<FleetRail threadId="thread-empty" />);
     });
 
-    expect(container.textContent).toContain("Fleet");
-    expect(container.textContent).toContain("Details");
-    expect(container.textContent).toContain("No subagents on this thread yet.");
-    expect(container.textContent).toContain("42.0k / 200k");
-    expect(container.textContent).toContain("5h window");
-    expect(container.textContent).toContain("75%");
+    // Thread context, quota, and editor entry live in the header; empty Fleet stays a calm empty state.
+    expect(container.textContent).toBe("FleetNo subagents on this thread yet.");
+    expect(container.textContent).not.toContain("42.0k / 200k");
+    expect(container.textContent).not.toContain("5h window");
     expect(container.querySelector('[role="tablist"]')).toBeNull();
     expect(findButtonByText(container, "Compare wave")).toBeUndefined();
-
-    const openEditorBtn = findButtonByText(container, "Open workspace in editor");
-    expect(openEditorBtn).toBeDefined();
-    act(() => {
-      openEditorBtn!.click();
-    });
-    expect(openInEditor).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo" }));
+    expect(findButtonByText(container, "Open workspace in editor")).toBeUndefined();
+    expect(openInEditor).not.toHaveBeenCalled();
   });
 
   it("ElapsedTimer quiet format stays empty under 90s, surfaces quiet stall tag at 90s with 0 extra renders, and clears on completion", () => {
@@ -2314,7 +2318,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(stepsList?.textContent).toContain("Review SQL bindings");
   });
 
-  it("FleetRail pins Attention banner, keeps collapsible Details drawer, excludes stopped agents from Attention filter, surfaces collisions + Open as full thread, and handles roving tabs + j/k/r keys", () => {
+  it("FleetRail drops duplicate Attention banner and Details drawer, excludes stopped agents from Attention filter, surfaces collisions + Open as full thread, and handles roving tabs + j/k/r keys", () => {
     const selectThread = vi.fn();
     const requestFocusNeedsYou = vi.fn();
 
@@ -2410,11 +2414,12 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
       root.render(<FleetRail threadId="thread-fleet" />);
     });
 
-    // Header says Fleet, pinned Attention banner surfaces Wave 1 approval, and Details drawer stays available.
+    // Header says Fleet; the approval surfaces inline on its row (no duplicate Attention banner).
     expect(container.querySelector("h2")?.textContent).toBe("Fleet");
-    const attentionBanner = container.querySelector('[data-fleet-attention-banner="true"]');
-    expect(attentionBanner?.textContent).toContain("Wave 1 Approver");
-    expect(attentionBanner?.textContent).toContain("Run schema push");
+    expect(container.querySelector('[data-fleet-attention-banner="true"]')).toBeNull();
+    expect(
+      container.querySelector('[data-fleet-agent-key="child-old-wait"]')?.textContent,
+    ).toContain("Run schema push");
 
     // 3-tier metadata: compact tokens, tool count, WT badge, and same-file collision warning.
     const approverRow = container.querySelector('[data-fleet-agent-key="child-old-wait"]')!;
@@ -2439,15 +2444,8 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     });
     expect(selectThread).toHaveBeenCalledWith("child-old-wait");
 
-    // Collapsible Details drawer expands Branch/Worktree details even when agents exist.
-    const detailsDrawer = container.querySelector('[data-fleet-details-drawer="true"]')!;
-    const detailsToggle = detailsDrawer.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-    expect(detailsToggle.getAttribute("aria-expanded")).toBe("false");
-    act(() => {
-      detailsToggle.click();
-    });
-    expect(detailsToggle.getAttribute("aria-expanded")).toBe("true");
-    expect(detailsDrawer.textContent).toContain("Open workspace in editor");
+    // Thread details live in the header/inspector, so Fleet keeps no duplicate Details drawer.
+    expect(container.querySelector('[data-fleet-details-drawer="true"]')).toBeNull();
 
     // Filter tablist roving focus: ArrowRight from All moves selection and focus to Attention, excluding stopped agents.
     const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
@@ -2609,14 +2607,22 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
       root.render(<LiveChildInspector onBack={vi.fn()} backLabel="Fleet" />);
     });
 
-    // Accurate Completed pill + token telemetry + Sibling switcher (1/2).
+    // Accurate Completed pill + token telemetry + compact Sibling switcher (1/2) in 2 header bars.
     expect(container.querySelector('[data-inspector-status-pill="true"]')?.textContent).toBe(
       "Completed",
     );
     expect(container.textContent).toContain("9.2k tok");
-    const switcher = container.querySelector('[data-inspector-sibling-switcher="true"]')!;
-    expect(switcher.textContent).toContain("1/2");
-    expect(switcher.textContent).toContain("Seat Two");
+    const header = container.querySelector("aside > header")!;
+    expect(header.children).toHaveLength(2);
+    const switcher = header.querySelector('[data-inspector-sibling-switcher="true"]')!;
+    expect(switcher.textContent).toBe("1/2");
+    expect(header.querySelector('[role="tablist"]')).not.toBeNull();
+    expect(header.querySelector('[data-inspector-status-pill="true"]')).not.toBeNull();
+    // Plan and working set scroll inside the stream body instead of pinning extra header bars.
+    const scroller = container.querySelector("[data-inspector-scroller]")!;
+    expect(scroller.querySelector('[data-inspector-plan-bar="true"]')).not.toBeNull();
+    expect(scroller.querySelector('[data-inspector-working-set="true"]')).not.toBeNull();
+    expect(header.querySelector('[data-inspector-plan-bar="true"]')).toBeNull();
 
     // Long initial brief collapses behind "Brief · Show full prompt".
     expect(container.querySelector('[data-delegation-brief-card="true"]')?.textContent).toContain(
@@ -2684,6 +2690,174 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(inspectSubagent).toHaveBeenCalledWith(
       expect.objectContaining({ key: "child-2", subagentId: "sub-2" }),
     );
+  });
+
+  it("LiveChildInspector wires tabs to a tabpanel, anchors Load earlier prepends, and stops following when an inline section expands", async () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const makeRow = (id: string, ordinal: number) => {
+      const item = {
+        type: "assistant_message" as const,
+        id,
+        threadId: "child-1",
+        runId: "run-1",
+        nodeId: "node-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed" as const,
+        title: null,
+        messageId: `msg-${id}`,
+        text: `Reply ${id}`,
+        streaming: false,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+      } satisfies WireOrchestrationV2AssistantMessageTurnItem;
+      return {
+        position: ordinal,
+        visibility: "local" as const,
+        sourceThreadId: "child-1",
+        sourceItemId: id,
+        item,
+      };
+    };
+    const projectionWith = (rows: ReadonlyArray<ReturnType<typeof makeRow>>) =>
+      makeBaseProjection("child-1", {
+        turnItems: rows.map((row) => row.item),
+        visibleTurnItems: rows,
+      });
+    const initialRows = [makeRow("a-10", 10), makeRow("a-11", 11)];
+
+    let currentScrollHeight = 300;
+    let currentScrollTop = 0;
+    const loadInspectedChildOlderHistory = vi.fn(async () => {
+      await Promise.resolve();
+      currentScrollHeight = 1450;
+      useCockpitStore.setState((state) => ({
+        inspectedChild: {
+          ...state.inspectedChild,
+          activeThread: {
+            ...state.inspectedChild.activeThread,
+            hasMoreHistory: false,
+            projection: projectionWith([makeRow("a-8", 8), makeRow("a-9", 9), ...initialRows]),
+          },
+        },
+      }));
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      subagentTelemetryByKey: {
+        "child-1": makeTelemetry({
+          key: "child-1",
+          subagentId: "sub-1",
+          owningThreadId: "thread-1",
+          childThreadId: "child-1",
+          planProgress: {
+            completed: 1,
+            total: 2,
+            currentStep: "Verify output",
+            steps: [
+              { text: "Inspect code", status: "completed" },
+              { text: "Verify output", status: "running" },
+            ],
+          },
+        }),
+      },
+      inspectedChild: {
+        target: {
+          key: "child-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-1",
+          synchronized: true,
+          hasMoreHistory: true,
+          projection: projectionWith(initialRows),
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      loadInspectedChildOlderHistory,
+    });
+
+    try {
+      act(() => {
+        root.render(<LiveChildInspector onBack={vi.fn()} backLabel="Fleet" />);
+      });
+
+      const scroller = container.querySelector<HTMLDivElement>("[data-inspector-scroller]")!;
+      const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      expect(scroller.getAttribute("role")).toBe("tabpanel");
+      expect(scroller.id).not.toBe("");
+      for (const tab of tabs) {
+        expect(tab.getAttribute("aria-controls")).toBe(scroller.id);
+      }
+      expect(scroller.getAttribute("aria-labelledby")).toBe(tabs[0]!.id);
+      act(() => tabs[1]!.click());
+      expect(scroller.getAttribute("aria-labelledby")).toBe(tabs[1]!.id);
+      act(() => tabs[0]!.click());
+
+      Object.defineProperty(scroller, "scrollHeight", {
+        get: () => currentScrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+      Object.defineProperty(scroller, "scrollTop", {
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = value;
+        },
+        configurable: true,
+      });
+
+      // Expanding the inline plan while following must not pin the expanded checklist out of view.
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>('[data-inspector-plan-bar="true"] button')!
+          .click();
+      });
+      expect(container.textContent).toContain("Inspect code");
+      currentScrollHeight = 900;
+      act(() => resizeCallback!([], {} as ResizeObserver));
+      expect(scroller.scrollTop).toBe(0);
+
+      // Load earlier keeps the rows under the viewport in place after older rows land above them.
+      act(() => {
+        scroller.scrollTop = 120;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      const loadEarlier = findButtonByText(container, "Load earlier")!;
+      await act(async () => {
+        loadEarlier.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(loadInspectedChildOlderHistory).toHaveBeenCalledTimes(1);
+      expect(container.textContent).toContain("Reply a-8");
+      expect(scroller.scrollTop).toBe(120 + (1450 - 900));
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
   });
 
   it("CouncilCompare uses ephemeral wave compare seats without clobbering pins, caps to 1 column under 780px, hides B:M:m on non-review councils, and opens Inspector via Inspect", async () => {
@@ -3128,11 +3302,16 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
       root.render(<FleetRail threadId="thread-w3" />);
     });
 
-    // Attention banner, wave header, and Attention tab count all include W3 shell secret action.
-    const banner = container.querySelector('[data-fleet-attention-banner="true"]');
-    expect(banner?.textContent).toContain("Secret Requester");
-    expect(banner?.textContent).toContain("Provide deploy token");
-    expect(banner?.textContent).not.toContain("Parent Asker");
+    // Row Review action, wave header, and Attention tab count all include W3 shell secret action.
+    const hasReviewButton = (key: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(`[data-fleet-agent-key="${key}"] button`),
+      ).some((btn) => btn.textContent?.trim() === "Review");
+    expect(
+      container.querySelector('[data-fleet-agent-key="child-shell-secret"]')?.textContent,
+    ).toContain("Provide deploy token");
+    expect(hasReviewButton("child-shell-secret")).toBe(true);
+    expect(hasReviewButton("child-parent-ask")).toBe(false);
     expect(container.textContent).toContain("1 needs you");
 
     const attentionTab = Array.from(
@@ -3394,7 +3573,8 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     for (const surface of ["fleet", "wave", "inspector", "compare"]) {
       const scope = container.querySelector(`[data-surface="${surface}"]`)!;
       const portraits = Array.from(scope.querySelectorAll("[data-agent-portrait]"));
-      expect(portraits.length).toBeGreaterThanOrEqual(2);
+      // The inspector shows only the inspected child's portrait; siblings use the compact prev/next switcher.
+      expect(portraits.length).toBeGreaterThanOrEqual(surface === "inspector" ? 1 : 2);
       expect(portraits.every((el) => el.getAttribute("data-agent-portrait") === "fallback")).toBe(
         true,
       );
@@ -3414,14 +3594,12 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(inspectorScope.querySelector("[data-inspector-scroller]")?.className).toContain(
       "overflow-x-hidden",
     );
-    expect(
-      inspectorScope.querySelector('[data-inspector-sibling-switcher="true"] .overflow-x-auto')
-        ?.className,
-    ).toContain("overflow-y-hidden");
-    expect(
-      inspectorScope.querySelector('[data-inspector-sibling-switcher="true"] .overflow-x-auto')
-        ?.className,
-    ).toContain("py-0.5");
+    // Sibling switcher is a compact prev/next control inside the topbar (no scrolling chip strip).
+    const siblingSwitcher = inspectorScope.querySelector(
+      '[data-inspector-sibling-switcher="true"]',
+    );
+    expect(siblingSwitcher?.closest("header")).not.toBeNull();
+    expect(siblingSwitcher?.querySelector(".overflow-x-auto")).toBeNull();
 
     // 2. Online status -> preloads portrait URLs and transitions cleanly to data-agent-portrait="ready".
     act(() => {
@@ -3459,7 +3637,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     for (const surface of ["fleet", "wave", "inspector", "compare"]) {
       const scope = container.querySelector(`[data-surface="${surface}"]`)!;
       const portraits = Array.from(scope.querySelectorAll("[data-agent-portrait]"));
-      expect(portraits.length).toBeGreaterThanOrEqual(2);
+      expect(portraits.length).toBeGreaterThanOrEqual(surface === "inspector" ? 1 : 2);
       expect(portraits.every((el) => el.getAttribute("data-agent-portrait") === "ready")).toBe(
         true,
       );

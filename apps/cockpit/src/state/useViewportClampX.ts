@@ -55,3 +55,69 @@ export function useViewportClampX(
 
   return open && shiftState.anchorKey === anchorKey ? shiftState.shiftX : 0;
 }
+
+export interface ViewportVerticalFit {
+  readonly placement: "top" | "bottom";
+  readonly maxHeightPx: number | null;
+}
+
+const POPOVER_ANCHOR_GAP_PX = 6;
+
+// Flips an anchored popover to the roomier side and caps its height so it never clips at 125-150% zoom.
+export function useViewportFlipY(
+  ref: RefObject<HTMLElement | null>,
+  preferred: "top" | "bottom",
+  marginPx = 8,
+): ViewportVerticalFit {
+  const [fitState, setFitState] = useState<
+    ViewportVerticalFit & { readonly preferred: "top" | "bottom" }
+  >({ preferred, placement: preferred, maxHeightPx: null });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures anchor space above/below on open, window resize, and popover ResizeObserver changes to flip and height-clamp the popover before paint
+  useLayoutEffect(() => {
+    const fitToViewport = () => {
+      const el = ref.current;
+      const anchor = el?.parentElement;
+      const viewportHeight = globalThis.window?.innerHeight;
+      if (!el || !anchor || !Number.isFinite(viewportHeight) || viewportHeight <= 0) return;
+      const appliedMaxHeight = el.style.maxHeight;
+      el.style.maxHeight = "";
+      const naturalHeight = el.getBoundingClientRect().height;
+      el.style.maxHeight = appliedMaxHeight;
+      if (naturalHeight <= 0) return;
+      const anchorRect = anchor.getBoundingClientRect();
+      const spaceAbove = anchorRect.top - marginPx - POPOVER_ANCHOR_GAP_PX;
+      const spaceBelow = viewportHeight - anchorRect.bottom - marginPx - POPOVER_ANCHOR_GAP_PX;
+      const preferredSpace = preferred === "top" ? spaceAbove : spaceBelow;
+      const otherSpace = preferred === "top" ? spaceBelow : spaceAbove;
+      const flip = naturalHeight > preferredSpace && otherSpace > preferredSpace;
+      const placement = flip ? (preferred === "top" ? "bottom" : "top") : preferred;
+      const space = flip ? otherSpace : preferredSpace;
+      const maxHeightPx = naturalHeight > space ? Math.max(0, Math.floor(space)) : null;
+      setFitState((prev) =>
+        prev.preferred === preferred &&
+        prev.placement === placement &&
+        prev.maxHeightPx === maxHeightPx
+          ? prev
+          : { preferred, placement, maxHeightPx },
+      );
+    };
+
+    fitToViewport();
+    const el = ref.current;
+    const observer =
+      el && typeof globalThis.ResizeObserver !== "undefined"
+        ? new globalThis.ResizeObserver(fitToViewport)
+        : null;
+    if (el) observer?.observe(el);
+    globalThis.window?.addEventListener("resize", fitToViewport);
+    return () => {
+      observer?.disconnect();
+      globalThis.window?.removeEventListener("resize", fitToViewport);
+    };
+  }, [marginPx, preferred, ref]);
+
+  return fitState.preferred === preferred
+    ? { placement: fitState.placement, maxHeightPx: fitState.maxHeightPx }
+    : { placement: preferred, maxHeightPx: null };
+}

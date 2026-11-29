@@ -64,9 +64,49 @@ describe("localPersistence", () => {
     expect(writePersistedDrafts(drafts, storage)).toBe(true);
     expect(readPersistedDrafts(storage)).toEqual(drafts);
 
-    const scroll = { "thread-1": { scrollTop: 420, followBottom: false } };
+    const scroll = {
+      "thread-1": { scrollTop: 420, followBottom: false },
+      "thread-2": {
+        scrollTop: 90,
+        followBottom: false,
+        anchor: { itemKey: "thread-2:item-4", offsetPx: -12 },
+      },
+    };
     expect(writePersistedScrollPositions(scroll, storage)).toBe(true);
     expect(readPersistedScrollPositions(storage)).toEqual(scroll);
+  });
+
+  it("drops malformed persisted scroll anchors while keeping the scroll position", () => {
+    const storage = makeMemoryStorage();
+    storage.data.set(
+      PERSISTENCE_KEYS.scrollPositions,
+      JSON.stringify({
+        "missing-key": { scrollTop: 10, followBottom: false, anchor: { offsetPx: 4 } },
+        "empty-key": { scrollTop: 20, followBottom: false, anchor: { itemKey: "", offsetPx: 4 } },
+        "string-offset": {
+          scrollTop: 30,
+          followBottom: false,
+          anchor: { itemKey: "row-1", offsetPx: "4" },
+        },
+        "not-object": { scrollTop: 40, followBottom: false, anchor: "row-1" },
+        "extra-fields": {
+          scrollTop: 50,
+          followBottom: false,
+          anchor: { itemKey: "row-2", offsetPx: -8, stray: true },
+        },
+      }),
+    );
+    expect(readPersistedScrollPositions(storage)).toEqual({
+      "missing-key": { scrollTop: 10, followBottom: false },
+      "empty-key": { scrollTop: 20, followBottom: false },
+      "string-offset": { scrollTop: 30, followBottom: false },
+      "not-object": { scrollTop: 40, followBottom: false },
+      "extra-fields": {
+        scrollTop: 50,
+        followBottom: false,
+        anchor: { itemKey: "row-2", offsetPx: -8 },
+      },
+    });
   });
 
   it("falls back safely when storage is unavailable, throws quota errors, or holds corrupted JSON", () => {

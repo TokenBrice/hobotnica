@@ -12,8 +12,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { App } from "../App.tsx";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
+import { closeContextMenu, useContextMenuState } from "../state/contextMenu.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
+import { ContextMenu } from "./ContextMenu.tsx";
 import { StreamHeader } from "./StreamHeader.tsx";
+
+function StreamHeaderWithContextMenu() {
+  const menu = useContextMenuState();
+  return (
+    <>
+      <StreamHeader />
+      {menu ? <ContextMenu key={menu.id} menu={menu} /> : null}
+    </>
+  );
+}
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T0_MS = Date.parse(T0);
@@ -227,6 +239,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
   });
 
   afterEach(() => {
+    closeContextMenu();
     act(() => {
       root.unmount();
     });
@@ -335,7 +348,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     expect(header?.textContent).not.toContain("Claude Opus 4.6");
   });
 
-  it("opens the overflow menu with Fork, Settle/Unsettle, Pin/Unpin, Force stop (when active), Open workspace, and Copy thread ID, and restores focus on Escape", async () => {
+  it("opens the unified thread menu from the overflow trigger with Rename, Pin (top orderKey), Settle, run controls, editor, and copy, and restores focus on Escape", async () => {
     const threadId = "thread-overflow-1";
     const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
     const forceStopThread = vi.fn().mockResolvedValue({ stopped: true });
@@ -358,7 +371,10 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       shell: {
         ...createInitialShellState(),
         projectsById: { "proj-1": makeProject() },
-        threadsById: { [threadId]: makeThreadShell(threadId) },
+        threadsById: {
+          [threadId]: makeThreadShell(threadId),
+          "pinned-top": makeThreadShell("pinned-top", { pinnedAt: T0, pinOrderKey: "a" }),
+        },
       },
       activeThread: {
         ...createInitialActiveThreadState(),
@@ -372,7 +388,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     });
 
     act(() => {
-      root.render(<StreamHeader />);
+      root.render(<StreamHeaderWithContextMenu />);
     });
 
     // Routine Stop is consolidated into Composer; header omits standalone Stop and hides Force stop until stop is requested.
@@ -384,27 +400,39 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     )!;
     expect(trigger).not.toBeNull();
 
-    // Open overflow menu.
-    act(() => {
-      trigger.click();
-    });
+    const openMenu = () => {
+      act(() => {
+        trigger.focus();
+        trigger.click();
+      });
+      return container.querySelector<HTMLDivElement>('[data-context-menu="primary"]');
+    };
+    const menuLabels = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-context-menu="primary"] [role^="menuitem"]',
+        ),
+      ).map((btn) => btn.textContent?.trim());
 
-    const menu = container.querySelector<HTMLDivElement>('[role="menu"]');
+    const menu = openMenu();
     expect(menu).not.toBeNull();
-    expect(menu?.className).toContain("w-52");
-
-    const itemTexts = Array.from(
-      menu!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-    ).map((btn) => btn.textContent?.trim());
-    expect(itemTexts).toEqual([
-      "Rename thread",
-      "Fork thread",
-      "Settle thread",
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    // Shared ContextMenu uses shell radii and iconless rows instead of the old bespoke dropdown.
+    expect(menu?.className).toContain("rounded-[var(--radius-card)]");
+    expect(menu?.querySelectorAll('[role="menuitem"]:not([aria-haspopup]) svg')).toHaveLength(0);
+    expect(menuLabels()).toEqual([
       "Pin thread",
+      "Settle",
+      "Snooze",
+      "Rename thread",
+      "Regenerate title",
+      "Fork thread",
+      "Filter by Hobotnica",
+      "Auto-settle behavior",
+      "Open workspace in editor",
+      "Copy",
       "Stop",
       "Force stop",
-      "Open workspace in editor",
-      "Copy thread ID",
     ]);
 
     // Escape closes the menu, stops propagation, and restores focus to trigger!
@@ -416,22 +444,29 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
           new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
         );
       });
-      expect(container.querySelector('[role="menu"]')).toBeNull();
+      expect(container.querySelector('[data-context-menu="primary"]')).toBeNull();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
       expect(document.activeElement).toBe(trigger);
       expect(bubbleEscapeSpy).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener("keydown", bubbleEscapeSpy);
     }
 
-    // Reopen and verify actions dispatch properly.
+    // Pressing the trigger while open closes it without an immediate reopen.
+    openMenu();
+    act(() => {
+      trigger.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      trigger.click();
+    });
+    expect(container.querySelector('[data-context-menu="primary"]')).toBeNull();
+
     const clickMenuItem = async (label: string) => {
-      act(() => {
-        trigger.click();
-      });
+      openMenu();
       const item = Array.from(
-        container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+        container.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]'),
       ).find((btn) => btn.textContent?.trim() === label);
-      expect(item).toBeDefined();
+      expect(item, `menu item "${label}"`).toBeDefined();
       await act(async () => {
         item!.click();
         await Promise.resolve();
@@ -444,15 +479,19 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     );
     expect(selectThread).toHaveBeenCalledTimes(1);
 
-    await clickMenuItem("Settle thread");
+    await clickMenuItem("Settle");
     expect(dispatchCommand).toHaveBeenCalledWith(
       expect.objectContaining({ type: "thread.settle", threadId }),
     );
 
+    // Pin from the header always carries a top-of-pinned orderKey, even above the "a" boundary.
     await clickMenuItem("Pin thread");
-    expect(dispatchCommand).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "thread.pin", threadId }),
-    );
+    const pinCommand = dispatchCommand.mock.calls
+      .map(([command]) => command as { type: string; orderKey?: string })
+      .find((command) => command.type === "thread.pin");
+    expect(pinCommand).toMatchObject({ type: "thread.pin", threadId });
+    expect(typeof pinCommand?.orderKey).toBe("string");
+    expect(pinCommand!.orderKey! < "a").toBe(true);
 
     await clickMenuItem("Stop");
     expect(dispatchCommand).toHaveBeenCalledWith(
@@ -467,40 +506,168 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       expect.objectContaining({ cwd: "/workspace/hobotnica-wt" }),
     );
 
-    await clickMenuItem("Copy thread ID");
+    openMenu();
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+        .find((btn) => btn.textContent?.trim() === "Copy")!
+        .click();
+    });
+    const copyId = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-context-menu="submenu"] [role="menuitem"]',
+      ),
+    ).find((btn) => btn.textContent?.trim() === "Thread ID")!;
+    act(() => {
+      copyId.click();
+    });
     expect(writeText).toHaveBeenCalledWith(threadId);
 
-    // When settled, pinned, and idle: labels flip to Unsettle/Unpin and Stop/Force stop disappear.
+    // Rename routes through the header's inline title editor.
+    await clickMenuItem("Rename thread");
+    expect(container.querySelector('input[aria-label="Thread title"]')).not.toBeNull();
+    act(() => {
+      container
+        .querySelector<HTMLInputElement>('input[aria-label="Thread title"]')!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+
+    // Settled + idle: quiet Settled chip, Move to active, no Pin offer, no run controls.
     const settledProjection = makeProjection(threadId, {
       runs: [],
       thread: {
         ...makeProjection(threadId).thread,
         settledAt: T0,
-        pinnedAt: T0,
       },
     });
     act(() => {
       useCockpitStore.setState((state) => ({
         activeThread: { ...state.activeThread, projection: settledProjection },
+        shell: {
+          ...state.shell,
+          threadsById: {
+            ...state.shell.threadsById,
+            [threadId]: makeThreadShell(threadId, { settledAt: T0 }),
+          },
+        },
       }));
     });
-    act(() => {
-      trigger.click();
-    });
-    const idleItemTexts = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-    ).map((btn) => btn.textContent?.trim());
-    expect(idleItemTexts).toEqual([
+    const chip = container.querySelector<HTMLElement>('[data-settled-chip="true"]');
+    expect(chip?.textContent).toBe("Settled");
+    expect(chip?.className).toContain("text-[var(--ink-muted)]");
+    expect(
+      container.querySelector('button[aria-label="Move thread to active"]')?.getAttribute("title"),
+    ).toBe("Move to active");
+    openMenu();
+    expect(menuLabels()).toEqual([
+      "Move to active",
       "Rename thread",
+      "Regenerate title",
       "Fork thread",
-      "Unsettle thread",
-      "Unpin thread",
+      "Filter by Hobotnica",
+      "Auto-settle behavior",
       "Open workspace in editor",
-      "Copy thread ID",
+      "Copy",
     ]);
   });
 
-  it("renders icon-only quiet Fleet toggle when 0 subagents exist, omits Compare under 2 candidates, and removes dead Split button even in narrow viewports", () => {
+  it("opens the same thread menu on header right-click and Shift+F10, but keeps Shift+right-click native", () => {
+    const threadId = "thread-ctx-1";
+    useCockpitStore.setState({
+      connectionState: "connected",
+      activeThreadId: threadId,
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-1": makeProject() },
+        threadsById: { [threadId]: makeThreadShell(threadId) },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeProjection(threadId),
+      },
+    });
+
+    act(() => {
+      root.render(<StreamHeaderWithContextMenu />);
+    });
+    const header = container.querySelector<HTMLElement>("header")!;
+    const titleButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Thread title"]',
+    )!;
+
+    const nativePress = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+      button: 2,
+    });
+    const native = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+      button: 2,
+    });
+    act(() => {
+      header.dispatchEvent(nativePress);
+      header.dispatchEvent(native);
+    });
+    expect(native.defaultPrevented).toBe(false);
+    expect(container.querySelector('[data-context-menu="primary"]')).toBeNull();
+
+    // WebKitGTK reports keyboard Shift+F10 as button 2; with no secondary press it stays custom,
+    // anchored to the focused title instead of the (0, 0) keyboard coordinates.
+    act(() => {
+      titleButton.focus();
+    });
+    vi.spyOn(titleButton, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ x: 100, y: 10, width: 120, height: 24 }),
+    );
+    const webkitShiftF10 = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+      button: 2,
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true }));
+      titleButton.dispatchEvent(webkitShiftF10);
+    });
+    expect(webkitShiftF10.defaultPrevented).toBe(true);
+    const anchoredMenu = container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
+    expect(anchoredMenu.style.left).toBe("124px");
+    expect(anchoredMenu.style.top).toBe("34px");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(container.querySelector('[data-context-menu="primary"]')).toBeNull();
+
+    act(() => {
+      titleButton.focus();
+    });
+    const shiftF10 = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+      button: 0,
+    });
+    act(() => {
+      titleButton.dispatchEvent(shiftF10);
+    });
+    expect(shiftF10.defaultPrevented).toBe(true);
+    const menu = container.querySelector<HTMLElement>('[data-context-menu="primary"]');
+    expect(menu?.getAttribute("aria-label")).toBe("Actions for Implement single-row stream header");
+    expect(menu?.textContent).toContain("Rename thread");
+    expect(menu?.textContent).not.toContain("Project settings");
+
+    // Tab dismisses instead of stranding focus behind the overlay, and focus returns to the trigger.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", cancelable: true }));
+    });
+    expect(container.querySelector('[data-context-menu="primary"]')).toBeNull();
+    expect(document.activeElement).toBe(titleButton);
+  });
+
+  it("hides the Fleet toggle on solo threads with 0 agents unless the rail is open, omits Compare under 2 candidates, and removes dead Split button even in narrow viewports", () => {
     setWindowWidth(900);
     const threadId = "thread-quiet-1";
 
@@ -524,11 +691,21 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       root.render(<StreamHeader isHalfTile={true} fleetVisible={false} />);
     });
 
+    expect(container.querySelector('button[aria-label="Toggle Fleet Rail (Alt+3)"]')).toBeNull();
+    expect(container.querySelector('[data-settled-chip="true"]')).toBeNull();
+
+    // If the rail is open anyway (Alt+3), the toggle stays so it can be closed again.
+    act(() => {
+      root.render(<StreamHeader isHalfTile={true} fleetVisible={true} />);
+    });
     const fleetBtn = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Toggle Fleet Rail (Alt+3)"]',
     );
     expect(fleetBtn).not.toBeNull();
     expect(fleetBtn?.textContent?.trim()).toBe("");
+    act(() => {
+      root.render(<StreamHeader isHalfTile={true} fleetVisible={false} />);
+    });
     expect(
       container.querySelector('button[aria-label="Toggle Council Compare (Alt+C)"]'),
     ).toBeNull();

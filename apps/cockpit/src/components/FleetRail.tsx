@@ -11,9 +11,6 @@ import {
   ChevronRight,
   Columns2,
   ExternalLink,
-  FolderGit2,
-  GitBranch,
-  Info,
   MoreHorizontal,
   Pin,
   Square,
@@ -30,11 +27,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 
-import {
-  formatCompactTokens,
-  formatRelativeAge,
-  resolvePreferredEditor,
-} from "../state/cockpitHelpers.ts";
+import { formatCompactTokens, formatRelativeAge } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type StopWaveResult } from "../state/cockpitStore.ts";
 import {
   countFleetAttentionAgents,
@@ -46,19 +39,15 @@ import {
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
-import { resolveProviderVisualMeta, summarizeProviderQuota } from "../state/providerOptions.ts";
+import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import {
   detectWorkingSetCollisions,
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
   type WorkingSetCollision,
 } from "../state/subagentDetails.ts";
-import { describeAgentStatus, summarizeFleet } from "../state/subagentFormat.ts";
-import {
-  selectActiveRun,
-  selectContextWindowUsage,
-  type ThreadContextWindowUsage,
-} from "../state/threadSync.ts";
+import { describeAgentStatus } from "../state/subagentFormat.ts";
+import { selectActiveRun } from "../state/threadSync.ts";
 import { RIGHT_PANEL_OVERLAY_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
@@ -163,132 +152,6 @@ function keyPlanSteps<T extends { readonly text: string }>(
     return { key: `${step.text}:${occurrence}`, step };
   });
 }
-
-const ThreadDetailsSection = memo(function ThreadDetailsSection({
-  canOpenEditor,
-  branch,
-  worktreePath,
-  contextUsage,
-  providerDisplayName,
-  quotaWindows,
-  onOpenWorkspace,
-}: {
-  readonly canOpenEditor: boolean;
-  readonly branch: string | null;
-  readonly worktreePath: string | null;
-  readonly contextUsage: ThreadContextWindowUsage | null;
-  readonly providerDisplayName: string;
-  readonly quotaWindows: ReturnType<typeof summarizeProviderQuota>;
-  readonly onOpenWorkspace: () => void;
-}) {
-  const contextWarn =
-    contextUsage !== null &&
-    ((contextUsage.percent !== null && contextUsage.percent >= 80) ||
-      (contextUsage.autoCompactThreshold !== undefined &&
-        contextUsage.usedTokens >= contextUsage.autoCompactThreshold));
-
-  return (
-    <div className="space-y-0.5 px-2 py-1.5 text-xs">
-      {canOpenEditor ? (
-        <button
-          type="button"
-          onClick={onOpenWorkspace}
-          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        >
-          <span className="inline-flex min-w-0 items-center gap-2">
-            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-            <span className="truncate">Open workspace in editor</span>
-          </span>
-        </button>
-      ) : null}
-
-      {branch || worktreePath ? (
-        <div className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5">
-          <span className="inline-flex shrink-0 items-center gap-2 text-[var(--ink-muted)]">
-            {worktreePath ? (
-              <FolderGit2 className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <GitBranch className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span>{worktreePath ? "Worktree" : "Branch"}</span>
-          </span>
-          <span className="min-w-0 truncate font-mono text-2xs text-[var(--ink-secondary)]">
-            {branch || "worktree"}
-          </span>
-        </div>
-      ) : null}
-
-      {contextUsage !== null ? (
-        <div className="space-y-1.5 rounded-lg px-2 py-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--ink-muted)]">Context</span>
-            <span
-              className={`tabular-nums font-mono text-2xs ${
-                contextWarn ? "text-[var(--status-needs-you)]" : "text-[var(--ink-secondary)]"
-              }`}
-            >
-              {formatCompactTokens(contextUsage.usedTokens)}
-              {contextUsage.maxTokens !== null
-                ? ` / ${formatCompactTokens(contextUsage.maxTokens)}`
-                : ""}
-            </span>
-          </div>
-          <div className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--surface-active)]">
-            <div
-              className="h-full rounded-full"
-              style={{
-                width: `${Math.min(100, Math.max(4, contextUsage.percent ?? 10))}%`,
-                backgroundColor: contextWarn ? "var(--status-needs-you)" : "var(--ink-secondary)",
-              }}
-            />
-          </div>
-        </div>
-      ) : null}
-
-      {quotaWindows.length > 0 ? (
-        <div className="space-y-1.5 rounded-lg px-2 py-1.5">
-          <span className="block text-[var(--ink-muted)]">{providerDisplayName} quota</span>
-          <div className="space-y-2">
-            {quotaWindows.map((win) => (
-              <div key={win.id} className="space-y-1">
-                <div className="flex items-center justify-between gap-2 text-2xs">
-                  <span className="truncate text-[var(--ink-secondary)]">{win.label}</span>
-                  <span
-                    className="tabular-nums shrink-0 font-mono text-2xs"
-                    style={{
-                      color: win.isWarning ? "var(--status-needs-you)" : "var(--ink-muted)",
-                    }}
-                  >
-                    {Math.round(win.remainingPercent)}%
-                    {win.resetCountdown ? ` · ${win.resetCountdown}` : ""}
-                  </span>
-                </div>
-                <div className="relative h-[3px] w-full overflow-hidden rounded-full bg-[var(--surface-active)]">
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${Math.round(win.remainingPercent)}%`,
-                      backgroundColor: win.isWarning
-                        ? "var(--status-needs-you)"
-                        : "var(--ink-secondary)",
-                    }}
-                  />
-                  {win.paceTickRatio !== null ? (
-                    <span
-                      aria-hidden="true"
-                      className="absolute top-0 bottom-0 w-px bg-[var(--ink-primary)]/70"
-                      style={{ left: `${Math.round(win.paceTickRatio * 100)}%` }}
-                    />
-                  ) : null}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-});
 
 const FleetAgentRow = memo(function FleetAgentRow({
   threadId,
@@ -457,7 +320,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   return (
     <div
       data-fleet-agent-key={agent.key}
-      className={`group/row relative flex items-stretch gap-2 rounded-lg px-2 py-1.5 ${
+      className={`group/row relative flex items-stretch gap-2 rounded-[var(--radius-card)] px-2 py-1.5 ${
         isInspected ? "bg-[var(--surface-active)]" : "hover:bg-[var(--surface-hover)]"
       }`}
     >
@@ -476,7 +339,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
             data-fleet-agent-row-trigger="true"
             data-agent-key={agent.key}
             onClick={() => onInspect(agent)}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left"
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] text-left"
           >
             <AgentPortrait
               provider={provider}
@@ -513,7 +376,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
 
           <div
             data-fleet-row-actions-overlay="true"
-            className={`absolute top-1/2 right-0 flex -translate-y-1/2 items-center gap-0.5 rounded-md pl-1.5 ${overlayBgClass} ${
+            className={`absolute top-1/2 right-0 flex -translate-y-1/2 items-center gap-0.5 rounded-[var(--radius-control)] pl-1.5 ${overlayBgClass} ${
               menuOpen
                 ? "pointer-events-auto opacity-100"
                 : "pointer-events-none opacity-0 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100"
@@ -528,7 +391,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                   void handleStop();
                 }}
                 aria-label={stopping ? "Stopping agent" : `Stop ${agent.title}`}
-                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
+                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
               >
                 <Square className="h-3 w-3" />
                 <span className="sr-only">{stopping ? "Stopping..." : "Stop"}</span>
@@ -546,7 +409,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                   event.stopPropagation();
                   setMenuOpen((prev) => !prev);
                 }}
-                className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-md hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)] ${
+                className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)] ${
                   menuOpen
                     ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                     : "text-[var(--ink-muted)]"
@@ -561,7 +424,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                   role="menu"
                   aria-label={`${agent.title} actions`}
                   onKeyDown={handleMenuKeyDown}
-                  className="absolute top-full right-0 z-30 mt-1 min-w-[188px] rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
+                  className="absolute top-full right-0 z-30 mt-1 min-w-[188px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
                 >
                   {agent.childThreadId !== null ? (
                     <button
@@ -572,7 +435,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                         setMenuOpen(false);
                         onOpenFullThread(agent.childThreadId!);
                       }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
                     >
                       <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
                       <span>Open as full thread</span>
@@ -587,7 +450,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                       onTogglePin(agent.key);
                       setMenuOpen(false);
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
                   >
                     <Pin className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
                     <span>{isPinned ? "Unpin from compare" : "Pin for compare"}</span>
@@ -602,7 +465,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                       setMenuOpen(false);
                       void handleFocusClaudeVille();
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)] disabled:opacity-50"
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)] disabled:opacity-50"
                   >
                     <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
                     <span>Open in ClaudeVille</span>
@@ -618,7 +481,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                         setMenuOpen(false);
                         void handleStop();
                       }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-2xs text-[var(--status-failed)] hover:bg-[var(--status-failed-surface)] focus:bg-[var(--status-failed-surface)] disabled:opacity-50"
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--status-failed)] hover:bg-[var(--status-failed-surface)] focus:bg-[var(--status-failed-surface)] disabled:opacity-50"
                     >
                       <Square className="h-3 w-3 shrink-0" />
                       <span>{stopping ? "Stopping..." : "Stop agent"}</span>
@@ -710,7 +573,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
             {stepsExpanded && planSteps.length > 0 ? (
               <ul
                 data-plan-steps-preview="true"
-                className="space-y-1 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-2xs"
+                className="space-y-1 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-2xs"
               >
                 {keyPlanSteps(planSteps).map(({ key, step }) => (
                   <li key={key} className="flex items-start gap-1.5">
@@ -739,7 +602,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
         <div className="space-y-1 pl-8">
           {status.needsOperatorAttention ? (
             <div
-              className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-2xs ${
+              className={`flex items-center justify-between gap-2 rounded-[var(--radius-card)] px-2 py-1 text-2xs ${
                 status.tone === "input"
                   ? "bg-[var(--status-input-surface)] text-[var(--status-input)]"
                   : "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]"
@@ -757,7 +620,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                   event.stopPropagation();
                   onReview(agent.key, pendingRequestId);
                 }}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[var(--surface-canvas)]/70 px-1.5 py-0.5 text-2xs font-medium text-current hover:bg-[var(--surface-canvas)]"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--surface-canvas)]/70 px-1.5 py-0.5 text-2xs font-medium text-current hover:bg-[var(--surface-canvas)]"
               >
                 <AlertTriangle className="h-2.5 w-2.5" />
                 Review
@@ -845,17 +708,8 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
       state.activeThread.threadId === threadId ? state.activeThread.projection : null;
     return selectActiveRun(projection)?.id ?? projection?.runs.at(-1)?.id ?? null;
   });
-  const contextUsage = useCockpitStore(
-    useShallow((state) =>
-      selectContextWindowUsage(
-        state.activeThread.threadId === threadId ? state.activeThread.projection : null,
-      ),
-    ),
-  );
   const shellThreadsById = useCockpitStore((state) => state.shell.threadsById);
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
-  const providers = useCockpitStore((state) => state.providers);
-  const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
   const shellThread = shellThreadsById[threadId] ?? null;
   const inspectedKey = useCockpitStore((state) => state.inspectedChild.target?.key ?? null);
   const highlightedWaveId = useCockpitStore((state) => state.highlightedWaveId);
@@ -872,7 +726,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
   const stopSubagentWave = useCockpitStore((state) => state.stopSubagentWave);
   const loadThreadSubagents = useCockpitStore((state) => state.loadThreadSubagents);
-  const openInEditor = useCockpitStore((state) => state.openInEditor);
 
   const [filterSelection, setFilterSelection] = useState<{
     readonly mode: FleetFilterMode;
@@ -881,7 +734,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const [expandedOverrides, setExpandedOverrides] = useState<
     Readonly<Record<string, { readonly expanded: boolean; readonly forHighlightId: string | null }>>
   >({});
-  const [detailsDrawerOpen, setDetailsDrawerOpen] = useState(false);
   const [stoppingWaveIds, setStoppingWaveIds] = useState<Readonly<Record<string, boolean>>>({});
   const [waveFailuresById, setWaveFailuresById] = useState<
     Readonly<Record<string, WaveStopFailureBanner>>
@@ -889,11 +741,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
 
   const waveHeaderRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const filterTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  const fleetSummary = useMemo(
-    () => summarizeFleet(allAgents, shellThreadsById),
-    [allAgents, shellThreadsById],
-  );
 
   const collisionsByAgentKey = useMemo(() => detectWorkingSetCollisions(allAgents), [allAgents]);
 
@@ -905,16 +752,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const agentsByKey = useMemo(
     () => new Map(allAgents.map((agent) => [agent.key, agent])),
     [allAgents],
-  );
-
-  const attentionBannerAgents = useMemo(
-    () =>
-      allAgents.filter((agent) => {
-        const childShell =
-          agent.childThreadId !== null ? (shellThreadsById[agent.childThreadId] ?? null) : null;
-        return describeAgentStatus(agent, childShell).needsOperatorAttention;
-      }),
-    [allAgents, shellThreadsById],
   );
 
   const activeCount = useMemo(
@@ -981,29 +818,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const thread = projectedThread ?? shellThread;
   const project = thread ? (projectsById[thread.projectId] ?? null) : null;
   const cwd = thread?.worktreePath ?? project?.workspaceRoot ?? null;
-  const canOpenEditor = cwd !== null && (!availableEditors || availableEditors.length > 0);
-  const activeProviderInstanceId =
-    thread?.modelSelection.instanceId ?? thread?.providerInstanceId ?? null;
-  const activeProvider = useMemo(
-    () =>
-      activeProviderInstanceId
-        ? (providers.find((entry) => entry.instanceId === activeProviderInstanceId) ?? null)
-        : null,
-    [activeProviderInstanceId, providers],
-  );
-  const quotaWindows = useMemo(() => {
-    if (!activeProvider?.usageLimits?.windows.length) return [];
-    const anchorMs = Date.parse(activeProvider.usageLimits.checkedAt);
-    if (!Number.isFinite(anchorMs)) return [];
-    return summarizeProviderQuota(activeProvider, anchorMs);
-  }, [activeProvider]);
-  const hasThreadDetails = Boolean(
-    canOpenEditor ||
-    thread?.branch ||
-    thread?.worktreePath ||
-    contextUsage !== null ||
-    quotaWindows.length > 0,
-  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls highlighted wave header into view when targeted from the timeline
   useEffect(() => {
@@ -1042,12 +856,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const handleOpenCompare = () => {
     if (compareCandidateKeys.length < 2) return;
     setCompareOpen(true);
-  };
-
-  const handleOpenWorkspace = () => {
-    if (!cwd) return;
-    const editor = resolvePreferredEditor(availableEditors);
-    void openInEditor({ editor, cwd }).catch(() => undefined);
   };
 
   const handleStopWave = async (waveId: string) => {
@@ -1160,34 +968,15 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
             type="button"
             aria-label="Close fleet rail (Alt+3)"
             onClick={() => setFleetRailOpen(threadId, false)}
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-          {hasThreadDetails ? (
-            <div className="border-b border-[var(--hairline-subtle)] pb-1">
-              <div className="px-4 pt-2.5 pb-0.5">
-                <h3 className="text-2xs font-medium text-[var(--ink-muted)]">Details</h3>
-              </div>
-              <ThreadDetailsSection
-                canOpenEditor={canOpenEditor}
-                branch={thread?.branch ?? null}
-                worktreePath={thread?.worktreePath ?? null}
-                contextUsage={contextUsage}
-                providerDisplayName={activeProvider?.displayName ?? "Provider"}
-                quotaWindows={quotaWindows}
-                onOpenWorkspace={handleOpenWorkspace}
-              />
-            </div>
-          ) : null}
-
-          <div className="space-y-1.5 px-4 py-3">
-            <p className="text-xs text-[var(--ink-muted)]">No subagents on this thread yet.</p>
-          </div>
-        </div>
+        <p className="px-4 py-3 text-xs text-[var(--ink-muted)]">
+          No subagents on this thread yet.
+        </p>
       </aside>
     );
   }
@@ -1249,7 +1038,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
               type="button"
               aria-label={`${compareLabel} (Alt+C)`}
               onClick={handleOpenCompare}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <Columns2 className="h-3 w-3" />
               <span>{compareLabel}</span>
@@ -1259,7 +1048,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
             type="button"
             aria-label="Close fleet rail (Alt+3)"
             onClick={() => setFleetRailOpen(threadId, false)}
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -1270,7 +1059,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
         <div
           role="tablist"
           aria-label="Filter fleet agents"
-          className="grid grid-cols-3 gap-0.5 rounded-lg bg-[var(--surface-subtle)] p-0.5"
+          className="grid grid-cols-3 gap-0.5 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5"
         >
           {filterTabs.map((tab, index) => {
             const selected = filter === tab.id;
@@ -1288,7 +1077,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                   setFilterSelection({ mode: tab.id, forHighlightId: highlightedWaveId })
                 }
                 onKeyDown={(event) => handleFilterTabKeyDown(event, index)}
-                className={`flex cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1 text-2xs font-medium ${
+                className={`flex cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] px-2 py-1 text-2xs font-medium ${
                   selected
                     ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                     : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
@@ -1303,55 +1092,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
       </div>
 
       <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2">
-        {fleetSummary.needsYou > 0 && attentionBannerAgents.length > 0 ? (
-          <div
-            data-fleet-attention-banner="true"
-            className="mb-2 space-y-1.5 rounded-xl border border-[var(--status-needs-you)]/30 bg-[var(--status-needs-you-surface)] px-2.5 py-2"
-          >
-            <div className="flex items-center gap-1.5 text-2xs font-medium text-[var(--status-needs-you)]">
-              <AlertTriangle className="h-3 w-3 shrink-0" />
-              <span>Attention ({attentionBannerAgents.length})</span>
-            </div>
-            <div className="space-y-1">
-              {attentionBannerAgents.map((agent) => {
-                const childShell =
-                  agent.childThreadId !== null
-                    ? (shellThreadsById[agent.childThreadId] ?? null)
-                    : null;
-                const status = describeAgentStatus(agent, childShell);
-                const pendingRequestId = resolveFirstOperatorPendingRequestId(
-                  agent,
-                  shellThreadsById,
-                );
-                return (
-                  <div key={agent.key} className="flex items-center justify-between gap-2 text-2xs">
-                    <button
-                      type="button"
-                      onClick={() => handleInspect(agent)}
-                      className="min-w-0 flex-1 cursor-pointer truncate rounded text-left font-medium text-[var(--ink-primary)] hover:underline"
-                    >
-                      {agent.title}
-                      {status.detail ? (
-                        <span className="font-normal text-[var(--ink-secondary)]">
-                          {" "}
-                          · {status.detail}
-                        </span>
-                      ) : null}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleReview(agent.key, pendingRequestId)}
-                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[var(--surface-canvas)]/75 px-2 py-0.5 text-2xs font-medium text-[var(--status-needs-you)] hover:bg-[var(--surface-canvas)]"
-                    >
-                      Review
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
-
         {waves.length === 0 ? (
           <p className="px-2 py-4 text-center text-xs text-[var(--ink-muted)]">
             No {filter} agents in current waves.
@@ -1407,14 +1147,14 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                         },
                       }))
                     }
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left"
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] text-left"
                   >
                     {isExpanded ? (
                       <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
                     ) : (
                       <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
                     )}
-                    <span className="shrink-0 text-2xs font-medium text-[var(--ink-secondary)]">
+                    <span className="shrink-0 text-2xs font-medium tracking-wider text-[var(--ink-secondary)] uppercase">
                       {wave.label}
                     </span>
                     {showTopic ? (
@@ -1454,7 +1194,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                       type="button"
                       aria-label={`Compare ${wave.label}`}
                       onClick={() => openCompareWithKeys(threadId, waveAllAgentKeys)}
-                      className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] opacity-0 group-focus-within/wave:opacity-100 group-hover/wave:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100"
+                      className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] opacity-0 group-focus-within/wave:opacity-100 group-hover/wave:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100"
                     >
                       <Columns2 className="h-3 w-3" />
                     </button>
@@ -1465,7 +1205,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                       type="button"
                       disabled={isStoppingWave}
                       onClick={() => void handleStopWave(wave.waveId)}
-                      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-2xs font-medium text-[var(--ink-muted)] opacity-0 group-focus-within/wave:opacity-100 group-hover/wave:opacity-100 hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] focus-visible:opacity-100 disabled:opacity-40"
+                      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 text-2xs font-medium text-[var(--ink-muted)] opacity-0 group-focus-within/wave:opacity-100 group-hover/wave:opacity-100 hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] focus-visible:opacity-100 disabled:opacity-40"
                     >
                       <Square className="h-2.5 w-2.5" />
                       {isStoppingWave ? "Stopping..." : "Stop Wave"}
@@ -1476,7 +1216,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                 {failureBanner ? (
                   <div
                     role="alert"
-                    className="mx-1 my-1 flex items-start justify-between gap-2 rounded-lg bg-[var(--status-failed-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
+                    className="mx-1 my-1 flex items-start justify-between gap-2 rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
                   >
                     <span className="min-w-0 break-words">
                       Stopped {failureBanner.stoppedCount} of {failureBanner.totalCount} agents;
@@ -1492,7 +1232,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                       type="button"
                       aria-label="Dismiss wave stop failure banner"
                       onClick={() => dismissWaveFailure(wave.waveId)}
-                      className="shrink-0 cursor-pointer rounded-md p-0.5 text-[var(--status-failed)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--status-failed)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -1544,58 +1284,10 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
             type="button"
             disabled={subagentsCache.loading}
             onClick={() => void loadThreadSubagents(threadId).catch(() => undefined)}
-            className="w-full cursor-pointer rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+            className="w-full cursor-pointer rounded-[var(--radius-card)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
           >
             {subagentsCache.loading ? "Loading older waves..." : "Load older waves"}
           </button>
-        </div>
-      ) : null}
-
-      {hasThreadDetails ? (
-        <div
-          data-fleet-details-drawer="true"
-          className="shrink-0 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/40"
-        >
-          <button
-            type="button"
-            aria-expanded={detailsDrawerOpen}
-            onClick={() => setDetailsDrawerOpen((prev) => !prev)}
-            className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 px-3 text-left text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              <Info className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
-              <span>Details</span>
-              {!detailsDrawerOpen && thread?.branch ? (
-                <span className="min-w-0 truncate font-mono text-[var(--ink-muted)]">
-                  · {thread.branch}
-                </span>
-              ) : null}
-              {!detailsDrawerOpen && contextUsage?.percent !== null && contextUsage ? (
-                <span className="tabular-nums shrink-0 font-mono text-[var(--ink-muted)]">
-                  · {Math.round(contextUsage.percent)}%
-                </span>
-              ) : null}
-            </span>
-            {detailsDrawerOpen ? (
-              <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
-            ) : (
-              <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
-            )}
-          </button>
-
-          {detailsDrawerOpen ? (
-            <div className="max-h-56 overflow-x-hidden overflow-y-auto border-t border-[var(--hairline-subtle)]/60">
-              <ThreadDetailsSection
-                canOpenEditor={canOpenEditor}
-                branch={thread?.branch ?? null}
-                worktreePath={thread?.worktreePath ?? null}
-                contextUsage={contextUsage}
-                providerDisplayName={activeProvider?.displayName ?? "Provider"}
-                quotaWindows={quotaWindows}
-                onOpenWorkspace={handleOpenWorkspace}
-              />
-            </div>
-          ) : null}
         </div>
       ) : null}
     </aside>

@@ -1,6 +1,10 @@
 import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import type { ContextMenuItem, ContextMenuPayload } from "../state/contextMenu.ts";
+import type {
+  ContextMenuItem,
+  ContextMenuPayload,
+  ThreadMenuReorder,
+} from "../state/contextMenu.ts";
 import { isThreadSettled } from "../state/shellReducer.ts";
 import { topOfPinnedOrderKey } from "../state/threadOrder.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
@@ -124,6 +128,325 @@ function buildCopySubmenu(opts: {
   };
 }
 
+type CockpitState = ReturnType<typeof useCockpitStore.getState>;
+
+interface ThreadMenuOptions {
+  readonly threadId: string;
+  readonly nowMs: number;
+  readonly onSelect?: ((threadId: string) => void) | undefined;
+  readonly onStartDraft?: ((projectId?: string | null) => void) | undefined;
+  readonly onRename?: ((threadId: string) => void) | undefined;
+  readonly onRequestDelete?: ((threadId: string) => void) | undefined;
+  readonly reorder?: ThreadMenuReorder | undefined;
+}
+
+const EMPTY_THREAD_MENU = { label: "Thread actions", items: [] };
+
+function buildThreadMenu(
+  state: CockpitState,
+  options: ThreadMenuOptions,
+): { readonly label: string; readonly items: ReadonlyArray<ContextMenuItem> } {
+  const { threadId, reorder } = options;
+  const shellThread = state.shell.threadsById[threadId] ?? null;
+  const projection =
+    state.activeThread.projection?.thread.id === threadId ? state.activeThread.projection : null;
+  const thread = shellThread ?? projection?.thread ?? null;
+  if (!thread) return EMPTY_THREAD_MENU;
+
+  const project = state.shell.projectsById[thread.projectId] ?? null;
+  const settled = isThreadSettled(thread);
+  const isPinned = (shellThread?.pinnedAt ?? projection?.thread.pinnedAt) != null;
+  const autoSettleEnabled = thread.autoSettleDisabledAt == null;
+  const snoozedMs = thread.snoozedUntil ? Date.parse(thread.snoozedUntil) : Number.NaN;
+  const isSnoozed = Number.isFinite(snoozedMs) && snoozedMs > options.nowMs;
+  const pendingKind = shellThread?.pendingRuntimeRequest?.kind ?? null;
+  const hasPendingApproval = pendingKind !== null && pendingKind !== "user_input";
+  const cwd = thread.worktreePath ?? project?.workspaceRoot ?? null;
+  const isFilteredToProject = project !== null && state.selectedProjectFilterId === project.id;
+  const activeRun = selectActiveRun(projection);
+  const selectAfterFork = options.onSelect ?? state.selectThread;
+
+  const dispatch = (cmd: Parameters<CockpitState["dispatchCommand"]>[0], after?: () => void) => {
+    void state
+      .dispatchCommand(cmd)
+      .then(() => after?.())
+      .catch(() => undefined);
+  };
+
+  const snoozeItems: ContextMenuItem[] = [
+    ...(isSnoozed
+      ? [
+          {
+            kind: "action" as const,
+            id: "unsnooze",
+            label: "Unsnooze",
+            onSelect: () =>
+              dispatch({
+                type: "thread.unsnooze",
+                commandId: newClientId("cmd"),
+                threadId,
+                reason: "user",
+              }),
+          },
+          { kind: "separator" as const, id: "sep-unsnooze" },
+        ]
+      : []),
+    ...computeSnoozePresets(options.nowMs).map((preset) => ({
+      kind: "action" as const,
+      id: `snooze-${preset.id}`,
+      label: preset.label,
+      disabled: hasPendingApproval,
+      onSelect: () =>
+        dispatch({
+          type: "thread.snooze",
+          commandId: newClientId("cmd"),
+          threadId,
+          snoozedUntil: preset.snoozedUntil,
+        }),
+    })),
+  ];
+
+  const items: ContextMenuItem[] = [];
+  if (options.onStartDraft) {
+    const onStartDraft = options.onStartDraft;
+    items.push(
+      {
+        kind: "action",
+        id: "new-thread",
+        label: project ? `New thread in ${project.title}` : "New thread",
+        onSelect: () => onStartDraft(project?.id ?? null),
+      },
+      { kind: "separator", id: "sep-new" },
+    );
+  }
+
+  if (isPinned || !settled) {
+    items.push({
+      kind: "action",
+      id: "toggle-pin",
+      label: isPinned ? "Unpin thread" : "Pin thread",
+      onSelect: () => {
+        if (isPinned) {
+          dispatch({ type: "thread.unpin", commandId: newClientId("cmd"), threadId });
+          return;
+        }
+        const orderKey = topOfPinnedOrderKey(
+          Object.values(useCockpitStore.getState().shell.threadsById),
+        );
+        dispatch({
+          type: "thread.pin",
+          commandId: newClientId("cmd"),
+          threadId,
+          ...(orderKey ? { orderKey } : {}),
+        });
+      },
+    });
+  }
+
+  if (reorder?.canMoveUp) {
+    items.push(
+      {
+        kind: "action",
+        id: "move-top",
+        label: "Move to top",
+        onSelect: () => reorder.onMove("top"),
+      },
+      { kind: "action", id: "move-up", label: "Move up", onSelect: () => reorder.onMove("up") },
+    );
+  }
+  if (reorder?.canMoveDown) {
+    items.push({
+      kind: "action",
+      id: "move-down",
+      label: "Move down",
+      onSelect: () => reorder.onMove("down"),
+    });
+  }
+
+  items.push({
+    kind: "action",
+    id: "toggle-settle",
+    label: settled ? "Move to active" : "Settle",
+    onSelect: () =>
+      dispatch(
+        settled
+          ? { type: "thread.unsettle", commandId: newClientId("cmd"), threadId, reason: "user" }
+          : { type: "thread.settle", commandId: newClientId("cmd"), threadId },
+      ),
+  });
+  if (!settled) {
+    items.push({
+      kind: "submenu",
+      id: "snooze",
+      label: isSnoozed ? "Snoozed" : "Snooze",
+      disabled: hasPendingApproval && !isSnoozed,
+      items: snoozeItems,
+    });
+  }
+
+  items.push({ kind: "separator", id: "sep-edit" });
+  if (options.onRename) {
+    const onRename = options.onRename;
+    items.push({
+      kind: "action",
+      id: "rename",
+      label: "Rename thread",
+      onSelect: () => onRename(threadId),
+    });
+  }
+  items.push(
+    {
+      kind: "action",
+      id: "regenerate-title",
+      label: "Regenerate title",
+      onSelect: () =>
+        dispatch({
+          type: "thread.metadata.update",
+          commandId: newClientId("cmd"),
+          threadId,
+          regenerateTitle: true,
+        }),
+    },
+    {
+      kind: "action",
+      id: "fork",
+      label: "Fork thread",
+      onSelect: () => {
+        const targetThreadId = newClientId("thread");
+        dispatch(
+          {
+            type: "thread.fork",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: newClientId("cmd"),
+            sourceThreadId: threadId,
+            targetThreadId,
+            sourcePoint: { type: "latest_stable" },
+          },
+          () => selectAfterFork(targetThreadId),
+        );
+      },
+    },
+  );
+  if (project) {
+    items.push({
+      kind: "action",
+      id: "filter-project",
+      label: isFilteredToProject ? "Show all projects" : `Filter by ${project.title}`,
+      onSelect: () => state.setSelectedProjectFilterId(isFilteredToProject ? null : project.id),
+    });
+  }
+  items.push(
+    {
+      kind: "submenu",
+      id: "auto-settle",
+      label: "Auto-settle behavior",
+      items: [
+        {
+          kind: "action",
+          id: "auto-settle-on",
+          label: "Auto-settle enabled",
+          checked: autoSettleEnabled,
+          onSelect: () =>
+            dispatch({
+              type: "thread.auto-settle.set",
+              commandId: newClientId("cmd"),
+              threadId,
+              enabled: true,
+            }),
+        },
+        {
+          kind: "action",
+          id: "auto-settle-off",
+          label: "Keep active",
+          checked: !autoSettleEnabled,
+          onSelect: () =>
+            dispatch({
+              type: "thread.auto-settle.set",
+              commandId: newClientId("cmd"),
+              threadId,
+              enabled: false,
+            }),
+        },
+      ],
+    },
+    { kind: "separator", id: "sep-tools" },
+  );
+  if (cwd) {
+    items.push({
+      kind: "action",
+      id: "open-editor",
+      label: "Open workspace in editor",
+      onSelect: () => {
+        const editor = resolvePreferredEditor(state.serverConfig.config?.availableEditors);
+        void state.openInEditor({ editor, cwd }).catch(() => undefined);
+      },
+    });
+  }
+  items.push(buildCopySubmenu({ id: threadId, title: thread.title, branch: thread.branch, cwd }));
+
+  if (activeRun) {
+    items.push(
+      { kind: "separator", id: "sep-run" },
+      {
+        kind: "action",
+        id: "stop",
+        label: "Stop",
+        onSelect: () =>
+          dispatch({
+            type: "run.interrupt",
+            commandId: newClientId("cmd"),
+            threadId,
+            runId: activeRun.id,
+          }),
+      },
+      {
+        kind: "action",
+        id: "force-stop",
+        label: "Force stop",
+        danger: true,
+        onSelect: () => {
+          void state.forceStopThread(threadId, activeRun.id).catch(() => undefined);
+        },
+      },
+    );
+  }
+
+  if (options.onRequestDelete) {
+    const onRequestDelete = options.onRequestDelete;
+    items.push(
+      { kind: "separator", id: "sep-delete" },
+      {
+        kind: "action",
+        id: "delete",
+        label: "Delete",
+        danger: true,
+        onSelect: () => onRequestDelete(threadId),
+      },
+    );
+  }
+
+  return {
+    label: `Actions for ${thread.title || "thread"}`,
+    items: normalizeContextMenuItems(items),
+  };
+}
+
+function findMessageText(state: CockpitState, messageItemId: string | null): string {
+  const projection = state.activeThread.projection;
+  if (!projection || messageItemId === null) return "";
+  const isMessage = (entry: (typeof projection.turnItems)[number]) =>
+    entry.id === messageItemId &&
+    (entry.type === "user_message" || entry.type === "assistant_message");
+  // Forks render inherited parent messages that only exist in visibleTurnItems.
+  const matched =
+    projection.visibleTurnItems?.find((row) => isMessage(row.item))?.item ??
+    projection.turnItems?.find(isMessage);
+  return matched && (matched.type === "user_message" || matched.type === "assistant_message")
+    ? matched.text
+    : "";
+}
+
 export function resolveContextMenuContent(payload: ContextMenuPayload): {
   readonly label: string;
   readonly items: ReadonlyArray<ContextMenuItem>;
@@ -134,6 +457,13 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
         label: payload.label,
         items: normalizeContextMenuItems(payload.items),
       };
+
+    case "thread":
+      return buildThreadMenu(useCockpitStore.getState(), {
+        threadId: payload.threadId,
+        nowMs: Date.now(),
+        onRename: payload.onRename,
+      });
 
     case "nav-row": {
       const state = useCockpitStore.getState();
@@ -178,405 +508,20 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
       }
 
       const threadId = threadCard ?? settledThreadRow;
-      if (!threadId) return { label: "Thread actions", items: [] };
-      const settled = settledThreadRow !== undefined;
-      const thread =
-        state.shell.threadsById[threadId] ??
-        (state.activeThread.projection?.thread.id === threadId
-          ? state.activeThread.projection.thread
-          : null);
-      if (!thread) return { label: "Thread actions", items: [] };
-
-      const project = state.shell.projectsById[thread.projectId] ?? null;
-      const isPinned = thread.pinnedAt != null;
-      const autoSettleEnabled = thread.autoSettleDisabledAt == null;
-      const snoozedMs = thread.snoozedUntil ? Date.parse(thread.snoozedUntil) : Number.NaN;
-      const isSnoozed = Number.isFinite(snoozedMs) && snoozedMs > payload.nowMs;
-      const shellThread = state.shell.threadsById[threadId];
-      const pendingKind = shellThread?.pendingRuntimeRequest?.kind ?? null;
-      const hasPendingApproval = pendingKind !== null && pendingKind !== "user_input";
-      const cwd = thread.worktreePath ?? project?.workspaceRoot ?? null;
-      const isFilteredToProject = project !== null && state.selectedProjectFilterId === project.id;
-
-      const dispatch = (cmd: Parameters<typeof state.dispatchCommand>[0], after?: () => void) => {
-        void state
-          .dispatchCommand(cmd)
-          .then(() => after?.())
-          .catch(() => undefined);
-      };
-
-      const snoozeItems: ContextMenuItem[] = [
-        ...(isSnoozed
-          ? [
-              {
-                kind: "action" as const,
-                id: "unsnooze",
-                label: "Unsnooze",
-                onSelect: () =>
-                  dispatch({
-                    type: "thread.unsnooze",
-                    commandId: newClientId("cmd"),
-                    threadId: thread.id,
-                    reason: "user",
-                  }),
-              },
-              { kind: "separator" as const, id: "sep-unsnooze" },
-            ]
-          : []),
-        ...computeSnoozePresets(Date.now()).map((preset) => ({
-          kind: "action" as const,
-          id: `snooze-${preset.id}`,
-          label: preset.label,
-          disabled: hasPendingApproval,
-          onSelect: () =>
-            dispatch({
-              type: "thread.snooze",
-              commandId: newClientId("cmd"),
-              threadId: thread.id,
-              snoozedUntil: preset.snoozedUntil,
-            }),
-        })),
-      ];
-
-      return {
-        label: `Actions for ${thread.title || "thread"}`,
-        items: normalizeContextMenuItems([
-          {
-            kind: "action",
-            id: "new-thread",
-            label: project ? `New thread in ${project.title}` : "New thread",
-            onSelect: () => payload.onStartDraft(project?.id ?? null),
-          },
-          {
-            kind: "action",
-            id: "toggle-pin",
-            label: isPinned ? "Unpin thread" : "Pin thread",
-            onSelect: () => {
-              if (isPinned) {
-                dispatch({
-                  type: "thread.unpin",
-                  commandId: newClientId("cmd"),
-                  threadId: thread.id,
-                });
-                return;
-              }
-              const orderKey = topOfPinnedOrderKey(Object.values(state.shell.threadsById));
-              dispatch({
-                type: "thread.pin",
-                commandId: newClientId("cmd"),
-                threadId: thread.id,
-                ...(orderKey ? { orderKey } : {}),
-              });
-            },
-          },
-          {
-            kind: "action",
-            id: "toggle-settle",
-            label: settled ? "Move to active" : "Settle thread",
-            onSelect: () =>
-              dispatch(
-                settled
-                  ? {
-                      type: "thread.unsettle",
-                      commandId: newClientId("cmd"),
-                      threadId: thread.id,
-                      reason: "user",
-                    }
-                  : {
-                      type: "thread.settle",
-                      commandId: newClientId("cmd"),
-                      threadId: thread.id,
-                    },
-              ),
-          },
-          ...(!settled
-            ? [
-                {
-                  kind: "submenu" as const,
-                  id: "snooze",
-                  label: isSnoozed ? "Snoozed" : "Snooze",
-                  disabled: hasPendingApproval && !isSnoozed,
-                  items: snoozeItems,
-                },
-              ]
-            : []),
-          { kind: "separator", id: "sep-edit" },
-          {
-            kind: "action",
-            id: "rename",
-            label: "Rename thread",
-            onSelect: () => payload.onRename(thread.id),
-          },
-          {
-            kind: "action",
-            id: "regenerate-title",
-            label: "Regenerate title",
-            onSelect: () =>
-              dispatch({
-                type: "thread.metadata.update",
-                commandId: newClientId("cmd"),
-                threadId: thread.id,
-                regenerateTitle: true,
-              }),
-          },
-          {
-            kind: "action",
-            id: "fork",
-            label: "Fork thread",
-            onSelect: () => {
-              const targetThreadId = newClientId("thread");
-              dispatch(
-                {
-                  type: "thread.fork",
-                  createdBy: "user",
-                  creationSource: "web",
-                  commandId: newClientId("cmd"),
-                  sourceThreadId: thread.id,
-                  targetThreadId,
-                  sourcePoint: { type: "latest_stable" },
-                },
-                () => payload.onSelect(targetThreadId),
-              );
-            },
-          },
-          ...(project
-            ? [
-                {
-                  kind: "action" as const,
-                  id: "filter-project",
-                  label: isFilteredToProject ? "Show all projects" : `Filter by ${project.title}`,
-                  onSelect: () =>
-                    state.setSelectedProjectFilterId(isFilteredToProject ? null : project.id),
-                },
-              ]
-            : []),
-          {
-            kind: "submenu",
-            id: "auto-settle",
-            label: "Auto-settle behavior",
-            items: [
-              {
-                kind: "action",
-                id: "auto-settle-on",
-                label: "Auto-settle enabled",
-                checked: autoSettleEnabled,
-                onSelect: () =>
-                  dispatch({
-                    type: "thread.auto-settle.set",
-                    commandId: newClientId("cmd"),
-                    threadId: thread.id,
-                    enabled: true,
-                  }),
-              },
-              {
-                kind: "action",
-                id: "auto-settle-off",
-                label: "Keep active",
-                checked: !autoSettleEnabled,
-                onSelect: () =>
-                  dispatch({
-                    type: "thread.auto-settle.set",
-                    commandId: newClientId("cmd"),
-                    threadId: thread.id,
-                    enabled: false,
-                  }),
-              },
-            ],
-          },
-          { kind: "separator", id: "sep-tools" },
-          ...(cwd
-            ? [
-                {
-                  kind: "action" as const,
-                  id: "open-editor",
-                  label: "Open workspace in editor",
-                  onSelect: () => {
-                    const editor = resolvePreferredEditor(
-                      state.serverConfig.config?.availableEditors,
-                    );
-                    void state.openInEditor({ editor, cwd }).catch(() => undefined);
-                  },
-                },
-              ]
-            : []),
-          buildCopySubmenu({ id: thread.id, title: thread.title, branch: thread.branch, cwd }),
-          {
-            kind: "action",
-            id: "project-settings",
-            label: "Project settings",
-            onSelect: () => {
-              state.openSettingsModal("general");
-              payload.onCloseOverlay?.();
-            },
-          },
-          { kind: "separator", id: "sep-delete" },
-          {
-            kind: "action",
-            id: "delete",
-            label: "Delete",
-            danger: true,
-            onSelect: () => payload.onRequestDelete(thread.id),
-          },
-        ]),
-      };
+      if (!threadId) return EMPTY_THREAD_MENU;
+      return buildThreadMenu(state, {
+        threadId,
+        nowMs: payload.nowMs,
+        onSelect: payload.onSelect,
+        onStartDraft: payload.onStartDraft,
+        onRename: payload.onRename,
+        onRequestDelete: payload.onRequestDelete,
+        reorder: payload.reorder,
+      });
     }
 
     case "workspace": {
       const state = useCockpitStore.getState();
-      const headerEl = payload.target?.closest<HTMLElement>("[data-stream-header]");
-      if (headerEl) {
-        const headerThreadId = headerEl.dataset.streamHeader;
-        const projection =
-          headerThreadId && state.activeThread.projection?.thread.id === headerThreadId
-            ? state.activeThread.projection
-            : null;
-        const shellThread = headerThreadId
-          ? (state.shell.threadsById[headerThreadId] ?? null)
-          : null;
-        const thread = projection?.thread ?? shellThread;
-        if (thread) {
-          const project = state.shell.projectsById[thread.projectId] ?? null;
-          const cwd = thread.worktreePath ?? project?.workspaceRoot ?? null;
-          const settled = isThreadSettled(thread);
-          const isPinned = (thread.pinnedAt ?? shellThread?.pinnedAt) != null;
-          const activeRun = selectActiveRun(projection);
-          const renameBtn = headerEl.querySelector<HTMLButtonElement>(
-            'button[aria-label="Rename thread"]',
-          );
-          return {
-            label: "Thread actions",
-            items: normalizeContextMenuItems([
-              ...(renameBtn
-                ? [
-                    {
-                      kind: "action" as const,
-                      id: "rename",
-                      label: "Rename thread",
-                      onSelect: () => renameBtn.click(),
-                    },
-                  ]
-                : []),
-              {
-                kind: "action",
-                id: "regenerate-title",
-                label: "Regenerate title",
-                onSelect: () => {
-                  void state
-                    .dispatchCommand({
-                      type: "thread.metadata.update",
-                      commandId: newClientId("cmd"),
-                      threadId: thread.id,
-                      regenerateTitle: true,
-                    })
-                    .catch(() => undefined);
-                },
-              },
-              {
-                kind: "action",
-                id: "fork",
-                label: "Fork thread",
-                onSelect: () => {
-                  const targetThreadId = newClientId("thread");
-                  void state
-                    .dispatchCommand({
-                      type: "thread.fork",
-                      createdBy: "user",
-                      creationSource: "web",
-                      commandId: newClientId("cmd"),
-                      sourceThreadId: thread.id,
-                      targetThreadId,
-                      sourcePoint: { type: "latest_stable" },
-                    })
-                    .then(() => state.selectThread(targetThreadId))
-                    .catch(() => undefined);
-                },
-              },
-              { kind: "separator", id: "sep-1" },
-              {
-                kind: "action",
-                id: "pin",
-                label: isPinned ? "Unpin thread" : "Pin thread",
-                onSelect: () => {
-                  const orderKey = isPinned
-                    ? null
-                    : topOfPinnedOrderKey(Object.values(state.shell.threadsById));
-                  void state
-                    .dispatchCommand(
-                      isPinned
-                        ? {
-                            type: "thread.unpin",
-                            commandId: newClientId("cmd"),
-                            threadId: thread.id,
-                          }
-                        : {
-                            type: "thread.pin",
-                            commandId: newClientId("cmd"),
-                            threadId: thread.id,
-                            ...(orderKey ? { orderKey } : {}),
-                          },
-                    )
-                    .catch(() => undefined);
-                },
-              },
-              {
-                kind: "action",
-                id: "settle",
-                label: settled ? "Unsettle thread" : "Settle thread",
-                onSelect: () => {
-                  void state
-                    .dispatchCommand(
-                      settled
-                        ? {
-                            type: "thread.unsettle",
-                            commandId: newClientId("cmd"),
-                            threadId: thread.id,
-                            reason: "user",
-                          }
-                        : {
-                            type: "thread.settle",
-                            commandId: newClientId("cmd"),
-                            threadId: thread.id,
-                          },
-                    )
-                    .catch(() => undefined);
-                },
-              },
-              { kind: "separator", id: "sep-2" },
-              ...(cwd
-                ? [
-                    {
-                      kind: "action" as const,
-                      id: "open-editor",
-                      label: "Open workspace in editor",
-                      onSelect: () => {
-                        const editor = resolvePreferredEditor(
-                          state.serverConfig.config?.availableEditors,
-                        );
-                        void state.openInEditor({ editor, cwd }).catch(() => undefined);
-                      },
-                    },
-                  ]
-                : []),
-              buildCopySubmenu({ id: thread.id, title: thread.title, branch: thread.branch, cwd }),
-              ...(activeRun
-                ? [
-                    { kind: "separator" as const, id: "sep-danger" },
-                    {
-                      kind: "action" as const,
-                      id: "force-stop",
-                      label: "Force stop",
-                      danger: true,
-                      onSelect: () => {
-                        void state.forceStopThread(thread.id, activeRun.id).catch(() => undefined);
-                      },
-                    },
-                  ]
-                : []),
-            ]),
-          };
-        }
-      }
-
       const selectedText = (() => {
         try {
           return globalThis.window?.getSelection?.()?.toString().trim() ?? "";
@@ -586,18 +531,8 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
       })();
       const messageEl = payload.target?.closest("[data-message-item-id]");
       if (messageEl) {
-        const messageItemId = messageEl.getAttribute("data-message-item-id");
         const messageRole = messageEl.getAttribute("data-message-role");
-        const matchedItem = state.activeThread.projection?.turnItems.find(
-          (entry) =>
-            entry.id === messageItemId &&
-            (entry.type === "user_message" || entry.type === "assistant_message"),
-        );
-        const rawText =
-          matchedItem &&
-          (matchedItem.type === "user_message" || matchedItem.type === "assistant_message")
-            ? matchedItem.text
-            : "";
+        const rawText = findMessageText(state, messageEl.getAttribute("data-message-item-id"));
         const codeBlockEl = payload.target?.closest("[data-code-block]") ?? null;
         const codeBlockText =
           getCodeBlockSourceText(codeBlockEl)?.trim() ||

@@ -364,8 +364,8 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   };
 
   return (
-    <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]">
-      <div className="flex h-8 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 text-[11px] text-[var(--ink-muted)]">
+    <div className="group/diff overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]">
+      <div className="flex h-7 items-center justify-between gap-2 px-3 text-[11px] text-[var(--ink-muted)]">
         <div className="flex min-w-0 items-center gap-2">
           {fileName ? (
             onOpenFile ? (
@@ -394,33 +394,42 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
             </span>
           ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div
+          className={`flex shrink-0 items-center gap-1 transition-opacity ${
+            copied || wrapped
+              ? "opacity-100"
+              : "opacity-0 group-hover/diff:opacity-100 group-focus-within/diff:opacity-100 [@media(hover:none)]:opacity-100"
+          }`}
+        >
           <button
             type="button"
             onClick={() => setWrapped((prev) => !prev)}
             aria-label="Toggle diff wrap"
             aria-pressed={wrapped}
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
+            className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
               wrapped
                 ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                 : "text-[var(--ink-muted)]"
             }`}
           >
-            <WrapText className="h-3 w-3" />
-            Wrap
+            <WrapText className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={handleCopy}
             aria-label="Copy diff"
-            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className={`inline-flex h-6 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
+              copied ? "px-1.5 text-[var(--status-success)]" : "w-6"
+            }`}
           >
             {copied ? (
-              <Check className="h-3 w-3 text-[var(--status-success)]" />
+              <>
+                <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                <span>Copied</span>
+              </>
             ) : (
-              <Copy className="h-3 w-3" />
+              <Copy className="h-3.5 w-3.5" />
             )}
-            {copied ? "Copied" : "Copy diff"}
           </button>
         </div>
       </div>

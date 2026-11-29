@@ -737,6 +737,11 @@ function QuestionCard({
           {currentQuestion.options.map((option) => {
             const optValue = option.value ?? option.label;
             const checked = currentDraft.selected.includes(optValue);
+            const description = option.description?.trim();
+            const showDescription =
+              description !== undefined &&
+              description.length > 0 &&
+              description !== option.label.trim();
             return (
               <label
                 key={optValue}
@@ -760,7 +765,7 @@ function QuestionCard({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="font-medium text-[var(--ink-primary)]">{option.label}</div>
-                    {option.description ? (
+                    {showDescription ? (
                       <div className="mt-0.5 text-2xs text-[var(--ink-secondary)]">
                         {option.description}
                       </div>
@@ -792,6 +797,8 @@ function QuestionCard({
           onKeyDown={(event) => {
             if (
               event.key === "Enter" &&
+              !event.nativeEvent.isComposing &&
+              event.keyCode !== 229 &&
               !event.shiftKey &&
               !event.ctrlKey &&
               !event.metaKey &&
@@ -1724,14 +1731,14 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
       ref={trayRef}
       tabIndex={-1}
       aria-label="Needs You action tray"
-      className="shrink-0 bg-[var(--surface-canvas)] px-4 pb-2 focus:outline-none"
+      className="flex min-h-0 shrink flex-col bg-[var(--surface-canvas)] px-4 pb-2 focus:outline-none"
     >
-      <div className="mx-auto w-full max-w-[var(--stream-measure)] space-y-2">
+      <div className="mx-auto flex min-h-0 w-full max-w-[var(--stream-measure)] flex-col gap-2">
         <div
           className={
             collapsed
-              ? "flex items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--hairline-strong)] border-l-2 border-l-[var(--status-needs-you)] bg-[var(--surface-panel)] px-3 py-2 shadow-[var(--edge-light)]"
-              : "flex flex-wrap items-center justify-between gap-2 px-0.5"
+              ? "flex shrink-0 items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--hairline-strong)] border-l-2 border-l-[var(--status-needs-you)] bg-[var(--surface-panel)] px-3 py-2 shadow-[var(--edge-light)]"
+              : "flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5"
           }
         >
           <div className="flex min-w-0 items-center gap-1.5 text-xs">
@@ -1828,7 +1835,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
 
         {!collapsed && totalActions > 1 && !showAll ? (
           <div
-            className="flex items-center gap-1 overflow-x-auto overflow-y-hidden pb-0.5"
+            className="flex shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden pb-0.5"
             role="tablist"
             aria-label="Pending actions"
           >
@@ -1888,8 +1895,8 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
           <div
             className={
               showAll
-                ? "max-h-[244px] space-y-2 overflow-x-hidden overflow-y-auto pr-0.5"
-                : "max-h-[224px] overflow-x-hidden overflow-y-auto pr-0.5"
+                ? "max-h-[clamp(224px,52vh,580px)] min-h-0 space-y-2 overflow-x-hidden overflow-y-auto pr-0.5 [@media(max-height:640px)]:min-h-[120px]"
+                : "max-h-[clamp(224px,52vh,580px)] min-h-0 overflow-x-hidden overflow-y-auto pr-0.5 [@media(max-height:640px)]:min-h-[120px]"
             }
           >
             {trayCards.map((card) => {

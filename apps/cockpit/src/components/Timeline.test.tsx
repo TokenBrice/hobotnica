@@ -1582,7 +1582,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     }
   });
 
-  it("renders RunControlBar priority narratives, non-reflow overlay drawer with Escape focus restore, and completed plan dismiss", async () => {
+  it("renders RunControlBar plan-only narratives, non-reflow overlay drawer with Escape focus restore, and completed plan dismiss", async () => {
     await import("./RunControlBar.tsx");
     const threadId = "thread-run-control";
     const requestFocusNeedsYou = vi.fn();
@@ -1676,7 +1676,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(container.querySelector("#sticky-todo-drawer")).toBeNull();
     expect(document.activeElement).toBe(trigger);
 
-    // Operator-audience pending action takes top priority with direct Review button.
+    // Pending operator actions stay owned by NeedsYouTray; the bar keeps showing plan progress.
     const pendingProjection: WireOrchestrationV2ThreadProjection = {
       ...projection,
       runtimeRequests: [
@@ -1701,11 +1701,10 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     const reviewBtn = Array.from(bar!.querySelectorAll("button")).find(
       (btn) => btn.textContent?.trim() === "Review",
     );
-    expect(reviewBtn).toBeDefined();
-    act(() => {
-      reviewBtn!.click();
-    });
-    expect(requestFocusNeedsYou).toHaveBeenCalledWith({ requestId: "req-approve-1" });
+    expect(reviewBtn).toBeUndefined();
+    expect(bar?.textContent).not.toContain("Needs you");
+    expect(bar?.textContent).toContain("Build RunControlBar");
+    expect(requestFocusNeedsYou).not.toHaveBeenCalled();
 
     // Completed idle plan shows Dismiss button and hides bar once dismissed.
     const completedProjection: WireOrchestrationV2ThreadProjection = {
@@ -2128,7 +2127,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       await Promise.resolve();
     });
     expect(container.querySelector(".cockpit-diff")).not.toBeNull();
-    expect(container.textContent).toContain("Copy diff");
+    expect(container.querySelector('button[aria-label="Copy diff"]')).not.toBeNull();
 
     // CommandExecutionExpanded shows droppedLines truncation banner and Loading output for omitted output.
     const cmdItem = {
@@ -2234,7 +2233,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(container.innerHTML).not.toContain("bg-[var(--surface-canvas)]");
   });
 
-  it("hardens Timeline main scroller with overflow-x-hidden and closes active Inspector when clicking RunControlBar fleet pulse", async () => {
+  it("hardens Timeline main scroller with overflow-x-hidden and keeps fleet-only runs out of RunControlBar", async () => {
     const { RunControlBar } = await import("./RunControlBar.tsx");
     const threadId = "thread-rcb-inspect";
     const inspectSubagent = vi.fn();
@@ -2302,53 +2301,494 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(scroller.className).toContain("overflow-x-hidden");
     expect(scroller.className).toContain("overflow-y-auto");
 
-    act(() => {
-      root.render(<RunControlBar threadId={threadId} fleetVisible={false} />);
-    });
+    // Fleet-only activity (no todo plan) stays out of RunControlBar: StreamHeader owns fleet status.
+    expect(container.querySelector('section[aria-label="Task list"]')).toBeNull();
 
-    const fleetPulseBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open fleet rail"]',
-    )!;
-    expect(fleetPulseBtn).not.toBeNull();
     act(() => {
-      fleetPulseBtn.click();
+      root.render(<RunControlBar threadId={threadId} />);
     });
-    expect(inspectSubagent).toHaveBeenCalledWith(null);
-    expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, true);
-
-    // At >= 1680px (4-zone), clicking fleet pulse while inspecting opens Fleet alongside Inspector WITHOUT calling inspectSubagent(null), and toggles closed when Fleet is open.
-    inspectSubagent.mockClear();
-    setFleetRailOpen.mockClear();
-    Object.defineProperty(window, "innerWidth", {
-      value: 1800,
-      configurable: true,
-      writable: true,
-    });
-    act(() => {
-      root.render(<RunControlBar threadId={threadId} fleetVisible={false} />);
-    });
-    const openBtnWide = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open fleet rail"]',
-    )!;
-    expect(openBtnWide).not.toBeNull();
-    act(() => {
-      openBtnWide.click();
-    });
+    expect(container.querySelector('section[aria-label="Task list"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Open fleet rail"]')).toBeNull();
     expect(inspectSubagent).not.toHaveBeenCalled();
-    expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, true);
+    expect(setFleetRailOpen).not.toHaveBeenCalled();
+  });
 
-    setFleetRailOpen.mockClear();
-    act(() => {
-      root.render(<RunControlBar threadId={threadId} fleetVisible={true} />);
+  it("keeps trackpad upward intent from being snapped back by ResizeObserver growth while streaming", () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const threadId = "thread-trackpad";
+      useCockpitStore.setState({
+        activeThreadId: threadId,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          projection: makeProjection(threadId, [
+            makeUserRow(threadId, "u-0", 0, "Prompt"),
+            makeAssistantRow(threadId, "live", 1, { streaming: true }),
+          ]),
+        },
+      });
+      act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+
+      const scroller = container.querySelector<HTMLDivElement>(".overflow-y-auto")!;
+      let currentScrollHeight = 1000;
+      let currentScrollTop = 600;
+      Object.defineProperty(scroller, "scrollHeight", {
+        get: () => currentScrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+      Object.defineProperty(scroller, "scrollTop", {
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = value;
+        },
+        configurable: true,
+      });
+      const grow = (height: number) => {
+        currentScrollHeight = height;
+        act(() => resizeCallback!([], {} as ResizeObserver));
+      };
+      const scrollTo = (top: number) => {
+        act(() => {
+          scroller.scrollTop = top;
+          scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+        });
+      };
+
+      grow(1400);
+      expect(scroller.scrollTop).toBe(1000);
+
+      // A 2px trackpad nudge upward stays inside the 4px follow epsilon but must still disengage follow.
+      scrollTo(998);
+      grow(1500);
+      expect(scroller.scrollTop).toBe(998);
+
+      // Re-engage at the bottom, then an upward wheel delta lands before its scroll event.
+      scrollTo(1100);
+      grow(1600);
+      expect(scroller.scrollTop).toBe(1200);
+      act(() => {
+        scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -3, bubbles: true }));
+      });
+      grow(1700);
+      expect(scroller.scrollTop).toBe(1200);
+
+      // Scrolling back to the exact bottom resumes following.
+      scrollTo(1300);
+      grow(1800);
+      expect(scroller.scrollTop).toBe(1400);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("persists the viewport as an { itemKey, offsetPx } anchor and restores it on revisit despite content-visibility drift", () => {
+    vi.useFakeTimers();
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const threadId = "thread-anchor";
+    const rows = Array.from({ length: 10 }, (_, index) =>
+      makeUserRow(threadId, `u-${index}`, index, `Message ${index}`),
+    );
+    const anchorKeys = rows.map((row) => `${row.sourceThreadId}:${row.sourceItemId}`);
+    let rowHeight = 100;
+    const rect = (top: number, height: number) =>
+      ({ top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top }) as DOMRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains("scrollbar-gutter-both")) return rect(100, 400);
+      const key = this.getAttribute("data-scroll-anchor");
+      const scrollerEl = this.closest<HTMLElement>(".scrollbar-gutter-both");
+      if (key === null || scrollerEl === null) return rect(0, 0);
+      const top = 100 + anchorKeys.indexOf(key) * rowHeight - scrollerEl.scrollTop;
+      return rect(top, rowHeight);
     });
-    const closeBtnWide = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Close fleet rail"]',
+
+    const setThreadScrollPosition = vi.fn();
+    const mount = () => {
+      useCockpitStore.setState({
+        activeThreadId: threadId,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          projection: makeProjection(threadId, rows),
+        },
+        setThreadScrollPosition,
+      });
+      act(() =>
+        root.render(<Timeline key={rowHeight} threadId={threadId} onOpenImage={vi.fn()} />),
+      );
+      const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+      Object.defineProperty(scroller, "scrollHeight", { value: 2000, configurable: true });
+      Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+      return scroller;
+    };
+
+    try {
+      const first = mount();
+      act(() => {
+        first.scrollTop = 350;
+        first.dispatchEvent(new Event("scroll", { bubbles: true }));
+        vi.advanceTimersByTime(250);
+      });
+      const persisted = {
+        scrollTop: 350,
+        followBottom: false,
+        anchor: { itemKey: `${threadId}:u-3`, offsetPx: -50 },
+      };
+      expect(setThreadScrollPosition).toHaveBeenCalledTimes(1);
+      expect(setThreadScrollPosition).toHaveBeenCalledWith(threadId, persisted);
+      useCockpitStore.setState({ scrollByThreadId: { [threadId]: persisted } });
+
+      // Revisit with rows above the anchor laid out at a different (placeholder) height.
+      rowHeight = 60;
+      const revisited = mount();
+      expect(revisited).not.toBe(first);
+      expect(revisited.scrollTop).toBe(230);
+
+      // Rows above re-measure after mount; the held anchor is re-applied until the user scrolls.
+      rowHeight = 80;
+      act(() => resizeCallback!([], {} as ResizeObserver));
+      expect(revisited.scrollTop).toBe(290);
+
+      act(() => {
+        revisited.dispatchEvent(new WheelEvent("wheel", { deltaY: 3, bubbles: true }));
+      });
+      rowHeight = 100;
+      act(() => resizeCallback!([], {} as ResizeObserver));
+      expect(revisited.scrollTop).toBe(290);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("keeps following when wheel-up lands on a nested scroller or on non-overflowing content", () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const threadId = "thread-nested-wheel";
+      useCockpitStore.setState({
+        activeThreadId: threadId,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          projection: makeProjection(threadId, [
+            makeUserRow(threadId, "u-0", 0, "Prompt"),
+            makeAssistantRow(threadId, "live", 1, { streaming: true }),
+          ]),
+        },
+      });
+      act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+
+      const scroller = container.querySelector<HTMLDivElement>(".overflow-y-auto")!;
+      let currentScrollHeight = 300;
+      let currentScrollTop = 0;
+      Object.defineProperty(scroller, "scrollHeight", {
+        get: () => currentScrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+      Object.defineProperty(scroller, "scrollTop", {
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = value;
+        },
+        configurable: true,
+      });
+      const grow = (height: number) => {
+        currentScrollHeight = height;
+        act(() => resizeCallback!([], {} as ResizeObserver));
+      };
+      const wheelUp = (target: Element, deltaX = 0) => {
+        act(() => {
+          target.dispatchEvent(new WheelEvent("wheel", { deltaX, deltaY: -3, bubbles: true }));
+        });
+      };
+
+      // Short content cannot scroll, so an upward wheel is not an intent to leave the bottom.
+      wheelUp(scroller);
+      grow(1000);
+      expect(scroller.scrollTop).toBe(600);
+
+      // A nested code block that can still scroll up consumes the wheel; the stream keeps following.
+      const pre = document.createElement("pre");
+      pre.style.overflowY = "auto";
+      let preScrollTop = 50;
+      Object.defineProperty(pre, "scrollHeight", { value: 300, configurable: true });
+      Object.defineProperty(pre, "clientHeight", { value: 100, configurable: true });
+      Object.defineProperty(pre, "scrollTop", { get: () => preScrollTop, configurable: true });
+      container.querySelector('[data-message-item-id="live"]')!.appendChild(pre);
+      wheelUp(pre);
+      grow(1200);
+      expect(scroller.scrollTop).toBe(800);
+
+      // Horizontal-dominant trackpad gestures do not drop follow either.
+      wheelUp(scroller, 12);
+      grow(1300);
+      expect(scroller.scrollTop).toBe(900);
+
+      // Once the nested scroller is at its top, the wheel chains to the stream and drops follow.
+      preScrollTop = 0;
+      wheelUp(pre);
+      grow(1400);
+      expect(scroller.scrollTop).toBe(900);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("ignores its own programmatic scroll events and releases a restored anchor on keyboard or scrollbar scrolling", () => {
+    vi.useFakeTimers();
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const threadId = "thread-anchor-release";
+    const rows = Array.from({ length: 10 }, (_, index) =>
+      makeUserRow(threadId, `u-${index}`, index, `Message ${index}`),
+    );
+    const anchorKeys = rows.map((row) => `${row.sourceThreadId}:${row.sourceItemId}`);
+    let rowHeight = 60;
+    const rect = (top: number, height: number) =>
+      ({ top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top }) as DOMRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains("scrollbar-gutter-both")) return rect(100, 400);
+      const key = this.getAttribute("data-scroll-anchor");
+      const scrollerEl = this.closest<HTMLElement>(".scrollbar-gutter-both");
+      if (key === null || scrollerEl === null) return rect(0, 0);
+      return rect(100 + anchorKeys.indexOf(key) * rowHeight - scrollerEl.scrollTop, rowHeight);
+    });
+
+    const setThreadScrollPosition = vi.fn();
+    const persisted = {
+      scrollTop: 350,
+      followBottom: false,
+      anchor: { itemKey: `${threadId}:u-3`, offsetPx: -50 },
+    };
+    let mountKey = 0;
+    const mount = () => {
+      rowHeight = 60;
+      mountKey += 1;
+      useCockpitStore.setState({
+        activeThreadId: threadId,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          projection: makeProjection(threadId, rows),
+        },
+        scrollByThreadId: { [threadId]: persisted },
+        setThreadScrollPosition,
+      });
+      act(() => root.render(<Timeline key={mountKey} threadId={threadId} onOpenImage={vi.fn()} />));
+      const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+      Object.defineProperty(scroller, "scrollHeight", { value: 2000, configurable: true });
+      Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+      return scroller;
+    };
+    const remeasure = (height: number) => {
+      rowHeight = height;
+      act(() => resizeCallback!([], {} as ResizeObserver));
+    };
+    const scrollEvent = (scroller: HTMLElement) => {
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+        vi.advanceTimersByTime(250);
+      });
+    };
+
+    try {
+      const scroller = mount();
+      expect(scroller.scrollTop).toBe(230);
+
+      // The async scroll event echoing the restore write neither persists nor releases the anchor.
+      scrollEvent(scroller);
+      expect(setThreadScrollPosition).not.toHaveBeenCalled();
+      remeasure(80);
+      expect(scroller.scrollTop).toBe(290);
+      scrollEvent(scroller);
+      expect(setThreadScrollPosition).not.toHaveBeenCalled();
+
+      // A scroll the hook did not write (keyboard, scrollbar drag, find-in-page) releases the anchor.
+      scroller.scrollTop = 600;
+      scrollEvent(scroller);
+      expect(setThreadScrollPosition).toHaveBeenCalledTimes(1);
+      expect(setThreadScrollPosition).toHaveBeenLastCalledWith(
+        threadId,
+        expect.objectContaining({ scrollTop: 600, followBottom: false }),
+      );
+      remeasure(100);
+      expect(scroller.scrollTop).toBe(600);
+
+      // A scroll key on the stream releases the anchor before its scroll event lands.
+      const revisited = mount();
+      expect(revisited.scrollTop).toBe(230);
+      act(() => {
+        revisited.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+      });
+      remeasure(80);
+      expect(revisited.scrollTop).toBe(230);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("widens the live window on revisit so a restored anchor older than the last 600 rows can be restored", () => {
+    const threadId = "thread-anchor-window";
+    const rows = Array.from({ length: 700 }, (_, index) =>
+      makeUserRow(threadId, `u-${index}`, index, `Message ${index}`),
+    );
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const scrollerEl = this.closest<HTMLElement>(".scrollbar-gutter-both");
+      const isScroller = this.classList.contains("scrollbar-gutter-both");
+      const anchors =
+        scrollerEl === null || isScroller
+          ? []
+          : Array.from(scrollerEl.querySelectorAll("[data-scroll-anchor]"));
+      const top = isScroller ? 100 : 100 + anchors.indexOf(this) * 100 - scrollerEl!.scrollTop;
+      return {
+        top,
+        bottom: top + 100,
+        left: 0,
+        right: 0,
+        width: 0,
+        height: 100,
+        x: 0,
+        y: top,
+      } as DOMRect;
+    });
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeProjection(threadId, rows),
+      },
+      scrollByThreadId: {
+        [threadId]: {
+          scrollTop: 9999,
+          followBottom: false,
+          anchor: { itemKey: `${threadId}:u-50`, offsetPx: -50 },
+        },
+      },
+    });
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+
+    const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+    expect(container.querySelector('[data-message-item-id="u-50"]')).not.toBeNull();
+    expect(container.querySelector('[data-message-item-id="u-49"]')).toBeNull();
+    expect(container.querySelectorAll("[data-message-item-id]")).toHaveLength(650);
+    expect(
+      Array.from(container.querySelectorAll("button"), (button) => button.textContent),
+    ).toContain("Show earlier 50 items");
+    expect(scroller.scrollTop).toBe(50);
+  });
+
+  it("leaves active-run status to the Composer strip, keeps 160px of stream, and renders calm transient states", () => {
+    const threadId = "thread-calm";
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: { ...createInitialActiveThreadState(), threadId, projection: null },
+    });
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    expect(container.firstElementChild?.className).toContain("min-h-[min(160px,28vh)]");
+    const loading = container.querySelector<HTMLElement>('[role="status"]')!;
+    expect(loading.textContent).toBe("Synchronizing thread stream...");
+    expect(loading.className).not.toContain("border");
+    expect(loading.className).not.toContain("bg-[var(--surface-panel)]");
+
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: { ...state.activeThread, error: "Thread stream failed" },
+      }));
+    });
+    const failure = container.querySelector<HTMLElement>('[role="alert"]')!;
+    expect(failure.textContent).toBe("Thread stream failed");
+    expect(failure.className).toContain("border-l-[var(--status-failed)]");
+
+    const emptyProjection = makeProjection(threadId, []);
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: { ...state.activeThread, error: null, projection: emptyProjection },
+      }));
+    });
+    const empty = Array.from(container.querySelectorAll("p")).find((el) =>
+      el.textContent?.startsWith("No messages on this thread yet"),
     )!;
-    expect(closeBtnWide).not.toBeNull();
+    expect(empty).toBeDefined();
+    expect(empty.className).not.toContain("border");
+
+    const activeProjection: WireOrchestrationV2ThreadProjection = {
+      ...makeProjection(threadId, [makeUserRow(threadId, "u-1", 0, "Go")]),
+      runs: [
+        {
+          id: "run-1",
+          threadId,
+          ordinal: 1,
+          providerInstanceId: "claudeAgent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          providerThreadId: null,
+          userMessageId: "msg-u-1",
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: T0,
+          startedAt: T0,
+          completedAt: null,
+          contextHandoffId: null,
+        },
+      ],
+    };
     act(() => {
-      closeBtnWide.click();
+      useCockpitStore.setState((state) => ({
+        activeThread: { ...state.activeThread, projection: activeProjection },
+      }));
     });
-    expect(inspectSubagent).not.toHaveBeenCalled();
-    expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, false);
+    expect(container.querySelector('[data-stream-status="true"]')).toBeNull();
+    expect(container.textContent).not.toContain("Working");
   });
 });

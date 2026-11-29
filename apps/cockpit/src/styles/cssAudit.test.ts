@@ -120,6 +120,24 @@ describe("cockpit CSS and rendering discipline audit", () => {
     );
   });
 
+  it("keeps rail row fills opaque and derives brand violets and warning amber from tokens", () => {
+    const tokensCss = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "styles/tokens.css"), "utf8");
+    expect(tokensCss).toMatch(/--surface-rail-hover:\s*#[0-9a-f]{6};/i);
+    expect(tokensCss).toMatch(/--surface-rail-active:\s*#[0-9a-f]{6};/i);
+
+    const violations: string[] = [];
+    for (const filePath of collectSourceFiles(SRC_ROOT)) {
+      const content = NodeFS.readFileSync(filePath, "utf8");
+      const relative = NodePath.relative(SRC_ROOT, filePath);
+      if (/#ffb900\b/i.test(content)) violations.push(`${relative}: hardcoded warning amber`);
+      // Project monogram palettes may use any hue; stylesheets must derive violets from --accent-brand.
+      if (filePath.endsWith(".css") && /#a78bfa\b|167,\s*139,\s*250/i.test(content)) {
+        violations.push(`${relative}: hardcoded second violet`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("ensures every cockpit <textarea> disables horizontal overflow to prevent zoom phantom scrollbars", () => {
     const tsxFiles = collectSourceFiles(SRC_ROOT).filter((filePath) => filePath.endsWith(".tsx"));
     const violations: string[] = [];

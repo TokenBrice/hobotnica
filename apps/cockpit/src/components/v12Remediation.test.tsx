@@ -363,7 +363,7 @@ describe("v1.2 Council remediation — overlays, shared Fleet visibility, and la
     expect(fleetOverlay).not.toBeNull();
 
     const reviewBtn = Array.from(fleetOverlay!.querySelectorAll<HTMLButtonElement>("button")).find(
-      (btn) => btn.textContent?.includes("Review"),
+      (btn) => btn.textContent?.trim() === "Review",
     );
     expect(reviewBtn).toBeDefined();
 
@@ -417,7 +417,7 @@ describe("v1.2 Council remediation — overlays, shared Fleet visibility, and la
     });
 
     const reviewBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (btn) => btn.textContent?.includes("Review"),
+      (btn) => btn.textContent?.trim() === "Review",
     );
     expect(reviewBtn).toBeDefined();
 
@@ -888,7 +888,19 @@ describe("v1.2 Council remediation — overlays, shared Fleet visibility, and la
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
-        projection: makeProjection(threadId),
+        projection: makeProjection(threadId, {
+          plans: [
+            {
+              id: "plan-wave3d",
+              threadId,
+              runId: null,
+              nodeId: "node-wave3d",
+              status: "active",
+              kind: "todo_list",
+              steps: [{ id: "step-1", text: "Review diff", status: "pending" }],
+            },
+          ],
+        }),
       },
     });
 

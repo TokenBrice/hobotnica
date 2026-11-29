@@ -8,9 +8,11 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type RefObject,
 } from "react";
 
 import { AuthGate } from "./components/AuthGate.tsx";
@@ -26,8 +28,7 @@ export { PanelErrorBoundary, type PanelErrorBoundaryProps };
 import { resolveCompareCandidateKeys } from "./state/fleetReducer.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts";
 import { indexChildNeedsYouCounts } from "./state/shellReducer.ts";
-import { summarizeFleet } from "./state/subagentFormat.ts";
-import { hasPendingOperatorActions, selectStickyTodoPlan } from "./state/threadSync.ts";
+import { hasPendingOperatorActions, selectVisibleStickyTodoPlan } from "./state/threadSync.ts";
 
 const loadStreamColumn = () =>
   import("./components/StreamColumn.tsx").then((mod) => ({ default: mod.StreamColumn }));
@@ -73,8 +74,11 @@ import {
 import { useCockpitStore, type InspectedChildTarget } from "./state/cockpitStore.ts";
 import {
   closeContextMenu,
+  getContextMenuState,
   isNativeEditableContextTarget,
   openContextMenu,
+  prefersNativeContextMenu,
+  resolveContextMenuCoords,
   useContextMenuState,
 } from "./state/contextMenu.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "./state/fleetReducer.ts";
@@ -92,6 +96,37 @@ import {
 interface LightboxState {
   readonly images: ReadonlyArray<LightboxImage>;
   readonly index: number;
+}
+
+const PANEL_FOCUS_MAX_FRAMES = 30;
+
+const FLEET_RAIL_FALLBACK = (
+  <div
+    aria-hidden="true"
+    className="h-full border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)]"
+  />
+);
+
+const INSPECTOR_RAIL_FALLBACK = (
+  <div
+    aria-hidden="true"
+    className="h-full border-l border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]"
+  />
+);
+
+// Lazy rails may still be fetching their chunk when Alt+3/Alt+4 opens them, so retry for a few frames.
+function focusPanelWhenMounted(
+  ref: RefObject<HTMLElement | null>,
+  framesLeft = PANEL_FOCUS_MAX_FRAMES,
+): void {
+  const panel = ref.current;
+  if (panel?.isConnected) {
+    panel.focus();
+    return;
+  }
+  if (framesLeft > 0) {
+    globalThis.requestAnimationFrame?.(() => focusPanelWhenMounted(ref, framesLeft - 1));
+  }
 }
 
 function pickDefaultInspectTarget(
@@ -301,6 +336,34 @@ function CockpitWorkspace() {
     hasPendingInUnloadedActiveThread,
   ]);
 
+  const openModelPicker = useCallback(() => {
+    const currentState = useCockpitStore.getState();
+    const viewportWidthNow = readViewportWidth();
+    const isHalfTileNow = viewportWidthNow <= HALF_TILE_BREAKPOINT_PX;
+    const currentThreadId = currentState.activeThreadId;
+    if (currentState.compareOpen) {
+      currentState.setCompareOpen(false);
+    }
+    if (currentState.navOverlayOpen) {
+      currentState.setNavOverlayOpen(false);
+    }
+    const inspectorAsOverlay =
+      isHalfTileNow ||
+      (viewportWidthNow < INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX &&
+        !currentState.uiPrefs.sidebarCollapsed);
+    if (isHalfTileNow) {
+      if (currentState.halfTileMode === "inspect") {
+        currentState.setHalfTileMode("orchestrate");
+      }
+      if (currentThreadId) {
+        currentState.setFleetRailOpen(currentThreadId, false);
+      }
+    } else if (inspectorAsOverlay && currentState.inspectedChild.target !== null) {
+      currentState.inspectSubagent(null);
+    }
+    setModelPickerOpenNonce((prev) => prev + 1);
+  }, []);
+
   const triggerShortcut = useCallback(
     (shortcut: ForwardedShortcutEvent) => {
       const currentState = useCockpitStore.getState();
@@ -373,27 +436,7 @@ function CockpitWorkspace() {
         };
 
         if (matchesLetterShortcut(shortcut, "m", "KeyM")) {
-          if (currentState.compareOpen) {
-            currentState.setCompareOpen(false);
-          }
-          if (currentState.navOverlayOpen) {
-            currentState.setNavOverlayOpen(false);
-          }
-          const inspectorAsOverlay =
-            isHalfTileNow ||
-            (viewportWidthNow < INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX &&
-              !currentState.uiPrefs.sidebarCollapsed);
-          if (isHalfTileNow) {
-            if (currentState.halfTileMode === "inspect") {
-              currentState.setHalfTileMode("orchestrate");
-            }
-            if (currentThreadId) {
-              currentState.setFleetRailOpen(currentThreadId, false);
-            }
-          } else if (inspectorAsOverlay && currentState.inspectedChild.target !== null) {
-            currentState.inspectSubagent(null);
-          }
-          setModelPickerOpenNonce((prev) => prev + 1);
+          openModelPicker();
           return true;
         }
 
@@ -475,11 +518,11 @@ function CockpitWorkspace() {
                 currentState.setHalfTileMode("orchestrate");
               }
               currentState.setFleetRailOpen(currentThreadId, true);
-              setTimeout(() => fleetRailRef.current?.focus(), 0);
+              focusPanelWhenMounted(fleetRailRef);
             } else {
               currentState.setFleetRailOpen(currentThreadId, !currentlyVisible);
               if (!currentlyVisible) {
-                setTimeout(() => fleetRailRef.current?.focus(), 0);
+                focusPanelWhenMounted(fleetRailRef);
               }
             }
           }
@@ -496,7 +539,7 @@ function CockpitWorkspace() {
             if (isHalfTileNow) {
               if (currentState.halfTileMode !== "inspect") {
                 currentState.setHalfTileMode("inspect");
-                setTimeout(() => inspectorRef.current?.focus(), 0);
+                focusPanelWhenMounted(inspectorRef);
               } else if (inspectorHasFocus) {
                 currentState.setHalfTileMode("orchestrate");
               } else {
@@ -514,7 +557,7 @@ function CockpitWorkspace() {
               if (isHalfTileNow) {
                 currentState.setHalfTileMode("inspect");
               }
-              setTimeout(() => inspectorRef.current?.focus(), 0);
+              focusPanelWhenMounted(inspectorRef);
             }
           }
           return true;
@@ -563,23 +606,11 @@ function CockpitWorkspace() {
 
         if (matchesLetterShortcut(shortcut, "t", "KeyT")) {
           if (currentThreadId !== null) {
-            const stickyTodo = selectStickyTodoPlan(currentState.activeThread.projection);
-            const dismissedKey =
-              currentState.dismissedCompletedPlanKeyByThreadId[currentThreadId] ?? null;
-            const visiblePlan =
-              stickyTodo !== null &&
-              dismissedKey === stickyTodo.planId &&
-              !stickyTodo.isFromActiveRun &&
-              (stickyTodo.overallState === "completed" || stickyTodo.isFromEarlierTurn)
-                ? null
-                : stickyTodo;
-            const fleetSummaryNow = summarizeFleet(
-              resolveCurrentAgents(),
-              currentState.shell.threadsById,
+            const visiblePlan = selectVisibleStickyTodoPlan(
+              currentState.activeThread.projection,
+              currentState.dismissedCompletedPlanKeyByThreadId[currentThreadId] ?? null,
             );
-            const barVisible =
-              visiblePlan !== null || fleetSummaryNow.running + fleetSummaryNow.needsYou > 0;
-            if (!barVisible) {
+            if (visiblePlan === null) {
               return false;
             }
             currentState.toggleRunControlBar(currentThreadId);
@@ -623,10 +654,53 @@ function CockpitWorkspace() {
       }
       return false;
     },
-    [focusComposerAfterRender, lightbox, selectThread],
+    [focusComposerAfterRender, lightbox, openModelPicker, selectThread],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers global keyboard shortcuts (event.code for digits, event.key for letters/punctuation) and Escape cascade on window
+  const lightboxOpenRef = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors lightbox visibility for the mount-once capture-phase Escape arbiter
+  useLayoutEffect(() => {
+    lightboxOpenRef.current = lightbox !== null;
+  }, [lightbox]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers once at mount so this window capture listener runs before layer-local Escape handlers and closes only the topmost overlay
+  useEffect(() => {
+    const handleEscapeCapture = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      const currentState = useCockpitStore.getState();
+      if (getContextMenuState() !== null) {
+        closeContextMenu({ restoreFocus: true });
+      } else if (lightboxOpenRef.current) {
+        setLightbox(null);
+      } else if (currentState.settingsModalOpen) {
+        currentState.closeSettingsModal();
+      } else if (currentState.addProjectModalOpen) {
+        currentState.closeAddProjectModal();
+      } else if (currentState.commandPaletteOpen) {
+        currentState.setCommandPaletteOpen(false);
+      } else {
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    globalThis.window?.addEventListener("keydown", handleEscapeCapture, true);
+    return () => {
+      globalThis.window?.removeEventListener("keydown", handleEscapeCapture, true);
+    };
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers global keyboard shortcuts (event.code for digits, event.key for letters/punctuation) and the bubble-phase panel Escape cascade on window
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
@@ -666,35 +740,23 @@ function CockpitWorkspace() {
         !event.shiftKey
       ) {
         const currentState = useCockpitStore.getState();
-        if (currentState.settingsModalOpen) {
-          currentState.closeSettingsModal();
-          event.preventDefault();
-          return;
-        }
-        if (currentState.addProjectModalOpen) {
-          currentState.closeAddProjectModal();
-          event.preventDefault();
-          return;
-        }
-        if (currentState.commandPaletteOpen) {
-          currentState.setCommandPaletteOpen(false);
-          event.preventDefault();
-          return;
-        }
         if (currentState.navOverlayOpen) {
           currentState.setNavOverlayOpen(false);
           event.preventDefault();
+          event.stopImmediatePropagation();
           return;
         }
         if (isEditableKeyboardTarget(event.target)) return;
         if (currentState.compareOpen) {
           currentState.setCompareOpen(false);
           event.preventDefault();
+          event.stopImmediatePropagation();
           return;
         }
         if (currentState.inspectedChild.target !== null) {
           currentState.inspectSubagent(null);
           event.preventDefault();
+          event.stopImmediatePropagation();
           return;
         }
         const viewportWidthNow = readViewportWidth();
@@ -710,6 +772,7 @@ function CockpitWorkspace() {
           ) {
             currentState.setFleetRailOpen(currentThreadId, false);
             event.preventDefault();
+            event.stopImmediatePropagation();
           }
         }
       }
@@ -904,13 +967,19 @@ function CockpitWorkspace() {
   const handleCloseNav = useCallback(() => setNavOverlayOpen(false), [setNavOverlayOpen]);
 
   const handleWorkspaceContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || event.shiftKey || isNativeEditableContextTarget(event.target)) {
+    if (
+      event.defaultPrevented ||
+      prefersNativeContextMenu(event) ||
+      isNativeEditableContextTarget(event.target)
+    ) {
       return;
     }
     event.preventDefault();
-    openContextMenu(event.clientX, event.clientY, {
+    const target = event.target instanceof Element ? event.target : null;
+    const { x, y } = resolveContextMenuCoords(event, target);
+    openContextMenu(x, y, {
       kind: "workspace",
-      target: event.target instanceof Element ? event.target : null,
+      target,
       isDesktopSidebarCollapsed,
       onStartDraft: handleStartDraft,
     });
@@ -1115,7 +1184,7 @@ function CockpitWorkspace() {
             placement="rail"
             onDismiss={() => useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)}
           >
-            <Suspense fallback={null}>
+            <Suspense fallback={FLEET_RAIL_FALLBACK}>
               <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
             </Suspense>
           </PanelErrorBoundary>
@@ -1127,7 +1196,7 @@ function CockpitWorkspace() {
             placement="rail"
             onDismiss={() => useCockpitStore.getState().inspectSubagent(null)}
           >
-            <Suspense fallback={null}>
+            <Suspense fallback={INSPECTOR_RAIL_FALLBACK}>
               <LiveChildInspector
                 inspectorRef={inspectorRef}
                 showNavToggle={false}
@@ -1301,7 +1370,7 @@ function CockpitWorkspace() {
           onDismiss={() => useCockpitStore.getState().setCommandPaletteOpen(false)}
         >
           <Suspense fallback={null}>
-            <CommandPalette onStartDraft={handleStartDraft} />
+            <CommandPalette onStartDraft={handleStartDraft} onOpenModelPicker={openModelPicker} />
           </Suspense>
         </PanelErrorBoundary>
       ) : null}

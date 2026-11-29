@@ -580,29 +580,22 @@ export function NewThreadDraft({
         <div className="w-full space-y-5">
           <div className="mx-auto w-full max-w-[var(--stream-measure)] space-y-3 px-4 text-center">
             {effectiveProject ? (
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-baseline justify-center gap-x-1.5 gap-y-1 text-2xl font-normal tracking-tight text-[var(--ink-primary)]">
-                  <h2 className="text-2xl font-normal tracking-tight text-[var(--ink-primary)]">
-                    What should we build in
-                  </h2>
-                  <span className="inline-flex items-baseline">
-                    <ProjectSwitcher
-                      mode="draft"
-                      variant="inline-hero"
-                      projects={projects}
-                      selectedProjectId={effectiveProjectId}
-                      scratchProjectId={scratchProjectId}
-                      onSelectProject={handleSelectProject}
-                      onAddProject={openAddProjectModal}
-                    />
-                    <span aria-hidden="true">?</span>
-                  </span>
-                </div>
-                {shortenedWorkspaceRoot ? (
-                  <p className="truncate font-mono text-xs text-[var(--ink-muted)]">
-                    {shortenedWorkspaceRoot}
-                  </p>
-                ) : null}
+              <div className="flex flex-wrap items-baseline justify-center gap-x-1.5 gap-y-1 text-2xl font-normal tracking-tight text-[var(--ink-primary)]">
+                <h2 className="text-2xl font-normal tracking-tight text-[var(--ink-primary)]">
+                  What should we build in
+                </h2>
+                <span className="inline-flex items-baseline">
+                  <ProjectSwitcher
+                    mode="draft"
+                    variant="inline-hero"
+                    projects={projects}
+                    selectedProjectId={effectiveProjectId}
+                    scratchProjectId={scratchProjectId}
+                    onSelectProject={handleSelectProject}
+                    onAddProject={openAddProjectModal}
+                  />
+                  <span aria-hidden="true">?</span>
+                </span>
               </div>
             ) : (
               <div className="space-y-2">
@@ -692,204 +685,214 @@ export function NewThreadDraft({
               onSubmitMessage={handleLaunchSubmit}
             />
 
-            <div className="mx-auto flex w-full max-w-[var(--stream-measure)] items-center justify-between gap-2 px-5 pt-2 text-xs text-[var(--ink-muted)]">
-              <div ref={workspaceMenuRef} className="relative">
-                <button
-                  ref={workspaceTriggerRef}
-                  type="button"
-                  onClick={() => {
-                    const opening = !workspaceMenuOpen;
-                    setWorkspaceFlipUp(opening ? measureWorkspaceFlipUp() : false);
-                    setWorkspaceMenuOpen(opening);
-                    if (opening) {
-                      setWorkspaceFetchSeq((prev) => prev + 1);
-                    }
-                  }}
-                  aria-expanded={workspaceMenuOpen}
-                  className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-xs font-medium transition-colors ${
-                    workspaceMenuOpen
-                      ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                      : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  {workspaceConfig.kind === "root" ? (
-                    <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <FolderGit2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  )}
-                  <span className="max-w-[220px] truncate">{workspaceChipLabel}</span>
-                </button>
-
-                {workspaceMenuOpen ? (
-                  <div
-                    ref={workspacePopoverRef}
-                    role="dialog"
-                    aria-label="Workspace strategy"
-                    style={
-                      workspaceShiftX !== 0
-                        ? { transform: `translateX(${workspaceShiftX}px)` }
-                        : undefined
-                    }
-                    className={`absolute left-0 z-[var(--z-popover)] w-80 max-w-[calc(100vw-24px)] space-y-3 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3 text-xs shadow-[var(--shadow-popover)] ${
-                      workspaceFlipUp ? "bottom-full mb-1.5" : "top-full mt-1.5"
+            <div className="mx-auto -mt-1 w-full max-w-[var(--stream-measure)] px-4 pb-3.5">
+              <div
+                data-draft-composer-footer="true"
+                className="mx-3 flex min-w-0 items-center gap-1.5 rounded-b-[var(--radius-card)] border border-t-0 border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/60 px-1.5 py-0.5 text-xs text-[var(--ink-muted)]"
+              >
+                <div ref={workspaceMenuRef} className="relative shrink-0">
+                  <button
+                    ref={workspaceTriggerRef}
+                    type="button"
+                    onClick={() => {
+                      const opening = !workspaceMenuOpen;
+                      setWorkspaceFlipUp(opening ? measureWorkspaceFlipUp() : false);
+                      setWorkspaceMenuOpen(opening);
+                      if (opening) {
+                        setWorkspaceFetchSeq((prev) => prev + 1);
+                      }
+                    }}
+                    aria-expanded={workspaceMenuOpen}
+                    className={`inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-xs font-medium transition-colors ${
+                      workspaceMenuOpen
+                        ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                     }`}
                   >
-                    <div className="grid grid-cols-3 gap-1 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5">
-                      {(
-                        [
-                          { id: "root", label: "Project root" },
-                          { id: "worktree", label: "New worktree" },
-                          { id: "existing_worktree", label: "Existing" },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => {
-                            setLaunchError(null);
-                            updateWorkspaceConfig({ kind: opt.id });
-                          }}
-                          className={`cursor-pointer rounded-[var(--radius-control)] py-1 text-2xs font-medium transition-colors ${
-                            workspaceConfig.kind === opt.id
-                              ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
-                              : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
+                    {workspaceConfig.kind === "root" ? (
+                      <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <FolderGit2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="max-w-[220px] truncate">{workspaceChipLabel}</span>
+                  </button>
 
-                    {workspaceConfig.kind === "worktree" ? (
-                      <div className="space-y-2.5">
-                        <div className="space-y-1">
-                          <label
-                            htmlFor="draft-base-ref"
-                            className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                  {workspaceMenuOpen ? (
+                    <div
+                      ref={workspacePopoverRef}
+                      role="dialog"
+                      aria-label="Workspace strategy"
+                      style={
+                        workspaceShiftX !== 0
+                          ? { transform: `translateX(${workspaceShiftX}px)` }
+                          : undefined
+                      }
+                      className={`absolute left-0 z-[var(--z-popover)] w-80 max-w-[calc(100vw-24px)] space-y-3 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3 text-xs shadow-[var(--shadow-popover)] ${
+                        workspaceFlipUp ? "bottom-full mb-1.5" : "top-full mt-1.5"
+                      }`}
+                    >
+                      <div className="grid grid-cols-3 gap-1 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5">
+                        {(
+                          [
+                            { id: "root", label: "Project root" },
+                            { id: "worktree", label: "New worktree" },
+                            { id: "existing_worktree", label: "Existing" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setLaunchError(null);
+                              updateWorkspaceConfig({ kind: opt.id });
+                            }}
+                            className={`cursor-pointer rounded-[var(--radius-control)] py-1 text-2xs font-medium transition-colors ${
+                              workspaceConfig.kind === opt.id
+                                ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                            }`}
                           >
-                            Base branch / ref {loadingRefs ? "(loading...)" : ""}
-                          </label>
-                          {refs.length > 0 ? (
-                            <select
-                              id="draft-base-ref"
-                              value={workspaceConfig.baseRef}
-                              onChange={(event) =>
-                                updateWorkspaceConfig({ baseRef: event.target.value })
-                              }
-                              className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {workspaceConfig.kind === "worktree" ? (
+                        <div className="space-y-2.5">
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="draft-base-ref"
+                              className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                             >
-                              {refs.map((ref) => (
-                                <option
-                                  key={`${ref.remoteName ?? "local"}:${ref.name}`}
-                                  value={ref.name}
+                              Base branch / ref {loadingRefs ? "(loading...)" : ""}
+                            </label>
+                            {refs.length > 0 ? (
+                              <select
+                                id="draft-base-ref"
+                                value={workspaceConfig.baseRef}
+                                onChange={(event) =>
+                                  updateWorkspaceConfig({ baseRef: event.target.value })
+                                }
+                                className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+                              >
+                                {refs.map((ref) => (
+                                  <option
+                                    key={`${ref.remoteName ?? "local"}:${ref.name}`}
+                                    value={ref.name}
+                                  >
+                                    {ref.name}
+                                    {ref.isDefault ? " (default)" : ""}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                id="draft-base-ref"
+                                type="text"
+                                value={workspaceConfig.baseRef}
+                                onChange={(event) =>
+                                  updateWorkspaceConfig({ baseRef: event.target.value })
+                                }
+                                placeholder="origin/main"
+                                className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+                              />
+                            )}
+                          </div>
+
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="draft-custom-branch"
+                              className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                            >
+                              Branch name (optional)
+                            </label>
+                            <input
+                              id="draft-custom-branch"
+                              type="text"
+                              value={workspaceConfig.customBranch}
+                              onChange={(event) =>
+                                updateWorkspaceConfig({ customBranch: event.target.value })
+                              }
+                              placeholder="auto-generated if empty"
+                              className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                            />
+                          </div>
+
+                          <label className="flex cursor-pointer items-center gap-2 text-2xs text-[var(--ink-secondary)]">
+                            <input
+                              type="checkbox"
+                              checked={workspaceConfig.startFromOrigin}
+                              onChange={(event) =>
+                                updateWorkspaceConfig({ startFromOrigin: event.target.checked })
+                              }
+                              className="accent-[var(--accent-primary)]"
+                            />
+                            <span>Fetch latest remote ref before checkout</span>
+                          </label>
+                        </div>
+                      ) : workspaceConfig.kind === "existing_worktree" ? (
+                        <div className="space-y-1.5">
+                          <p className="text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+                            Existing worktree {loadingRefs ? "(loading...)" : ""}
+                          </p>
+                          {existingWorktrees.length > 0 ? (
+                            <div className="max-h-36 space-y-1 overflow-x-hidden overflow-y-auto">
+                              {existingWorktrees.map((ref) => (
+                                <button
+                                  key={ref.worktreePath}
+                                  type="button"
+                                  onClick={() => {
+                                    setLaunchError(null);
+                                    updateWorkspaceConfig({
+                                      existingWorktreePath: ref.worktreePath ?? "",
+                                    });
+                                    setWorkspaceMenuOpen(false);
+                                  }}
+                                  className={`flex w-full cursor-pointer flex-col rounded-[var(--radius-card)] border px-2.5 py-1.5 text-left transition-colors ${
+                                    workspaceConfig.existingWorktreePath === ref.worktreePath
+                                      ? "border-[var(--hairline-strong)] bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                                      : "border-transparent bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                                  }`}
                                 >
-                                  {ref.name}
-                                  {ref.isDefault ? " (default)" : ""}
-                                </option>
+                                  <span className="truncate font-mono text-2xs font-medium">
+                                    {ref.name}
+                                  </span>
+                                  <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
+                                    {ref.worktreePath}
+                                  </span>
+                                </button>
                               ))}
-                            </select>
+                            </div>
                           ) : (
                             <input
-                              id="draft-base-ref"
                               type="text"
-                              value={workspaceConfig.baseRef}
-                              onChange={(event) =>
-                                updateWorkspaceConfig({ baseRef: event.target.value })
-                              }
-                              placeholder="origin/main"
+                              value={workspaceConfig.existingWorktreePath}
+                              onChange={(event) => {
+                                setLaunchError(null);
+                                updateWorkspaceConfig({ existingWorktreePath: event.target.value });
+                              }}
+                              placeholder="/path/to/existing/worktree"
+                              aria-label="Existing worktree path"
                               className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
                             />
                           )}
                         </div>
-
-                        <div className="space-y-1">
-                          <label
-                            htmlFor="draft-custom-branch"
-                            className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                          >
-                            Branch name (optional)
-                          </label>
-                          <input
-                            id="draft-custom-branch"
-                            type="text"
-                            value={workspaceConfig.customBranch}
-                            onChange={(event) =>
-                              updateWorkspaceConfig({ customBranch: event.target.value })
-                            }
-                            placeholder="auto-generated if empty"
-                            className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                          />
-                        </div>
-
-                        <label className="flex cursor-pointer items-center gap-2 text-2xs text-[var(--ink-secondary)]">
-                          <input
-                            type="checkbox"
-                            checked={workspaceConfig.startFromOrigin}
-                            onChange={(event) =>
-                              updateWorkspaceConfig({ startFromOrigin: event.target.checked })
-                            }
-                            className="accent-[var(--accent-primary)]"
-                          />
-                          <span>Fetch latest remote ref before checkout</span>
-                        </label>
-                      </div>
-                    ) : workspaceConfig.kind === "existing_worktree" ? (
-                      <div className="space-y-1.5">
-                        <p className="text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
-                          Existing worktree {loadingRefs ? "(loading...)" : ""}
+                      ) : (
+                        <p className="text-2xs text-[var(--ink-secondary)]">
+                          Runs directly in{" "}
+                          <code className="font-mono text-[var(--ink-primary)]">
+                            {effectiveProject?.workspaceRoot ?? "project root"}
+                          </code>
+                          .
                         </p>
-                        {existingWorktrees.length > 0 ? (
-                          <div className="max-h-36 space-y-1 overflow-x-hidden overflow-y-auto">
-                            {existingWorktrees.map((ref) => (
-                              <button
-                                key={ref.worktreePath}
-                                type="button"
-                                onClick={() => {
-                                  setLaunchError(null);
-                                  updateWorkspaceConfig({
-                                    existingWorktreePath: ref.worktreePath ?? "",
-                                  });
-                                  setWorkspaceMenuOpen(false);
-                                }}
-                                className={`flex w-full cursor-pointer flex-col rounded-[var(--radius-card)] border px-2.5 py-1.5 text-left transition-colors ${
-                                  workspaceConfig.existingWorktreePath === ref.worktreePath
-                                    ? "border-[var(--hairline-strong)] bg-[var(--surface-hover)] text-[var(--ink-primary)]"
-                                    : "border-transparent bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                                }`}
-                              >
-                                <span className="truncate font-mono text-2xs font-medium">
-                                  {ref.name}
-                                </span>
-                                <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-                                  {ref.worktreePath}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        ) : (
-                          <input
-                            type="text"
-                            value={workspaceConfig.existingWorktreePath}
-                            onChange={(event) => {
-                              setLaunchError(null);
-                              updateWorkspaceConfig({ existingWorktreePath: event.target.value });
-                            }}
-                            placeholder="/path/to/existing/worktree"
-                            aria-label="Existing worktree path"
-                            className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
-                          />
-                        )}
-                      </div>
-                    ) : (
-                      <p className="text-2xs text-[var(--ink-secondary)]">
-                        Runs directly in{" "}
-                        <code className="font-mono text-[var(--ink-primary)]">
-                          {effectiveProject?.workspaceRoot ?? "project root"}
-                        </code>
-                        .
-                      </p>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+                {shortenedWorkspaceRoot ? (
+                  <span className="min-w-0 truncate font-mono text-2xs">
+                    {shortenedWorkspaceRoot}
+                  </span>
                 ) : null}
               </div>
             </div>

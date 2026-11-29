@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -103,45 +104,31 @@ const NAV_TABS: ReadonlyArray<NavTabItem> = [
     icon: <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />,
   },
   { id: "keybindings", label: "Keybindings", icon: <Keyboard className="h-3.5 w-3.5 shrink-0" /> },
-  {
-    id: "bridge",
-    label: "ClaudeVille Bridge",
-    icon: <Radio className="h-3.5 w-3.5 shrink-0" />,
-  },
 ];
 
 interface KeybindingReferenceRow {
   readonly shortcut: string;
-  readonly codeHint: string;
   readonly description: string;
 }
 
 const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = [
-  { shortcut: "Ctrl+K", codeHint: "KeyK", description: "Open Command Palette" },
-  { shortcut: "Ctrl+,", codeHint: "Comma", description: "Open Settings" },
-  { shortcut: "Ctrl+B", codeHint: "KeyB", description: "Toggle sidebar" },
-  { shortcut: "Alt+M", codeHint: "KeyM", description: "Open Model Picker" },
-  {
-    shortcut: "Ctrl+1..9",
-    codeHint: "Digit1-9",
-    description: "Select numbered visible model in Model Picker",
-  },
-  { shortcut: "Alt+1", codeHint: "Digit1", description: "Focus or toggle Navigation Rail" },
-  { shortcut: "Alt+2", codeHint: "Digit2", description: "Focus Composer" },
-  { shortcut: "Alt+3", codeHint: "Digit3", description: "Toggle Fleet Rail" },
-  { shortcut: "Alt+4", codeHint: "Digit4", description: "Focus or toggle Live Child Inspector" },
-  { shortcut: "Alt+T", codeHint: "KeyT", description: "Toggle task list / run bar" },
-  { shortcut: "Alt+]", codeHint: "BracketRight", description: "Toggle Half-tile Split" },
-  { shortcut: "Alt+C", codeHint: "KeyC", description: "Toggle Council Compare" },
-  { shortcut: "Alt+P", codeHint: "KeyP", description: "Pin active subagent to Compare" },
-  { shortcut: "Alt+U", codeHint: "KeyU", description: "Jump to next Needs You item" },
-  { shortcut: "Enter", codeHint: "Enter", description: "Send message (or Queue while active)" },
-  {
-    shortcut: "Ctrl+Enter",
-    codeHint: "Enter",
-    description: "Steer active run immediately (or Send)",
-  },
-  { shortcut: "Escape", codeHint: "Escape", description: "Close active modal, popover, or panel" },
+  { shortcut: "Ctrl+K", description: "Open Command Palette" },
+  { shortcut: "Ctrl+,", description: "Open Settings" },
+  { shortcut: "Ctrl+B", description: "Toggle sidebar" },
+  { shortcut: "Alt+M", description: "Open Model Picker" },
+  { shortcut: "Ctrl+1-9", description: "Select numbered visible model in Model Picker" },
+  { shortcut: "Alt+1", description: "Focus or toggle Navigation Rail" },
+  { shortcut: "Alt+2", description: "Focus Composer" },
+  { shortcut: "Alt+3", description: "Toggle Fleet Rail" },
+  { shortcut: "Alt+4", description: "Focus or toggle Live Child Inspector" },
+  { shortcut: "Alt+T", description: "Toggle task list / run bar" },
+  { shortcut: "Alt+]", description: "Toggle Half-tile Split" },
+  { shortcut: "Alt+C", description: "Toggle Council Compare" },
+  { shortcut: "Alt+P", description: "Pin active subagent to Compare" },
+  { shortcut: "Alt+U", description: "Jump to next Needs You item" },
+  { shortcut: "Enter", description: "Send message (or Queue while active)" },
+  { shortcut: "Ctrl+Enter", description: "Steer active run immediately (or Send)" },
+  { shortcut: "Esc", description: "Close active modal, popover, or panel" },
 ];
 
 const GENERAL_RUNTIME_MODES: ReadonlyArray<WireRuntimeMode> = [
@@ -1305,9 +1292,10 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
 
 interface GeneralTabProps {
   readonly onActionError: (message: string | null) => void;
+  readonly focusIntegrations: boolean;
 }
 
-function GeneralTab({ onActionError }: GeneralTabProps) {
+function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
   const providers = useCockpitStore((state) => state.providers);
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const settings = useCockpitStore((state) => state.settings);
@@ -1840,6 +1828,8 @@ function GeneralTab({ onActionError }: GeneralTabProps) {
         </div>
       </section>
 
+      <IntegrationsSection focus={focusIntegrations} />
+
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3">
         <button
           type="button"
@@ -1884,10 +1874,8 @@ function KeybindingsTab({ onActionError }: KeybindingsTabProps) {
   return (
     <div className="space-y-4 text-xs">
       <p className="text-2xs text-[var(--ink-secondary)]">
-        Letter and punctuation shortcuts match logical keys (
-        <code className="font-mono">event.key</code>, AZERTY-safe), while digit chords match
-        physical key positions (<code className="font-mono">event.code</code>) so number shortcuts
-        stay consistent across keyboard layouts.
+        Letter shortcuts follow your keyboard layout (AZERTY-safe). Number shortcuts use the number
+        row keys on any layout.
       </p>
 
       <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] shadow-[var(--edge-light)]">
@@ -1900,14 +1888,9 @@ function KeybindingsTab({ onActionError }: KeybindingsTabProps) {
           </thead>
           <tbody className="divide-y divide-[var(--hairline-subtle)]">
             {KEYBINDING_REFERENCE_ROWS.map((row) => (
-              <tr key={`${row.shortcut}:${row.description}`}>
-                <td className="w-[188px] px-3 py-2 align-middle">
-                  <div className="flex items-center gap-2">
-                    <kbd className="cockpit-kbd">{row.shortcut}</kbd>
-                    <span className="font-mono text-2xs text-[var(--ink-muted)]">
-                      {row.codeHint}
-                    </span>
-                  </div>
+              <tr key={row.shortcut}>
+                <td className="w-[132px] px-3 py-2 align-middle">
+                  <kbd className="cockpit-kbd">{row.shortcut}</kbd>
                 </td>
                 <td className="px-3 py-2 text-[var(--ink-secondary)]">{row.description}</td>
               </tr>
@@ -1962,7 +1945,7 @@ type BridgeProbeState =
   | { readonly kind: "result"; readonly result: WireClaudeVilleFocusResult }
   | { readonly kind: "error"; readonly message: string };
 
-function BridgeTab() {
+function IntegrationsSection({ focus }: { readonly focus: boolean }) {
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const showClaudeVillePortraits = useCockpitStore(
     (state) => state.uiPrefs.showClaudeVillePortraits !== false,
@@ -1973,6 +1956,9 @@ function BridgeTab() {
 
   const [testing, setTesting] = useState(false);
   const [probeState, setProbeState] = useState<BridgeProbeState>({ kind: "idle" });
+  const scrollIntoViewOnMount = useCallback((node: HTMLElement | null) => {
+    node?.scrollIntoView?.({ block: "start" });
+  }, []);
 
   const telemetryCounts = useMemo(
     () => countEligibleBridgeSubagents(subagentTelemetryByKey),
@@ -1993,49 +1979,78 @@ function BridgeTab() {
     }
   };
 
-  return (
-    <div className="space-y-4 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-2xs text-[var(--ink-secondary)]">
-          Hobotnica bridges live app-owned subagent telemetry to ClaudeVille over loopback only.
-        </p>
-        <span
-          role="status"
-          data-claudeville-status={portraitStatus.available ? "available" : "unavailable"}
-          title={
-            portraitStatus.available && portraitStatus.assetVersion
-              ? `Portrait asset version: ${portraitStatus.assetVersion}`
-              : undefined
-          }
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-2xs font-medium ${
-            portraitStatus.available
-              ? "bg-[var(--status-success-surface)] text-[var(--status-success)]"
-              : "bg-[var(--surface-chip)] text-[var(--ink-muted)]"
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className="h-1.5 w-1.5 shrink-0 rounded-full"
-            style={{
-              backgroundColor: portraitStatus.available
-                ? "var(--status-success)"
-                : "var(--ink-muted)",
-            }}
-          />
-          <span>
-            {portraitStatus.available
-              ? portraitStatus.assetVersion
-                ? `Portraits: Available · ${portraitStatus.assetVersion}`
-                : "Portraits: Available"
-              : "Portraits: Unavailable"}
+  const bridgeFacts: ReadonlyArray<{ readonly label: string; readonly value: ReactNode }> = [
+    { label: "Loopback URL", value: CLAUDEVILLE_LOOPBACK_URL },
+    { label: "Protocol", value: CLAUDEVILLE_PROTOCOL },
+    { label: "Hyprland WMClass", value: CLAUDEVILLE_HYPRLAND_WMCLASS },
+    { label: "Token path", value: CLAUDEVILLE_TOKEN_PATH_HINT },
+    {
+      label: "Eligible subagents",
+      value: (
+        <>
+          <span className="tabular-nums font-semibold text-[var(--ink-primary)]">
+            {telemetryCounts.eligible}
           </span>
-        </span>
-      </div>
+          <span className="text-[var(--ink-muted)]">
+            {" "}
+            (excludes provider-native, {telemetryCounts.total} total tracked)
+          </span>
+        </>
+      ),
+    },
+  ];
+
+  return (
+    <section
+      id="settings-integrations"
+      ref={focus ? scrollIntoViewOnMount : undefined}
+      className="space-y-2.5"
+    >
+      <h3 className="text-2xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+        Integrations
+      </h3>
 
       <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
-        <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-          Villager Portraits
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-medium text-[var(--ink-primary)]">ClaudeVille bridge</div>
+            <div className="text-2xs text-[var(--ink-muted)]">
+              Streams app-owned subagent telemetry to ClaudeVille over loopback only.
+            </div>
+          </div>
+          <span
+            role="status"
+            data-claudeville-status={portraitStatus.available ? "available" : "unavailable"}
+            title={
+              portraitStatus.available && portraitStatus.assetVersion
+                ? `Portrait asset version: ${portraitStatus.assetVersion}`
+                : undefined
+            }
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-2xs font-medium ${
+              portraitStatus.available
+                ? "bg-[var(--status-success-surface)] text-[var(--status-success)]"
+                : "bg-[var(--surface-chip)] text-[var(--ink-muted)]"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{
+                backgroundColor: portraitStatus.available
+                  ? "var(--status-success)"
+                  : "var(--ink-muted)",
+              }}
+            />
+            <span>
+              {portraitStatus.available
+                ? portraitStatus.assetVersion
+                  ? `Portraits: Available · ${portraitStatus.assetVersion}`
+                  : "Portraits: Available"
+                : "Portraits: Unavailable"}
+            </span>
+          </span>
         </div>
+
         <SettingsSwitchRow
           id="settings-claudeville-portraits"
           title="Show ClaudeVille agent portraits"
@@ -2043,71 +2058,21 @@ function BridgeTab() {
           checked={showClaudeVillePortraits}
           onToggle={(nextChecked) => setShowClaudeVillePortraits(nextChecked)}
         />
-      </div>
 
-      <div className="grid grid-cols-2 gap-2.5 max-sm:grid-cols-1">
-        <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
-          <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-            Target Loopback URL
-          </div>
-          <div className="mt-1 font-mono text-xs text-[var(--ink-primary)]">
-            {CLAUDEVILLE_LOOPBACK_URL}
-          </div>
-          <div className="mt-1 text-2xs text-[var(--ink-muted)]">
-            Loopback-only invariant (127.0.0.1)
-          </div>
-        </div>
-
-        <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
-          <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-            Telemetry Protocol
-          </div>
-          <div className="mt-1 font-mono text-xs text-[var(--ink-primary)]">
-            {CLAUDEVILLE_PROTOCOL}
-          </div>
-          <div className="mt-1 text-2xs text-[var(--ink-muted)]">
-            App-owned orchestration stream
-          </div>
-        </div>
-
-        <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
-          <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-            Expected Hyprland WMClass
-          </div>
-          <div className="mt-1 break-all font-mono text-xs text-[var(--ink-primary)]">
-            {CLAUDEVILLE_HYPRLAND_WMCLASS}
-          </div>
-        </div>
-
-        <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
-          <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-            Live Eligible Subagents
-          </div>
-          <div className="tabular-nums mt-1 font-mono text-sm font-semibold text-[var(--ink-primary)]">
-            {telemetryCounts.eligible}
-          </div>
-          <div className="mt-0.5 text-2xs text-[var(--ink-muted)]">
-            Excludes provider-native children ({telemetryCounts.total} total tracked)
-          </div>
-        </div>
-      </div>
-
-      <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
-        <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-          Bridge Token Path
-        </div>
-        <div className="mt-1 break-all font-mono text-2xs text-[var(--ink-primary)]">
-          {CLAUDEVILLE_TOKEN_PATH_HINT}
-        </div>
-      </div>
-
-      <div className="space-y-2.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="font-medium text-[var(--ink-primary)]">Bridge Connection Test</div>
-            <div className="text-2xs text-[var(--ink-muted)]">
-              Ping ClaudeVille on loopback and raise its window if running.
+        <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 border-t border-[var(--hairline-subtle)] pt-3 text-2xs">
+          {bridgeFacts.map((fact) => (
+            <div key={fact.label} className="contents">
+              <dt className="text-[var(--ink-muted)]">{fact.label}</dt>
+              <dd className="min-w-0 font-mono break-all text-[var(--ink-secondary)]">
+                {fact.value}
+              </dd>
             </div>
+          ))}
+        </dl>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3">
+          <div className="text-2xs text-[var(--ink-muted)]">
+            Ping ClaudeVille on loopback and raise its window if running.
           </div>
           <button
             type="button"
@@ -2173,7 +2138,7 @@ function BridgeTab() {
           </div>
         ) : null}
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -2263,7 +2228,8 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
   if (!open) return null;
 
-  const activeNav = NAV_TABS.find((item) => item.id === tab) ?? NAV_TABS[0]!;
+  const activeTab = tab === "bridge" ? "general" : tab;
+  const activeNav = NAV_TABS.find((item) => item.id === activeTab) ?? NAV_TABS[0]!;
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
     let nextIndex: number | null = null;
@@ -2313,7 +2279,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
             className="flex flex-col gap-0.5 max-sm:flex-row"
           >
             {NAV_TABS.map((item, index) => {
-              const selected = tab === item.id;
+              const selected = activeTab === item.id;
               return (
                 <button
                   key={item.id}
@@ -2348,7 +2314,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--surface-canvas)]">
           <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-popover)] px-4 py-3">
             <div className="flex min-w-0 items-center gap-2">
-              {tab === "providers" ? (
+              {activeTab === "providers" ? (
                 <h2 className="tabular-nums truncate text-sm font-semibold text-[var(--ink-primary)]">
                   Providers · {providerCounts.ready}/{providerCounts.total} ready
                 </h2>
@@ -2360,7 +2326,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
-              {tab === "providers" ? (
+              {activeTab === "providers" ? (
                 <button
                   type="button"
                   disabled={refreshingAll}
@@ -2398,17 +2364,18 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
             aria-labelledby={`settings-tab-${activeNav.id}`}
             className="scrollbar-gutter-both min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4"
           >
-            {tab === "providers" ? (
+            {activeTab === "providers" ? (
               <ProvidersTab
                 open={open}
-                active={tab === "providers"}
+                active
                 refreshingAll={refreshingAll}
                 onActionError={setActionError}
               />
             ) : null}
-            {tab === "general" ? <GeneralTab onActionError={setActionError} /> : null}
-            {tab === "keybindings" ? <KeybindingsTab onActionError={setActionError} /> : null}
-            {tab === "bridge" ? <BridgeTab /> : null}
+            {activeTab === "general" ? (
+              <GeneralTab onActionError={setActionError} focusIntegrations={tab === "bridge"} />
+            ) : null}
+            {activeTab === "keybindings" ? <KeybindingsTab onActionError={setActionError} /> : null}
           </div>
         </div>
       </div>

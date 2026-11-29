@@ -3,19 +3,14 @@ import {
   Archive,
   ArchiveRestore,
   Columns2,
-  Copy,
   FolderGit2,
   GitBranch,
-  GitFork,
   MoreHorizontal,
   OctagonX,
   PanelLeft,
   PanelLeftOpen,
   PanelRight,
   Pencil,
-  Pin,
-  PinOff,
-  Square,
   WifiOff,
 } from "lucide-react";
 import {
@@ -27,7 +22,7 @@ import {
   useRef,
   useState,
   type FormEvent,
-  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 
 import {
@@ -39,6 +34,14 @@ import {
 import { useShallow } from "zustand/react/shallow";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import {
+  isNativeEditableContextTarget,
+  openContextMenu,
+  prefersNativeContextMenu,
+  resolveContextMenuCoords,
+  useIsContextMenuOpen,
+  type OpenContextMenuOptions,
+} from "../state/contextMenu.ts";
 import { resolveCompareCandidateKeys, selectThreadFleet } from "../state/fleetReducer.ts";
 import { isThreadSettled, selectGlobalNeedsYouCount } from "../state/shellReducer.ts";
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
@@ -150,27 +153,19 @@ export const StreamHeader = memo(function StreamHeader({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [stopping, setStopping] = useState(false);
-  const [menuOpenThreadId, setMenuOpenThreadId] = useState<string | null>(null);
   const [contextPopoverThreadId, setContextPopoverThreadId] = useState<string | null>(null);
 
-  const menuContainerRef = useRef<HTMLDivElement | null>(null);
-  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const menuListRef = useRef<HTMLDivElement | null>(null);
+  const menuWasOpenOnPressRef = useRef(false);
   const contextContainerRef = useRef<HTMLDivElement | null>(null);
   const contextTriggerRef = useRef<HTMLButtonElement | null>(null);
   const titleButtonRef = useRef<HTMLButtonElement | null>(null);
   const committedRef = useRef(false);
   const restoreTitleFocusRef = useRef(false);
 
-  const menuOpen = activeThreadId !== null && menuOpenThreadId === activeThreadId;
+  const menuOpen = useIsContextMenuOpen(
+    (payload) => payload.kind === "thread" && payload.threadId === activeThreadId,
+  );
   const contextPopoverOpen = activeThreadId !== null && contextPopoverThreadId === activeThreadId;
-
-  const closeMenu = useCallback((options?: { readonly restoreFocus?: boolean }) => {
-    setMenuOpenThreadId(null);
-    if (options?.restoreFocus) {
-      menuTriggerRef.current?.focus();
-    }
-  }, []);
 
   const closeContextPopover = useCallback((options?: { readonly restoreFocus?: boolean }) => {
     setContextPopoverThreadId(null);
@@ -186,29 +181,6 @@ export const StreamHeader = memo(function StreamHeader({
       titleButtonRef.current?.focus();
     }
   }, [editingTitle]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes thread overflow menu on outside pointerdown or capture-phase Escape without cascading to panels underneath
-  useEffect(() => {
-    if (!menuOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (target && menuContainerRef.current?.contains(target)) return;
-      closeMenu();
-    };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeMenu({ restoreFocus: true });
-      }
-    };
-    globalThis.document?.addEventListener("mousedown", handlePointerDown);
-    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      globalThis.document?.removeEventListener("mousedown", handlePointerDown);
-      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [closeMenu, menuOpen]);
 
   const fleetSummary = useMemo(
     () => summarizeFleet(fleetAgents, threadsById),
@@ -228,7 +200,6 @@ export const StreamHeader = memo(function StreamHeader({
   if (!activeThreadId || !thread) return null;
 
   const settled = isThreadSettled(thread);
-  const isPinned = (thread.pinnedAt ?? shellThread?.pinnedAt) != null;
   const stopRequested =
     shellThread?.latestRunStopRequested === true ||
     (thread as { readonly latestRunStopRequested?: boolean }).latestRunStopRequested === true;
@@ -285,21 +256,6 @@ export const StreamHeader = memo(function StreamHeader({
     }).catch(() => undefined);
   };
 
-  const handleStop = async () => {
-    if (!activeRun || stopping) return;
-    setStopping(true);
-    try {
-      await dispatchCommand({
-        type: "run.interrupt",
-        commandId: newClientId("cmd"),
-        threadId: thread.id,
-        runId: activeRun.id,
-      });
-    } finally {
-      setStopping(false);
-    }
-  };
-
   const handleForceStop = async () => {
     if (stopping) return;
     setStopping(true);
@@ -308,20 +264,6 @@ export const StreamHeader = memo(function StreamHeader({
     } finally {
       setStopping(false);
     }
-  };
-
-  const handleFork = async () => {
-    const targetThreadId = newClientId("thread");
-    await dispatchCommand({
-      type: "thread.fork",
-      createdBy: "user",
-      creationSource: "web",
-      commandId: newClientId("cmd"),
-      sourceThreadId: thread.id,
-      targetThreadId,
-      sourcePoint: { type: "latest_stable" },
-    });
-    selectThread(targetThreadId);
   };
 
   const handleToggleSettle = () => {
@@ -341,50 +283,29 @@ export const StreamHeader = memo(function StreamHeader({
     ).catch(() => undefined);
   };
 
-  const handleTogglePin = () => {
-    void dispatchCommand(
-      isPinned
-        ? { type: "thread.unpin", commandId: newClientId("cmd"), threadId: thread.id }
-        : { type: "thread.pin", commandId: newClientId("cmd"), threadId: thread.id },
-    ).catch(() => undefined);
-  };
-
   const handleOpenWorkspace = () => {
     if (!cwd) return;
     const editor = resolvePreferredEditor(availableEditors);
     void openInEditor({ editor, cwd }).catch(() => undefined);
   };
 
-  const handleCopyThreadId = () => {
-    try {
-      const result = globalThis.navigator?.clipboard?.writeText(thread.id);
-      void Promise.resolve(result).catch(() => undefined);
-    } catch {
-      // Clipboard write may be unavailable in restricted contexts.
-    }
+  const openThreadMenu = (x: number, y: number, options?: OpenContextMenuOptions) => {
+    openContextMenu(
+      x,
+      y,
+      { kind: "thread", threadId: thread.id, onRename: startEditingTitle },
+      options,
+    );
   };
 
-  const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const items = Array.from(
-      menuListRef.current?.querySelectorAll<HTMLButtonElement>(
-        'button[role="menuitem"]:not(:disabled)',
-      ) ?? [],
+  const handleHeaderContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
+    if (prefersNativeContextMenu(event) || isNativeEditableContextTarget(event.target)) return;
+    event.preventDefault();
+    const { x, y } = resolveContextMenuCoords(
+      event,
+      event.target instanceof Element ? event.target : event.currentTarget,
     );
-    if (items.length === 0) return;
-    const currentIdx = items.findIndex((item) => item === globalThis.document?.activeElement);
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      items[(currentIdx + 1 + items.length) % items.length]?.focus();
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      items[(currentIdx - 1 + items.length) % items.length]?.focus();
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      items[0]?.focus();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      items[items.length - 1]?.focus();
-    }
+    openThreadMenu(x, y);
   };
 
   const contextCritical =
@@ -406,11 +327,12 @@ export const StreamHeader = memo(function StreamHeader({
 
   const fleetNeedsYouTint =
     totalAgentCount > 0 && fleetSummary.worstTone === "needs_you" && !effectiveFleetVisible;
+  const showFleetToggle = totalAgentCount > 0 || effectiveFleetVisible;
 
   return (
     <>
       <header
-        data-stream-header={thread.id}
+        onContextMenu={handleHeaderContextMenu}
         className="h-[var(--topbar-height)] shrink-0 border-b border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3.5 @container/header"
       >
         <div className="flex h-full w-full flex-nowrap items-center justify-between gap-2.5">
@@ -509,6 +431,15 @@ export const StreamHeader = memo(function StreamHeader({
                 </button>
               </div>
             )}
+
+            {settled ? (
+              <span
+                data-settled-chip="true"
+                className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] px-1.5 text-2xs font-medium text-[var(--ink-muted)]"
+              >
+                Settled
+              </span>
+            ) : null}
 
             {thread.branch || thread.worktreePath ? (
               <button
@@ -625,38 +556,40 @@ export const StreamHeader = memo(function StreamHeader({
               </div>
             ) : null}
 
-            <button
-              type="button"
-              onClick={handleToggleFleet}
-              aria-label="Toggle Fleet Rail (Alt+3)"
-              aria-pressed={effectiveFleetVisible}
-              className={`inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] text-xs transition-colors ${
-                totalAgentCount > 0 ? "px-2" : "w-7"
-              } ${
-                effectiveFleetVisible
-                  ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
-                  : fleetNeedsYouTint
-                    ? "bg-[var(--status-needs-you-surface)] font-medium text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
-                    : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              <PanelRight className="h-3.5 w-3.5 shrink-0" />
-              {totalAgentCount > 0 ? (
-                <>
-                  <span
-                    data-fleet-status-dot={fleetSummary.worstTone}
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: FLEET_TONE_DOT_COLOR[fleetSummary.worstTone] }}
-                  />
-                  <span className="tabular-nums font-mono text-2xs">
-                    {activeAgentCount > 0
-                      ? `${activeAgentCount}/${totalAgentCount}`
-                      : totalAgentCount}
-                  </span>
-                </>
-              ) : null}
-            </button>
+            {showFleetToggle ? (
+              <button
+                type="button"
+                onClick={handleToggleFleet}
+                aria-label="Toggle Fleet Rail (Alt+3)"
+                aria-pressed={effectiveFleetVisible}
+                className={`inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] text-xs transition-colors ${
+                  totalAgentCount > 0 ? "px-2" : "w-7"
+                } ${
+                  effectiveFleetVisible
+                    ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
+                    : fleetNeedsYouTint
+                      ? "bg-[var(--status-needs-you-surface)] font-medium text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
+                      : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <PanelRight className="h-3.5 w-3.5 shrink-0" />
+                {totalAgentCount > 0 ? (
+                  <>
+                    <span
+                      data-fleet-status-dot={fleetSummary.worstTone}
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: FLEET_TONE_DOT_COLOR[fleetSummary.worstTone] }}
+                    />
+                    <span className="tabular-nums font-mono text-2xs">
+                      {activeAgentCount > 0
+                        ? `${activeAgentCount}/${totalAgentCount}`
+                        : totalAgentCount}
+                    </span>
+                  </>
+                ) : null}
+              </button>
+            ) : null}
 
             {compareCandidateCount >= 2 || compareOpen ? (
               <button
@@ -691,7 +624,8 @@ export const StreamHeader = memo(function StreamHeader({
             <button
               type="button"
               onClick={handleToggleSettle}
-              aria-label={settled ? "Unsettle thread" : "Settle thread"}
+              aria-label={settled ? "Move thread to active" : "Settle thread"}
+              title={settled ? "Move to active" : "Settle"}
               className="hidden size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] @[920px]/header:inline-flex"
             >
               {settled ? (
@@ -701,156 +635,37 @@ export const StreamHeader = memo(function StreamHeader({
               )}
             </button>
 
-            <div ref={menuContainerRef} className="relative shrink-0">
-              <button
-                ref={menuTriggerRef}
-                type="button"
-                onClick={() =>
-                  setMenuOpenThreadId((prev) => (prev === activeThreadId ? null : activeThreadId))
-                }
-                aria-label="Thread actions"
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                className={`inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] ${
-                  menuOpen
-                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                    : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                <MoreHorizontal className="h-4 w-4" />
-              </button>
-
-              {menuOpen ? (
-                <div
-                  ref={menuListRef}
-                  role="menu"
-                  aria-label="Thread actions"
-                  onKeyDown={handleMenuKeyDown}
-                  className="absolute top-full right-0 z-[var(--z-popover)] mt-1.5 w-52 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)]"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      closeMenu();
-                      startEditingTitle();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    <Pencil className="h-3.5 w-3.5 shrink-0" />
-                    <span>Rename thread</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      closeMenu();
-                      void handleFork().catch(() => undefined);
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    <GitFork className="h-3.5 w-3.5 shrink-0" />
-                    <span>Fork thread</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      closeMenu();
-                      handleToggleSettle();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    {settled ? (
-                      <ArchiveRestore className="h-3.5 w-3.5 shrink-0" />
-                    ) : (
-                      <Archive className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <span>{settled ? "Unsettle thread" : "Settle thread"}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      closeMenu();
-                      handleTogglePin();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    {isPinned ? (
-                      <PinOff className="h-3.5 w-3.5 shrink-0" />
-                    ) : (
-                      <Pin className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <span>{isPinned ? "Unpin thread" : "Pin thread"}</span>
-                  </button>
-
-                  {activeRun ? (
-                    <>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={stopping}
-                        onClick={() => {
-                          closeMenu();
-                          void handleStop().catch(() => undefined);
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                      >
-                        <Square className="h-3.5 w-3.5 shrink-0" />
-                        <span>Stop</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={stopping}
-                        onClick={() => {
-                          closeMenu();
-                          void handleForceStop().catch(() => undefined);
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-[var(--status-failed)] hover:bg-[var(--status-failed-surface)] disabled:opacity-50"
-                      >
-                        <OctagonX className="h-3.5 w-3.5 shrink-0" />
-                        <span>Force stop</span>
-                      </button>
-                    </>
-                  ) : null}
-
-                  <div className="my-1 border-t border-[var(--hairline-subtle)]" />
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={!cwd}
-                    onClick={() => {
-                      closeMenu();
-                      handleOpenWorkspace();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <FolderGit2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>Open workspace in editor</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      handleCopyThreadId();
-                      closeMenu();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    <Copy className="h-3.5 w-3.5 shrink-0" />
-                    <span>Copy thread ID</span>
-                  </button>
-                </div>
-              ) : null}
-            </div>
+            <button
+              type="button"
+              onPointerDown={() => {
+                menuWasOpenOnPressRef.current = menuOpen;
+              }}
+              onPointerCancel={() => {
+                menuWasOpenOnPressRef.current = false;
+              }}
+              onClick={(event) => {
+                const menuWasOpenOnPress = menuWasOpenOnPressRef.current;
+                menuWasOpenOnPressRef.current = false;
+                // The menu's outside-press handler already closed it; a second press must not reopen.
+                // Keyboard activation (detail 0) never follows that press, so it always opens.
+                if (event.detail !== 0 && menuWasOpenOnPress) return;
+                const rect = event.currentTarget.getBoundingClientRect();
+                openThreadMenu(rect.right, rect.bottom + 6, {
+                  returnFocusTo: event.currentTarget,
+                  align: "end",
+                });
+              }}
+              aria-label="Thread actions"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              className={`inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] ${
+                menuOpen
+                  ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                  : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
           </div>
         </div>
       </header>

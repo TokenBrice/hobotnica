@@ -18,6 +18,7 @@ import {
   selectPendingOperatorActions,
   selectQueuedRuns,
   selectStickyTodoPlan,
+  selectVisibleStickyTodoPlan,
 } from "./threadSync.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
@@ -853,5 +854,37 @@ describe("threadSync", () => {
       isFromEarlierTurn: true,
     });
     expect(selectStickyTodoPlan(incompleteOlderProj)?.nextPendingStep?.id).toBe("i2");
+  });
+
+  it("hides a dismissed completed or earlier-turn plan but never a dismissed plan from the active run", () => {
+    const completedPlan = {
+      id: "plan-done",
+      threadId: "thread-1",
+      runId: "run-1",
+      nodeId: "node-1",
+      status: "completed",
+      kind: "todo_list",
+      steps: [{ id: "c1", text: "Done", status: "completed" }],
+    } as const;
+    const completedProj = makeBaseProjection({
+      runs: [makeRun("run-1", 1, "completed")],
+      plans: [completedPlan],
+    });
+    expect(selectVisibleStickyTodoPlan(null, null)).toBeNull();
+    expect(selectVisibleStickyTodoPlan(completedProj, null)?.planId).toBe("plan-done");
+    expect(selectVisibleStickyTodoPlan(completedProj, "other-plan")?.planId).toBe("plan-done");
+    expect(selectVisibleStickyTodoPlan(completedProj, "plan-done")).toBeNull();
+
+    const activeProj = makeBaseProjection({
+      runs: [makeRun("run-1", 1, "running")],
+      plans: [
+        {
+          ...completedPlan,
+          status: "active",
+          steps: [{ id: "a1", text: "Working", status: "running" }],
+        },
+      ],
+    });
+    expect(selectVisibleStickyTodoPlan(activeProj, "plan-done")?.planId).toBe("plan-done");
   });
 });

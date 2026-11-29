@@ -880,6 +880,22 @@ export function selectStickyTodoPlan(
   };
 }
 
+export function selectVisibleStickyTodoPlan(
+  projection: WireOrchestrationV2ThreadProjection | null,
+  dismissedKey: string | null,
+): StickyTodoPlan | null {
+  const plan = selectStickyTodoPlan(projection);
+  if (
+    plan !== null &&
+    dismissedKey === plan.planId &&
+    !plan.isFromActiveRun &&
+    (plan.overallState === "completed" || plan.isFromEarlierTurn)
+  ) {
+    return null;
+  }
+  return plan;
+}
+
 const pendingOperatorActionsByProjection = new WeakMap<
   WireOrchestrationV2ThreadProjection,
   boolean

@@ -1633,7 +1633,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
       expect(container.querySelector('button[aria-label="Stop active run"]')).not.toBeNull();
     });
 
-    it("renders subagent-aware waiting label and clickable Fleet chip, filters unavailable built-in slash commands, and supports drag-and-drop image upload with thumbnails", async () => {
+    it("renders subagent-aware waiting label without a duplicate Fleet chip, filters unavailable built-in slash commands, and supports drag-and-drop image upload with thumbnails", async () => {
       const setFleetRailOpen = vi.fn();
       const inspectSubagent = vi.fn();
       const uploadedAttachment: WireChatAttachment = {
@@ -1739,16 +1739,11 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
 
       expect(container.textContent).toContain("Waiting on 2 agents · 1 done");
       expect(container.textContent).not.toContain("Waiting for input...");
-      const fleetChip = container.querySelector<HTMLButtonElement>(
-        '[data-composer-fleet-chip="true"]',
-      )!;
-      expect(fleetChip).not.toBeNull();
-      expect(fleetChip.textContent).toContain("2 subagents");
-      act(() => {
-        fleetChip.click();
-      });
-      expect(inspectSubagent).toHaveBeenCalledWith(null);
-      expect(setFleetRailOpen).toHaveBeenCalledWith("thread-wait", true);
+      // StreamHeader owns the subagent count, so the Composer status strip carries no duplicate chip.
+      expect(container.querySelector('[data-composer-fleet-chip="true"]')).toBeNull();
+      expect(container.textContent).not.toContain("2 subagents");
+      expect(inspectSubagent).not.toHaveBeenCalled();
+      expect(setFleetRailOpen).not.toHaveBeenCalled();
 
       // Slash menu hides /stop, /fork, /settle when handlers are undefined, and displays inputHint.
       const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;

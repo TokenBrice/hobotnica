@@ -271,4 +271,136 @@ describe("ContextMenu component", () => {
     expect(left).toBeGreaterThanOrEqual(8);
     expect(top).toBeGreaterThanOrEqual(8);
   });
+
+  it("navigates from the initial menu focus without an ArrowUp off-by-one and wraps both ways", () => {
+    const items: ReadonlyArray<ContextMenuItem> = [
+      { kind: "action", id: "a", label: "First", onSelect: vi.fn() },
+      { kind: "action", id: "b", label: "Second", onSelect: vi.fn() },
+      { kind: "action", id: "c", label: "Third", onSelect: vi.fn() },
+    ];
+    const pressOnMenu = (key: string) => {
+      const target =
+        (document.activeElement as HTMLElement | null) ??
+        container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
+      act(() => {
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+        );
+      });
+      return document.activeElement?.textContent?.trim();
+    };
+
+    act(() => {
+      root.render(<ContextMenuHost />);
+      openContextMenu(100, 100, { kind: "custom", label: "Nav menu", items });
+    });
+    expect(document.activeElement?.getAttribute("data-context-menu")).toBe("primary");
+    expect(pressOnMenu("ArrowUp")).toBe("Third");
+    expect(pressOnMenu("ArrowDown")).toBe("First");
+    expect(pressOnMenu("ArrowUp")).toBe("Third");
+
+    act(() => {
+      closeContextMenu();
+    });
+    act(() => {
+      openContextMenu(100, 100, { kind: "custom", label: "Nav menu", items });
+    });
+    expect(pressOnMenu("ArrowDown")).toBe("First");
+  });
+
+  it("restores focus to the trigger on Escape, Tab, and selection, but not on outside press", () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "Trigger";
+    document.body.appendChild(trigger);
+    const onSelect = vi.fn();
+    const items: ReadonlyArray<ContextMenuItem> = [
+      { kind: "action", id: "a", label: "Act", onSelect },
+    ];
+    const open = () => {
+      act(() => {
+        trigger.focus();
+        openContextMenu(10, 10, { kind: "custom", label: "Menu", items });
+      });
+      expect(document.activeElement).not.toBe(trigger);
+    };
+
+    try {
+      act(() => {
+        root.render(<ContextMenuHost />);
+      });
+
+      for (const key of ["Escape", "Tab"]) {
+        open();
+        const bubbleSpy = vi.fn();
+        document.addEventListener("keydown", bubbleSpy);
+        const event = new KeyboardEvent("keydown", {
+          key,
+          shiftKey: key === "Tab",
+          cancelable: true,
+          bubbles: true,
+        });
+        act(() => {
+          document.activeElement!.dispatchEvent(event);
+        });
+        document.removeEventListener("keydown", bubbleSpy);
+        expect(getContextMenuState()).toBeNull();
+        expect(event.defaultPrevented).toBe(true);
+        expect(bubbleSpy).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(trigger);
+      }
+
+      open();
+      act(() => {
+        container.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click();
+      });
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(trigger);
+
+      open();
+      act(() => {
+        document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      });
+      expect(getContextMenuState()).toBeNull();
+      expect(document.activeElement).not.toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
+  });
+
+  it("renders checked items as menuitemradio with aria-checked and keeps them keyboard reachable", () => {
+    const items: ReadonlyArray<ContextMenuItem> = [
+      { kind: "action", id: "on", label: "Auto-settle enabled", checked: true, onSelect: vi.fn() },
+      { kind: "action", id: "off", label: "Keep active", checked: false, onSelect: vi.fn() },
+      { kind: "action", id: "plain", label: "Plain", onSelect: vi.fn() },
+    ];
+    act(() => {
+      root.render(<ContextMenuHost />);
+      openContextMenu(10, 10, { kind: "custom", label: "Radio menu", items });
+    });
+    const radios = Array.from(container.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
+    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    const plain = container.querySelector<HTMLElement>('[role="menuitem"]');
+    expect(plain?.textContent).toBe("Plain");
+    expect(plain?.hasAttribute("aria-checked")).toBe(false);
+
+    act(() => {
+      container
+        .querySelector<HTMLElement>('[data-context-menu="primary"]')!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(radios[0]);
+  });
+
+  it("end-aligns menus anchored to a trigger's right edge", () => {
+    const items: ReadonlyArray<ContextMenuItem> = [
+      { kind: "action", id: "a", label: "Action", onSelect: vi.fn() },
+    ];
+    act(() => {
+      root.render(<ContextMenuHost />);
+      openContextMenu(600, 40, { kind: "custom", label: "Anchored", items }, { align: "end" });
+    });
+    const menu = container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
+    expect(Number.parseFloat(menu.style.left)).toBeLessThan(600);
+    expect(Number.parseFloat(menu.style.left)).toBeGreaterThanOrEqual(8);
+  });
 });

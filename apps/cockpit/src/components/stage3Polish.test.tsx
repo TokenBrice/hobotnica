@@ -1477,24 +1477,15 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     expect(useCockpitStore.getState().selectedProjectFilterId).toBe("proj-alpha");
     expect(container.textContent).toContain("Alpha Settled");
 
-    // Borderless footer dock: Providers opens Settings(providers), Settings opens Settings(general).
-    const providersBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Providers (2/4 ready)"]',
-    );
-    expect(providersBtn).not.toBeNull();
-    act(() => {
-      providersBtn!.click();
-    });
-    expect(openSettingsModal).toHaveBeenCalledWith("providers");
-
+    // Slimmer 2-button footer dock: Settings opens Providers when a provider needs attention (and shows the warning dot).
     const settingsBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open settings"]',
+      'button[aria-label="Open settings, provider needs attention"]',
     );
     expect(settingsBtn).not.toBeNull();
     act(() => {
       settingsBtn!.click();
     });
-    expect(openSettingsModal).toHaveBeenCalledWith("general");
+    expect(openSettingsModal).toHaveBeenCalledWith("providers");
   });
 
   it("CommandPalette routes settings/project actions, passes selectedProjectFilterId on New thread, avoids half-tile double-toggle, and restores focus", () => {
@@ -1792,7 +1783,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     const getWorkspaceRoot = () => container.querySelector<HTMLDivElement>("[data-spatial-preset]");
     const composerTextarea = container.querySelector<HTMLTextAreaElement>("main textarea")!;
     const modelPickerTrigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Select provider, model, and runtime mode"]',
+      'button[aria-label="Select provider and model"]',
     )!;
     expect(composerTextarea).not.toBeNull();
     expect(modelPickerTrigger).not.toBeNull();
@@ -1982,7 +1973,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     });
     expect(useCockpitStore.getState().halfTileMode).toBe("orchestrate");
     const modelPickerTrigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Select provider, model, and runtime mode"]',
+      'button[aria-label="Select provider and model"]',
     );
     expect(modelPickerTrigger).not.toBeNull();
     expect(modelPickerTrigger?.getAttribute("aria-expanded")).toBe("true");
@@ -2372,7 +2363,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     expect(confirmStrip).not.toBeNull();
     expect(confirmStrip?.className).toContain("top-2");
     expect(confirmStrip?.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement?.textContent?.trim()).toBe("No");
+    expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
 
     // Cancelling delete returns focus cleanly back to the Trash trigger.
     act(() => {
@@ -2526,7 +2517,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
 
     expect(useCockpitStore.getState().halfTileMode).toBe("orchestrate");
     const trigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Select provider, model, and runtime mode"]',
+      'button[aria-label="Select provider and model"]',
     );
     expect(trigger?.getAttribute("aria-expanded")).toBe("true");
     expect(

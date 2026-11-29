@@ -35,6 +35,7 @@ import {
 import {
   memo,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -105,6 +106,10 @@ const CV_FEEDBACK_DURATION_MS = 2_400;
 const BRIEF_COLLAPSE_CHAR_THRESHOLD = 300;
 const BRIEF_COLLAPSE_LINE_THRESHOLD = 4;
 const NOOP_OPEN_IMAGE = (_images: ReadonlyArray<LightboxImage>, _index: number) => undefined;
+const MENU_ITEM_CLASS =
+  "flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]";
+const SEND_CTA_CLASS =
+  "inline-flex size-7 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-active)] disabled:text-[var(--ink-muted)] disabled:shadow-none";
 
 const TOOL_ITEM_TYPES = new Set<WireOrchestrationV2TurnItem["type"]>([
   "command_execution",
@@ -215,7 +220,7 @@ const DelegationBriefCard = memo(function DelegationBriefCard({
   return (
     <div
       data-delegation-brief-card="true"
-      className="overflow-hidden rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-message)]"
+      className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-message)]"
     >
       <button
         type="button"
@@ -272,7 +277,7 @@ const InspectorToolGroupRow = memo(function InspectorToolGroupRow({
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex min-h-6 w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+        className="flex min-h-6 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
       >
         <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
         <span className="min-w-0 flex-1 truncate">Ran {rows.length} actions</span>
@@ -312,7 +317,7 @@ const NativeToolCallRow = memo(function NativeToolCallRow({
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="overflow-hidden rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]">
+    <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]">
       <button
         type="button"
         aria-expanded={expanded}
@@ -331,7 +336,7 @@ const NativeToolCallRow = memo(function NativeToolCallRow({
       </button>
       {expanded ? (
         <div className="border-t border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2">
-          <pre className="max-h-56 overflow-x-hidden overflow-y-auto rounded-md bg-[var(--surface-code)] p-2 font-mono text-2xs break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
+          <pre className="max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-control)] bg-[var(--surface-code)] p-2 font-mono text-2xs break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
             {input || "(no input)"}
           </pre>
         </div>
@@ -368,7 +373,7 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
 
   if (!markdown || markdown.trim().length === 0) {
     return (
-      <div className="rounded-xl bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
+      <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
         {emptyLabel}
       </div>
     );
@@ -385,14 +390,14 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
   };
 
   return (
-    <div className="space-y-2 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
+    <div className="space-y-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
       <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 pb-1.5 text-2xs">
         <span className="font-medium text-[var(--ink-secondary)]">{headingLabel}</span>
         <button
           type="button"
           onClick={handleCopy}
           aria-label={`Copy ${headingLabel.toLowerCase()}`}
-          className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
           {copied ? "Copied" : "Copy"}
@@ -574,6 +579,7 @@ function LiveChildInspectorBody({
   const nativeSteps: ReadonlyArray<WireOrchestrationV2NativeChildStep> =
     inspectedChild.nativeWork?.steps ?? [];
 
+  const firstVisibleRow = visibleRows[0];
   const lastVisibleRow = visibleRows.at(-1);
   const lastRowTextLen =
     lastVisibleRow?.item.type === "assistant_message" || lastVisibleRow?.item.type === "reasoning"
@@ -591,12 +597,18 @@ function LiveChildInspectorBody({
     showJumpLatest,
     handleScroll,
     jumpToLatest,
-    preserveAnchorAcrossPrepend,
+    captureScrollBaseline,
+    releaseFollow,
   } = useFollowBottom({
     scopeKey: `${target?.key ?? "none"}:${activeTab}`,
     contentSignature,
+    topSignature: firstVisibleRow
+      ? `${firstVisibleRow.sourceThreadId}:${firstVisibleRow.sourceItemId}`
+      : "",
     ready: isNativeSnapshotMode ? true : childProjection !== null,
   });
+  const tabIdBase = useId();
+  const tabPanelId = `${tabIdBase}-panel`;
 
   const displayEntries = useMemo<ReadonlyArray<InspectorDisplayEntry>>(() => {
     const grouped: InspectorDisplayEntry[] = [];
@@ -794,7 +806,6 @@ function LiveChildInspectorBody({
     matchedEntry?.fullResult ?? matchedEntry?.resultPreview ?? latestNativeStepText;
 
   const toolTabCount = isNativeSnapshotMode ? nativeToolCalls.length : toolRows.length;
-  const effectiveToolCount = Math.max(matchedEntry?.toolCount ?? 0, toolTabCount);
 
   const phasePill: { readonly label: string; readonly tone: AgentStatusTone } = (() => {
     if (status !== null) {
@@ -1108,7 +1119,6 @@ function LiveChildInspectorBody({
       onKeyDown={handleAsideKeyDown}
       className="flex h-full min-h-0 flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] focus:outline-none"
     >
-      {/* Row 1: 44px topbar with Nav/Back, ProviderIcon, full-width title, and compact actions */}
       <header className="shrink-0 bg-[var(--surface-canvas)]">
         <div className="flex h-[var(--topbar-height)] items-center justify-between gap-1.5 border-b border-[var(--hairline-subtle)]/60 px-3">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -1117,7 +1127,7 @@ function LiveChildInspectorBody({
                 type="button"
                 aria-label="Open navigation rail (Alt+1)"
                 onClick={handleOpenNav}
-                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <PanelLeft className="h-3.5 w-3.5" />
               </button>
@@ -1127,7 +1137,7 @@ function LiveChildInspectorBody({
                 type="button"
                 aria-label={`Back to ${resolvedBackLabel}`}
                 onClick={handleBack}
-                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 <span>{resolvedBackLabel}</span>
@@ -1140,8 +1150,8 @@ function LiveChildInspectorBody({
               threadId={target.childThreadId ?? target.owningThreadId}
               nativeSessionId={matchedEntry?.nativeSessionId}
               subagentId={target.subagentId}
-              size={28}
-              fallbackIconSize={15}
+              size={24}
+              fallbackIconSize={14}
               framed={true}
               dimmed={headerDimmed}
               statusDotColorVar={headerDotColorVar}
@@ -1154,12 +1164,39 @@ function LiveChildInspectorBody({
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
+            {siblingEntries.length >= 2 ? (
+              <div
+                data-inspector-sibling-switcher="true"
+                className="mr-0.5 flex items-center text-[var(--ink-muted)]"
+              >
+                <button
+                  type="button"
+                  aria-label="Previous subagent"
+                  onClick={() => stepSibling(-1)}
+                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span className="tabular-nums font-mono text-2xs">
+                  {currentSiblingIndex >= 0 ? currentSiblingIndex + 1 : 1}/{siblingEntries.length}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Next subagent"
+                  onClick={() => stepSibling(1)}
+                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : null}
+
             <button
               type="button"
               aria-pressed={isPinned}
               aria-label={isPinned ? "Unpin from compare" : "Pin for compare"}
               onClick={() => togglePinForCompare(target.owningThreadId, target.key)}
-              className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-md ${
+              className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] ${
                 isPinned
                   ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                   : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -1174,7 +1211,7 @@ function LiveChildInspectorBody({
                 disabled={stopping}
                 aria-label={stopping ? "Stopping agent" : "Stop agent"}
                 onClick={() => void handleStop()}
-                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
+                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
               >
                 <Square className="h-3.5 w-3.5" />
                 <span className="sr-only">{stopping ? "Stopping..." : "Stop"}</span>
@@ -1189,7 +1226,7 @@ function LiveChildInspectorBody({
                 aria-haspopup="menu"
                 aria-expanded={moreMenuOpen}
                 onClick={() => setMoreMenuOpen((prev) => !prev)}
-                className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-md hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
+                className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
                   moreMenuOpen
                     ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                     : "text-[var(--ink-muted)]"
@@ -1204,7 +1241,7 @@ function LiveChildInspectorBody({
                   role="menu"
                   aria-label="Subagent actions"
                   onKeyDown={handleMoreMenuKeyDown}
-                  className="absolute top-full right-0 z-30 mt-1 min-w-[188px] rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
+                  className="absolute top-full right-0 z-30 mt-1 min-w-[188px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
                 >
                   {target.childThreadId !== null ? (
                     <button
@@ -1214,7 +1251,7 @@ function LiveChildInspectorBody({
                         setMoreMenuOpen(false);
                         selectThread(target.childThreadId!);
                       }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
+                      className={MENU_ITEM_CLASS}
                     >
                       <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
                       <span>Open as full thread</span>
@@ -1228,7 +1265,7 @@ function LiveChildInspectorBody({
                       setMoreMenuOpen(false);
                       void handleFocusClaudeVille();
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)] disabled:opacity-50"
+                    className={`${MENU_ITEM_CLASS} disabled:opacity-50`}
                   >
                     <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
                     <span>Open in ClaudeVille</span>
@@ -1240,7 +1277,7 @@ function LiveChildInspectorBody({
                       setMoreMenuOpen(false);
                       handleCopySubagentId();
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
+                    className={MENU_ITEM_CLASS}
                   >
                     <Copy className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
                     <span>Copy subagent ID</span>
@@ -1253,316 +1290,80 @@ function LiveChildInspectorBody({
               type="button"
               aria-label="Close inspector"
               onClick={() => inspectSubagent(null)}
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
 
-        {/* Row 2: Telemetry strip with accurate status pill + model + elapsed + tokens + tools */}
-        <div
-          data-inspector-telemetry-strip="true"
-          className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-panel)]/40 px-3 py-1.5 font-mono text-2xs text-[var(--ink-muted)]"
-        >
-          <span
-            data-inspector-status-pill="true"
-            className={`inline-flex shrink-0 items-center rounded-[var(--radius-chip)] px-1.5 py-0.5 font-medium ${statusPillClasses(phasePill.tone)}`}
-          >
-            {phasePill.label}
-          </span>
-
-          {isNativeSnapshotMode ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[var(--ink-secondary)]">
-              <span>Snapshot</span>
-              {inspectedChild.nativeLoading ? (
-                <span className="text-[var(--ink-muted)]">· refreshing...</span>
-              ) : inspectedChild.nativeRefreshedAtMs !== null ? (
-                <span className="tabular-nums text-[var(--ink-muted)]">
-                  · {formatRelativeAge(inspectedChild.nativeRefreshedAtMs)}
-                </span>
-              ) : null}
-              <button
-                type="button"
-                disabled={inspectedChild.nativeLoading}
-                aria-label="Refresh native child snapshot"
-                onClick={() => void refreshNativeChildWork().catch(() => undefined)}
-                className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-md px-1.5 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
-              >
-                <RefreshCw className="h-3 w-3" />
-                <span>Refresh</span>
-              </button>
-            </span>
-          ) : null}
-
-          {modelEffort ? <span className="truncate">{modelEffort}</span> : null}
-
-          <ElapsedTimer
-            startedAtMs={startedAtMs}
-            completedAtMs={effectiveCompletedAtMs}
-            format={isActive ? "detailed" : "compact"}
-            className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
-          />
-
-          {totalTokens !== null ? (
-            <span className="tabular-nums shrink-0">{formatCompactTokens(totalTokens)} tok</span>
-          ) : null}
-
-          {effectiveToolCount > 0 ? (
-            <span className="tabular-nums shrink-0">
-              {effectiveToolCount} {effectiveToolCount === 1 ? "tool" : "tools"}
-            </span>
-          ) : null}
-
-          {cvFeedback ? (
-            <span role="status" className="shrink-0 text-[var(--ink-secondary)]">
-              · {cvFeedback}
-            </span>
-          ) : null}
-        </div>
-
-        {/* Row 3: Compact Sibling Switcher when thread has >= 2 subagents */}
-        {siblingEntries.length >= 2 ? (
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 px-3 py-1.5">
           <div
-            data-inspector-sibling-switcher="true"
-            className="flex items-center gap-1 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)] px-2 py-1"
+            role="tablist"
+            aria-label="Child inspector tabs"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5"
           >
-            <button
-              type="button"
-              aria-label="Previous subagent"
-              onClick={() => stepSibling(-1)}
-              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </button>
-            <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-              {currentSiblingIndex >= 0 ? currentSiblingIndex + 1 : 1}/{siblingEntries.length}
-            </span>
-            <button
-              type="button"
-              aria-label="Next subagent"
-              onClick={() => stepSibling(1)}
-              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-
-            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden py-0.5">
-              {siblingEntries.map((sibling) => {
-                const isCurrent =
-                  sibling.key === target.key || sibling.subagentId === target.subagentId;
-                const siblingShell =
-                  sibling.childThreadId !== null
-                    ? (shell.threadsById[sibling.childThreadId] ?? null)
-                    : null;
-                const siblingStatus = describeAgentStatus(sibling, siblingShell);
-                return (
-                  <button
-                    key={sibling.key}
-                    type="button"
-                    aria-current={isCurrent ? "true" : undefined}
-                    data-sibling-key={sibling.key}
-                    onClick={() => switchToSibling(sibling)}
-                    className={`inline-flex max-w-[144px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-2xs ${
-                      isCurrent
-                        ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
-                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
-                    }`}
-                  >
-                    <AgentPortrait
-                      provider={sibling.providerDriver || sibling.providerInstanceId}
-                      model={sibling.model}
-                      effort={sibling.effort}
-                      threadId={sibling.childThreadId ?? sibling.owningThreadId}
-                      nativeSessionId={sibling.nativeSessionId}
-                      subagentId={sibling.subagentId}
-                      size={18}
-                      fallbackIconSize={11}
-                      framed={true}
-                      dimmed={siblingStatus.isTerminal}
-                      statusDotColorVar={siblingStatus.dotColorVar}
-                      statusActive={siblingStatus.isActive && !siblingStatus.needsOperatorAttention}
-                      statusRingClass={
-                        isCurrent ? "ring-[var(--surface-active)]" : "ring-[var(--surface-canvas)]"
-                      }
-                    />
-                    <span className="truncate">{sibling.title}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
-      </header>
-
-      {stopError ? (
-        <div
-          role="alert"
-          className="shrink-0 bg-[var(--status-failed-surface)] px-3 py-1 text-2xs text-[var(--status-failed)]"
-        >
-          {stopError}
-        </div>
-      ) : null}
-
-      {/* Tabs: All | Tools (N) | Result / Latest message */}
-      <div className="shrink-0 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)] px-3 py-1.5">
-        <div
-          role="tablist"
-          aria-label="Child inspector tabs"
-          className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--surface-subtle)] p-0.5"
-        >
-          {tabs.map((tab, index) => {
-            const selected = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                ref={(node) => {
-                  tabRefs.current[index] = node;
-                }}
-                type="button"
-                role="tab"
-                tabIndex={selected ? 0 : -1}
-                aria-selected={selected}
-                onClick={() => setActiveTab(tab.id)}
-                onKeyDown={(event) => handleTabKeyDown(event, index)}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-2xs font-medium ${
-                  selected
-                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                    : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
-                }`}
-              >
-                <span>{tab.label}</span>
-                {tab.id === "tools" ? (
-                  <span className="tabular-nums font-mono text-2xs opacity-75">{toolTabCount}</span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Pinned Child Plan bar */}
-      {pinnedPlan !== null ? (
-        <div
-          data-inspector-plan-bar="true"
-          className="shrink-0 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-panel)]/50 px-3 py-1.5"
-        >
-          {pinnedPlan.steps.length > 0 ? (
-            <button
-              type="button"
-              aria-expanded={planExpanded}
-              onClick={() => setPlanExpanded((prev) => !prev)}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-md text-left text-2xs hover:text-[var(--ink-primary)]"
-            >
-              {planExpanded ? (
-                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
-              ) : (
-                <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
-              )}
-              <div className="h-[2px] w-12 shrink-0 overflow-hidden rounded-full bg-[var(--surface-active)]">
-                <div
-                  className="h-full rounded-full bg-[var(--status-working)]"
-                  style={{ width: `${planPercent}%` }}
-                />
-              </div>
-              <span className="tabular-nums shrink-0 font-mono font-medium text-[var(--ink-primary)]">
-                {pinnedPlan.completed}/{pinnedPlan.total}
-              </span>
-              {pinnedPlan.currentStep ? (
-                <span className="min-w-0 flex-1 truncate text-[var(--ink-secondary)]">
-                  · {pinnedPlan.currentStep}
-                </span>
-              ) : null}
-            </button>
-          ) : (
-            <div className="flex items-center gap-2 text-2xs">
-              <div className="h-[2px] w-12 shrink-0 overflow-hidden rounded-full bg-[var(--surface-active)]">
-                <div
-                  className="h-full rounded-full bg-[var(--status-working)]"
-                  style={{ width: `${planPercent}%` }}
-                />
-              </div>
-              <span className="tabular-nums shrink-0 font-mono font-medium text-[var(--ink-primary)]">
-                {pinnedPlan.completed}/{pinnedPlan.total}
-              </span>
-              {pinnedPlan.currentStep ? (
-                <span className="min-w-0 flex-1 truncate text-[var(--ink-secondary)]">
-                  · {pinnedPlan.currentStep}
-                </span>
-              ) : null}
-            </div>
-          )}
-
-          {planExpanded && pinnedPlan.steps.length > 0 ? (
-            <ul className="mt-1.5 space-y-1 border-t border-[var(--hairline-subtle)] pt-1.5 text-2xs">
-              {pinnedPlan.steps.map((step) => (
-                <li key={step.id} className="flex items-start gap-1.5">
-                  <PlanStepIcon status={step.status} className="mt-0.5" />
-                  <span
-                    className={
-                      step.status === "completed"
-                        ? "text-[var(--ink-muted)] line-through"
-                        : step.status === "running"
-                          ? "font-medium text-[var(--ink-primary)]"
-                          : step.status === "failed"
-                            ? "text-[var(--status-failed)]"
-                            : "text-[var(--ink-secondary)]"
-                    }
-                  >
-                    {step.text}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* Collapsible Working Set Strip */}
-      {workingSet.length > 0 ? (
-        <div
-          data-inspector-working-set="true"
-          className="shrink-0 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)] px-3 py-1"
-        >
-          <button
-            type="button"
-            aria-expanded={workingSetExpanded}
-            onClick={() => setWorkingSetExpanded((prev) => !prev)}
-            className="flex w-full cursor-pointer items-center gap-1.5 rounded-md py-0.5 text-left text-2xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-          >
-            {workingSetExpanded ? (
-              <ChevronDown className="h-3 w-3 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3 w-3 shrink-0" />
-            )}
-            <FileCode2 className="h-3 w-3 shrink-0" />
-            <span className="tabular-nums font-medium">Working set ({workingSet.length})</span>
-          </button>
-
-          {workingSetExpanded ? (
-            <div className="flex flex-wrap gap-1 pt-1 pb-1">
-              {workingSet.map((entry) => (
+            {tabs.map((tab, index) => {
+              const selected = activeTab === tab.id;
+              return (
                 <button
-                  key={`${entry.op}:${entry.path}:${entry.at}`}
-                  type="button"
-                  onClick={() => {
-                    const editor = resolvePreferredEditor(availableEditors);
-                    void openInEditor({
-                      editor,
-                      cwd: resolveFileChipPath(entry.path, projectRoot),
-                      ...(projectRoot ? { projectRoot } : {}),
-                    }).catch(() => undefined);
+                  key={tab.id}
+                  ref={(node) => {
+                    tabRefs.current[index] = node;
                   }}
-                  className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  type="button"
+                  role="tab"
+                  id={`${tabIdBase}-tab-${tab.id}`}
+                  tabIndex={selected ? 0 : -1}
+                  aria-selected={selected}
+                  aria-controls={tabPanelId}
+                  onClick={() => setActiveTab(tab.id)}
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-chip)] px-2 py-0.5 text-2xs font-medium ${
+                    selected
+                      ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
+                  }`}
                 >
-                  <span className="shrink-0 text-[var(--ink-muted)]">{entry.op}</span>
-                  <span className="truncate">{shortFileName(entry.path)}</span>
+                  <span>{tab.label}</span>
+                  {tab.id === "tools" ? (
+                    <span className="tabular-nums font-mono text-2xs opacity-75">
+                      {toolTabCount}
+                    </span>
+                  ) : null}
                 </button>
-              ))}
-            </div>
-          ) : null}
+              );
+            })}
+          </div>
+
+          <div
+            data-inspector-telemetry-strip="true"
+            className="flex min-w-0 items-center justify-end gap-1.5 font-mono text-2xs text-[var(--ink-muted)]"
+          >
+            <span
+              data-inspector-status-pill="true"
+              className={`inline-flex shrink-0 items-center rounded-[var(--radius-chip)] px-1.5 py-0.5 font-sans font-medium ${statusPillClasses(phasePill.tone)}`}
+            >
+              {phasePill.label}
+            </span>
+            {modelEffort ? <span className="min-w-0 truncate">{modelEffort}</span> : null}
+            <ElapsedTimer
+              startedAtMs={startedAtMs}
+              completedAtMs={effectiveCompletedAtMs}
+              format={isActive ? "detailed" : "compact"}
+              className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
+            />
+            {totalTokens !== null ? (
+              <span className="tabular-nums shrink-0">{formatCompactTokens(totalTokens)} tok</span>
+            ) : null}
+            {cvFeedback ? (
+              <span role="status" className="shrink-0 text-[var(--ink-secondary)]">
+                {cvFeedback}
+              </span>
+            ) : null}
+          </div>
         </div>
-      ) : null}
+      </header>
 
       {/* Main scroll region wired to shared useFollowBottom + floating Jump to latest pill */}
       <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1570,13 +1371,137 @@ function LiveChildInspectorBody({
           ref={scrollerRef}
           onScroll={handleScroll}
           data-inspector-scroller="true"
+          id={tabPanelId}
+          role="tabpanel"
+          aria-labelledby={`${tabIdBase}-tab-${activeTab}`}
           className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-3"
         >
           <div ref={contentRef} className="space-y-2.5">
+            {stopError ? (
+              <div
+                role="alert"
+                className="rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-3 py-1.5 text-2xs text-[var(--status-failed)]"
+              >
+                {stopError}
+              </div>
+            ) : null}
+
+            {pinnedPlan !== null ? (
+              <div
+                data-inspector-plan-bar="true"
+                className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1.5"
+              >
+                <button
+                  type="button"
+                  aria-expanded={pinnedPlan.steps.length > 0 ? planExpanded : undefined}
+                  disabled={pinnedPlan.steps.length === 0}
+                  onClick={() => {
+                    if (!planExpanded) releaseFollow();
+                    setPlanExpanded(!planExpanded);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 text-left text-2xs hover:text-[var(--ink-primary)] disabled:cursor-default"
+                >
+                  {pinnedPlan.steps.length > 0 ? (
+                    planExpanded ? (
+                      <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
+                    )
+                  ) : null}
+                  <div className="h-[2px] w-12 shrink-0 overflow-hidden rounded-full bg-[var(--surface-active)]">
+                    <div
+                      className="h-full rounded-full bg-[var(--status-working)]"
+                      style={{ width: `${planPercent}%` }}
+                    />
+                  </div>
+                  <span className="tabular-nums shrink-0 font-mono font-medium text-[var(--ink-primary)]">
+                    {pinnedPlan.completed}/{pinnedPlan.total}
+                  </span>
+                  {pinnedPlan.currentStep ? (
+                    <span className="min-w-0 flex-1 truncate text-[var(--ink-secondary)]">
+                      · {pinnedPlan.currentStep}
+                    </span>
+                  ) : null}
+                </button>
+
+                {planExpanded && pinnedPlan.steps.length > 0 ? (
+                  <ul className="mt-1.5 space-y-1 border-t border-[var(--hairline-subtle)] pt-1.5 text-2xs">
+                    {pinnedPlan.steps.map((step) => (
+                      <li key={step.id} className="flex items-start gap-1.5">
+                        <PlanStepIcon status={step.status} className="mt-0.5" />
+                        <span
+                          className={
+                            step.status === "completed"
+                              ? "text-[var(--ink-muted)] line-through"
+                              : step.status === "running"
+                                ? "font-medium text-[var(--ink-primary)]"
+                                : step.status === "failed"
+                                  ? "text-[var(--status-failed)]"
+                                  : "text-[var(--ink-secondary)]"
+                          }
+                        >
+                          {step.text}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+
+            {workingSet.length > 0 ? (
+              <div
+                data-inspector-working-set="true"
+                className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1"
+              >
+                <button
+                  type="button"
+                  aria-expanded={workingSetExpanded}
+                  onClick={() => {
+                    if (!workingSetExpanded) releaseFollow();
+                    setWorkingSetExpanded(!workingSetExpanded);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-1.5 py-0.5 text-left text-2xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                >
+                  {workingSetExpanded ? (
+                    <ChevronDown className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3 shrink-0" />
+                  )}
+                  <FileCode2 className="h-3 w-3 shrink-0" />
+                  <span className="tabular-nums font-medium">
+                    Working set ({workingSet.length})
+                  </span>
+                </button>
+
+                {workingSetExpanded ? (
+                  <div className="flex flex-wrap gap-1 pt-1 pb-1">
+                    {workingSet.map((entry) => (
+                      <button
+                        key={`${entry.op}:${entry.path}:${entry.at}`}
+                        type="button"
+                        onClick={() => {
+                          const editor = resolvePreferredEditor(availableEditors);
+                          void openInEditor({
+                            editor,
+                            cwd: resolveFileChipPath(entry.path, projectRoot),
+                            ...(projectRoot ? { projectRoot } : {}),
+                          }).catch(() => undefined);
+                        }}
+                        className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        <span className="shrink-0 text-[var(--ink-muted)]">{entry.op}</span>
+                        <span className="truncate">{shortFileName(entry.path)}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {status?.kind === "failed" && status.detail ? (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-xl border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
+                className="flex items-start gap-2 rounded-[var(--radius-card)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
               >
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span className="min-w-0 break-words">{status.detail}</span>
@@ -1584,7 +1509,7 @@ function LiveChildInspectorBody({
             ) : null}
 
             {hasPendingAttention ? (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--status-needs-you)]/35 bg-[var(--status-needs-you-surface)] px-3 py-2 text-xs">
+              <div className="flex items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/35 bg-[var(--status-needs-you-surface)] px-3 py-2 text-xs">
                 <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--status-needs-you)]">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">This subagent has pending operator requests.</span>
@@ -1594,7 +1519,7 @@ function LiveChildInspectorBody({
                   onClick={() =>
                     requestFocusNeedsYou({ childKey: target.key, requestId: firstPendingRequestId })
                   }
-                  className="shrink-0 cursor-pointer rounded-lg bg-[var(--status-needs-you)] px-2.5 py-1 text-2xs font-semibold text-[var(--surface-rail)] hover:opacity-90"
+                  className="shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-needs-you)] px-2.5 py-1 text-2xs font-semibold text-[var(--status-needs-you-foreground)] hover:opacity-90"
                 >
                   Review in Needs You
                 </button>
@@ -1608,12 +1533,11 @@ function LiveChildInspectorBody({
                     <button
                       type="button"
                       disabled={inspectedChild.activeThread.loadingOlderHistory}
-                      onClick={() =>
-                        void preserveAnchorAcrossPrepend(() =>
-                          loadInspectedChildOlderHistory(),
-                        ).catch(() => undefined)
-                      }
-                      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--surface-subtle)] px-2.5 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                      onClick={() => {
+                        captureScrollBaseline();
+                        void loadInspectedChildOlderHistory().catch(() => undefined);
+                      }}
+                      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] px-2.5 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                     >
                       <History className="h-3 w-3" />
                       {inspectedChild.activeThread.loadingOlderHistory
@@ -1625,7 +1549,7 @@ function LiveChildInspectorBody({
 
                 {activeTab === "all" ? (
                   childProjection === null ? (
-                    <div className="rounded-xl bg-[var(--surface-subtle)] p-4 text-xs text-[var(--ink-muted)]">
+                    <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-xs text-[var(--ink-muted)]">
                       {inspectedChild.activeThread.error ? (
                         <span className="text-[var(--status-failed)]">
                           {inspectedChild.activeThread.error}
@@ -1635,7 +1559,7 @@ function LiveChildInspectorBody({
                       )}
                     </div>
                   ) : visibleRows.length === 0 ? (
-                    <div className="rounded-xl bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
+                    <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
                       No child activity yet.
                     </div>
                   ) : (
@@ -1686,7 +1610,7 @@ function LiveChildInspectorBody({
                                       row.sourceItemId,
                                     ).catch(() => undefined)
                                   }
-                                  className="tabular-nums inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--surface-subtle)] px-2.5 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                                  className="tabular-nums inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] px-2.5 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                                 >
                                   <Layers className="h-3 w-3" />
                                   {loadingDeferred
@@ -1703,7 +1627,7 @@ function LiveChildInspectorBody({
                                   updatedAt={row.item.updatedAt}
                                 />
                               ) : (
-                                <div className="rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-message)] px-3 py-2 text-xs">
+                                <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-message)] px-3 py-2 text-xs">
                                   <div className="mb-1 flex items-center justify-between text-2xs text-[var(--ink-muted)]">
                                     <span className="font-medium text-[var(--ink-secondary)]">
                                       Prompt
@@ -1751,7 +1675,7 @@ function LiveChildInspectorBody({
                   )
                 ) : activeTab === "tools" ? (
                   toolRows.length === 0 ? (
-                    <div className="rounded-xl bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
+                    <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
                       No tool calls yet.
                     </div>
                   ) : (
@@ -1789,7 +1713,7 @@ function LiveChildInspectorBody({
                 {inspectedChild.nativeError ? (
                   <div
                     role="alert"
-                    className="rounded-xl bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
+                    className="rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
                   >
                     {inspectedChild.nativeError}
                   </div>
@@ -1798,7 +1722,7 @@ function LiveChildInspectorBody({
                 {activeTab === "all" ? (
                   <div className="space-y-2.5">
                     {inspectedChild.nativeWork?.prompt || matchedEntry?.promptPreview ? (
-                      <div className="overflow-hidden rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]">
+                      <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]">
                         <button
                           type="button"
                           aria-expanded={promptExpanded}
@@ -1829,14 +1753,14 @@ function LiveChildInspectorBody({
                     ) : null}
 
                     {keyedNativeSteps.length === 0 && !inspectedChild.nativeLoading ? (
-                      <div className="rounded-xl bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
-                        No native steps captured yet. Use Refresh to pull the latest snapshot.
+                      <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
+                        No native steps captured yet.
                       </div>
                     ) : (
                       keyedNativeSteps.map(({ step, key, toolCalls }) => (
                         <div
                           key={key}
-                          className="space-y-2 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3"
+                          className="space-y-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3"
                         >
                           <div className="flex items-center justify-between gap-2 text-2xs text-[var(--ink-muted)]">
                             <span className="tabular-nums font-mono font-medium text-[var(--ink-secondary)]">
@@ -1884,7 +1808,7 @@ function LiveChildInspectorBody({
                   </div>
                 ) : activeTab === "tools" ? (
                   nativeToolCalls.length === 0 ? (
-                    <div className="rounded-xl bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
+                    <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
                       No tool calls yet.
                     </div>
                   ) : (
@@ -1927,21 +1851,21 @@ function LiveChildInspectorBody({
           {steerError ? (
             <div
               role="alert"
-              className="flex items-center justify-between gap-2 rounded-lg bg-[var(--status-failed-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
+              className="flex items-center justify-between gap-2 rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
             >
               <span className="truncate">{steerError}</span>
               <button
                 type="button"
                 aria-label="Dismiss child composer error"
                 onClick={() => setSteerError(null)}
-                className="cursor-pointer rounded-md p-0.5 text-[var(--status-failed)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--status-failed)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-3 w-3" />
               </button>
             </div>
           ) : null}
 
-          <div className="rounded-xl border border-[var(--hairline-composer)] bg-[var(--surface-panel)] shadow-[var(--shadow-composer)] focus-within:border-[var(--hairline-focus)]">
+          <div className="rounded-[var(--radius-card)] border border-[var(--hairline-composer)] bg-[var(--surface-panel)] shadow-[var(--shadow-composer)] focus-within:border-[var(--hairline-focus)]">
             <textarea
               rows={2}
               value={steerText}
@@ -1955,12 +1879,7 @@ function LiveChildInspectorBody({
               }
               className="block w-full min-w-0 resize-none overflow-x-hidden overflow-y-auto bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed break-words text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
             />
-            <div className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-2">
-              <span className="font-mono text-2xs text-[var(--ink-muted)]">
-                {childActiveRun !== null
-                  ? "Enter queues · Ctrl+Enter steers"
-                  : "Enter sends follow-up"}
-              </span>
+            <div className="flex items-center justify-end gap-2 px-2.5 pb-2">
               <div className="flex items-center gap-1.5">
                 {childActiveRun !== null ? (
                   <>
@@ -1979,7 +1898,7 @@ function LiveChildInspectorBody({
                       disabled={steerText.trim().length === 0 || sendingSteer}
                       onClick={() => void submitChildMessage("queue")}
                       aria-label="Queue message for child agent (Enter)"
-                      className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:opacity-35"
+                      className={SEND_CTA_CLASS}
                     >
                       <ListPlus className="h-3.5 w-3.5" />
                       <span className="sr-only">Queue</span>
@@ -1991,7 +1910,7 @@ function LiveChildInspectorBody({
                     disabled={steerText.trim().length === 0 || sendingSteer}
                     onClick={() => void submitChildMessage("send")}
                     aria-label="Send message to child agent"
-                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--surface-rail)] shadow-[var(--shadow-cta)] hover:opacity-90 disabled:opacity-35"
+                    className={SEND_CTA_CLASS}
                   >
                     <ArrowUp className="h-3.5 w-3.5" />
                     <span className="sr-only">{sendingSteer ? "Sending..." : "Send"}</span>
@@ -2010,15 +1929,25 @@ function LiveChildInspectorBody({
             Provider-native subagent · managed by parent session (read-only)
           </span>
           {isNativeSnapshotMode ? (
-            <button
-              type="button"
-              disabled={inspectedChild.nativeLoading}
-              onClick={() => void refreshNativeChildWork().catch(() => undefined)}
-              className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
-            >
-              <RefreshCw className="h-3 w-3" />
-              Refresh snapshot
-            </button>
+            <span className="flex shrink-0 items-center gap-1 font-mono">
+              <span className="tabular-nums">
+                Snapshot
+                {inspectedChild.nativeLoading
+                  ? " · refreshing..."
+                  : inspectedChild.nativeRefreshedAtMs !== null
+                    ? ` · ${formatRelativeAge(inspectedChild.nativeRefreshedAtMs)}`
+                    : ""}
+              </span>
+              <button
+                type="button"
+                disabled={inspectedChild.nativeLoading}
+                aria-label="Refresh native child snapshot"
+                onClick={() => void refreshNativeChildWork().catch(() => undefined)}
+                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
+              >
+                <RefreshCw className="h-3 w-3" />
+              </button>
+            </span>
           ) : null}
         </footer>
       )}

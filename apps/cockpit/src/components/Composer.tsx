@@ -37,6 +37,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 
 import {
+  IS_MAC,
   parseBuiltinSlashCommand,
   resolveComposerSendIntent,
   type ComposerSendIntent,
@@ -114,16 +115,6 @@ interface PermissionsPillProps {
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [] };
 const EMPTY_PENDING_UPLOADS: ReadonlyArray<PendingDraftUpload> = [];
 const MAX_LOCAL_PREVIEW_CACHE = 64;
-
-const IS_MAC =
-  typeof globalThis.navigator !== "undefined" &&
-  /mac|iphone|ipad|ipod/i.test(
-    (globalThis.navigator as { readonly userAgentData?: { readonly platform?: string } })
-      .userAgentData?.platform ??
-      globalThis.navigator.platform ??
-      globalThis.navigator.userAgent ??
-      "",
-  );
 
 const localAttachmentPreviewUrls = new Map<string, string>();
 
@@ -425,8 +416,6 @@ export const Composer = memo(function Composer({
   const startDraftImageUploads = useCockpitStore((state) => state.startDraftImageUploads);
   const retryDraftImageUpload = useCockpitStore((state) => state.retryDraftImageUpload);
   const removeDraftImageUpload = useCockpitStore((state) => state.removeDraftImageUpload);
-  const setFleetRailOpen = useCockpitStore((state) => state.setFleetRailOpen);
-  const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
 
   const [freshContext, setFreshContext] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -470,7 +459,6 @@ export const Composer = memo(function Composer({
     () => summarizeFleet(fleetAgents, threadsById),
     [fleetAgents, threadsById],
   );
-  const liveSubagentCount = fleetSummary.running + fleetSummary.needsYou;
 
   const { activeRun, label } = useCockpitStore(
     useShallow((state) => {
@@ -684,12 +672,6 @@ export const Composer = memo(function Composer({
     removeDraftImageUpload(draftKey, uploadId);
   };
 
-  const handleOpenFleet = () => {
-    if (threadId === null) return;
-    inspectSubagent(null);
-    setFleetRailOpen(threadId, true);
-  };
-
   const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
     const hasFiles = Array.from(event.dataTransfer?.types ?? []).includes("Files");
     if (!hasFiles) return;
@@ -812,6 +794,8 @@ export const Composer = memo(function Composer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+
     if (showSlashMenu) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -838,7 +822,7 @@ export const Composer = memo(function Composer({
       }
     }
 
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       if (hasBlockingAttachments || hasStoreBlockingAttachments(draftKey)) return;
       const intent = resolveComposerSendIntent({
@@ -938,16 +922,6 @@ export const Composer = memo(function Composer({
                   format="compact"
                   className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
                 />
-              ) : null}
-              {liveSubagentCount > 0 ? (
-                <button
-                  type="button"
-                  data-composer-fleet-chip="true"
-                  onClick={handleOpenFleet}
-                  className="shrink-0 cursor-pointer rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  · {liveSubagentCount} {liveSubagentCount === 1 ? "subagent" : "subagents"}
-                </button>
               ) : null}
             </div>
             {onStopActiveRun && !showCircularStopCta ? (
@@ -1229,7 +1203,6 @@ export const Composer = memo(function Composer({
                 providers={providers}
                 modelSelection={modelSelection}
                 interactionMode={interactionMode}
-                runtimeMode={runtimeMode}
                 cwd={cwd}
                 align="right"
                 compact
@@ -1239,7 +1212,6 @@ export const Composer = memo(function Composer({
                 onToggleUltrathink={supportsUltrathink ? handleToggleUltrathink : undefined}
                 onChangeModelSelection={handleModelPickerSelectionChange}
                 onChangeInteractionMode={onChangeInteractionMode}
-                onChangeRuntimeMode={onChangeRuntimeMode}
               />
 
               {hasActiveRun ? (

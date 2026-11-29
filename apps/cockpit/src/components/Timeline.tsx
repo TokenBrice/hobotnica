@@ -54,10 +54,9 @@ import {
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
-import { summarizeFleet } from "../state/subagentFormat.ts";
-import { selectActiveRun, selectStickyTodoPlan } from "../state/threadSync.ts";
+import { selectStickyTodoPlan } from "../state/threadSync.ts";
+import { useFollowBottom, type PersistedScrollPosition } from "../state/useFollowBottom.ts";
 import { CommandRow } from "./CommandRow.tsx";
-import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 
@@ -69,12 +68,8 @@ const RunControlBar = retryableLazy(() =>
   import("./RunControlBar.tsx").then((mod) => ({ default: mod.RunControlBar })),
 );
 
-const FOLLOW_BOTTOM_EPSILON_PX = 4;
-const SHOW_EARLIER_THRESHOLD_PX = 4;
 const LIVE_ROW_LIMIT = 600;
 const ROW_BATCH_SIZE = 32;
-const JUMP_LATEST_THRESHOLD_PX = 160;
-const SCROLL_PERSIST_DEBOUNCE_MS = 250;
 const BASE_STREAM_SIDE_PADDING_PX = 16;
 const USER_MESSAGE_COLLAPSE_CHAR_THRESHOLD = 600;
 const USER_MESSAGE_COLLAPSE_LINE_THRESHOLD = 9;
@@ -671,6 +666,7 @@ const DeferredWorkDivider = memo(function DeferredWorkDivider({
 
 const TimelineRow = memo(function TimelineRow({
   threadId,
+  anchorKey,
   row,
   projectRoot,
   providerColorVar,
@@ -686,6 +682,7 @@ const TimelineRow = memo(function TimelineRow({
   onForwardedShortcut,
 }: {
   readonly threadId: string;
+  readonly anchorKey: string;
   readonly row: WireOrchestrationV2ProjectedTurnItem;
   readonly projectRoot: string | null;
   readonly providerColorVar: string;
@@ -710,7 +707,10 @@ const TimelineRow = memo(function TimelineRow({
   const intrinsicClass = isMessageRow ? "timeline-item-message" : "timeline-item";
 
   return (
-    <div className={`${intrinsicClass} space-y-1.5 ${spacingClass}`.trim()}>
+    <div
+      data-scroll-anchor={anchorKey}
+      className={`${intrinsicClass} space-y-1.5 ${spacingClass}`.trim()}
+    >
       {deferred !== undefined ? (
         <DeferredWorkDivider
           itemCount={deferred.itemCount}
@@ -843,6 +843,7 @@ function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurn
 
 const WorkLogGroupRow = memo(function WorkLogGroupRow({
   threadId,
+  anchorKey,
   rows,
   projectRoot,
   planDeltaLabels,
@@ -852,6 +853,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
   onForwardedShortcut,
 }: {
   readonly threadId: string;
+  readonly anchorKey: string;
   readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
   readonly projectRoot: string | null;
   readonly planDeltaLabels: ReadonlyArray<string | undefined>;
@@ -875,7 +877,11 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
             : Wrench;
 
   return (
-    <div data-work-log-group="true" className={`timeline-item ${spacingClass}`.trim()}>
+    <div
+      data-work-log-group="true"
+      data-scroll-anchor={anchorKey}
+      className={`timeline-item ${spacingClass}`.trim()}
+    >
       <button
         type="button"
         aria-expanded={expanded}
@@ -1107,6 +1113,14 @@ const TimelineRowBatch = memo(
     previous.entries.every((entry, index) => sameDisplayEntry(entry, next.entries[index]!)),
 );
 
+function readThreadScrollPosition(threadId: string): PersistedScrollPosition | null {
+  return useCockpitStore.getState().scrollByThreadId[threadId] ?? null;
+}
+
+function persistThreadScrollPosition(threadId: string, position: PersistedScrollPosition): void {
+  useCockpitStore.getState().setThreadScrollPosition(threadId, position);
+}
+
 export const Timeline = memo(function Timeline({
   threadId,
   fleetVisible = false,
@@ -1137,36 +1151,13 @@ export const Timeline = memo(function Timeline({
   const expandDeferredWork = useCockpitStore((state) => state.expandDeferredWork);
   const setRunControlBarExpanded = useCockpitStore((state) => state.setRunControlBarExpanded);
 
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
   const lastScrollbarGutterRef = useRef<number | null>(null);
-  const scrollStateRef = useRef({
-    scrollTop: 0,
-    isFollowingBottom: true,
-    lastScrollHeight: 0,
-  });
-  const pendingPrependAnchorRef = useRef<{
-    readonly previousHeight: number;
-    readonly previousTop: number;
-    readonly previousFirstKey: string | null;
-    settled: boolean;
-  } | null>(null);
-  const lastHiddenCountRef = useRef(0);
-  const lastVisibleLimitRef = useRef(LIVE_ROW_LIMIT);
-  const restoredForThreadRef = useRef<string | null>(null);
-  const lastContentSignatureRef = useRef<string>("");
-  const showJumpLatestRef = useRef(false);
-  const hasNewActivityRef = useRef(false);
-  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingPersistRef = useRef<{
-    readonly threadId: string;
-    readonly scrollTop: number;
-    readonly followBottom: boolean;
-  } | null>(null);
-
-  const [showJumpLatest, setShowJumpLatest] = useState(false);
-  const [hasNewActivity, setHasNewActivity] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(LIVE_ROW_LIMIT);
+  const [anchorRevealPending, setAnchorRevealPending] = useState(true);
+  const [pendingReveal, setPendingReveal] = useState<{
+    readonly fromKey: string;
+    readonly sawLoading: boolean;
+  } | null>(null);
   const [toolGroups] = useState(
     () =>
       new WeakMap<
@@ -1189,8 +1180,6 @@ export const Timeline = memo(function Timeline({
 
   const visibleRows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem> =
     projection?.visibleTurnItems ?? [];
-  const activeRun = useMemo(() => selectActiveRun(projection), [projection]);
-  const shellThread = threadsById[threadId] ?? null;
   const providerColorVar = resolveProviderVisualMeta(
     projection?.thread.modelSelection.instanceId ?? projection?.thread.providerInstanceId,
   ).colorVar;
@@ -1207,14 +1196,9 @@ export const Timeline = memo(function Timeline({
     () => groupFleetAgentsByWave(fleetAgents, "all", threadsById),
     [fleetAgents, threadsById],
   );
-  const fleetSummary = useMemo(
-    () => summarizeFleet(fleetAgents, threadsById),
-    [fleetAgents, threadsById],
-  );
   const shouldMountRunControlBar = useMemo(
-    () =>
-      selectStickyTodoPlan(projection) !== null || fleetSummary.running + fleetSummary.needsYou > 0,
-    [fleetSummary.needsYou, fleetSummary.running, projection],
+    () => selectStickyTodoPlan(projection) !== null,
+    [projection],
   );
 
   const delegationWaveLookups = useMemo(() => buildDelegationWaveLookups(fleetWaves), [fleetWaves]);
@@ -1391,269 +1375,62 @@ export const Timeline = memo(function Timeline({
       ? ""
       : `${visibleRows.length}:${firstRowKey}:${lastRow?.sourceThreadId ?? ""}:${lastRow?.sourceItemId ?? ""}:${lastRow?.item.updatedAt ?? ""}:${lastRowTextLength}:${projection.updatedAt}`;
 
-  const hasStreamingItem = useMemo(
-    () =>
-      visibleRows.some((row) => {
-        const { item } = row;
-        if (
-          (item.type === "assistant_message" ||
-            item.type === "reasoning" ||
-            item.type === "proposed_plan") &&
-          item.streaming === true
-        ) {
-          return true;
-        }
-        return (
-          (item.type === "command_execution" ||
-            item.type === "file_change" ||
-            item.type === "file_search" ||
-            item.type === "web_search" ||
-            item.type === "dynamic_tool" ||
-            item.type === "subagent") &&
-          (item.status === "running" || item.status === "pending")
-        );
-      }),
-    [visibleRows],
-  );
+  // A restored anchor older than the live window must be rendered before useFollowBottom restores it.
+  if (anchorRevealPending && projection !== null) {
+    setAnchorRevealPending(false);
+    const persisted = readThreadScrollPosition(threadId);
+    const anchorKey = persisted?.followBottom === false ? persisted.anchor?.itemKey : undefined;
+    const anchorIndex =
+      anchorKey === undefined ? -1 : displayEntries.findIndex((entry) => entry.key === anchorKey);
+    if (anchorIndex >= 0 && anchorIndex < displayEntries.length - visibleLimit) {
+      setVisibleLimit(displayEntries.length - anchorIndex);
+    }
+  }
 
   const hiddenCount = Math.max(0, displayEntries.length - visibleLimit);
-
-  const flushPendingScrollPersist = useCallback(() => {
-    if (persistTimerRef.current !== null) {
-      clearTimeout(persistTimerRef.current);
-      persistTimerRef.current = null;
+  // Loaded history lands above the live window; widen it in the same render so prepended rows are not hidden.
+  if (pendingReveal !== null) {
+    if (firstRowKey !== pendingReveal.fromKey) {
+      setPendingReveal(null);
+      if (hiddenCount > 0) setVisibleLimit(displayEntries.length);
+    } else if (loadingOlderHistory !== pendingReveal.sawLoading) {
+      setPendingReveal(loadingOlderHistory ? { ...pendingReveal, sawLoading: true } : null);
     }
-    const pending = pendingPersistRef.current;
-    if (pending !== null) {
-      pendingPersistRef.current = null;
-      useCockpitStore.getState().setThreadScrollPosition(pending.threadId, {
-        scrollTop: pending.scrollTop,
-        followBottom: pending.followBottom,
-      });
-    }
-  }, []);
+  }
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes debounced scroll position on window pagehide, thread switch, and unmount
-  useEffect(() => {
-    const handlePageHide = () => {
-      flushPendingScrollPersist();
-    };
-    globalThis.window?.addEventListener("pagehide", handlePageHide);
-    return () => {
-      globalThis.window?.removeEventListener("pagehide", handlePageHide);
-      if (pendingPersistRef.current?.threadId === threadId) {
-        flushPendingScrollPersist();
-      }
-    };
-  }, [flushPendingScrollPersist, threadId]);
-
-  const hasProjection = projection !== null;
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores initial persisted scroll once per thread, preserves scroll anchor after prepended history commits, and follows bottom only when anchored
-  useLayoutEffect(() => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    syncScrollbarGutter(el);
-    if (!hasProjection) return;
-
-    if (restoredForThreadRef.current !== threadId) {
-      restoredForThreadRef.current = threadId;
-      pendingPrependAnchorRef.current = null;
-      lastContentSignatureRef.current = contentSignature;
-      lastHiddenCountRef.current = hiddenCount;
-      lastVisibleLimitRef.current = visibleLimit;
-      const initialPersisted = useCockpitStore.getState().scrollByThreadId[threadId] ?? null;
-      if (initialPersisted && !initialPersisted.followBottom) {
-        el.scrollTop = initialPersisted.scrollTop;
-        scrollStateRef.current = {
-          scrollTop: initialPersisted.scrollTop,
-          isFollowingBottom: false,
-          lastScrollHeight: el.scrollHeight,
-        };
-        const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-        const shouldShow = distanceFromBottom > JUMP_LATEST_THRESHOLD_PX;
-        if (showJumpLatestRef.current !== shouldShow) {
-          showJumpLatestRef.current = shouldShow;
-          setShowJumpLatest(shouldShow);
-        }
-        return;
-      }
-      const bottomTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      el.scrollTop = bottomTop;
-      scrollStateRef.current = {
-        scrollTop: bottomTop,
-        isFollowingBottom: true,
-        lastScrollHeight: el.scrollHeight,
-      };
-      if (showJumpLatestRef.current) {
-        showJumpLatestRef.current = false;
-        setShowJumpLatest(false);
-      }
-      if (hasNewActivityRef.current) {
-        hasNewActivityRef.current = false;
-        setHasNewActivity(false);
-      }
-      return;
-    }
-
-    const previousHiddenCount = lastHiddenCountRef.current;
-    lastHiddenCountRef.current = hiddenCount;
-    const windowExpanded = visibleLimit > lastVisibleLimitRef.current;
-    lastVisibleLimitRef.current = visibleLimit;
-
-    const prependAnchor = pendingPrependAnchorRef.current;
-    if (prependAnchor !== null) {
-      const prepended = firstRowKey.length > 0 && firstRowKey !== prependAnchor.previousFirstKey;
-      if (prepended) {
-        if (hiddenCount > 0) {
-          setVisibleLimit(displayEntries.length);
-          return;
-        }
-        pendingPrependAnchorRef.current = null;
-        lastContentSignatureRef.current = contentSignature;
-        const nextHeight = el.scrollHeight;
-        const nextTop =
-          prependAnchor.previousTop + Math.max(0, nextHeight - prependAnchor.previousHeight);
-        el.scrollTop = nextTop;
-        scrollStateRef.current.scrollTop = nextTop;
-        scrollStateRef.current.lastScrollHeight = nextHeight;
-        return;
-      }
-      if (prependAnchor.settled && !loadingOlderHistory) {
-        pendingPrependAnchorRef.current = null;
-      }
-    }
-
-    const contentChanged = lastContentSignatureRef.current !== contentSignature;
-    if (!contentChanged && previousHiddenCount === hiddenCount && !windowExpanded) return;
-    lastContentSignatureRef.current = contentSignature;
-
-    if (windowExpanded && !scrollStateRef.current.isFollowingBottom) {
-      const { scrollTop, lastScrollHeight } = scrollStateRef.current;
-      el.scrollTop = scrollTop + Math.max(0, el.scrollHeight - lastScrollHeight);
-      scrollStateRef.current.scrollTop = el.scrollTop;
-      if (pendingPersistRef.current !== null) {
-        pendingPersistRef.current = { ...pendingPersistRef.current, scrollTop: el.scrollTop };
-      }
-    } else if (scrollStateRef.current.isFollowingBottom) {
-      const bottomTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      el.scrollTop = bottomTop;
-      scrollStateRef.current.scrollTop = bottomTop;
-    } else if (contentChanged && showJumpLatestRef.current && !hasNewActivityRef.current) {
-      hasNewActivityRef.current = true;
-      setHasNewActivity(true);
-    }
-    scrollStateRef.current.lastScrollHeight = el.scrollHeight;
-  }, [
+  const handleShowEarlierRef = useRef<() => void>(() => undefined);
+  const handleReachTop = useCallback(() => handleShowEarlierRef.current(), []);
+  const {
+    scrollerRef,
+    contentRef,
+    showJumpLatest,
+    hasNewActivity,
+    handleScroll,
+    jumpToLatest,
+    captureScrollBaseline,
+  } = useFollowBottom({
+    scopeKey: threadId,
     contentSignature,
-    displayEntries.length,
-    firstRowKey,
-    hasProjection,
-    hiddenCount,
-    loadingOlderHistory,
-    syncScrollbarGutter,
-    threadId,
-    visibleLimit,
-  ]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-pins scroll bottom and keeps scrollbar gutter aligned without React re-renders
-  useEffect(() => {
-    const contentEl = contentRef.current;
-    const scrollEl = scrollerRef.current;
-    if (!contentEl || typeof globalThis.ResizeObserver === "undefined") return;
-
-    const observer = new globalThis.ResizeObserver(() => {
-      const currentScroller = scrollerRef.current;
-      if (!currentScroller) return;
-      syncScrollbarGutter(currentScroller);
-      scrollStateRef.current.lastScrollHeight = currentScroller.scrollHeight;
-      if (!scrollStateRef.current.isFollowingBottom) return;
-      const bottomTop = Math.max(0, currentScroller.scrollHeight - currentScroller.clientHeight);
-      currentScroller.scrollTop = bottomTop;
-      scrollStateRef.current.scrollTop = bottomTop;
-    });
-    observer.observe(contentEl);
-    if (scrollEl) {
-      observer.observe(scrollEl);
-    }
-    return () => {
-      observer.disconnect();
-    };
-  }, [syncScrollbarGutter]);
+    topSignature: `${firstRowKey}:${visibleLimit}`,
+    ready: projection !== null,
+    readPersistedScroll: readThreadScrollPosition,
+    onPersistScroll: persistThreadScrollPosition,
+    onMeasure: syncScrollbarGutter,
+    onReachTop: handleReachTop,
+  });
 
   const handleShowEarlier = useCallback(() => {
-    const el = scrollerRef.current;
-    if (hiddenCount === 0 || el === null) return;
-    scrollStateRef.current.scrollTop = el.scrollTop;
-    scrollStateRef.current.lastScrollHeight = el.scrollHeight;
+    if (hiddenCount === 0 || scrollerRef.current === null) return;
+    captureScrollBaseline();
     startTransition(() => {
       setVisibleLimit((limit) => Math.max(limit, visibleLimit + LIVE_ROW_LIMIT));
     });
-  }, [hiddenCount, visibleLimit]);
+  }, [captureScrollBaseline, hiddenCount, scrollerRef, visibleLimit]);
 
-  const handleScroll = useCallback(() => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isFollowingBottom = distanceFromBottom <= FOLLOW_BOTTOM_EPSILON_PX;
-    const shouldShowJumpLatest = distanceFromBottom > JUMP_LATEST_THRESHOLD_PX;
-    const roundedScrollTop = Math.max(0, Math.round(el.scrollTop));
-    const reachedTop =
-      roundedScrollTop <= SHOW_EARLIER_THRESHOLD_PX &&
-      roundedScrollTop < scrollStateRef.current.scrollTop;
-
-    scrollStateRef.current.scrollTop = roundedScrollTop;
-    scrollStateRef.current.isFollowingBottom = isFollowingBottom;
-    scrollStateRef.current.lastScrollHeight = el.scrollHeight;
-
-    if (showJumpLatestRef.current !== shouldShowJumpLatest) {
-      showJumpLatestRef.current = shouldShowJumpLatest;
-      setShowJumpLatest(shouldShowJumpLatest);
-    }
-    if (!shouldShowJumpLatest && hasNewActivityRef.current) {
-      hasNewActivityRef.current = false;
-      setHasNewActivity(false);
-    }
-
-    pendingPersistRef.current = {
-      threadId,
-      scrollTop: roundedScrollTop,
-      followBottom: isFollowingBottom,
-    };
-    if (persistTimerRef.current !== null) {
-      clearTimeout(persistTimerRef.current);
-    }
-    persistTimerRef.current = setTimeout(() => {
-      flushPendingScrollPersist();
-    }, SCROLL_PERSIST_DEBOUNCE_MS);
-    if (reachedTop && !isFollowingBottom) handleShowEarlier();
-  }, [flushPendingScrollPersist, handleShowEarlier, threadId]);
-
-  const handleJumpToLatest = useCallback(() => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    const bottomTop = Math.max(0, el.scrollHeight - el.clientHeight);
-    el.scrollTop = bottomTop;
-    scrollStateRef.current = {
-      scrollTop: bottomTop,
-      isFollowingBottom: true,
-      lastScrollHeight: el.scrollHeight,
-    };
-    if (showJumpLatestRef.current) {
-      showJumpLatestRef.current = false;
-      setShowJumpLatest(false);
-    }
-    if (hasNewActivityRef.current) {
-      hasNewActivityRef.current = false;
-      setHasNewActivity(false);
-    }
-    pendingPersistRef.current = {
-      threadId,
-      scrollTop: Math.max(0, Math.round(bottomTop)),
-      followBottom: true,
-    };
-    flushPendingScrollPersist();
-  }, [flushPendingScrollPersist, threadId]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the stable onReachTop callback pointed at the latest windowed show-earlier handler
+  useLayoutEffect(() => {
+    handleShowEarlierRef.current = handleShowEarlier;
+  }, [handleShowEarlier]);
 
   const handleExpandDeferredWork = useCallback(
     (cursor: string, sourceItemId: string) => {
@@ -1668,65 +1445,23 @@ export const Timeline = memo(function Timeline({
     }
   }, [setRunControlBarExpanded, shouldMountRunControlBar, threadId]);
 
-  const handleLoadOlder = async () => {
-    const el = scrollerRef.current;
-    const anchor = {
-      previousHeight: el?.scrollHeight ?? 0,
-      previousTop: el?.scrollTop ?? 0,
-      previousFirstKey: firstRowKey || null,
-      settled: false,
-    };
-    pendingPrependAnchorRef.current = anchor;
-    try {
-      await loadOlderHistory();
-    } catch {
-      if (pendingPrependAnchorRef.current === anchor) {
-        pendingPrependAnchorRef.current = null;
-      }
-    } finally {
-      anchor.settled = true;
-      void Promise.resolve().then(() => {
-        if (pendingPrependAnchorRef.current === anchor) {
-          pendingPrependAnchorRef.current = null;
-        }
-      });
-    }
+  const handleLoadOlder = () => {
+    setPendingReveal({ fromKey: firstRowKey, sawLoading: false });
+    captureScrollBaseline();
+    void loadOlderHistory().catch(() => undefined);
   };
 
-  const deadAirStatus = useMemo<{
-    readonly label: string;
-    readonly startedAtMs: number | null;
-  } | null>(() => {
-    if (activeRun === null || hasStreamingItem) return null;
-    const rawStart = Date.parse(activeRun.startedAt ?? activeRun.requestedAt);
-    const startedAtMs = Number.isFinite(rawStart) && rawStart > 0 ? rawStart : null;
-    if (activeRun.status === "preparing") {
-      return { label: "Preparing workspace", startedAtMs };
-    }
-    if (
-      (activeRun.status === "waiting" && fleetSummary.running > 0) ||
-      shellThread?.blockedOnThreadWait === true
-    ) {
-      const count = Math.max(fleetSummary.running, shellThread?.activeSubagentCount ?? 0, 1);
-      return {
-        label: `Waiting on ${count} ${count === 1 ? "agent" : "agents"}`,
-        startedAtMs,
-      };
-    }
-    if (activeRun.status === "starting") {
-      return { label: "Starting", startedAtMs };
-    }
-    return { label: "Working", startedAtMs };
-  }, [activeRun, fleetSummary.running, hasStreamingItem, shellThread]);
-
-  const jumpButtonHasActivity = hasNewActivity;
   const effectiveRightColumnVisible = rightColumnVisible ?? fleetVisible;
 
   const renderEntry = useCallback(
     (entry: TimelineDisplayEntry, spacingClass: string) => {
       if (entry.kind === "wave") {
         return (
-          <div key={entry.key} className={`timeline-item space-y-1.5 ${spacingClass}`.trim()}>
+          <div
+            key={entry.key}
+            data-scroll-anchor={entry.key}
+            className={`timeline-item space-y-1.5 ${spacingClass}`.trim()}
+          >
             <PanelErrorBoundary panelName="Delegation Wave" inline={true}>
               <Suspense fallback={null}>
                 <DelegationWaveCard
@@ -1770,6 +1505,7 @@ export const Timeline = memo(function Timeline({
           >
             <WorkLogGroupRow
               threadId={threadId}
+              anchorKey={entry.key}
               rows={entry.rows}
               projectRoot={projectRoot}
               planDeltaLabels={entry.planDeltaLabels}
@@ -1803,6 +1539,7 @@ export const Timeline = memo(function Timeline({
         >
           <TimelineRow
             threadId={threadId}
+            anchorKey={entry.key}
             row={row}
             projectRoot={projectRoot}
             providerColorVar={providerColorVar}
@@ -1864,16 +1601,11 @@ export const Timeline = memo(function Timeline({
   }, [displayEntries, hiddenCount]);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-[min(160px,28vh)] flex-1 flex-col">
       {shouldMountRunControlBar ? (
         <PanelErrorBoundary panelName="Run controls" inline={true}>
           <Suspense fallback={null}>
-            <RunControlBar
-              threadId={threadId}
-              fleetAgents={fleetAgents}
-              fleetWaves={fleetWaves}
-              fleetVisible={fleetVisible}
-            />
+            <RunControlBar threadId={threadId} fleetAgents={fleetAgents} fleetWaves={fleetWaves} />
           </Suspense>
         </PanelErrorBoundary>
       ) : null}
@@ -1889,7 +1621,7 @@ export const Timeline = memo(function Timeline({
               <button
                 type="button"
                 disabled={loadingOlderHistory}
-                onClick={() => void handleLoadOlder()}
+                onClick={handleLoadOlder}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-50"
               >
                 <History className="h-3.5 w-3.5" />
@@ -1911,18 +1643,21 @@ export const Timeline = memo(function Timeline({
             </div>
           ) : null}
 
-          {projection === null ? (
-            <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-4 text-xs text-[var(--ink-muted)]">
-              {activeThreadError ? (
-                <span className="text-[var(--status-failed)]">{activeThreadError}</span>
-              ) : (
-                "Synchronizing thread stream..."
-              )}
+          {projection === null && activeThreadError ? (
+            <div
+              role="alert"
+              className="rounded-[var(--radius-card)] border border-[var(--status-failed)]/30 border-l-2 border-l-[var(--status-failed)] bg-[var(--status-failed-surface)]/40 px-3 py-2 text-xs break-words text-[var(--status-failed)]"
+            >
+              {activeThreadError}
             </div>
+          ) : projection === null ? (
+            <p role="status" className="py-6 text-center text-xs text-[var(--ink-muted)]">
+              Synchronizing thread stream...
+            </p>
           ) : visibleRows.length === 0 ? (
-            <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-6 text-center text-xs text-[var(--ink-muted)]">
+            <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
               No messages on this thread yet. Send a prompt below to start.
-            </div>
+            </p>
           ) : (
             batches.map(({ key, entries, firstSpacing }) => (
               <TimelineRowBatch
@@ -1933,31 +1668,6 @@ export const Timeline = memo(function Timeline({
               />
             ))
           )}
-
-          {deadAirStatus !== null ? (
-            <div
-              data-stream-status="true"
-              className="mt-3 flex items-center gap-2 px-1 py-1 text-xs text-[var(--ink-muted)]"
-            >
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: providerColorVar }}
-              />
-              <span className="text-[var(--ink-secondary)]">{deadAirStatus.label}</span>
-              {deadAirStatus.startedAtMs !== null ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <ElapsedTimer
-                    startedAtMs={deadAirStatus.startedAtMs}
-                    completedAtMs={null}
-                    format="detailed"
-                    className="font-mono text-2xs text-[var(--ink-muted)]"
-                  />
-                </>
-              ) : null}
-            </div>
-          ) : null}
         </div>
       </div>
 
@@ -1965,11 +1675,11 @@ export const Timeline = memo(function Timeline({
         <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
           <button
             type="button"
-            onClick={handleJumpToLatest}
+            onClick={jumpToLatest}
             aria-label="Jump to latest"
             className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-popover)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] shadow-[var(--shadow-popover)] hover:bg-[var(--surface-elevated)]"
           >
-            {jumpButtonHasActivity ? (
+            {hasNewActivity ? (
               <span
                 aria-hidden="true"
                 className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -1978,7 +1688,7 @@ export const Timeline = memo(function Timeline({
             ) : (
               <ArrowDown className="h-3.5 w-3.5" />
             )}
-            {jumpButtonHasActivity ? "New activity" : "Jump to latest"}
+            {hasNewActivity ? "New activity" : "Jump to latest"}
           </button>
         </div>
       ) : null}

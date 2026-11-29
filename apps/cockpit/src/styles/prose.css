@@ -35,7 +35,7 @@
 .cockpit-prose h4,
 .cockpit-prose h5,
 .cockpit-prose h6 {
-  margin: 1.15em 0 0.45em;
+  margin: 1.3em 0 0.3em;
   font-weight: 600;
   color: var(--ink-primary);
   letter-spacing: -0.015em;
@@ -44,10 +44,12 @@
 }
 
 .cockpit-prose h1 {
+  margin-top: 1.6em;
   font-size: 1.2em;
 }
 
 .cockpit-prose h2 {
+  margin-top: 1.6em;
   font-size: 1.067em;
   padding-bottom: 0.3em;
   border-bottom: 1px solid var(--hairline-subtle);

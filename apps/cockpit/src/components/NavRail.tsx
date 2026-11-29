@@ -17,7 +17,6 @@ import {
   Folder,
   GitBranch,
   GitPullRequest,
-  Keyboard,
   MessageCircleQuestion,
   PanelLeftClose,
   Pin,
@@ -47,7 +46,6 @@ import {
 
 import { useClaudeVillePortraitStatus } from "../state/claudevillePortraitCache.ts";
 import {
-  findProviderForCanonicalKey,
   formatRelativeAge,
   newClientId,
   selectNextNeedsYouThreadId,
@@ -57,14 +55,12 @@ import {
   closeContextMenu,
   isNativeEditableContextTarget,
   openContextMenu,
+  prefersNativeContextMenu,
+  resolveContextMenuCoords,
+  type ThreadMenuMove,
 } from "../state/contextMenu.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
-import {
-  CANONICAL_PROVIDER_LIST,
-  getOptionValue,
-  resolveProviderVisualMeta,
-  type CanonicalProviderKey,
-} from "../state/providerOptions.ts";
+import { getOptionValue, resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import {
   createSettledNavSummaryFromAppThread,
   isListedOrchestratorThread,
@@ -73,6 +69,7 @@ import {
   resolveThreadCardStatus,
   selectFlatNavThreads,
   selectOlderSettledCursorForScope,
+  type FlatNavThreadsResult,
   type FlatNavThreadSummary,
   type ThreadCardStatus,
 } from "../state/shellReducer.ts";
@@ -515,18 +512,20 @@ function useRowDeleteFocus(confirmDelete: boolean) {
   return { cancelDeleteButtonRef, deleteTriggerButtonRef, restoreDeleteFocusRef };
 }
 
+// Rows publish their opaque fill as --row-bg so hover actions mask text without a translucent notch.
+const ROW_BG_SELECTED_CLASS = "bg-[var(--row-bg)] [--row-bg:var(--surface-rail-active)]";
+const ROW_BG_IDLE_CLASS =
+  "bg-[var(--row-bg)] [--row-bg:var(--surface-rail)] hover:[--row-bg:var(--surface-rail-hover)]";
 const ROW_ACTION_FADE_CLASS =
-  "bg-[var(--surface-rail)] pl-1 before:pointer-events-none before:absolute before:inset-y-0 before:-left-4 before:w-4 before:bg-gradient-to-l before:from-[var(--surface-rail)] before:to-transparent";
+  "bg-[var(--row-bg)] pl-1 before:pointer-events-none before:absolute before:inset-y-0 before:-left-4 before:w-4 before:bg-gradient-to-l before:from-[var(--row-bg)] before:to-transparent";
 
 function RowDeleteConfirm({
   className,
-  isSelected = false,
   cancelButtonRef,
   onConfirm,
   onCancel,
 }: {
   readonly className: string;
-  readonly isSelected?: boolean;
   readonly cancelButtonRef: RefObject<HTMLButtonElement | null>;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
@@ -541,35 +540,29 @@ function RowDeleteConfirm({
           onCancel();
         }
       }}
-      className={`absolute z-10 flex h-5 items-center rounded-[var(--radius-chip)] ${ROW_ACTION_FADE_CLASS} ${className}`}
+      className={`absolute z-10 flex h-5 items-center gap-1 rounded-[var(--radius-chip)] ${ROW_ACTION_FADE_CLASS} ${className}`}
     >
-      <div
-        className={`flex h-5 items-center gap-1 rounded-[var(--radius-chip)] ${
-          isSelected ? "bg-[var(--surface-active)]" : ""
-        }`}
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          onConfirm();
+        }}
+        className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--status-failed-solid)] px-1.5 py-0.5 text-2xs font-semibold text-white hover:brightness-110"
       >
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onConfirm();
-          }}
-          className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--status-failed-solid)] px-1.5 py-0.5 text-2xs font-semibold text-white hover:brightness-110"
-        >
-          Del
-        </button>
-        <button
-          ref={cancelButtonRef}
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onCancel();
-          }}
-          className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-        >
-          No
-        </button>
-      </div>
+        Delete
+      </button>
+      <button
+        ref={cancelButtonRef}
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          onCancel();
+        }}
+        className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+      >
+        Cancel
+      </button>
     </div>
   );
 }
@@ -581,6 +574,7 @@ const ThreadCard = memo(function ThreadCard({
   nowMs,
   showPortrait,
   providerDriverByInstanceId,
+  hideProjectLabel,
   isSelected,
   isRenaming,
   confirmDelete,
@@ -602,6 +596,7 @@ const ThreadCard = memo(function ThreadCard({
   readonly nowMs: number;
   readonly showPortrait: boolean;
   readonly providerDriverByInstanceId: ReadonlyMap<string, string>;
+  readonly hideProjectLabel: boolean;
   readonly isSelected: boolean;
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
@@ -665,29 +660,32 @@ const ThreadCard = memo(function ThreadCard({
   const hideCurrentProviderIcon = showPortrait;
   const showBranch =
     primaryPullRequest === null && Boolean(thread.branch && thread.branch.length > 0);
+  const showProviderIcons = priorProviders.length > 0 || !hideCurrentProviderIcon;
+  const hasMetaRow =
+    effectiveActiveChildCount > 0 || primaryPullRequest !== null || showBranch || showProviderIcons;
 
   const urgencyCardClass =
     status.kind === "approval"
       ? `border-l-2 border-l-[var(--status-needs-you)] ${
           isSelected
-            ? "bg-[var(--surface-active)]"
-            : "bg-[var(--status-needs-you)]/4 hover:bg-[var(--surface-hover)]"
+            ? ROW_BG_SELECTED_CLASS
+            : "bg-[var(--row-bg)] [--row-bg:color-mix(in_oklab,var(--status-needs-you)_4%,var(--surface-rail))] hover:[--row-bg:var(--surface-rail-hover)]"
         }`
       : status.kind === "input"
         ? `border-l-2 border-l-[var(--status-input)] ${
             isSelected
-              ? "bg-[var(--surface-active)]"
-              : "bg-[var(--status-input)]/4 hover:bg-[var(--surface-hover)]"
+              ? ROW_BG_SELECTED_CLASS
+              : "bg-[var(--row-bg)] [--row-bg:color-mix(in_oklab,var(--status-input)_4%,var(--surface-rail))] hover:[--row-bg:var(--surface-rail-hover)]"
           }`
         : status.kind === "failed"
           ? `border-l-2 border-l-[var(--status-failed)] ${
               isSelected
-                ? "bg-[var(--surface-active)]"
-                : "bg-[var(--status-failed)]/4 hover:bg-[var(--surface-hover)]"
+                ? ROW_BG_SELECTED_CLASS
+                : "bg-[var(--row-bg)] [--row-bg:color-mix(in_oklab,var(--status-failed)_4%,var(--surface-rail))] hover:[--row-bg:var(--surface-rail-hover)]"
             }`
           : isSelected
-            ? "bg-[var(--surface-active)]"
-            : "bg-transparent hover:bg-[var(--surface-hover)]";
+            ? ROW_BG_SELECTED_CLASS
+            : ROW_BG_IDLE_CLASS;
 
   const statusSlotVisibilityClass =
     confirmDelete || isRenaming
@@ -706,12 +704,11 @@ const ThreadCard = memo(function ThreadCard({
     <>
       <div className="flex h-5 items-center gap-1.5">
         <ProjectFavicon project={project} title={project?.title ?? "Scratch"} size="xs" />
-        {isPinned ? (
-          <Pin className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
-        ) : null}
-        <span className="min-w-0 flex-1 truncate text-2xs text-[var(--ink-muted)]">
-          {project?.title ?? "No project"}
-        </span>
+        {hideProjectLabel ? null : (
+          <span className="min-w-0 flex-1 truncate text-2xs text-[var(--ink-muted)]">
+            {project?.title ?? "No project"}
+          </span>
+        )}
         <div
           data-thread-status-slot="true"
           className={`relative ml-auto flex shrink-0 items-center transition-[opacity,margin] ${statusSlotVisibilityClass}`}
@@ -745,51 +742,59 @@ const ThreadCard = memo(function ThreadCard({
         )}
       </div>
 
-      <div className="mt-1 flex h-4 items-center gap-2 text-2xs">
-        {effectiveActiveChildCount > 0 ? (
-          <span
-            aria-label={`${effectiveActiveChildCount} active subagents`}
-            className={`inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium tabular-nums ${
-              effectiveChildNeedsApproval
-                ? "text-[var(--status-needs-you)]"
-                : effectiveChildNeedsInput
-                  ? "text-[var(--status-input)]"
-                  : "text-[var(--status-working)]"
-            }`}
-          >
-            <Cpu className="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
-            <span>{effectiveActiveChildCount}</span>
-          </span>
-        ) : null}
-
-        {primaryPullRequest !== null ? (
-          <span
-            className={`inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs tabular-nums ${resolvePullRequestColorClass(primaryPullRequest)}`}
-          >
-            <GitPullRequest className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-            <span>
-              #{primaryPullRequest.number}
-              {summary.pullRequestCount > 1 ? ` +${summary.pullRequestCount - 1}` : ""}
+      {hasMetaRow ? (
+        <div className="mt-1 flex h-4 items-center gap-2 text-2xs">
+          {effectiveActiveChildCount > 0 ? (
+            <span
+              aria-label={`${effectiveActiveChildCount} active subagents`}
+              className={`inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium tabular-nums ${
+                effectiveChildNeedsApproval
+                  ? "text-[var(--status-needs-you)]"
+                  : effectiveChildNeedsInput
+                    ? "text-[var(--status-input)]"
+                    : "text-[var(--status-working)]"
+              }`}
+            >
+              <Cpu className="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
+              <span>{effectiveActiveChildCount}</span>
             </span>
-          </span>
-        ) : showBranch ? (
-          <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ink-muted)]">
-            <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-            <span className="max-w-[96px] truncate">{thread.branch}</span>
-          </span>
-        ) : null}
+          ) : null}
 
-        {priorProviders.length > 0 || !hideCurrentProviderIcon ? (
-          <span className="ml-auto flex shrink-0 items-center gap-1">
-            {priorProviders.map((prior) => (
-              <ProviderIcon key={prior} provider={prior} size={12} colored className="opacity-50" />
-            ))}
-            {!hideCurrentProviderIcon ? (
-              <ProviderIcon provider={providerKey} size={13} colored />
-            ) : null}
-          </span>
-        ) : null}
-      </div>
+          {primaryPullRequest !== null ? (
+            <span
+              className={`inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs tabular-nums ${resolvePullRequestColorClass(primaryPullRequest)}`}
+            >
+              <GitPullRequest className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span>
+                #{primaryPullRequest.number}
+                {summary.pullRequestCount > 1 ? ` +${summary.pullRequestCount - 1}` : ""}
+              </span>
+            </span>
+          ) : showBranch ? (
+            <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ink-muted)]">
+              <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span className="max-w-[96px] truncate">{thread.branch}</span>
+            </span>
+          ) : null}
+
+          {showProviderIcons ? (
+            <span className="ml-auto flex shrink-0 items-center gap-1">
+              {priorProviders.map((prior) => (
+                <ProviderIcon
+                  key={prior}
+                  provider={prior}
+                  size={12}
+                  colored
+                  className="opacity-50"
+                />
+              ))}
+              {!hideCurrentProviderIcon ? (
+                <ProviderIcon provider={providerKey} size={13} colored />
+              ) : null}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </>
   );
 
@@ -806,7 +811,7 @@ const ThreadCard = memo(function ThreadCard({
         framed={true}
         statusDotColorVar={portraitStatusPip.colorVar}
         statusActive={portraitStatusPip.active}
-        statusRingClass={isSelected ? "ring-[var(--surface-active)]" : "ring-[var(--surface-rail)]"}
+        statusRingClass={isSelected ? "ring-[var(--row-bg)]" : "ring-[var(--surface-rail)]"}
         className="mt-0.5"
       />
       <div className="min-w-0 flex-1">{cardLines}</div>
@@ -861,7 +866,6 @@ const ThreadCard = memo(function ThreadCard({
       {confirmDelete ? (
         <RowDeleteConfirm
           className="top-2 right-2"
-          isSelected={isSelected}
           cancelButtonRef={cancelDeleteButtonRef}
           onConfirm={() => {
             onConfirmDeleteChange(thread.id, false);
@@ -881,49 +885,43 @@ const ThreadCard = memo(function ThreadCard({
               setActionsFocused(false);
             }
           }}
-          className={`pointer-events-none absolute top-2 right-2 z-10 flex h-5 items-center rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS}`}
+          className={`pointer-events-none absolute top-2 right-2 z-10 flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS}`}
         >
-          <div
-            className={`flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] ${
-              isSelected ? "bg-[var(--surface-active)]" : ""
-            }`}
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onTogglePin(thread.id);
+            }}
+            aria-label={isPinned ? "Unpin thread" : "Pin thread"}
+            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
           >
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onTogglePin(thread.id);
-              }}
-              aria-label={isPinned ? "Unpin thread" : "Pin thread"}
-              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-            >
-              {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-            </button>
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onToggleSettle(thread.id, summary.settled);
-              }}
-              aria-label={settled ? "Move thread to active" : "Settle thread"}
-              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-            >
-              {settled ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
-            </button>
-            <button
-              ref={deleteTriggerButtonRef}
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                setActionsFocused(false);
-                onConfirmDeleteChange(thread.id, true);
-              }}
-              aria-label="Delete thread"
-              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          </div>
+            {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+          </button>
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleSettle(thread.id, summary.settled);
+            }}
+            aria-label={settled ? "Move thread to active" : "Settle thread"}
+            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+          >
+            {settled ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
+          </button>
+          <button
+            ref={deleteTriggerButtonRef}
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              setActionsFocused(false);
+              onConfirmDeleteChange(thread.id, true);
+            }}
+            aria-label="Delete thread"
+            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
         </div>
       )}
     </div>
@@ -935,6 +933,7 @@ function SettledThreadRow({
   nowMs,
   showPortrait,
   providerDriverByInstanceId,
+  hideProjectLabel,
   isSelected,
   isRenaming,
   confirmDelete,
@@ -948,6 +947,7 @@ function SettledThreadRow({
   readonly nowMs: number;
   readonly showPortrait: boolean;
   readonly providerDriverByInstanceId: ReadonlyMap<string, string>;
+  readonly hideProjectLabel: boolean;
   readonly isSelected: boolean;
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
@@ -994,7 +994,7 @@ function SettledThreadRow({
     <div
       data-settled-thread-row={thread.id}
       className={`group relative flex items-start rounded-[var(--radius-control)] transition-colors ${
-        isSelected ? "bg-[var(--surface-active)]" : "bg-transparent hover:bg-[var(--surface-hover)]"
+        isSelected ? ROW_BG_SELECTED_CLASS : ROW_BG_IDLE_CLASS
       }`}
     >
       {isRenaming ? (
@@ -1043,7 +1043,9 @@ function SettledThreadRow({
                   className="opacity-65"
                 />
               ) : null}
-              <span className="min-w-0 truncate">{project?.title ?? "No project"}</span>
+              {hideProjectLabel ? null : (
+                <span className="min-w-0 truncate">{project?.title ?? "No project"}</span>
+              )}
               {!hideTrailingProviderIcon ? (
                 <span className="ml-auto shrink-0">
                   <ProviderIcon provider={providerKey} size={11} colored />
@@ -1057,7 +1059,6 @@ function SettledThreadRow({
       {confirmDelete ? (
         <RowDeleteConfirm
           className="top-1.5 right-1.5"
-          isSelected={isSelected}
           cancelButtonRef={cancelDeleteButtonRef}
           onConfirm={() => {
             onConfirmDeleteChange(thread.id, false);
@@ -1077,38 +1078,32 @@ function SettledThreadRow({
               setActionsFocused(false);
             }
           }}
-          className={`pointer-events-none absolute top-1.5 right-1.5 z-10 flex h-5 items-center rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS}`}
+          className={`pointer-events-none absolute top-1.5 right-1.5 z-10 flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS}`}
         >
-          <div
-            className={`flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] ${
-              isSelected ? "bg-[var(--surface-active)]" : ""
-            }`}
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleSettle(thread.id, summary.settled);
+            }}
+            aria-label="Move thread to active"
+            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
           >
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onToggleSettle(thread.id, summary.settled);
-              }}
-              aria-label="Move thread to active"
-              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-            >
-              <ArchiveRestore className="h-3 w-3" />
-            </button>
-            <button
-              ref={deleteTriggerButtonRef}
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                setActionsFocused(false);
-                onConfirmDeleteChange(thread.id, true);
-              }}
-              aria-label="Delete thread"
-              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          </div>
+            <ArchiveRestore className="h-3 w-3" />
+          </button>
+          <button
+            ref={deleteTriggerButtonRef}
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              setActionsFocused(false);
+              onConfirmDeleteChange(thread.id, true);
+            }}
+            aria-label="Delete thread"
+            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
         </div>
       )}
     </div>
@@ -1191,11 +1186,20 @@ export const NavRail = memo(function NavRail({
   useEffect(() => {
     if (!isOverlay || !onCloseOverlay) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onCloseOverlay();
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
       }
+      event.preventDefault();
+      event.stopPropagation();
+      onCloseOverlay();
     };
     globalThis.window?.addEventListener("keydown", handleKeyDown);
     return () => {
@@ -1255,6 +1259,10 @@ export const NavRail = memo(function NavRail({
       }),
     [activeOrderKeyOverrides, effectiveSelectedProjectId, query, shell],
   );
+  const latestNavRef = useRef<{
+    readonly flatThreads: FlatNavThreadsResult;
+    readonly orderKeyOverrides: typeof activeOrderKeyOverrides;
+  }>({ flatThreads, orderKeyOverrides: activeOrderKeyOverrides });
 
   const telemetryByRootThreadId = useMemo(() => {
     const dedupedByRoot = new Map<
@@ -1321,30 +1329,14 @@ export const NavRail = memo(function NavRail({
     return map;
   }, [providers]);
 
-  const providerSummary = useMemo(() => {
-    const canonicalRows = CANONICAL_PROVIDER_LIST.map((meta) => ({
-      meta,
-      provider: findProviderForCanonicalKey(providers, meta.key as CanonicalProviderKey),
-    }));
-    const matchedIds = new Set(
-      canonicalRows
-        .map((row) => row.provider?.instanceId)
-        .filter((id): id is string => typeof id === "string"),
-    );
-    const extraProviders = providers.filter((provider) => !matchedIds.has(provider.instanceId));
-    const allProviders = [...canonicalRows.map((row) => row.provider), ...extraProviders];
-    const total = canonicalRows.length + extraProviders.length;
-    const ready = allProviders.filter(
-      (provider) => provider !== null && provider.enabled && provider.status === "ready",
-    ).length;
-    const hasWarningOrError = allProviders.some(
-      (provider) =>
-        provider !== null &&
-        provider.enabled &&
-        (provider.status === "warning" || provider.status === "error"),
-    );
-    return { ready, total, hasWarningOrError };
-  }, [providers]);
+  const hasProviderWarning = useMemo(
+    () =>
+      providers.some(
+        (provider) =>
+          provider.enabled && (provider.status === "warning" || provider.status === "error"),
+      ),
+    [providers],
+  );
 
   const handleSelectThread = useCallback(
     (threadId: string) => {
@@ -1400,17 +1392,21 @@ export const NavRail = memo(function NavRail({
     [dispatchCommand],
   );
 
+  const readVisibleIds = (section: ReorderableThreadSection) =>
+    latestNavRef.current.flatThreads[section].map((entry) => entry.thread.id);
+
   const commitSectionReorder = (
     section: ReorderableThreadSection,
-    visibleOrderedIds: ReadonlyArray<string>,
     draggedId: string,
     targetId: string,
     placement: ThreadDropPlacement,
   ) => {
     const currentShell = useCockpitStore.getState().shell;
+    const { orderKeyOverrides } = latestNavRef.current;
+    const visibleOrderedIds = readVisibleIds(section);
     const fullFlat = selectFlatNavThreads(
       currentShell,
-      activeOrderKeyOverrides ? { orderKeyOverrides: activeOrderKeyOverrides } : undefined,
+      orderKeyOverrides ? { orderKeyOverrides } : undefined,
     );
     const fullOrderedThreads = (section === "pinned" ? fullFlat.pinned : fullFlat.active).map(
       (entry) => entry.thread,
@@ -1486,10 +1482,7 @@ export const NavRail = memo(function NavRail({
     if (query.trim().length > 0) return;
     if (isNonDraggableTarget(event.target)) return;
 
-    const visibleIds = (section === "pinned" ? flatThreads.pinned : flatThreads.active).map(
-      (entry) => entry.thread.id,
-    );
-    if (visibleIds.length < 2) return;
+    if (readVisibleIds(section).length < 2) return;
 
     const win = globalThis.window;
     if (!win) return;
@@ -1508,10 +1501,14 @@ export const NavRail = memo(function NavRail({
     let prevUserSelect: string | null = null;
     let prevCursor: string | null = null;
 
-    const updateDropTarget = (clientY: number) => {
+    const resolveDropTargetAt = (clientY: number) => {
       const sectionEl =
         navRef.current?.querySelector<HTMLElement>(`[data-thread-section="${section}"]`) ?? null;
-      const next = resolveSectionDropTarget(sectionEl, clientY, visibleIds, threadId);
+      return resolveSectionDropTarget(sectionEl, clientY, readVisibleIds(section), threadId);
+    };
+
+    const updateDropTarget = (clientY: number) => {
+      const next = resolveDropTargetAt(clientY);
       if (next.targetId !== latestTargetId || next.placement !== latestPlacement) {
         latestTargetId = next.targetId;
         latestPlacement = next.placement;
@@ -1657,13 +1654,13 @@ export const NavRail = memo(function NavRail({
     const onPointerUp = (upEvent: PointerEvent) => {
       if (upEvent.pointerId !== pointerId) return;
       const didDrag = activated;
-      const dropTargetId = latestTargetId;
-      const dropPlacement = latestPlacement;
+      // Re-resolve against the rendered cards: a shell update may have moved them since the last pointermove.
+      const drop = didDrag ? resolveDropTargetAt(upEvent.clientY) : null;
       cleanup();
-      if (!didDrag) return;
+      if (drop === null) return;
       installClickSuppression();
-      if (dropTargetId !== null && dropPlacement !== null) {
-        commitSectionReorder(section, visibleIds, threadId, dropTargetId, dropPlacement);
+      if (drop.targetId !== null && drop.placement !== null) {
+        commitSectionReorder(section, threadId, drop.targetId, drop.placement);
       }
     };
 
@@ -1691,9 +1688,10 @@ export const NavRail = memo(function NavRail({
     win.addEventListener("blur", onCancel);
   };
   const dragPointerDownRef = useRef(handleCardDragPointerDown);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pointer events need the committed drag handler across card memoization
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pointer events and drops need the committed drag handler and visible order across card memoization
   useLayoutEffect(() => {
     dragPointerDownRef.current = handleCardDragPointerDown;
+    latestNavRef.current = { flatThreads, orderKeyOverrides: activeOrderKeyOverrides };
   });
   const onCardDragPointerDown = useCallback<typeof handleCardDragPointerDown>(
     (event, threadId, section) => dragPointerDownRef.current(event, threadId, section),
@@ -1757,8 +1755,21 @@ export const NavRail = memo(function NavRail({
     setConfirmDeleteThreadId(open ? threadId : null);
   }, []);
 
+  const handleMoveThread = (
+    threadId: string,
+    section: ReorderableThreadSection,
+    move: ThreadMenuMove,
+  ) => {
+    const visibleIds = readVisibleIds(section);
+    const index = visibleIds.indexOf(threadId);
+    const targetId =
+      move === "top" ? visibleIds[0] : visibleIds[move === "up" ? index - 1 : index + 1];
+    if (index === -1 || targetId === undefined || targetId === threadId) return;
+    commitSectionReorder(section, threadId, targetId, move === "down" ? "after" : "before");
+  };
+
   const handleNavContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
-    if (event.shiftKey || isNativeEditableContextTarget(event.target)) return;
+    if (prefersNativeContextMenu(event) || isNativeEditableContextTarget(event.target)) return;
     const rowEl =
       event.target instanceof Element
         ? event.target.closest<HTMLElement>(
@@ -1767,22 +1778,50 @@ export const NavRail = memo(function NavRail({
         : null;
     if (!rowEl) return;
     event.preventDefault();
-    openContextMenu(event.clientX, event.clientY, {
-      kind: "nav-row",
-      rowEl,
-      nowMs,
-      onStartDraft: handleStartDraftFromNav,
-      onSelect: handleSelectThread,
-      onRename: (id) => {
-        setConfirmDeleteThreadId(null);
-        setRenamingThreadId(id);
+    const cardId = rowEl.dataset.threadCard;
+    const section = rowEl.closest<HTMLElement>("[data-thread-section]")?.dataset.threadSection;
+    const reorderSection =
+      cardId !== undefined &&
+      query.trim().length === 0 &&
+      (section === "pinned" || section === "active")
+        ? section
+        : null;
+    const sectionIds = reorderSection !== null ? readVisibleIds(reorderSection) : [];
+    const rowIndex = cardId !== undefined ? sectionIds.indexOf(cardId) : -1;
+    const rowButton =
+      rowEl instanceof HTMLButtonElement
+        ? rowEl
+        : rowEl.querySelector<HTMLElement>(":scope > button");
+    const { x, y } = resolveContextMenuCoords(event, rowButton ?? rowEl);
+    openContextMenu(
+      x,
+      y,
+      {
+        kind: "nav-row",
+        rowEl,
+        nowMs,
+        onStartDraft: handleStartDraftFromNav,
+        onSelect: handleSelectThread,
+        onRename: (id) => {
+          setConfirmDeleteThreadId(null);
+          setRenamingThreadId(id);
+        },
+        onRequestDelete: (id) => {
+          setRenamingThreadId(null);
+          setConfirmDeleteThreadId(id);
+        },
+        ...(reorderSection !== null && cardId !== undefined && rowIndex !== -1
+          ? {
+              reorder: {
+                canMoveUp: rowIndex > 0,
+                canMoveDown: rowIndex < sectionIds.length - 1,
+                onMove: (move: ThreadMenuMove) => handleMoveThread(cardId, reorderSection, move),
+              },
+            }
+          : {}),
       },
-      onRequestDelete: (id) => {
-        setRenamingThreadId(null);
-        setConfirmDeleteThreadId(id);
-      },
-      ...(isOverlay && onCloseOverlay ? { onCloseOverlay } : {}),
-    });
+      rowButton ? { returnFocusTo: rowButton } : undefined,
+    );
   };
 
   const normalizedQuery = query.trim();
@@ -2077,6 +2116,7 @@ export const NavRail = memo(function NavRail({
         nowMs={nowMs}
         showPortrait={portraitsEnabledAndAvailable}
         providerDriverByInstanceId={providerDriverByInstanceId}
+        hideProjectLabel={scopedProject !== null}
         isSelected={summary.thread.id === activeThreadId}
         isRenaming={renamingThreadId === summary.thread.id}
         confirmDelete={confirmDeleteThreadId === summary.thread.id}
@@ -2127,13 +2167,13 @@ export const NavRail = memo(function NavRail({
                   <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-glm)]" />
                   <span className="h-1 w-1 rounded-[1px] bg-[var(--status-success)]" />
                 </span>
-                <span className="truncate font-mono text-[9px] font-medium tracking-[0.08em] text-[var(--ink-muted)] uppercase">
+                <span className="truncate font-mono text-[10px] font-medium tracking-wider text-[var(--ink-muted)] uppercase">
                   cockpit
                 </span>
                 {appVersionLabel ? (
                   <span
                     data-slot="sidebar-app-version"
-                    className="shrink-0 font-mono text-[9px] font-medium tracking-normal text-[var(--accent-brand)] tabular-nums"
+                    className="shrink-0 font-mono text-[10px] font-medium tracking-normal text-[var(--accent-brand)] tabular-nums"
                   >
                     {appVersionLabel}
                   </span>
@@ -2353,146 +2393,135 @@ export const NavRail = memo(function NavRail({
           </div>
         )}
 
-        <div
-          className="mt-3 border-t border-[var(--hairline-subtle)] pt-2"
-          data-settled-shelf="true"
-        >
-          <button
-            type="button"
-            aria-expanded={isSettledShelfOpen}
-            onClick={() => setSettledShelfExpanded(!settledShelfExpanded)}
-            className="flex h-8 w-full cursor-pointer items-center justify-between rounded-[var(--radius-control)] px-2 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        {visibleSettledRows.length > 0 || isSettledShelfOpen ? (
+          <div
+            className="mt-3 border-t border-[var(--hairline-subtle)] pt-1.5"
+            data-settled-shelf="true"
           >
-            <span>Settled</span>
-            <span className="inline-flex items-center gap-1">
-              <span className="tabular-nums">{displayedSettledCount}</span>
-              <ChevronRight
-                className={`h-3.5 w-3.5 transition-transform ${
-                  isSettledShelfOpen ? "rotate-90" : ""
-                }`}
-                aria-hidden="true"
-              />
-            </span>
-          </button>
+            {visibleSettledRows.length > 0 ||
+            (isSettledShelfOpen && remoteSettledSearchRows.length > 0) ? (
+              <div className="mt-0.5 space-y-0.5" data-thread-section="settled">
+                {visibleSettledRows.map((summary) => (
+                  <SettledThreadRow
+                    key={summary.thread.id}
+                    summary={summary}
+                    nowMs={nowMs}
+                    showPortrait={portraitsEnabledAndAvailable}
+                    providerDriverByInstanceId={providerDriverByInstanceId}
+                    hideProjectLabel={scopedProject !== null}
+                    isSelected={summary.thread.id === activeThreadId}
+                    isRenaming={renamingThreadId === summary.thread.id}
+                    confirmDelete={confirmDeleteThreadId === summary.thread.id}
+                    onSelect={handleSelectThread}
+                    onToggleSettle={handleToggleSettle}
+                    onConfirmDeleteChange={handleConfirmDeleteChange}
+                    onDelete={handleDeleteThread}
+                    onRenameEnd={handleRenameEnd}
+                  />
+                ))}
+                {isSettledShelfOpen
+                  ? remoteSettledSearchRows.map((row) => renderRemoteSearchRow(row, "settled"))
+                  : null}
+              </div>
+            ) : isSettledShelfOpen && !isRemoteSearching ? (
+              <p className="px-2 py-2 text-xs text-[var(--ink-muted)]">No settled threads.</p>
+            ) : null}
 
-          {visibleSettledRows.length > 0 ||
-          (isSettledShelfOpen && remoteSettledSearchRows.length > 0) ? (
-            <div className="mt-0.5 space-y-0.5" data-thread-section="settled">
-              {visibleSettledRows.map((summary) => (
-                <SettledThreadRow
-                  key={summary.thread.id}
-                  summary={summary}
-                  nowMs={nowMs}
-                  showPortrait={portraitsEnabledAndAvailable}
-                  providerDriverByInstanceId={providerDriverByInstanceId}
-                  isSelected={summary.thread.id === activeThreadId}
-                  isRenaming={renamingThreadId === summary.thread.id}
-                  confirmDelete={confirmDeleteThreadId === summary.thread.id}
-                  onSelect={handleSelectThread}
-                  onToggleSettle={handleToggleSettle}
-                  onConfirmDeleteChange={handleConfirmDeleteChange}
-                  onDelete={handleDeleteThread}
-                  onRenameEnd={handleRenameEnd}
-                />
-              ))}
-              {isSettledShelfOpen
-                ? remoteSettledSearchRows.map((row) => renderRemoteSearchRow(row, "settled"))
-                : null}
-            </div>
-          ) : isSettledShelfOpen && !isRemoteSearching ? (
-            <p className="px-2 py-2 text-xs text-[var(--ink-muted)]">No settled threads.</p>
-          ) : null}
+            {isSettledShelfOpen && isRemoteSearching ? (
+              <p className="px-2 py-1.5 text-2xs text-[var(--ink-muted)]">
+                Searching older threads...
+              </p>
+            ) : null}
 
-          {isSettledShelfOpen && isRemoteSearching ? (
-            <p className="px-2 py-1.5 text-2xs text-[var(--ink-muted)]">
-              Searching older threads...
-            </p>
-          ) : null}
-
-          {isSettledShelfOpen && normalizedQuery.length === 0 && canLoadMoreSettled ? (
-            <button
-              type="button"
-              disabled={shell.olderSettledLoading}
-              onClick={() => {
-                void (
-                  effectiveSelectedProjectId !== null
-                    ? loadOlderSettledThreads([effectiveSelectedProjectId])
-                    : loadOlderSettledThreads()
-                ).catch(() => undefined);
-              }}
-              className="mt-1 flex h-7 w-full cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-50"
-            >
-              {shell.olderSettledLoading ? "Loading..." : "Show 25 more"}
-            </button>
-          ) : null}
-        </div>
+            {isSettledShelfOpen && normalizedQuery.length === 0 && canLoadMoreSettled ? (
+              <button
+                type="button"
+                disabled={shell.olderSettledLoading}
+                onClick={() => {
+                  void (
+                    effectiveSelectedProjectId !== null
+                      ? loadOlderSettledThreads([effectiveSelectedProjectId])
+                      : loadOlderSettledThreads()
+                  ).catch(() => undefined);
+                }}
+                className="mt-1 flex h-7 w-full cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-50"
+              >
+                {shell.olderSettledLoading ? "Loading..." : "Show 25 more"}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </nav>
 
-      <div className="flex h-9 shrink-0 items-center justify-between border-t border-[var(--hairline-subtle)] px-2">
+      <div className="shrink-0 border-t border-[var(--hairline-subtle)] px-2 pt-1 pb-1.5">
         <button
           type="button"
+          data-settled-toggle="true"
+          aria-expanded={isSettledShelfOpen}
           onClick={() => {
-            openSettingsModal("general");
-            if (isOverlay) onCloseOverlay?.();
+            const expanding = !settledShelfExpanded;
+            setSettledShelfExpanded(expanding);
+            if (!expanding) return;
+            globalThis.window?.requestAnimationFrame(() => {
+              navRef.current
+                ?.querySelector('[data-settled-shelf="true"]')
+                ?.scrollIntoView?.({ block: "nearest" });
+            });
           }}
-          aria-label="Open settings"
-          title="Settings (Ctrl+,)"
-          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          className="flex h-8 w-full cursor-pointer items-center justify-between rounded-[var(--radius-control)] px-2 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
-          <Settings className="h-3.5 w-3.5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            openSettingsModal("providers");
-            if (isOverlay) onCloseOverlay?.();
-          }}
-          aria-label={`Providers (${providerSummary.ready}/${providerSummary.total} ready)`}
-          title={`Providers (${providerSummary.ready}/${providerSummary.total} ready)`}
-          className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        >
-          <Cpu className="h-3.5 w-3.5" />
-          {providerSummary.hasWarningOrError ? (
-            <span
-              data-provider-health-dot="warning"
+          <span>Settled</span>
+          <span className="inline-flex items-center gap-1">
+            <span className="tabular-nums">{displayedSettledCount}</span>
+            <ChevronRight
+              className={`h-3.5 w-3.5 transition-transform ${
+                isSettledShelfOpen ? "rotate-90" : "-rotate-90"
+              }`}
               aria-hidden="true"
-              className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--status-needs-you)]"
             />
-          ) : providerSummary.ready > 0 ? (
-            <span
-              data-provider-health-dot="ready"
-              aria-hidden="true"
-              className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--status-success)]"
-            />
-          ) : null}
+          </span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            openSettingsModal("keybindings");
-            if (isOverlay) onCloseOverlay?.();
-          }}
-          aria-label="Keyboard shortcuts"
-          title="Keyboard shortcuts"
-          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        >
-          <Keyboard className="h-3.5 w-3.5" />
-        </button>
+        <div className="mt-0.5 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => {
+              openSettingsModal(hasProviderWarning ? "providers" : "general");
+              if (isOverlay) onCloseOverlay?.();
+            }}
+            aria-label={
+              hasProviderWarning ? "Open settings, provider needs attention" : "Open settings"
+            }
+            title={
+              hasProviderWarning
+                ? "Settings (Ctrl+,) · provider needs attention"
+                : "Settings (Ctrl+,)"
+            }
+            className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <Settings className="h-3.5 w-3.5" />
+            {hasProviderWarning ? (
+              <span
+                data-provider-health-dot="warning"
+                aria-hidden="true"
+                className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--status-needs-you)]"
+              />
+            ) : null}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setCommandPaletteOpen(true);
-            if (isOverlay) onCloseOverlay?.();
-          }}
-          aria-label="Open command palette"
-          title="Command palette (Ctrl+K)"
-          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        >
-          <Command className="h-3.5 w-3.5" />
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCommandPaletteOpen(true);
+              if (isOverlay) onCloseOverlay?.();
+            }}
+            aria-label="Open command palette"
+            title="Command palette (Ctrl+K)"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <Command className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     </aside>
   );

@@ -72,9 +72,11 @@ function resolveSubmenuCoords(
   return { left, top };
 }
 
+const MENU_ITEM_SELECTOR = 'button[role^="menuitem"]:not(:disabled)';
+
 function focusMenuItem(container: HTMLDivElement | null, direction: "first" | "last"): void {
   const buttons = Array.from(
-    container?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? [],
+    container?.querySelectorAll<HTMLButtonElement>(MENU_ITEM_SELECTOR) ?? [],
   );
   if (buttons.length === 0) return;
   const target = direction === "first" ? buttons[0] : buttons.at(-1);
@@ -86,19 +88,20 @@ function handleVerticalMenuKeyDown(
   container: HTMLDivElement | null,
 ): boolean {
   const buttons = Array.from(
-    container?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? [],
+    container?.querySelectorAll<HTMLButtonElement>(MENU_ITEM_SELECTOR) ?? [],
   );
   if (buttons.length === 0) return false;
   const currentIdx = buttons.findIndex((item) => item === globalThis.document?.activeElement);
 
   if (event.key === "ArrowDown") {
     event.preventDefault();
-    buttons[(currentIdx + 1 + buttons.length) % buttons.length]?.focus();
+    buttons[(currentIdx + 1) % buttons.length]?.focus();
     return true;
   }
   if (event.key === "ArrowUp") {
     event.preventDefault();
-    buttons[(currentIdx - 1 + buttons.length) % buttons.length]?.focus();
+    const prevIdx = currentIdx === -1 ? buttons.length - 1 : currentIdx - 1;
+    buttons[(prevIdx + buttons.length) % buttons.length]?.focus();
     return true;
   }
   if (event.key === "Home") {
@@ -123,8 +126,14 @@ export function ContextMenu({ menu }: ContextMenuProps) {
   const focusSubmenuOnOpenRef = useRef(false);
 
   const initialPosition = useMemo(
-    () => clampMenuCoords(menu.x, menu.y, FALLBACK_MENU_WIDTH_PX, FALLBACK_MENU_HEIGHT_PX),
-    [menu.x, menu.y],
+    () =>
+      clampMenuCoords(
+        menu.align === "end" ? menu.x - FALLBACK_MENU_WIDTH_PX : menu.x,
+        menu.y,
+        FALLBACK_MENU_WIDTH_PX,
+        FALLBACK_MENU_HEIGHT_PX,
+      ),
+    [menu.align, menu.x, menu.y],
   );
   const [openSubmenu, setOpenSubmenu] = useState<SubmenuPlacement | null>(null);
 
@@ -134,11 +143,16 @@ export function ContextMenu({ menu }: ContextMenuProps) {
     if (!el) return;
     const width = el.offsetWidth || FALLBACK_MENU_WIDTH_PX;
     const height = el.offsetHeight || FALLBACK_MENU_HEIGHT_PX;
-    const clamped = clampMenuCoords(menu.x, menu.y, width, height);
+    const clamped = clampMenuCoords(
+      menu.align === "end" ? menu.x - width : menu.x,
+      menu.y,
+      width,
+      height,
+    );
     el.style.left = `${clamped.left}px`;
     el.style.top = `${clamped.top}px`;
     el.focus({ preventScroll: true });
-  }, [menu.x, menu.y]);
+  }, [menu.align, menu.x, menu.y]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clamps floating submenu coordinates to measured DOM bounds and focuses first item on keyboard open
   useLayoutEffect(() => {
@@ -155,7 +169,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
     }
   }, [openSubmenu]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses floating context menu on outside mousedown, capture-phase Escape, scroll, resize, or window blur
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses floating context menu on outside mousedown, capture-phase Escape/Tab, scroll, resize, or window blur
   useEffect(() => {
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
@@ -163,10 +177,10 @@ export function ContextMenu({ menu }: ContextMenuProps) {
       closeContextMenu();
     };
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" || event.key === "Tab") {
         event.preventDefault();
         event.stopPropagation();
-        closeContextMenu();
+        closeContextMenu({ restoreFocus: true });
       }
     };
     const handleScroll = (event: Event) => {
@@ -251,6 +265,11 @@ export function ContextMenu({ menu }: ContextMenuProps) {
             onMouseEnter={(event) => {
               triggerSubmenu(item, event.currentTarget, false);
             }}
+            onFocus={() => {
+              if (openSubmenu !== null && openSubmenu.id !== item.id) {
+                setOpenSubmenu(null);
+              }
+            }}
             onClick={(event) => {
               event.stopPropagation();
               triggerSubmenu(item, event.currentTarget, true);
@@ -281,7 +300,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
         <button
           key={item.id}
           type="button"
-          role="menuitem"
+          role={item.checked === undefined ? "menuitem" : "menuitemradio"}
           aria-checked={item.checked}
           disabled={item.disabled}
           onMouseEnter={() => {
@@ -289,10 +308,15 @@ export function ContextMenu({ menu }: ContextMenuProps) {
               setOpenSubmenu(null);
             }
           }}
+          onFocus={() => {
+            if (!isSubmenu && openSubmenu !== null) {
+              setOpenSubmenu(null);
+            }
+          }}
           onClick={(event) => {
             event.stopPropagation();
             if (item.disabled) return;
-            closeContextMenu();
+            closeContextMenu({ restoreFocus: true });
             item.onSelect();
           }}
           className={`flex w-full cursor-pointer items-center justify-between gap-4 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -333,7 +357,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
         onKeyDown={(event) => {
           handleVerticalMenuKeyDown(event, primaryMenuRef.current);
         }}
-        className="fixed z-[var(--z-critical)] min-w-[204px] max-w-[280px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)] focus:outline-none"
+        className="fixed z-[var(--z-critical)] max-h-[calc(100vh-16px)] min-w-[204px] max-w-[280px] overflow-x-hidden overflow-y-auto rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)] focus:outline-none"
       >
         {renderMenuItems(items, false)}
       </div>
@@ -359,7 +383,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
             }
             handleVerticalMenuKeyDown(event, submenuRef.current);
           }}
-          className="fixed z-[var(--z-critical)] min-w-[196px] max-w-[264px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)]"
+          className="fixed z-[var(--z-critical)] max-h-[calc(100vh-16px)] min-w-[196px] max-w-[264px] overflow-x-hidden overflow-y-auto rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)]"
         >
           {renderMenuItems(openSubmenu.items, true)}
         </div>

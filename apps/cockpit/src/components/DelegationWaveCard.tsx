@@ -230,7 +230,7 @@ const FoldedDelegationToolsDrawer = memo(function FoldedDelegationToolsDrawer({
   return (
     <div
       data-wave-tool-details-drawer="true"
-      className="mt-1 space-y-0.5 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/70 p-1.5"
+      className="mt-1 space-y-0.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/70 p-1.5"
     >
       {tools.map((tool) => (
         <FoldedDelegationToolRow key={tool.id} threadId={threadId} item={tool} />
@@ -552,7 +552,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   const hasActive = wave.activeCount > 0 || waveSummary.running > 0;
   const hasAttention = wave.needsYouCount > 0 || waveSummary.needsYou > 0;
   const hasFailed = wave.failedCount > 0 || waveSummary.failed > 0;
-  const defaultExpanded = hasActive || hasAttention || hasFailed;
+  const defaultExpanded = !fleetVisible && (hasActive || hasAttention || hasFailed);
   const isExpanded = expandedOverride ?? defaultExpanded;
 
   const waveCompletedAtMs = resolveWaveCompletedAtMs(wave, hasActive, hasAttention);
@@ -837,7 +837,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
       </div>
 
       {isExpanded ? (
-        <div className="mt-1 space-y-0.5 rounded-xl border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/70 p-1">
+        <div className="mt-1 space-y-0.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/70 p-1">
           {visibleAgents.map((agent) => {
             const childShell =
               agent.childThreadId !== null ? (threadsById[agent.childThreadId] ?? null) : null;

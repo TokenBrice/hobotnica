@@ -4,10 +4,9 @@ import type {
   WireProviderOptionDescriptor,
   WireProviderOptionSelection,
   WireProviderStatus,
-  WireRuntimeMode,
   WireServerProviderModel,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { Check, ChevronUp, Search, Shield, Sparkles, Star, X } from "lucide-react";
+import { Check, Search, Sparkles, Star, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -15,7 +14,6 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MutableRefObject,
 } from "react";
 
 import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
@@ -27,17 +25,15 @@ import {
   INTERACTION_MODE_OPTIONS,
   isUltrathinkActive,
   resolveModelOptionDescriptors,
-  RUNTIME_MODE_OPTIONS,
   selectProviderQuotaWindows,
   setOptionValue,
   type CanonicalProviderKey,
 } from "../state/providerOptions.ts";
-import { useViewportClampX } from "../state/useViewportClampX.ts";
-import { GlmIcon, ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
+import { useViewportClampX, useViewportFlipY } from "../state/useViewportClampX.ts";
+import { ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
 import { QuotaMicroBars } from "./QuotaMicroBars.tsx";
 
 const FAVORITES_RAIL_ID = "__favorites__";
-const UNCONFIGURED_GLM_RAIL_ID = "__unconfigured_glm__";
 const VIEWPORT_GUTTER_PX = 12;
 const CANONICAL_RAIL_ORDER: ReadonlyArray<CanonicalProviderKey> = [
   "codex",
@@ -50,25 +46,21 @@ export interface ModelPickerPopoverProps {
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly modelSelection: WireModelSelection | null;
   readonly interactionMode: WireProviderInteractionMode;
-  readonly runtimeMode: WireRuntimeMode;
   readonly cwd?: string | null | undefined;
   readonly align: "left" | "right";
   readonly placement: "top" | "bottom";
-  readonly escapeInterceptRef: MutableRefObject<(() => boolean) | null>;
   readonly ultrathinkEnabled?: boolean | undefined;
   readonly onToggleUltrathink?: (() => void) | undefined;
   readonly onSelectModel: (next: WireModelSelection) => void;
   readonly onChangeInteractionMode?: ((mode: WireProviderInteractionMode) => void) | undefined;
-  readonly onChangeRuntimeMode?: ((mode: WireRuntimeMode) => void) | undefined;
   readonly onClose: (options?: { readonly restoreFocus?: boolean }) => void;
 }
 
 interface RailEntry {
   readonly id: string;
-  readonly kind: "provider" | "unconfigured-glm";
   readonly canonicalKey: CanonicalProviderKey | "custom";
   readonly label: string;
-  readonly provider: WireProviderStatus | null;
+  readonly provider: WireProviderStatus;
   readonly accentColor: string;
   readonly statusDotColor: string | null;
   readonly dimmed: boolean;
@@ -242,16 +234,13 @@ export function ModelPickerPopover({
   providers,
   modelSelection,
   interactionMode,
-  runtimeMode,
   cwd,
   align,
   placement,
-  escapeInterceptRef,
   ultrathinkEnabled,
   onToggleUltrathink,
   onSelectModel,
   onChangeInteractionMode,
-  onChangeRuntimeMode,
   onClose,
 }: ModelPickerPopoverProps) {
   const favorites = useCockpitStore((state) => state.settings?.favorites ?? null);
@@ -263,15 +252,13 @@ export function ModelPickerPopover({
   const railButtonsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const optionsContainerRef = useRef<HTMLDivElement | null>(null);
-  const permissionsContainerRef = useRef<HTMLDivElement | null>(null);
-  const permissionsButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const anchorKey = `${align}:${placement}`;
   const shiftX = useViewportClampX(true, popoverRef, VIEWPORT_GUTTER_PX, anchorKey);
+  const verticalFit = useViewportFlipY(popoverRef, placement, VIEWPORT_GUTTER_PX);
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const [legacyExpandedOverride, setLegacyExpandedOverride] = useState<boolean | null>(null);
-  const [permissionsMenuOpen, setPermissionsMenuOpen] = useState(false);
 
   const favoriteKeySet = useMemo(() => {
     const set = new Set<string>();
@@ -298,29 +285,11 @@ export function ModelPickerPopover({
 
     const entries: RailEntry[] = [];
     for (const key of CANONICAL_RAIL_ORDER) {
-      const matched = groupedByCanonical.get(key) ?? [];
-      if (matched.length === 0) {
-        if (key === "glm") {
-          entries.push({
-            id: UNCONFIGURED_GLM_RAIL_ID,
-            kind: "unconfigured-glm",
-            canonicalKey: "glm",
-            label: "GLM (Z.AI)",
-            provider: null,
-            accentColor: "var(--provider-glm)",
-            statusDotColor: null,
-            dimmed: true,
-            title: "GLM (Z.AI): Not configured",
-          });
-        }
-        continue;
-      }
-      for (const provider of matched) {
+      for (const provider of groupedByCanonical.get(key) ?? []) {
         const label = getProviderLabel(provider, key);
         const health = getProviderRailHealth(provider, label);
         entries.push({
           id: provider.instanceId,
-          kind: "provider",
           canonicalKey: key,
           label,
           provider,
@@ -337,7 +306,6 @@ export function ModelPickerPopover({
       const health = getProviderRailHealth(provider, label);
       entries.push({
         id: provider.instanceId,
-        kind: "provider",
         canonicalKey: "custom",
         label,
         provider,
@@ -354,7 +322,6 @@ export function ModelPickerPopover({
   const allProviderRowsByInstance = useMemo(() => {
     const map = new Map<string, ReadonlyArray<PickerModelRow>>();
     for (const entry of railEntries) {
-      if (!entry.provider) continue;
       const provider = entry.provider;
       const models = getAvailableModelsForProvider(provider, cwd);
       const rows: PickerModelRow[] = models.map((model) => {
@@ -418,7 +385,7 @@ export function ModelPickerPopover({
       return modelSelection.instanceId;
     }
     const firstEnabled = railEntries.find(
-      (entry) => entry.provider?.enabled && entry.provider.status !== "disabled",
+      (entry) => entry.provider.enabled && entry.provider.status !== "disabled",
     );
     return firstEnabled?.id ?? railEntries[0]?.id ?? FAVORITES_RAIL_ID;
   });
@@ -510,7 +477,7 @@ export function ModelPickerPopover({
       const nonLegacyMatches: PickerModelRow[] = [];
       const legacyMatches: PickerModelRow[] = [];
       for (const entry of railEntries) {
-        if (!entry.provider || !entry.provider.enabled || entry.provider.status === "disabled") {
+        if (!entry.provider.enabled || entry.provider.status === "disabled") {
           continue;
         }
         const rows = allProviderRowsByInstance.get(entry.provider.instanceId) ?? [];
@@ -530,7 +497,7 @@ export function ModelPickerPopover({
       return pickableFavoriteRows;
     }
 
-    if (activeRailId === UNCONFIGURED_GLM_RAIL_ID || providerActionNotice?.replaceList) {
+    if (providerActionNotice?.replaceList) {
       return [];
     }
 
@@ -694,34 +661,6 @@ export function ModelPickerPopover({
     searchInputRef.current?.focus();
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers capture-phase Escape interceptor and outside-click dismissal for the nested permissions menu
-  useEffect(() => {
-    escapeInterceptRef.current = () => {
-      if (!permissionsMenuOpen) return false;
-      setPermissionsMenuOpen(false);
-      permissionsButtonRef.current?.focus();
-      return true;
-    };
-    if (!permissionsMenuOpen) {
-      return () => {
-        escapeInterceptRef.current = null;
-      };
-    }
-    const handleMouseDown = (event: MouseEvent) => {
-      if (
-        permissionsContainerRef.current &&
-        !permissionsContainerRef.current.contains(event.target as Node)
-      ) {
-        setPermissionsMenuOpen(false);
-      }
-    };
-    globalThis.document?.addEventListener("mousedown", handleMouseDown);
-    return () => {
-      escapeInterceptRef.current = null;
-      globalThis.document?.removeEventListener("mousedown", handleMouseDown);
-    };
-  }, [escapeInterceptRef, permissionsMenuOpen]);
-
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches capture-phase Ctrl+1..9 quick-select listener using event.code for AZERTY safety
   useEffect(() => {
     const handleQuickSelect = (event: KeyboardEvent) => {
@@ -877,16 +816,12 @@ export function ModelPickerPopover({
     });
   }, [modelSelection?.instanceId, modelSelection?.options, previewOptionDescriptors, previewRow]);
 
-  const activeRuntimeOption =
-    RUNTIME_MODE_OPTIONS.find((option) => option.id === runtimeMode) ?? RUNTIME_MODE_OPTIONS[0];
-
   const renderModelRow = (row: PickerModelRow, visibleIndex: number) => {
     const isHighlighted = effectiveHighlightedRow?.key === row.key;
     const isDuplicateName = (duplicateNames.get(row.model.name) ?? 0) > 1;
     const disambiguationTag = isDuplicateName
       ? row.model.subProvider || row.providerLabel || row.model.slug
       : null;
-    const shortcutNum = visibleIndex < 9 ? visibleIndex + 1 : null;
 
     return (
       <div
@@ -963,12 +898,6 @@ export function ModelPickerPopover({
             aria-hidden="true"
           />
         </button>
-
-        {shortcutNum !== null ? (
-          <kbd aria-hidden="true" className="cockpit-kbd shrink-0">
-            Ctrl+{shortcutNum}
-          </kbd>
-        ) : null}
       </div>
     );
   };
@@ -976,7 +905,6 @@ export function ModelPickerPopover({
   const showLegacySection =
     !isSearching &&
     activeRailId !== FAVORITES_RAIL_ID &&
-    activeRailId !== UNCONFIGURED_GLM_RAIL_ID &&
     !providerActionNotice?.replaceList &&
     providerSplitRows.legacy.length > 0;
 
@@ -991,19 +919,22 @@ export function ModelPickerPopover({
       ref={popoverRef}
       role="dialog"
       aria-label="Model and execution settings"
-      style={shiftX !== 0 ? { transform: `translateX(${shiftX}px)` } : undefined}
-      className={`absolute z-[var(--z-popover)] w-[560px] max-w-[calc(100vw-24px)] rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-popover)] ${
-        placement === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
+      style={{
+        ...(shiftX !== 0 ? { transform: `translateX(${shiftX}px)` } : {}),
+        ...(verticalFit.maxHeightPx !== null ? { maxHeight: `${verticalFit.maxHeightPx}px` } : {}),
+      }}
+      className={`absolute z-[var(--z-popover)] flex w-[560px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-popover)] ${
+        verticalFit.placement === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
       } ${align === "right" ? "right-0" : "left-0"}`}
     >
-      <div className="flex h-[356px] max-sm:h-auto max-sm:max-h-[70vh] max-sm:flex-col">
+      <div className="flex h-[356px] min-h-0 max-sm:h-auto max-sm:max-h-[70vh] max-sm:flex-col">
         {/* Pane 1 — Left Provider Icon Rail */}
         <div
           role="tablist"
           aria-label="Model providers"
           aria-orientation="vertical"
           onKeyDown={handleRailKeyDown}
-          className="flex w-11 shrink-0 flex-col items-center gap-1 rounded-tl-[var(--radius-shell)] border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)] py-2 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:overflow-y-hidden max-sm:rounded-t-[var(--radius-shell)] max-sm:border-r-0 max-sm:border-b max-sm:px-2"
+          className="flex w-11 shrink-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none] rounded-tl-[var(--radius-shell)] border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)] py-2 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:overflow-y-hidden max-sm:rounded-t-[var(--radius-shell)] max-sm:border-r-0 max-sm:border-b max-sm:px-2"
         >
           <button
             ref={(node) => {
@@ -1066,7 +997,6 @@ export function ModelPickerPopover({
                 aria-label={entry.label}
                 title={entry.title}
                 data-rail-provider={entry.canonicalKey}
-                data-unconfigured={entry.kind === "unconfigured-glm" ? "true" : undefined}
                 onClick={() => selectRailTab(entry.id)}
                 className={`relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] transition-colors hover:bg-[var(--surface-hover)] ${
                   isActive
@@ -1074,16 +1004,12 @@ export function ModelPickerPopover({
                     : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 } ${entry.dimmed ? "opacity-60" : ""}`}
               >
-                {entry.kind === "unconfigured-glm" ? (
-                  <GlmIcon size={18} colored />
-                ) : (
-                  <ProviderIcon
-                    provider={entry.provider?.driver || entry.provider?.instanceId}
-                    providerName={entry.provider?.displayName}
-                    size={18}
-                    colored
-                  />
-                )}
+                <ProviderIcon
+                  provider={entry.provider.driver || entry.provider.instanceId}
+                  providerName={entry.provider.displayName}
+                  size={18}
+                  colored
+                />
                 {entry.statusDotColor ? (
                   <span
                     aria-hidden="true"
@@ -1144,26 +1070,7 @@ export function ModelPickerPopover({
             aria-label="Available models"
             className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto px-1.5 pb-1.5"
           >
-            {!isSearching && activeRailId === UNCONFIGURED_GLM_RAIL_ID ? (
-              <div className="flex h-full flex-col items-center justify-center gap-2.5 px-4 text-center">
-                <GlmIcon size={24} colored />
-                <div className="space-y-1">
-                  <p className="text-xs font-medium text-[var(--ink-primary)]">
-                    GLM (Z.AI) isn&apos;t configured yet
-                  </p>
-                  <p className="text-2xs leading-relaxed text-[var(--ink-muted)]">
-                    Connect GLM in Provider Settings to use Z.AI models here.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleOpenProviderSettings}
-                  className="cursor-pointer rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
-                >
-                  Configure GLM in Settings
-                </button>
-              </div>
-            ) : providerActionNotice?.replaceList ? (
+            {providerActionNotice?.replaceList ? (
               <div className="flex h-full flex-col items-center justify-center gap-2.5 px-4 text-center">
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-[var(--ink-primary)]">
@@ -1255,7 +1162,7 @@ export function ModelPickerPopover({
           ref={optionsContainerRef}
           onKeyDown={handleOptionsKeyDown}
           aria-label="Model options"
-          className="flex w-[198px] shrink-0 flex-col rounded-tr-[var(--radius-shell)] border-l border-[var(--hairline-subtle)] bg-[var(--surface-popover)] max-sm:w-full max-sm:rounded-none max-sm:border-t max-sm:border-l-0"
+          className="flex w-[198px] shrink-0 flex-col rounded-tr-[var(--radius-shell)] border-l border-[var(--hairline-subtle)] bg-[var(--surface-popover)] max-sm:max-h-[45%] max-sm:min-h-0 max-sm:w-full max-sm:shrink max-sm:rounded-none max-sm:border-t max-sm:border-l-0"
         >
           <div className="shrink-0 px-3 pt-2 pb-1.5">
             <div className="flex h-7 items-center border-b border-[var(--hairline-subtle)] pb-1.5">
@@ -1408,80 +1315,6 @@ export function ModelPickerPopover({
 
       {/* Bottom Footer */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 rounded-b-[var(--radius-shell)] border-t border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-2.5">
-        <div ref={permissionsContainerRef} className="relative flex items-center">
-          {onChangeRuntimeMode ? (
-            <>
-              <button
-                ref={permissionsButtonRef}
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={permissionsMenuOpen}
-                aria-label="Runtime permission mode"
-                onClick={() => setPermissionsMenuOpen((prev) => !prev)}
-                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-xs font-medium transition-colors ${
-                  permissionsMenuOpen
-                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                    : runtimeMode === "full-access"
-                      ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
-                      : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{activeRuntimeOption?.label ?? runtimeMode}</span>
-                <ChevronUp
-                  className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
-                  aria-hidden="true"
-                />
-              </button>
-
-              {permissionsMenuOpen ? (
-                <div
-                  role="menu"
-                  aria-label="Runtime permission modes"
-                  className="absolute bottom-full left-0 z-[var(--z-popover)] mb-1.5 w-[272px] max-w-[calc(100vw-36px)] rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
-                >
-                  {RUNTIME_MODE_OPTIONS.map((option) => {
-                    const selected = runtimeMode === option.id;
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        onClick={() => {
-                          onChangeRuntimeMode(option.id);
-                          setPermissionsMenuOpen(false);
-                          permissionsButtonRef.current?.focus();
-                        }}
-                        className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left transition-colors ${
-                          selected
-                            ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                            : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-[var(--ink-primary)]">
-                            {option.label}
-                          </p>
-                          <p className="text-2xs leading-snug text-[var(--ink-muted)]">
-                            {option.description}
-                          </p>
-                        </div>
-                        {selected ? (
-                          <Check
-                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ink-primary)]"
-                            aria-hidden="true"
-                          />
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-            </>
-          ) : null}
-        </div>
-
         <span
           data-shortcut-legend="true"
           className="hidden items-center gap-1.5 text-2xs text-[var(--ink-muted)] sm:flex"
@@ -1497,7 +1330,7 @@ export function ModelPickerPopover({
           <div
             role="group"
             aria-label="Interaction mode"
-            className="inline-flex items-center rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5"
+            className="ml-auto inline-flex items-center rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5"
           >
             {INTERACTION_MODE_OPTIONS.map((option) => {
               const selected = interactionMode === option.id;

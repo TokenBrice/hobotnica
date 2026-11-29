@@ -7,6 +7,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { NavTab } from "./shellReducer.ts";
+import type { ScrollAnchor } from "./useFollowBottom.ts";
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -34,6 +35,7 @@ export interface ComposerDraft {
 export interface ThreadScrollPosition {
   readonly scrollTop: number;
   readonly followBottom: boolean;
+  readonly anchor?: ScrollAnchor;
 }
 
 export type CockpitStreamWidth = "comfortable" | "wide" | "full";
@@ -198,15 +200,32 @@ export function writePersistedDrafts(
   );
 }
 
-function isValidScrollPosition(value: unknown): value is ThreadScrollPosition {
-  if (typeof value !== "object" || value === null) return false;
+function readValidScrollAnchor(value: unknown): ScrollAnchor | null {
+  if (typeof value !== "object" || value === null) return null;
   const record = value as Readonly<Record<string, unknown>>;
-  return (
-    typeof record.scrollTop === "number" &&
-    Number.isFinite(record.scrollTop) &&
-    record.scrollTop >= 0 &&
-    typeof record.followBottom === "boolean"
-  );
+  return typeof record.itemKey === "string" &&
+    record.itemKey.length > 0 &&
+    typeof record.offsetPx === "number" &&
+    Number.isFinite(record.offsetPx)
+    ? { itemKey: record.itemKey, offsetPx: record.offsetPx }
+    : null;
+}
+
+function readValidScrollPosition(value: unknown): ThreadScrollPosition | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Readonly<Record<string, unknown>>;
+  if (
+    typeof record.scrollTop !== "number" ||
+    !Number.isFinite(record.scrollTop) ||
+    record.scrollTop < 0 ||
+    typeof record.followBottom !== "boolean"
+  ) {
+    return null;
+  }
+  const anchor = readValidScrollAnchor(record.anchor);
+  return anchor === null
+    ? { scrollTop: record.scrollTop, followBottom: record.followBottom }
+    : { scrollTop: record.scrollTop, followBottom: record.followBottom, anchor };
 }
 
 export function readPersistedScrollPositions(
@@ -218,8 +237,9 @@ export function readPersistedScrollPositions(
   }
   const result: Record<string, ThreadScrollPosition> = {};
   for (const [threadId, candidate] of Object.entries(parsed as Readonly<Record<string, unknown>>)) {
-    if (isValidScrollPosition(candidate)) {
-      result[threadId] = candidate;
+    const position = readValidScrollPosition(candidate);
+    if (position !== null) {
+      result[threadId] = position;
     }
   }
   return result;

@@ -154,6 +154,62 @@ function makeTelemetryEntry(
   };
 }
 
+function makePointerEvent(
+  type: string,
+  init: {
+    readonly clientX: number;
+    readonly clientY: number;
+    readonly button?: number;
+    readonly pointerId?: number;
+  },
+): Event {
+  if (typeof PointerEvent === "function") {
+    return new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      button: init.button ?? 0,
+      pointerId: init.pointerId ?? 1,
+      pointerType: "mouse",
+      clientX: init.clientX,
+      clientY: init.clientY,
+    });
+  }
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    button: init.button ?? 0,
+    clientX: init.clientX,
+    clientY: init.clientY,
+  });
+  Object.defineProperty(event, "pointerId", { value: init.pointerId ?? 1 });
+  Object.defineProperty(event, "pointerType", { value: "mouse" });
+  return event;
+}
+
+function mockSectionCardRects(
+  container: HTMLElement,
+  section: "pinned" | "active",
+  topStart: number,
+): ReadonlyArray<HTMLElement> {
+  const sectionEl = container.querySelector<HTMLElement>(`[data-thread-section="${section}"]`)!;
+  const cards = Array.from(sectionEl.querySelectorAll<HTMLElement>("[data-thread-card]"));
+  cards.forEach((card, index) => {
+    const top = topStart + index * 60;
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: top,
+      top,
+      bottom: top + 60,
+      left: 0,
+      right: 240,
+      width: 240,
+      height: 60,
+      toJSON: () => ({}),
+    });
+  });
+  return cards;
+}
+
 function setNativeInputValue(element: HTMLInputElement, value: string): void {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
   setter?.call(element, value);
@@ -183,6 +239,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    closeContextMenu();
     act(() => {
       root.unmount();
     });
@@ -255,9 +312,23 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(container.textContent).not.toContain("No project");
     expect(container.querySelector('button[aria-label^="Needs You"]')).toBeNull();
 
-    // Active card uses surface-active fill and borderless card styling.
+    // Active card paints the opaque rail-active fill through --row-bg so hover actions never notch.
     const selectedCard = container.querySelector<HTMLElement>('[data-thread-card="t-act-new"]');
-    expect(selectedCard?.className).toContain("bg-[var(--surface-active)]");
+    expect(selectedCard?.className).toContain("bg-[var(--row-bg)]");
+    expect(selectedCard?.className).toContain("[--row-bg:var(--surface-rail-active)]");
+    const idleCard = container.querySelector<HTMLElement>('[data-thread-card="t-act-old"]');
+    expect(idleCard?.className).toContain("hover:[--row-bg:var(--surface-rail-hover)]");
+    const rowActions = idleCard?.querySelector<HTMLElement>('[data-thread-row-actions="true"]');
+    expect(rowActions?.className).toContain("bg-[var(--row-bg)]");
+    expect(rowActions?.className).toContain("before:from-[var(--row-bg)]");
+    // No translucent inner patch div sits behind the action buttons anymore.
+    expect(rowActions?.querySelector(":scope > div")).toBeNull();
+
+    // Pinned cards drop the redundant pin glyph: the Pinned section header already says so.
+    const pinnedCardButton = container.querySelector<HTMLElement>(
+      '[data-thread-card="t-pin-1"] > button',
+    )!;
+    expect(pinnedCardButton.querySelector(".flex.h-5 > svg")).toBeNull();
   });
 
   it("renders Goal, Working, Approval, Input, Failed statuses with compact elapsed timers and active child counts", () => {
@@ -577,8 +648,11 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
     });
 
-    const settledShelf = container.querySelector<HTMLElement>('[data-settled-shelf="true"]')!;
-    const settledToggle = settledShelf.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    const settledToggle = container.querySelector<HTMLButtonElement>(
+      '[data-settled-toggle="true"]',
+    )!;
+    // Toggle is docked outside the scrolling thread list, directly above the footer.
+    expect(container.querySelector("nav")?.contains(settledToggle)).toBe(false);
     expect(settledToggle.getAttribute("aria-expanded")).toBe("false");
     expect(settledToggle.textContent).toContain("Settled");
     expect(settledToggle.textContent).toContain("7"); // 2 loaded + 5 older
@@ -596,6 +670,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(container.querySelector('[data-settled-thread-row="t-settled-1"]')).not.toBeNull();
     expect(container.querySelector('[data-settled-thread-row="t-settled-2"]')).not.toBeNull();
 
+    const settledShelf = container.querySelector<HTMLElement>('[data-settled-shelf="true"]')!;
     const showMoreBtn = Array.from(settledShelf.querySelectorAll("button")).find(
       (btn) => btn.textContent?.trim() === "Show 25 more",
     );
@@ -683,7 +758,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     );
     expect(confirmStrip).not.toBeNull();
     expect(confirmStrip?.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement?.textContent?.trim()).toBe("No");
+    expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
 
     // Escape cancels and restores focus cleanly to the Delete trigger.
     act(() => {
@@ -694,13 +769,13 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(container.querySelector('[data-thread-delete-confirm="true"]')).toBeNull();
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Delete thread");
 
-    // Re-open and confirm Del dispatches thread.delete.
+    // Re-open and confirm Delete dispatches thread.delete.
     act(() => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Delete thread"]')!.click();
     });
     const delBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[data-thread-delete-confirm="true"] button'),
-    ).find((btn) => btn.textContent?.trim() === "Del")!;
+    ).find((btn) => btn.textContent?.trim() === "Delete")!;
     act(() => {
       delBtn.click();
     });
@@ -766,33 +841,46 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
     expect(toggleSidebarCollapsed).toHaveBeenCalledTimes(1);
 
-    // Footer dock buttons: Settings, Providers (with warning dot), Shortcuts, Command Palette.
+    // Brand micro-labels are legible at 10px and use the standard overline tracking.
+    expect(brandBanner?.innerHTML).not.toContain("text-[9px]");
+    expect(brandBanner?.querySelector('[data-slot="sidebar-app-version"]')?.className).toContain(
+      "text-[10px]",
+    );
+
+    // Slim 2-button footer: Settings (carrying the provider warning dot) + Command Palette.
+    expect(container.querySelector('button[aria-label^="Providers"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Keyboard shortcuts"]')).toBeNull();
     const settingsBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open settings"]',
-    )!;
-    const providersBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Providers (2/4 ready)"]',
-    )!;
-    const shortcutsBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Keyboard shortcuts"]',
+      'button[aria-label="Open settings, provider needs attention"]',
     )!;
     const paletteBtn = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Open command palette"]',
     )!;
-
-    expect(providersBtn.querySelector('[data-provider-health-dot="warning"]')).not.toBeNull();
+    expect(settingsBtn.parentElement?.querySelectorAll("button")).toHaveLength(2);
+    expect(settingsBtn.querySelector('[data-provider-health-dot="warning"]')).not.toBeNull();
 
     act(() => {
       settingsBtn.click();
-      providersBtn.click();
-      shortcutsBtn.click();
       paletteBtn.click();
     });
 
-    expect(openSettingsModal).toHaveBeenNthCalledWith(1, "general");
-    expect(openSettingsModal).toHaveBeenNthCalledWith(2, "providers");
-    expect(openSettingsModal).toHaveBeenNthCalledWith(3, "keybindings");
+    // A provider warning routes Settings straight to the Providers tab.
+    expect(openSettingsModal).toHaveBeenNthCalledWith(1, "providers");
     expect(setCommandPaletteOpen).toHaveBeenCalledWith(true);
+
+    act(() => {
+      useCockpitStore.setState({
+        providers: [makeProvider("codex", "codex", "Codex", "ready")],
+      });
+    });
+    const healthySettingsBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open settings"]',
+    )!;
+    expect(healthySettingsBtn.querySelector("[data-provider-health-dot]")).toBeNull();
+    act(() => {
+      healthySettingsBtn.click();
+    });
+    expect(openSettingsModal).toHaveBeenNthCalledWith(2, "general");
 
     // Overlay mode renders Close navigation button instead of Collapse sidebar.
     act(() => {
@@ -1333,7 +1421,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(
       settledShelf?.querySelector('[data-remote-settled-row="t-settled-body"]'),
     ).not.toBeNull();
-    const settledToggle = settledShelf?.querySelector("button[aria-expanded]");
+    const settledToggle = container.querySelector('[data-settled-toggle="true"]');
     expect(settledToggle?.textContent).toContain("Settled");
     expect(settledToggle?.textContent).toContain("1");
   });
@@ -1368,18 +1456,74 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
     const card = container.querySelector<HTMLElement>('[data-thread-card="t-ctx"]')!;
 
-    // Shift+Right-Click preserves native DevTools escape hatch.
+    // Shift+Right-Click (button 2) preserves native DevTools escape hatch.
+    const shiftPress = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+      button: 2,
+    });
     const shiftEvent = new MouseEvent("contextmenu", {
       bubbles: true,
       cancelable: true,
       shiftKey: true,
+      button: 2,
       clientX: 40,
       clientY: 60,
     });
     act(() => {
+      card.dispatchEvent(shiftPress);
       card.dispatchEvent(shiftEvent);
     });
     expect(shiftEvent.defaultPrevented).toBe(false);
+    expect(container.querySelector('[data-context-menu="primary"]')).toBeNull();
+
+    // Shift+F10 also carries shiftKey but is keyboard-initiated (button 0): it opens the custom menu
+    // and Escape returns focus to the row it was opened from.
+    const rowButton = card.querySelector<HTMLButtonElement>(":scope > button")!;
+    act(() => {
+      rowButton.focus();
+    });
+    const shiftF10Event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+      button: 0,
+    });
+    act(() => {
+      rowButton.dispatchEvent(shiftF10Event);
+    });
+    expect(shiftF10Event.defaultPrevented).toBe(true);
+    expect(container.querySelector('[data-context-menu="primary"]')).not.toBeNull();
+    expect(document.activeElement?.getAttribute("data-context-menu")).toBe("primary");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(container.querySelector('[data-context-menu="primary"]')).toBeNull();
+    expect(document.activeElement).toBe(rowButton);
+
+    // WebKitGTK reports keyboard Shift+F10 as button 2 at (0, 0): no secondary press preceded it,
+    // so it still opens the custom menu, anchored below the focused row.
+    vi.spyOn(rowButton, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ x: 12, y: 100, width: 220, height: 40 }),
+    );
+    const webkitShiftF10 = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+      button: 2,
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true }));
+      rowButton.dispatchEvent(webkitShiftF10);
+    });
+    expect(webkitShiftF10.defaultPrevented).toBe(true);
+    const anchoredMenu = container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
+    expect(anchoredMenu.style.left).toBe("36px");
+    expect(anchoredMenu.style.top).toBe("140px");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
     expect(container.querySelector('[data-context-menu="primary"]')).toBeNull();
 
     // Plain Right-Click suppresses Chrome menu and opens custom thread actions.
@@ -1397,19 +1541,22 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(primaryMenu).not.toBeNull();
     expect(primaryMenu.textContent).toContain("New thread in claude-ville");
     expect(primaryMenu.textContent).toContain("Pin thread");
-    expect(primaryMenu.textContent).toContain("Settle thread");
+    expect(primaryMenu.textContent).toContain("Settle");
+    expect(primaryMenu.textContent).not.toContain("Settle thread");
     expect(primaryMenu.textContent).toContain("Snooze");
     expect(primaryMenu.textContent).toContain("Rename thread");
     expect(primaryMenu.textContent).toContain("Regenerate title");
     expect(primaryMenu.textContent).toContain("Filter by claude-ville");
     expect(primaryMenu.textContent).toContain("Auto-settle behavior");
     expect(primaryMenu.textContent).toContain("Copy");
-    expect(primaryMenu.textContent).toContain("Project settings");
+    // The dead "Project settings" item is gone; a lone row offers no reorder actions.
+    expect(primaryMenu.textContent).not.toContain("Project settings");
+    expect(primaryMenu.textContent).not.toContain("Move up");
     expect(primaryMenu.textContent).toContain("Delete");
 
     // 1. Regenerate title dispatches thread.metadata.update with regenerateTitle: true.
     const clickMenuItem = (label: string, scope: ParentNode = container) => {
-      const btn = Array.from(scope.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+      const btn = Array.from(scope.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')).find(
         (item) => item.textContent?.trim() === label,
       );
       expect(btn, `menu item "${label}" should exist`).toBeDefined();
@@ -1465,6 +1612,11 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const autoSettleSubmenu = container.querySelector<HTMLElement>(
       '[data-context-menu="submenu"]',
     )!;
+    // Auto-settle choices are a radio group with proper checked state.
+    const radios = Array.from(
+      autoSettleSubmenu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    );
+    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false"]);
     clickMenuItem("Keep active", autoSettleSubmenu);
     expect(dispatchCommand).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2004,7 +2156,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(settledPortrait.getAttribute("data-agent-portrait")).toBe("ready");
     expect(settledRow.querySelectorAll("[data-provider-icon]")).toHaveLength(0);
 
-    // Selected approval card extracts thought_level and renders full-opacity needs-you status pip with selected surface-active ring.
+    // Selected approval card extracts thought_level and renders full-opacity needs-you status pip ringed with the opaque row fill.
     const approvalCard = container.querySelector<HTMLElement>('[data-thread-card="t-approval"]')!;
     const approvalPortrait = approvalCard.querySelector<HTMLSpanElement>("[data-agent-portrait]")!;
     const approvalDot = approvalPortrait.querySelector<HTMLSpanElement>(
@@ -2013,7 +2165,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(approvalDot.style.backgroundColor).toBe("var(--status-needs-you)");
     expect(approvalDot.style.opacity).toBe("1");
     expect(approvalDot.getAttribute("data-status-active")).toBe("true");
-    expect(approvalDot.className).toContain("ring-[var(--surface-active)]");
+    expect(approvalDot.className).toContain("ring-[var(--row-bg)]");
+    expect(approvalCard.className).toContain("[--row-bg:var(--surface-rail-active)]");
     const approvalPreload = approvalPortrait.querySelector<HTMLImageElement>("img.hidden")!;
     const approvalUrl = new URL(approvalPreload.getAttribute("src")!, "http://127.0.0.1");
     expect(approvalUrl.searchParams.get("effort")).toBe("high");
@@ -2033,7 +2186,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const menu = container.querySelector<HTMLElement>('[data-context-menu="primary"]');
     expect(menu).not.toBeNull();
     expect(menu?.textContent).toContain("Rename thread");
-    expect(menu?.textContent).toContain("Settle thread");
+    expect(menu?.textContent).toContain("Settle");
     act(() => {
       closeContextMenu();
     });
@@ -2141,57 +2294,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
     const selectThread = vi.fn();
 
-    const makePointerEvent = (
-      type: string,
-      init: {
-        readonly clientX: number;
-        readonly clientY: number;
-        readonly button?: number;
-        readonly pointerId?: number;
-      },
-    ): Event => {
-      if (typeof PointerEvent === "function") {
-        return new PointerEvent(type, {
-          bubbles: true,
-          cancelable: true,
-          button: init.button ?? 0,
-          pointerId: init.pointerId ?? 1,
-          pointerType: "mouse",
-          clientX: init.clientX,
-          clientY: init.clientY,
-        });
-      }
-      const event = new MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        button: init.button ?? 0,
-        clientX: init.clientX,
-        clientY: init.clientY,
-      });
-      Object.defineProperty(event, "pointerId", { value: init.pointerId ?? 1 });
-      Object.defineProperty(event, "pointerType", { value: "mouse" });
-      return event;
-    };
-
-    const mockCardRects = (section: "pinned" | "active", topStart: number) => {
-      const sectionEl = container.querySelector<HTMLElement>(`[data-thread-section="${section}"]`)!;
-      const cards = Array.from(sectionEl.querySelectorAll<HTMLElement>("[data-thread-card]"));
-      cards.forEach((card, index) => {
-        const top = topStart + index * 60;
-        vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
-          x: 0,
-          y: top,
-          top,
-          bottom: top + 60,
-          left: 0,
-          right: 240,
-          width: 240,
-          height: 60,
-          toJSON: () => ({}),
-        });
-      });
-      return cards;
-    };
+    const mockCardRects = (section: "pinned" | "active", topStart: number) =>
+      mockSectionCardRects(container, section, topStart);
 
     const shell = {
       ...createInitialShellState(),
@@ -2331,5 +2435,318 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       threadId: "t-act-1",
     });
     expect(typeof (dispatched[0] as { readonly orderKey?: string }).orderKey).toBe("string");
+  });
+
+  it("drops dead chrome: no empty meta row on bare portrait cards and no project labels inside a project scope", async () => {
+    resetClaudeVillePortraitCacheForTest();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: true, assetVersion: "v9" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        threadsById: {
+          "t-bare": makeThread("t-bare", "proj-1", { title: "Bare", branch: null, updatedAt: T3 }),
+          "t-branch": makeThread("t-branch", "proj-1", { title: "Branchy", updatedAt: T2 }),
+          "t-settled": makeThread("t-settled", "proj-1", { title: "Done", settledAt: T1 }),
+        },
+      },
+      uiPrefs: {
+        showRawDelegationTools: false,
+        streamWidth: "comfortable",
+        sidebarCollapsed: false,
+        settledShelfExpanded: true,
+        showClaudeVillePortraits: true,
+      },
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    await act(async () => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    const bareCard = container.querySelector<HTMLElement>('[data-thread-card="t-bare"]')!;
+    const branchCard = container.querySelector<HTMLElement>('[data-thread-card="t-branch"]')!;
+    expect(bareCard.querySelector("[data-agent-portrait]")).not.toBeNull();
+    // Portrait cards with no branch / PR / agents / prior providers collapse to two lines.
+    expect(bareCard.querySelector(".mt-1.h-4")).toBeNull();
+    expect(branchCard.querySelector(".mt-1.h-4")?.textContent).toContain("main");
+
+    // Unscoped: project labels identify each row.
+    expect(bareCard.textContent).toContain("Hobotnica");
+    const settledRow = () =>
+      container.querySelector<HTMLElement>('[data-settled-thread-row="t-settled"]')!;
+    expect(settledRow().textContent).toContain("Hobotnica");
+
+    // Scoped to the project: the filter chip already names it, so rows drop the label.
+    act(() => {
+      useCockpitStore.getState().setSelectedProjectFilterId("proj-1");
+    });
+    const chip = container.querySelector('[data-active-project-filter-chip="true"]');
+    expect(chip?.textContent).toContain("Hobotnica");
+    const scopedBare = container.querySelector<HTMLElement>('[data-thread-card="t-bare"]')!;
+    expect(scopedBare.textContent).not.toContain("Hobotnica");
+    expect(settledRow().textContent).not.toContain("Hobotnica");
+  });
+
+  it("offers keyboard Move to top / Move up / Move down for reorderable rows and hides Pin on settled rows", async () => {
+    const dispatched: Array<{ readonly type: string; readonly [key: string]: unknown }> = [];
+    const dispatchCommand = vi.fn(async (command: { readonly type: string }) => {
+      dispatched.push(command);
+      return { sequence: dispatched.length };
+    });
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        threadsById: {
+          "t-act-1": makeThread("t-act-1", "proj-1", { title: "Active 1", activeOrderKey: "eb" }),
+          "t-act-2": makeThread("t-act-2", "proj-1", { title: "Active 2", activeOrderKey: "mb" }),
+          "t-act-3": makeThread("t-act-3", "proj-1", { title: "Active 3", activeOrderKey: "tb" }),
+          "t-settled": makeThread("t-settled", "proj-1", { title: "Old", settledAt: T1 }),
+        },
+      },
+      uiPrefs: {
+        showRawDelegationTools: false,
+        streamWidth: "comfortable",
+        sidebarCollapsed: false,
+        settledShelfExpanded: true,
+      },
+      dispatchCommand: dispatchCommand as never,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRailWithContextMenu searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const openRowMenu = (selector: string) => {
+      const row = container.querySelector<HTMLElement>(selector)!;
+      act(() => {
+        // A real right-click press dismisses any open menu and focuses the row before contextmenu.
+        closeContextMenu();
+        row.querySelector<HTMLButtonElement>(":scope > button")?.focus();
+        row.dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+        );
+      });
+      return Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-context-menu="primary"] [role^="menuitem"]',
+        ),
+      ).map((item) => item.textContent?.trim());
+    };
+
+    expect(openRowMenu('[data-thread-card="t-act-1"]')).not.toContain("Move up");
+    expect(openRowMenu('[data-thread-card="t-act-1"]')).toContain("Move down");
+    const lastLabels = openRowMenu('[data-thread-card="t-act-3"]');
+    expect(lastLabels).toEqual(expect.arrayContaining(["Move to top", "Move up"]));
+    expect(lastLabels).not.toContain("Move down");
+
+    // Settled rows never offer Pin; they offer Move to active instead.
+    const settledLabels = openRowMenu('[data-settled-thread-row="t-settled"]');
+    expect(settledLabels).not.toContain("Pin thread");
+    expect(settledLabels).toContain("Move to active");
+    expect(settledLabels).not.toContain("Move up");
+
+    // Move up on the middle row lands it between nothing and Active 1 (strictly before "eb").
+    openRowMenu('[data-thread-card="t-act-2"]');
+    const moveUp = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.trim() === "Move up")!;
+    await act(async () => {
+      moveUp.click();
+      await Promise.resolve();
+    });
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({ type: "thread.active.reorder", threadId: "t-act-2" });
+    expect((dispatched[0]!.orderKey as string) < "eb").toBe(true);
+    const activeIds = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-thread-section="active"] [data-thread-card]',
+        ),
+      ).map((el) => el.dataset.threadCard);
+    expect(activeIds()).toEqual(["t-act-2", "t-act-1", "t-act-3"]);
+
+    // Move to top from the bottom row reads the optimistic order, not the pre-move one.
+    dispatched.length = 0;
+    openRowMenu('[data-thread-card="t-act-3"]');
+    const moveTop = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.trim() === "Move to top")!;
+    await act(async () => {
+      moveTop.click();
+      await Promise.resolve();
+    });
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({ type: "thread.active.reorder", threadId: "t-act-3" });
+    expect(activeIds()).toEqual(["t-act-3", "t-act-2", "t-act-1"]);
+  });
+
+  it("rebuilds visibleIds at drop time after a background shell update lands mid-drag", async () => {
+    const dispatched: Array<{ readonly type: string; readonly [key: string]: unknown }> = [];
+    const dispatchCommand = vi.fn(async (command: { readonly type: string }) => {
+      dispatched.push(command);
+      return { sequence: dispatched.length };
+    });
+    const baseThreads = {
+      "t-a": makeThread("t-a", "proj-1", { title: "A", activeOrderKey: "eb" }),
+      "t-b": makeThread("t-b", "proj-1", { title: "B", activeOrderKey: "mb" }),
+      "t-c": makeThread("t-c", "proj-1", { title: "C", activeOrderKey: "tb" }),
+    };
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      threadsById: baseThreads,
+    };
+    useCockpitStore.setState({ shell, dispatchCommand: dispatchCommand as never });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const cards = mockSectionCardRects(container, "active", 200);
+    act(() => {
+      cards[2]!.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 410 }));
+      window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 300 }));
+    });
+    expect(cards[2]!.dataset.threadDragging).toBe("true");
+
+    // Another client inserts X between B and C while the pointer is still down.
+    act(() => {
+      useCockpitStore.setState({
+        shell: {
+          ...shell,
+          threadsById: {
+            ...baseThreads,
+            "t-x": makeThread("t-x", "proj-1", { title: "X", activeOrderKey: "pb" }),
+          },
+        },
+      });
+    });
+    const freshCards = mockSectionCardRects(container, "active", 200);
+    expect(freshCards.map((card) => card.dataset.threadCard)).toEqual(["t-a", "t-b", "t-x", "t-c"]);
+
+    await act(async () => {
+      window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 300 }));
+      window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 300 }));
+      await Promise.resolve();
+    });
+
+    // Drop "before X" only resolves against the fresh list; stale [A, B, C] would treat it as a no-op.
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({ type: "thread.active.reorder", threadId: "t-c" });
+    const key = dispatched[0]!.orderKey as string;
+    expect(key > "mb" && key < "pb").toBe(true);
+  });
+
+  it("resolves the drop target from the pointerup position when a shell update lands without a further pointermove", async () => {
+    const dispatched: Array<{ readonly type: string; readonly [key: string]: unknown }> = [];
+    const dispatchCommand = vi.fn(async (command: { readonly type: string }) => {
+      dispatched.push(command);
+      return { sequence: dispatched.length };
+    });
+    const baseThreads = {
+      "t-a": makeThread("t-a", "proj-1", { title: "A", activeOrderKey: "eb" }),
+      "t-b": makeThread("t-b", "proj-1", { title: "B", activeOrderKey: "mb" }),
+      "t-c": makeThread("t-c", "proj-1", { title: "C", activeOrderKey: "tb" }),
+    };
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      threadsById: baseThreads,
+    };
+    useCockpitStore.setState({ shell, dispatchCommand: dispatchCommand as never });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    // Hovering C's own upper half is a no-op target against [A, B, C].
+    const cards = mockSectionCardRects(container, "active", 200);
+    act(() => {
+      cards[2]!.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 410 }));
+      window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 300 }));
+    });
+    expect(cards[2]!.dataset.threadDragging).toBe("true");
+
+    act(() => {
+      useCockpitStore.setState({
+        shell: {
+          ...shell,
+          threadsById: {
+            ...baseThreads,
+            "t-x": makeThread("t-x", "proj-1", { title: "X", activeOrderKey: "pb" }),
+          },
+        },
+      });
+    });
+    mockSectionCardRects(container, "active", 200);
+
+    // The pointer never moved again: the drop must still land "before X" under the cursor.
+    await act(async () => {
+      window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 300 }));
+      await Promise.resolve();
+    });
+
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({ type: "thread.active.reorder", threadId: "t-c" });
+    const key = dispatched[0]!.orderKey as string;
+    expect(key > "mb" && key < "pb").toBe(true);
+  });
+
+  it("tears down window drag listeners and body drag styles when NavRail unmounts mid-drag", () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        threadsById: {
+          "t-a": makeThread("t-a", "proj-1", { title: "A", activeOrderKey: "eb" }),
+          "t-b": makeThread("t-b", "proj-1", { title: "B", activeOrderKey: "mb" }),
+        },
+      },
+      dispatchCommand,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+    const cards = mockSectionCardRects(container, "active", 200);
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+    act(() => {
+      cards[1]!.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 290 }));
+      window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 205 }));
+    });
+    expect(document.body.style.cursor).toBe("grabbing");
+
+    act(() => {
+      root.render(<></>);
+    });
+
+    expect(document.body.style.cursor).toBe("");
+    expect(document.body.style.userSelect).toBe("");
+    const removed = removeSpy.mock.calls.map(([type]) => type);
+    expect(removed).toEqual(expect.arrayContaining(["pointermove", "pointerup", "pointercancel"]));
+    act(() => {
+      window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 205 }));
+    });
+    expect(dispatchCommand).not.toHaveBeenCalled();
   });
 });

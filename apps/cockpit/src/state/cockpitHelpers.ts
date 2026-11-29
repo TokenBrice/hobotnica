@@ -312,15 +312,27 @@ export interface ForwardedShortcutEvent {
   readonly shiftKey: boolean;
 }
 
+export const IS_MAC =
+  typeof globalThis.navigator !== "undefined" &&
+  /mac|iphone|ipad|ipod/i.test(
+    (globalThis.navigator as { readonly userAgentData?: { readonly platform?: string } })
+      .userAgentData?.platform ??
+      globalThis.navigator.platform ??
+      globalThis.navigator.userAgent ??
+      "",
+  );
+
 export function matchesLetterShortcut(
   shortcut: ForwardedShortcutEvent,
   letter: string,
   code: string,
 ): boolean {
   const lower = shortcut.key.toLowerCase();
-  // Match printable ASCII keys by logical key (AZERTY-safe), falling back to physical code for Option-composed or non-Latin glyphs.
+  // Match printable ASCII keys by logical key (AZERTY-safe). Non-Latin layouts fall back to the physical code,
+  // except for macOS Option-only chords where Option-composed glyphs (µ, ©, †) are real text input.
   if (/^[\x20-\x7e]$/.test(lower)) {
     return lower === letter;
   }
-  return shortcut.code === code;
+  const isMacOptionCompose = IS_MAC && shortcut.altKey && !shortcut.ctrlKey && !shortcut.metaKey;
+  return !isMacOptionCompose && shortcut.code === code;
 }

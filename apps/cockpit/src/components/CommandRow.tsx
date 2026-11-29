@@ -845,7 +845,7 @@ function ProposedPlanCard({
   const { copied, copy } = useCopyState();
 
   return (
-    <div className="rounded-[var(--radius-shell)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
+    <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
       <div
         className={`flex items-center justify-between gap-2 text-xs ${
           collapsed ? "" : "mb-2 border-b border-[var(--hairline-subtle)] pb-1.5"
@@ -916,7 +916,7 @@ function SentMessageCard({
 }) {
   const { copied, copy } = useCopyState();
   return (
-    <div className="group/sent relative rounded-[var(--radius-shell)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3.5 py-2.5 shadow-[var(--edge-light)]">
+    <div className="group/sent relative rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3.5 py-2.5 shadow-[var(--edge-light)]">
       <div
         className={`absolute top-2 right-2 flex items-center gap-1 transition-opacity ${
           copied || inspectOpen

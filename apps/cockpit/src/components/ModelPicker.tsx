@@ -2,18 +2,13 @@ import type {
   WireModelSelection,
   WireProviderInteractionMode,
   WireProviderStatus,
-  WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { ChevronDown } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import {
-  DEFAULT_INTERACTION_MODE,
-  DEFAULT_RUNTIME_MODE,
-  formatModelEffortLabel,
-} from "../state/providerOptions.ts";
+import { DEFAULT_INTERACTION_MODE, formatModelEffortLabel } from "../state/providerOptions.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
@@ -39,7 +34,6 @@ export interface ModelPickerProps {
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly modelSelection: WireModelSelection | null;
   readonly interactionMode?: WireProviderInteractionMode | undefined;
-  readonly runtimeMode?: WireRuntimeMode | undefined;
   readonly cwd?: string | null | undefined;
   readonly disabled?: boolean | undefined;
   readonly align?: "left" | "right" | undefined;
@@ -51,14 +45,12 @@ export interface ModelPickerProps {
   readonly onChangeModelSelection?: ((next: WireModelSelection) => void) | undefined;
   readonly onSelectModel?: ((next: WireModelSelection) => void) | undefined;
   readonly onChangeInteractionMode?: ((mode: WireProviderInteractionMode) => void) | undefined;
-  readonly onChangeRuntimeMode?: ((mode: WireRuntimeMode) => void) | undefined;
 }
 
 export function ModelPicker({
   providers,
   modelSelection,
   interactionMode = DEFAULT_INTERACTION_MODE,
-  runtimeMode = DEFAULT_RUNTIME_MODE,
   cwd,
   disabled = false,
   align = "left",
@@ -70,7 +62,6 @@ export function ModelPicker({
   onChangeModelSelection,
   onSelectModel,
   onChangeInteractionMode,
-  onChangeRuntimeMode,
 }: ModelPickerProps) {
   const hasOverlayOpen = useCockpitStore(
     (state) => state.settingsModalOpen || state.addProjectModalOpen || state.commandPaletteOpen,
@@ -85,7 +76,6 @@ export function ModelPicker({
   const [prevOverlayOpen, setPrevOverlayOpen] = useState(hasOverlayOpen);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const escapeInterceptRef = useRef<(() => boolean) | null>(null);
 
   const normalizedTriggerNonce = openTriggerNonce ?? 0;
   const hasPendingOpenTrigger =
@@ -147,9 +137,6 @@ export function ModelPicker({
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      if (escapeInterceptRef.current?.()) {
-        return;
-      }
       handleClose({ restoreFocus: true });
     };
     globalThis.document?.addEventListener("mousedown", handleMouseDown);
@@ -208,7 +195,7 @@ export function ModelPicker({
         }}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
-        aria-label="Select provider, model, and runtime mode"
+        aria-label="Select provider and model"
         className={`inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-ui font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
           isOpen
             ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
@@ -237,16 +224,13 @@ export function ModelPicker({
               providers={providers}
               modelSelection={modelSelection}
               interactionMode={interactionMode}
-              runtimeMode={runtimeMode}
               cwd={cwd}
               align={align}
               placement={placement}
-              escapeInterceptRef={escapeInterceptRef}
               ultrathinkEnabled={ultrathinkEnabled}
               onToggleUltrathink={onToggleUltrathink}
               onSelectModel={handleSelectModel}
               onChangeInteractionMode={onChangeInteractionMode}
-              onChangeRuntimeMode={onChangeRuntimeMode}
               onClose={handleClose}
             />
           </Suspense>

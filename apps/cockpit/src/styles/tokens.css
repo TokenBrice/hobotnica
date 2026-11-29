@@ -66,6 +66,8 @@
   --surface-subtle: rgba(255, 255, 255, 0.035);
   --surface-hover: rgba(255, 255, 255, 0.048);
   --surface-active: rgba(255, 255, 255, 0.085);
+  --surface-rail-hover: #121213;
+  --surface-rail-active: #1b1b1c;
   --surface-chip: rgba(255, 255, 255, 0.06);
   --surface-kbd: #232427;
   --surface-scrim: rgba(0, 0, 0, 0.72);
@@ -107,7 +109,7 @@
   --status-failed: #ed7473;
   --status-failed-solid: #c93136;
   --status-failed-surface: rgba(237, 116, 115, 0.13);
-  --status-merged: #a78bfa;
+  --status-merged: var(--accent-brand);
 
   --provider-codex: #e4e5e8;
   --provider-claude: #e0835a;
@@ -229,16 +231,16 @@
 }
 
 .cockpit-brand-banner {
-  border: 1px solid rgba(167, 139, 250, 0.22);
+  border: 1px solid color-mix(in oklab, var(--accent-brand) 22%, transparent);
   border-radius: var(--radius-card);
-  background-color: #0d0e15;
+  background-color: color-mix(in oklab, var(--accent-brand) 5%, var(--surface-rail));
   background-image:
-    radial-gradient(rgba(167, 139, 250, 0.14) 1px, transparent 1px),
+    radial-gradient(color-mix(in oklab, var(--accent-brand) 14%, transparent) 1px, transparent 1px),
     linear-gradient(
       132deg,
-      rgba(167, 139, 250, 0.16) 0%,
-      rgba(15, 16, 22, 0.94) 55%,
-      rgba(56, 189, 248, 0.11) 100%
+      color-mix(in oklab, var(--accent-brand) 16%, transparent) 0%,
+      transparent 55%,
+      color-mix(in oklab, var(--provider-glm) 11%, transparent) 100%
     );
   background-size:
     10px 10px,
@@ -247,7 +249,13 @@
 }
 
 .cockpit-brand-wordmark {
-  background-image: linear-gradient(96deg, #f3eeff 0%, #c4b5fd 38%, #a78bfa 70%, #7dd3fc 100%);
+  background-image: linear-gradient(
+    96deg,
+    color-mix(in oklab, var(--accent-brand) 12%, white) 0%,
+    color-mix(in oklab, var(--accent-brand) 55%, white) 38%,
+    var(--accent-brand) 70%,
+    color-mix(in oklab, var(--provider-glm) 55%, white) 100%
+  );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;

@@ -290,7 +290,7 @@ describe("SettingsModal", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders all 4 tabs, switches cleanly, and subscribes/unsubscribes Antigravity auth on tab switch and close", () => {
+  it("renders all 3 tabs, switches cleanly, and subscribes/unsubscribes Antigravity auth on tab switch and close", () => {
     const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
     const claude = makeProvider({
       instanceId: "claudeAgent",
@@ -360,12 +360,19 @@ describe("SettingsModal", () => {
     expect(container.textContent).toContain("Ctrl+K");
     expect(container.textContent).toContain("Alt+M");
     expect(container.textContent).toContain("Alt+U");
+    expect(container.textContent).not.toContain("KeyK");
+    expect(container.textContent).not.toContain("Digit1");
+    expect(container.textContent).not.toContain("event.code");
 
-    // Switch to Bridge tab
-    const bridgeTab = findButtonByText(container, "ClaudeVille Bridge")!;
+    // ClaudeVille Bridge is folded into General -> Integrations (3 tabs total).
+    expect(findButtonByText(container, "ClaudeVille Bridge")).toBeNull();
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(3);
     act(() => {
-      bridgeTab.click();
+      findButtonByText(container, "General")!.click();
     });
+    expect(container.querySelector("#settings-integrations")?.textContent).toContain(
+      "Integrations",
+    );
     expect(container.textContent).toContain("Loopback default (127.0.0.1:4000)");
     expect(container.textContent).toContain("hobotnica-telemetry.v1");
     expect(container.textContent).toContain("hobotnica-desktop");
@@ -773,6 +780,12 @@ describe("SettingsModal", () => {
         await Promise.resolve();
       }
     });
+
+    // The legacy "bridge" deep link lands on General with the Integrations section.
+    expect(container.querySelector("#settings-tab-general")?.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(container.querySelector("#settings-integrations")).not.toBeNull();
 
     expect(container.textContent).toContain("Loopback default (127.0.0.1:4000)");
     expect(container.textContent).toContain("hobotnica-telemetry.v1");
@@ -1377,7 +1390,7 @@ describe("SettingsModal", () => {
 
       const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
       const tabs = Array.from(dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-      expect(tabs).toHaveLength(4);
+      expect(tabs).toHaveLength(3);
       expect(tabs[0]!.getAttribute("aria-controls")).toBe("settings-tabpanel-providers");
       expect(dialog.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-providers");
 
@@ -1402,15 +1415,15 @@ describe("SettingsModal", () => {
       expect(dialog.textContent).not.toContain("Select favorite model inside Model Picker");
 
       act(() => {
-        tabs[2]!.dispatchEvent(
+        tabs[0]!.dispatchEvent(
           new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
         );
       });
-      expect(tabs[3]!.getAttribute("aria-selected")).toBe("true");
-      expect(document.activeElement).toBe(tabs[3]);
+      expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tabs[2]);
 
       act(() => {
-        tabs[3]!.dispatchEvent(
+        tabs[2]!.dispatchEvent(
           new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
         );
       });
@@ -1454,7 +1467,13 @@ describe("SettingsModal", () => {
     }
   });
 
-  it("renders Stream width selector (Comfortable/Wide/Full) and registered projects with ProjectFavicon in General tab", () => {
+  it("renders Stream width selector (Comfortable/Wide/Full) and registered projects with ProjectFavicon in General tab", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
     const settings = makeSettings();
     const setStreamWidth = vi.fn();
     useCockpitStore.setState({
@@ -1484,8 +1503,12 @@ describe("SettingsModal", () => {
       unsubscribeProviderAuth: vi.fn(),
     });
 
-    act(() => {
+    // The Integrations section probes portrait status on mount; settle it inside act.
+    await act(async () => {
       root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
     });
 
     const widthGroup = container.querySelector('[role="group"][aria-label="Stream width"]');

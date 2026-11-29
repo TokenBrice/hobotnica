@@ -148,7 +148,12 @@ export function QueueTray({ threadId }: QueueTrayProps) {
       setEditingRunId(null);
       return;
     }
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      event.key === "Enter" &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229
+    ) {
       event.preventDefault();
       void saveEdit(runId);
     }
@@ -204,10 +209,10 @@ export function QueueTray({ threadId }: QueueTrayProps) {
   return (
     <section
       aria-label="Queued messages"
-      className="shrink-0 bg-[var(--surface-canvas)] px-4 pb-1.5"
+      className="flex min-h-0 shrink flex-col bg-[var(--surface-canvas)] px-4 pb-1.5"
     >
-      <div className="mx-auto w-full max-w-[var(--stream-measure)] space-y-1.5">
-        <div className="flex items-center justify-between gap-2 px-1 text-2xs">
+      <div className="mx-auto flex min-h-0 w-full max-w-[var(--stream-measure)] flex-col gap-1.5">
+        <div className="flex shrink-0 items-center justify-between gap-2 px-1 text-2xs">
           <span className="font-medium text-[var(--ink-muted)]">
             Queued · <span className="tabular-nums font-mono">{queuedRuns.length}</span>
           </span>
@@ -246,8 +251,8 @@ export function QueueTray({ threadId }: QueueTrayProps) {
         <ul
           className={
             isExpanded
-              ? "max-h-48 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5"
-              : "space-y-1.5"
+              ? "max-h-48 min-h-0 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5"
+              : "min-h-0 space-y-1.5 overflow-x-hidden overflow-y-auto"
           }
         >
           {visibleRuns.map((run, index) => {
