@@ -203,7 +203,7 @@ const make = Effect.gen(function* () {
       ) {
         return;
       }
-      // A blocking delegate_task wait delivers the question itself.
+      // Only a blocking delegate_task wait delivers the question itself.
       if (
         task.completionWake === "settled_only" &&
         event.payload.responseCapability.type === "live" &&

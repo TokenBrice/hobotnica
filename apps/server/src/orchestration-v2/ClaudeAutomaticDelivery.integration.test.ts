@@ -1118,6 +1118,7 @@ it.effect.each([
           threadId,
           messageId: MessageId.make(id),
           text: `Message ${id}`,
+          ...(id === "steer" ? { suppressedRosterIds: ["review"] } : {}),
           attachments: [],
           ...(model === undefined ? {} : { modelSelection: { ...modelSelection, model } }),
           dispatchMode,
@@ -1199,6 +1200,10 @@ it.effect.each([
         assert.equal(offers.length, 5);
         assert.equal(offers[4]?.priority, undefined);
         assert.include(offeredText(offers[4]), "Message steer");
+        const persisted = yield* orchestrator.getThreadRecords(threadId, ["messages"], {
+          messageIds: [steerId],
+        });
+        assert.deepEqual(persisted.messages[0]?.suppressedRosterIds, ["review"]);
         return;
       }
 

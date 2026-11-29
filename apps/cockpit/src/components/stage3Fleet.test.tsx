@@ -1252,9 +1252,9 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(scrollIntoViewSpy).not.toHaveBeenCalled();
     expect(scrollContainers.map((el) => el.scrollTop)).toEqual([220, 260, 300]);
 
-    // Copy & Insert Digest buttons explicitly state visible scope and operate ONLY on visible columns.
-    expect(findButtonByText(container, "Copy Digest (3 visible)")).toBeDefined();
-    const insertButton = findButtonByText(container, "Insert Digest (3 visible)");
+    // Copy & Insert Digest buttons cover the whole round, not just the 3 visible columns.
+    expect(findButtonByText(container, "Copy Digest (6 seats)")).toBeDefined();
+    const insertButton = findButtonByText(container, "Insert Digest (6 seats)");
     expect(insertButton).toBeDefined();
     act(() => {
       insertButton!.click();
@@ -1266,7 +1266,10 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(draft?.text).toContain("| Gemini Perf |");
     expect(draft?.text).toContain("| Codex Tests |");
     expect(draft?.text).toContain("Flaky timer cleanup in unit suite");
-    expect(draft?.text).not.toContain("| Codex Security |");
+    expect(draft?.text).toContain("| Codex Security |");
+    expect(draft?.text).toContain("| GLM Contracts |");
+    expect(draft?.text).toContain("| Claude UX |");
+    expect(draft?.text).toContain("**Coverage:** 6 seats · 6 full reports");
     expect(useCockpitStore.getState().compareOpen).toBe(false);
     expect(getTurnItem).not.toHaveBeenCalled();
     expect(inspectSubagent).not.toHaveBeenCalled();
@@ -1816,7 +1819,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     expect(useCockpitStore.getState().halfTileMode).toBe("orchestrate");
   });
 
-  it("resolveCompareCandidateKeys unifies 0, 1, and 2+ pins across FleetRail and CouncilCompare, deduplicates Fleet card summary == title, and Copy Digest uses visible columns", async () => {
+  it("resolveCompareCandidateKeys unifies 0, 1, and 2+ pins across FleetRail and CouncilCompare, deduplicates Fleet card summary == title, and Copy Digest covers the whole round", async () => {
     const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
       "seat-a": makeTelemetry({
         key: "seat-a",
@@ -1962,7 +1965,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     ).map((el) => el.getAttribute("data-compare-column-key"));
     expect(visibleKeys).toEqual(["seat-c", "seat-a"]);
 
-    const copyBtn = findButtonByText(container, "Copy Digest (2 visible)");
+    const copyBtn = findButtonByText(container, "Copy Digest (3 seats)");
     expect(copyBtn).toBeDefined();
     await act(async () => {
       copyBtn!.click();
@@ -1972,7 +1975,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     const copiedMarkdown = String(writeText.mock.calls[0]?.[0] ?? "");
     expect(copiedMarkdown).toContain("| Seat Gamma |");
     expect(copiedMarkdown).toContain("| Seat Alpha |");
-    expect(copiedMarkdown).not.toContain("| Seat Beta |");
+    expect(copiedMarkdown).toContain("| Seat Beta |");
 
     // Quarter-tile Nav Rail button in Compare header opens nav overlay.
     const compareNavBtn = container.querySelector<HTMLButtonElement>(

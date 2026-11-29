@@ -1,3 +1,4 @@
+import * as WaveCoordinator from "./WaveCoordinator.ts";
 import {
   CommandId,
   type OrchestrationV2Run,
@@ -120,6 +121,10 @@ export interface EventSinkV2Shape {
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
+  readonly waves?: Pick<
+    Effect.Success<typeof WaveCoordinator.make>,
+    "find" | "active" | "hasOutstanding" | "members" | "seat"
+  >;
   readonly writeWithEffects: (input: {
     /**
      * Rebuilds each run.updated from the stored row with only its delegatedCompletion replaced.
@@ -327,6 +332,7 @@ const layerBase: Layer.Layer<
   EventSinkV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const waves = yield* WaveCoordinator.make;
     const threadViewers = yield* ThreadViewers.ThreadViewers;
     const commandReceipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
@@ -532,9 +538,13 @@ const layerBase: Layer.Layer<
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
-        yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
-          concurrency: 1,
-        });
+        for (const { event } of storedEvents) {
+          if (event.type.startsWith("wave.")) yield* waves.apply(event);
+          else {
+            yield* projectionStore.apply(event);
+            if (event.type === "thread.deleted") yield* waves.purgeDeletedThread(event.threadId);
+          }
+        }
         const sequence = storedEvents.at(-1)?.sequence;
         if (sequence !== undefined) {
           const batch = yield* CurrentProviderBatch;
@@ -1271,6 +1281,7 @@ const layerBase: Layer.Layer<
     );
 
     return EventSinkV2.of({
+      waves,
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,
       write: (input) =>

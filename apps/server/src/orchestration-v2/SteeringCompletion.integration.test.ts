@@ -1626,6 +1626,7 @@ it.effect.each(declinedSteerTimings)(
           threadId,
           messageId,
           text: "follow up",
+          suppressedRosterIds: ["review"],
           attachments: [],
           ...(timing === "queued-model" ? { modelSelection: steerSelection } : {}),
           dispatchMode: { type: "steer_active", targetRunId: first.runId },
@@ -1651,6 +1652,10 @@ it.effect.each(declinedSteerTimings)(
         }
         assert.equal(queued?.status, "queued");
         assert.equal(queued?.userMessageId, messageId);
+        assert.deepEqual(
+          pending.messages.find((message) => message.id === messageId)?.suppressedRosterIds,
+          ["review"],
+        );
         if (timing === "queued-model") {
           assert.deepEqual(queued?.modelSelection, steerSelection);
           assert.deepEqual(
@@ -1730,6 +1735,81 @@ it.effect.each(declinedSteerTimings)(
         assert.equal(started[1]?.runId, queued?.id);
       }).pipe(Effect.provide(layer));
     }),
+);
+
+it.effect("steers a live wave report before acknowledging its empty task list", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<string>();
+    const resume = yield* Deferred.make<void>();
+    const { started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "steering-wave-report",
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      (turn) =>
+        Deferred.succeed(entered, turn.message.text).pipe(Effect.andThen(Deferred.await(resume))),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const { runId } = started[0]!;
+      const messageId = MessageId.make("message:steered-wave");
+      const summary = "Wave Review Council settled (2 members): Reviewer 1 completed.";
+      const getRun = orchestrator
+        .getThreadRecords(threadId, ["runs"], { runIds: [runId] })
+        .pipe(Effect.map(({ runs }) => runs[0]!));
+      const run = yield* getRun;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("event:steered-wave:cohort"),
+            type: "run.updated",
+            threadId,
+            runId,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...run,
+              delegatedCompletion: {
+                disposition: "open",
+                nextGeneration: 2,
+                delivery: {
+                  generation: 1,
+                  messageId,
+                  taskIds: [],
+                  waveNotice: { id: "wave:live:final", text: summary },
+                },
+              },
+            },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("steered-wave"),
+        threadId,
+        messageId,
+        text: "",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        delegatedCompletion: { parentRunId: runId, generation: 1, taskIds: [] },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      const drain = yield* Effect.forkScoped(worker.drain());
+      const delivery = yield* Effect.raceFirst(
+        Deferred.await(entered),
+        Fiber.join(drain).pipe(Effect.as(null)),
+      );
+      assert.equal(delivery, summary);
+      assert.equal((yield* getRun).delegatedCompletion?.delivery?.messageId, messageId);
+      yield* Deferred.succeed(resume, undefined);
+      yield* Fiber.join(drain);
+      assert.isNull((yield* getRun).delegatedCompletion?.delivery);
+    }).pipe(Effect.provide(layer));
+  }),
 );
 
 // regression: #41509 a declined steer of a delegated completion wake must still queue the wake

@@ -1699,3 +1699,100 @@ describe("fleetReducer", () => {
     ]);
   });
 });
+
+it("keeps durable waves distinct from burst grouping and orders their seats on reconnect", () => {
+  const root = "wave-root";
+  const summaries = [
+    makeSummary({
+      key: "a-1",
+      subagentId: "a-1",
+      threadId: root,
+      waveId: "wave:a",
+      rosterName: "Review",
+      seatIndex: 1,
+      status: "waiting",
+      phase: "awaiting_approval",
+      completedAtMs: null,
+    }),
+    makeSummary({
+      key: "a-0",
+      subagentId: "a-0",
+      threadId: root,
+      waveId: "wave:a",
+      rosterName: "Review",
+      seatIndex: 0,
+    }),
+    makeSummary({
+      key: "b-0",
+      subagentId: "b-0",
+      threadId: root,
+      waveId: "wave:b",
+      rosterName: "Review",
+      seatIndex: 0,
+    }),
+    makeSummary({ key: "native", subagentId: "native", threadId: root, waveId: "run-1:wave-1" }),
+  ];
+  const telemetryByKey = {
+    "a-1": makeTelemetry({
+      key: "a-1",
+      subagentId: "a-1",
+      owningThreadId: root,
+      waveId: "run-1:wave-1",
+      phase: "awaiting_approval",
+      updatedAtMs: T0_MS + 6_000,
+      pendingActions: [
+        {
+          kind: "question",
+          targetThreadId: "a-1",
+          requestId: "question:wave",
+          audience: "operator",
+          summary: "Choose a test target",
+          awaitingSinceMs: T0_MS,
+        },
+      ],
+    }),
+  };
+  const agents = selectFleetAgentsForThread({
+    threadId: root,
+    telemetryByKey,
+    summaries,
+    projection: makeProjection(root, []),
+  });
+  const waves = groupFleetAgentsByWave(agents, "all");
+  expect(waves.map(({ waveId }) => waveId).sort()).toEqual(["run-1:wave-1", "wave:a", "wave:b"]);
+  const review = waves.find(({ waveId }) => waveId === "wave:a");
+  expect(review?.label).toBe("Review");
+  expect(review?.rosterName).toBe("Review");
+  expect(review?.agents.map(({ seatIndex }) => seatIndex)).toEqual([0, 1]);
+  expect(review?.needsYouCount).toBe(1);
+  expect(waves.find(({ waveId }) => waveId === "run-1:wave-1")).not.toHaveProperty("rosterName");
+});
+
+it("derives the wave topic beside a roster name and falls back to the roster name", () => {
+  const launch = (id: string, title: string) =>
+    ({
+      type: "dynamic_tool",
+      id,
+      toolName: "delegate_task",
+      status: "completed",
+      input: { title, role: "review" },
+    }) as unknown as WireOrchestrationV2DynamicToolTurnItem;
+  const rosterWave = {
+    label: "Review Council",
+    rosterName: "Review Council",
+    waveNumber: 2,
+    agents: [],
+  };
+  expect(
+    deriveWaveDisplayLabel(rosterWave, [
+      launch("dt-a", "Security Audit: Auth"),
+      launch("dt-b", "Security Audit: Billing"),
+    ]),
+  ).toBe("Security Audit");
+  expect(deriveWaveDisplayLabel(rosterWave)).toBe("Review Council");
+  expect(
+    deriveWaveDisplayLabel({ label: "Custom topic", waveNumber: 1, agents: [] }, [
+      launch("dt-c", "Security Audit: Auth"),
+    ]),
+  ).toBe("Custom topic");
+});

@@ -18,7 +18,11 @@ const EFFECT_SOURCE_PATTERN =
   /(?:^|[/\\])(?:effect|@effect)(?:@[^/\\]+)?[/\\]|(?:^|[/\\])effect(?:\.[cm]?[jt]s)?$/i;
 const EFFECT_JS_REFERENCE_PATTERN = /["']@?effect\//i;
 const SHARED_SOURCE_PATTERN = /(?:^|\/)packages\/shared\/src\/(.*)$/;
-const ALLOWED_SHARED_SOURCES = new Set(["orchestrationV2Timeline.ts", "pinOrderKey.ts"]);
+const ALLOWED_SHARED_SOURCES = new Set([
+  "orchestrationV2Timeline.ts",
+  "pinOrderKey.ts",
+  "rosterMatch.ts",
+]);
 const ENTRY_JS_GZIP_BUDGET_BYTES = 175_000;
 const ENTRY_CSS_GZIP_BUDGET_BYTES = 15_000;
 const PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES = 95_000;

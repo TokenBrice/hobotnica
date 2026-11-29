@@ -513,7 +513,7 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
-export type ThreadSubagentPageRow = OrchestrationV2Subagent & {
+export type ThreadSubagentPageRow = Omit<OrchestrationV2Subagent, "waveId"> & {
   readonly waveId: string | null;
   readonly effort?: string | null;
   readonly toolCallCount?: number;
@@ -1027,6 +1027,11 @@ export function applyToProjection(
   };
 
   switch (event.type) {
+    case "wave.created":
+    case "wave.member.launched":
+    case "wave.member.settled":
+    case "wave.settled":
+      return projection;
     case "thread.pull-request-link-updated":
       return {
         ...projection,
@@ -6780,11 +6785,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               readonly subagent_id: string;
               readonly run_id: string;
               readonly sort_at: string;
+              readonly wave_id: string | null;
             }>`
               SELECT
                 subagent_id,
                 run_id,
-                COALESCE(started_at, updated_at) AS sort_at
+                COALESCE(started_at, updated_at) AS sort_at,
+                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.waveId') END AS wave_id
               FROM orchestration_v2_projection_subagents
               WHERE thread_id = ${input.threadId}
                 AND run_id IN (SELECT value FROM json_each(${encodedRunIds}))
@@ -6831,6 +6838,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               runSubagentIds.set(row.run_id, ids);
             }
             ids.add(row.subagent_id);
+            if (row.wave_id !== null) {
+              waveBySubagentId.set(row.subagent_id, row.wave_id);
+              continue;
+            }
             let list = runSubagentsSorted.get(row.run_id);
             if (list === undefined) {
               list = [];
@@ -6859,7 +6870,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             let inDelegationBurst = false;
             for (const item of items) {
               if (item.type === "subagent" && item.subagent_id !== null) {
-                if (!waveBySubagentId.has(item.subagent_id)) {
+                if (subIds.has(item.subagent_id) && !waveBySubagentId.has(item.subagent_id)) {
                   if (!inDelegationBurst) {
                     batchIndex += 1;
                     inDelegationBurst = true;
@@ -7292,9 +7303,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           return {
             ...subagent,
             waveId:
-              subagent.runId === null
+              subagent.waveId ??
+              (subagent.runId === null
                 ? null
-                : (waveBySubagentId.get(subagent.id) ?? `${subagent.runId}:wave-1`),
+                : (waveBySubagentId.get(subagent.id) ?? `${subagent.runId}:wave-1`)),
             effort,
             toolCallCount,
             failureSummary:

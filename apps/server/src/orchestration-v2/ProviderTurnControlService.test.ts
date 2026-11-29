@@ -1,3 +1,6 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
@@ -133,6 +136,8 @@ function makeProjection(input: {
 
 function layerProjectionStore(
   getProviderControlContext: ProjectionStore.ProjectionStoreV2["Service"]["getProviderControlContext"],
+  getThread: ProjectionStore.ProjectionStoreV2["Service"]["getThread"] = () =>
+    Effect.die("unused getThread"),
 ) {
   return Layer.succeed(
     ProjectionStore.ProjectionStoreV2,
@@ -154,7 +159,7 @@ function layerProjectionStore(
       getThreadTitles: () => Effect.die("unused getThreadTitles"),
       getThreadLinkMetadata: () => Effect.die("unused getThreadLinkMetadata"),
       findGuestShareThreadId: () => Effect.die("unused findGuestShareThreadId"),
-      getThread: () => Effect.die("unused getThread"),
+      getThread,
       findThread: () => Effect.die("unused findThread"),
       getSettlementCandidates: () => Effect.die("unused getSettlementCandidates"),
       getThreadsWithPullRequests: () => Effect.die("unused getThreadsWithPullRequests"),
@@ -322,6 +327,9 @@ it.effect.each(["terminal event", "timeout"] as const)(
           Layer.mergeAll(
             layerProjection,
             layerSessionManager,
+            NodeServices.layer,
+            ServerSettings.layerTest(),
+            Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
             Layer.mock(EventSink.EventSinkV2)({
               latestSequence: () => Effect.succeed(10),
               stream: (input) =>
@@ -415,7 +423,11 @@ it.effect.each(["terminal event", "timeout"] as const)(
     }),
 );
 
-it.effect("steers a running turn with its sender attribution", () =>
+it.effect.each([
+  { source: "agent", muted: false },
+  { source: "user", muted: false },
+  { source: "user", muted: true },
+] as const)("steers a $source message with roster muted: $muted", ({ source, muted }) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
     const threadId = ThreadId.make("thread:steer-app-context");
@@ -440,27 +452,45 @@ it.effect("steers a running turn with its sender attribution", () =>
     const layerControl = ProviderTurnControlService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
-          layerProjectionStore(() =>
-            Effect.succeed({
-              providerThread,
-              providerTurn: projection.providerTurns[0],
-              attempt: projection.attempts[0],
-              message: {
-                id: MessageId.make("message:steer-app-context"),
-                text: "What did the app report?",
-                attachments: [],
-                createdBy: "agent",
-                creationSource: "mcp",
-                senderThreadId: ThreadId.make("thread:steer-sender"),
-              } as unknown as NonNullable<
-                ProjectionStore.ProjectionProviderControlContext["message"]
-              >,
-              run: {
-                id: RunId.make("run:steer-app-context"),
-                status: "running",
-                activeAttemptId: attemptId,
-              } as OrchestrationV2Run,
-            }),
+          NodeServices.layer,
+          ServerSettings.layerTest({
+            teamRosters: [
+              {
+                id: "review",
+                name: "Review Council",
+                keywords: ["council"],
+                seats: [{ id: "reviewer", label: "Reviewer" }],
+              },
+            ],
+          }),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          layerProjectionStore(
+            () =>
+              Effect.succeed({
+                providerThread,
+                providerTurn: projection.providerTurns[0],
+                attempt: projection.attempts[0],
+                message: {
+                  id: MessageId.make("message:steer-app-context"),
+                  text: "What did the council report?",
+                  attachments: [],
+                  role: "user",
+                  createdBy: source,
+                  creationSource: source === "agent" ? "mcp" : "web",
+                  ...(source === "agent"
+                    ? { senderThreadId: ThreadId.make("thread:steer-sender") }
+                    : {}),
+                  ...(muted ? { suppressedRosterIds: ["review"] } : {}),
+                } as unknown as NonNullable<
+                  ProjectionStore.ProjectionProviderControlContext["message"]
+                >,
+                run: {
+                  id: RunId.make("run:steer-app-context"),
+                  status: "running",
+                  activeAttemptId: attemptId,
+                } as OrchestrationV2Run,
+              }),
+            () => Effect.succeed(projection.thread),
           ),
           layerSessions(sessionId, runtime),
           Layer.mock(EventSink.EventSinkV2)({}),
@@ -480,9 +510,19 @@ it.effect("steers a running turn with its sender attribution", () =>
     }).pipe(Effect.provide(layerControl));
 
     assert.equal(steered.length, 1);
-    assert.equal(
-      steered[0]!.message.text,
-      '[Hobotnica: the agent in thread "thread:steer-sender" sent this message, not the user.]\n\nWhat did the app report?',
-    );
+    const text = steered[0]!.message.text;
+    if (source === "agent") {
+      assert.equal(
+        text,
+        '[Hobotnica: the agent in thread "thread:steer-sender" sent this message, not the user.]\n\nWhat did the council report?',
+      );
+    } else if (muted) {
+      assert.equal(text, "What did the council report?");
+    } else {
+      assert.include(
+        text,
+        `<hobotnica_matched_rosters>\nThe user's message mentions these configured team rosters: "review".`,
+      );
+    }
   }),
 );

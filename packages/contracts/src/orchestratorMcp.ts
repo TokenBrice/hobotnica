@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { WaveWakePolicy } from "./settings.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
@@ -201,6 +202,58 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
+
+const WaveTaskTarget = Schema.Struct({
+  providerInstanceId: Schema.optional(ProviderInstanceId),
+  driverKind: Schema.optional(ProviderDriverKind),
+  model: Schema.optional(TrimmedNonEmptyString),
+  options: Schema.optional(OrchestratorMcpTargetOptions),
+  environmentId: Schema.optional(EnvironmentId),
+  projectId: Schema.optional(ProjectId),
+});
+
+const WaveTask = Schema.Struct({
+  task: OrchestratorMcpPrompt,
+  title: Schema.optional(OrchestratorMcpTitle),
+  role: Schema.optional(OrchestratorMcpTaskRole),
+  target: Schema.optional(WaveTaskTarget),
+  isolation: Schema.optional(Schema.Literals(["shared", "worktree"])),
+  runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
+  interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+});
+
+export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
+  clientRequestId: OrchestratorMcpClientRequestId,
+  title: Schema.optional(OrchestratorMcpTitle),
+  roster: Schema.optional(TrimmedNonEmptyString),
+  brief: Schema.optional(OrchestratorMcpPrompt),
+  seatBriefs: Schema.optional(
+    Schema.Array(OrchestratorMcpPrompt).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  ),
+  tasks: Schema.optional(
+    Schema.Array(WaveTask).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  ),
+  maxParallel: Schema.optional(PositiveInt),
+  wakePolicy: Schema.optional(WaveWakePolicy),
+}).check(
+  Schema.makeFilter((input) =>
+    input.tasks !== undefined
+      ? (input.roster === undefined &&
+          input.brief === undefined &&
+          input.seatBriefs === undefined) ||
+        "Pass tasks alone, or a roster with brief or seatBriefs."
+      : (input.roster !== undefined &&
+          (input.brief === undefined) !== (input.seatBriefs === undefined)) ||
+        "Pass a roster and exactly one of brief or seatBriefs.",
+  ),
+);
+export type OrchestratorMcpDelegateWaveInput = typeof OrchestratorMcpDelegateWaveInput.Type;
+
+export const OrchestratorMcpDelegateWaveResult = Schema.Struct({
+  waveId: Schema.String,
+  memberCount: PositiveInt,
+});
+export type OrchestratorMcpDelegateWaveResult = typeof OrchestratorMcpDelegateWaveResult.Type;
 
 // Set only on results for still-running tasks whose completion will wake the parent.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
@@ -710,6 +763,24 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   /** Set to `"any"` when a multi-word `search` matched nothing with all terms and broadened to any term. */
   searchMatchMode: Schema.optional(Schema.Literal("any")),
   providers: Schema.Array(OrchestratorMcpProviderCapability),
+  rosters: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        keywords: Schema.Array(Schema.String),
+        seatCount: NonNegativeInt,
+        seats: Schema.Array(
+          Schema.Struct({
+            label: Schema.String,
+            count: PositiveInt,
+            providerInstanceId: Schema.optional(ProviderInstanceId),
+            model: Schema.optional(Schema.String),
+          }),
+        ),
+      }),
+    ),
+  ),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,

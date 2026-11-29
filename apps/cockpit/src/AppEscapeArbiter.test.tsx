@@ -315,4 +315,94 @@ describe("App topmost-layer Escape arbiter", () => {
     pressEscape();
     expect(useCockpitStore.getState().compareOpen).toBe(false);
   });
+
+  it("asks before discarding dirty Teams roster edits on Escape, and Escape dismisses the prompt", async () => {
+    useCockpitStore.setState({ providers: [], updateSettings: vi.fn() });
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    await act(async () => {
+      useCockpitStore.getState().openSettingsModal("teams");
+      await vi.dynamicImportSettled();
+    });
+    const newRoster = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("New roster"),
+    )!;
+    act(() => {
+      newRoster.click();
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+    act(() => {
+      const name = container.querySelector<HTMLInputElement>('[aria-label="Roster name"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        name,
+        "Review Council",
+      );
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+    const prompt = () => container.querySelector('[role="alertdialog"]');
+
+    pressEscape();
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
+    expect(prompt()?.textContent).toContain("Discard unsaved roster edits?");
+
+    pressEscape();
+    expect(prompt()).toBeNull();
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
+
+    pressEscape();
+    const discard = Array.from(prompt()!.querySelectorAll("button")).find(
+      (button) => button.textContent === "Discard",
+    )!;
+    act(() => {
+      discard.click();
+    });
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+
+    await act(async () => {
+      useCockpitStore.getState().openSettingsModal("teams");
+      await vi.dynamicImportSettled();
+    });
+    act(() => {
+      Array.from(container.querySelectorAll("button"))
+        .find((button) => button.textContent?.includes("New roster"))!
+        .click();
+    });
+    pressEscape();
+    expect(prompt()).toBeNull();
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
+  });
+
+  it("closes a context menu, then the Save as roster dialog, then the settings modal beneath", async () => {
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    await act(async () => {
+      useCockpitStore.getState().openSettingsModal();
+      useCockpitStore.getState().openSaveRosterDialog({ threadId: "thread-1", waveId: "wave-1" });
+      await vi.dynamicImportSettled();
+    });
+    act(() => {
+      openContextMenu(24, 24, {
+        kind: "custom",
+        label: "Test menu",
+        items: [{ kind: "action", id: "noop", label: "Noop", onSelect: vi.fn() }],
+      });
+    });
+
+    pressEscape();
+    expect(getContextMenuState()).toBeNull();
+    expect(useCockpitStore.getState().saveRosterTarget).not.toBeNull();
+
+    pressEscape();
+    expect(useCockpitStore.getState().saveRosterTarget).toBeNull();
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
+
+    pressEscape();
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
+  });
 });

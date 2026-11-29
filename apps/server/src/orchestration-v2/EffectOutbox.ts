@@ -33,6 +33,15 @@ import { forkParked } from "../serverActivation.ts";
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
+    type: Schema.Literal("wave.member.launch"),
+    waveId: Schema.String,
+    seatIndex: NonNegativeInt,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("wave.member.prepare"),
+    runId: RunId,
+  }),
+  Schema.Struct({
     type: Schema.Literal("provider-runtime.continue"),
     sourceRunId: RunId,
     processLossCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
@@ -136,6 +145,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
 
 export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
+  "wave.member.launch",
+  "wave.member.prepare",
   "provider-runtime.continue",
   "provider-session.detach",
   "run.finalize",
@@ -227,6 +238,10 @@ export interface EffectOutboxV2Shape {
     messageId: MessageId,
   ) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
   /** True while a steering delivery for this thread is still pending or running on the outbox lane. */
+  readonly ownsWavePreparation: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly hasUnsettledSteer: (threadId: ThreadId) => Effect.Effect<boolean, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
     readonly threadId: ThreadId;
@@ -496,6 +511,21 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             isEffectOutboxError(cause)
               ? cause
               : new EffectOutboxError({ operation: "first-steer", cause }),
+          ),
+        ),
+      ownsWavePreparation: (threadId, runId) =>
+        sql<{ readonly effect_id: string }>`
+          SELECT effect_id FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId}
+            AND effect_type = 'wave.member.prepare'
+            AND status IN ('pending', 'running')
+            AND json_extract(payload_json, '$.runId') = ${runId}
+          LIMIT 1
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(
+            (cause) => new EffectOutboxError({ operation: "owns-wave-preparation", cause }),
           ),
         ),
       hasUnsettledSteer: (threadId) =>

@@ -50,14 +50,14 @@ For custom workspace generation (e.g. per-thread build dirs or submodule setup),
 
 `create` runs in the project folder (10-minute timeout, serialized per project) with these environment variables:
 
-| Variable                          | Value                                         |
-| --------------------------------- | --------------------------------------------- |
-| `HOBOTNICA_PROJECT_ROOT`          | The project folder.                           |
-| `HOBOTNICA_WORKTREE_ROOT`         | Empty folder to populate for this thread.     |
-| `HOBOTNICA_WORKTREE_PROJECT_PATH` | Target path for the project folder inside it. |
-| `HOBOTNICA_WORKTREE_BRANCH`       | The thread's branch name.                     |
-| `HOBOTNICA_WORKTREE_BASE`         | Base branch, or empty if none.                |
-| `HOBOTNICA_WORKTREE_REPOSITORIES` | Selected repositories, one path per line.     |
+| Variable                          | Value                                                 |
+| --------------------------------- | ----------------------------------------------------- |
+| `HOBOTNICA_PROJECT_ROOT`          | The project folder.                                   |
+| `HOBOTNICA_WORKTREE_ROOT`         | Empty folder to populate for this thread.             |
+| `HOBOTNICA_WORKTREE_PROJECT_PATH` | Target path for the project folder inside it.         |
+| `HOBOTNICA_WORKTREE_BRANCH`       | The thread's branch name.                             |
+| `HOBOTNICA_WORKTREE_BASE`         | Base ref, pinned commit for a wave, or empty if none. |
+| `HOBOTNICA_WORKTREE_REPOSITORIES` | Selected repositories, one path per line.             |
 
 Requirements for layout scripts:
 

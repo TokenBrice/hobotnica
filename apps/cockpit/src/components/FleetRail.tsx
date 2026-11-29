@@ -1114,6 +1114,16 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
             const waveDisplayLabel = deriveWaveDisplayLabel(wave);
             const showTopic = waveDisplayLabel !== wave.label;
             const waveCompletedAtMs = resolveWaveCompletedAtMs(wave);
+            const waveCountsSummary = [
+              wave.activeCount > 0 ? `${wave.activeCount} active` : null,
+              wave.completedCount > 0 ? `${wave.completedCount} done` : null,
+              wave.failedCount > 0 ? `${wave.failedCount} failed` : null,
+              wave.needsYouCount > 0 ? `${wave.needsYouCount} needs you` : null,
+            ]
+              .filter((part) => part !== null)
+              .join(" · ");
+            const showCompare = wave.totalCount >= 2;
+            const showStopWave = wave.activeCount > 0;
 
             return (
               <section
@@ -1133,7 +1143,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                       waveHeaderRefs.current.delete(wave.waveId);
                     }
                   }}
-                  className="group/wave flex items-center gap-1 px-1.5 py-1"
+                  className="group/wave relative flex items-center gap-1 px-1.5 py-1"
                 >
                   <button
                     type="button"
@@ -1147,7 +1157,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                         },
                       }))
                     }
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] text-left"
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 overflow-hidden rounded-[var(--radius-control)] text-left"
                   >
                     {isExpanded ? (
                       <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
@@ -1162,7 +1172,11 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                         · {waveDisplayLabel}
                       </span>
                     ) : null}
-                    <span className="tabular-nums flex shrink-0 items-center gap-1.5 font-mono text-2xs text-[var(--ink-muted)]">
+                    <span
+                      data-wave-counts=""
+                      title={waveCountsSummary || undefined}
+                      className="tabular-nums flex min-w-0 items-center gap-1.5 overflow-hidden font-mono text-2xs whitespace-nowrap text-[var(--ink-muted)]"
+                    >
                       {wave.activeCount > 0 ? (
                         <span className="text-[var(--status-working)]">
                           {wave.activeCount} active
@@ -1189,27 +1203,40 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                     className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
                   />
 
-                  {wave.totalCount >= 2 ? (
-                    <button
-                      type="button"
-                      aria-label={`Compare ${wave.label}`}
-                      onClick={() => openCompareWithKeys(threadId, waveAllAgentKeys)}
-                      className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] opacity-0 group-focus-within/wave:opacity-100 group-hover/wave:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100"
+                  {showCompare || showStopWave ? (
+                    <div
+                      data-wave-actions=""
+                      className="pointer-events-none absolute inset-y-0 right-1 flex rounded-[var(--radius-control)] bg-[var(--surface-rail)] opacity-0 group-focus-within/wave:pointer-events-auto group-focus-within/wave:opacity-100 group-hover/wave:pointer-events-auto group-hover/wave:opacity-100"
                     >
-                      <Columns2 className="h-3 w-3" />
-                    </button>
-                  ) : null}
+                      <div
+                        className={`flex items-center gap-0.5 rounded-[var(--radius-control)] pl-1 ${
+                          isHighlighted ? "bg-[var(--surface-active)]/60" : ""
+                        }`}
+                      >
+                        {showCompare ? (
+                          <button
+                            type="button"
+                            aria-label={`Compare ${wave.label}`}
+                            onClick={() => openCompareWithKeys(threadId, waveAllAgentKeys)}
+                            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                          >
+                            <Columns2 className="h-3 w-3" />
+                          </button>
+                        ) : null}
 
-                  {wave.activeCount > 0 ? (
-                    <button
-                      type="button"
-                      disabled={isStoppingWave}
-                      onClick={() => void handleStopWave(wave.waveId)}
-                      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 text-2xs font-medium text-[var(--ink-muted)] opacity-0 group-focus-within/wave:opacity-100 group-hover/wave:opacity-100 hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] focus-visible:opacity-100 disabled:opacity-40"
-                    >
-                      <Square className="h-2.5 w-2.5" />
-                      {isStoppingWave ? "Stopping..." : "Stop Wave"}
-                    </button>
+                        {showStopWave ? (
+                          <button
+                            type="button"
+                            disabled={isStoppingWave}
+                            onClick={() => void handleStopWave(wave.waveId)}
+                            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
+                          >
+                            <Square className="h-2.5 w-2.5" />
+                            {isStoppingWave ? "Stopping..." : "Stop Wave"}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
                   ) : null}
                 </div>
 

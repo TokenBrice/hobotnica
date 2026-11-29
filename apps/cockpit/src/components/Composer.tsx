@@ -8,7 +8,9 @@ import type {
   WireProviderStatus,
   WireRuntimeMode,
   WireSendableChatAttachment,
+  WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { matchRosters, resolveRosters } from "@hobotnica/shared/rosterMatch";
 import {
   ArrowUp,
   Check,
@@ -24,6 +26,7 @@ import {
 } from "lucide-react";
 import {
   memo,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -80,6 +83,7 @@ export interface ComposerSubmitPayload {
   readonly intent: ComposerSendIntent;
   readonly modelSelection: WireModelSelection | null;
   readonly freshContext: boolean;
+  readonly suppressedRosterIds?: ReadonlyArray<string>;
 }
 
 export interface ComposerProps {
@@ -90,6 +94,7 @@ export interface ComposerProps {
   readonly runtimeMode?: WireRuntimeMode | undefined;
   readonly interactionMode: WireProviderInteractionMode;
   readonly cwd?: string | null | undefined;
+  readonly projectId?: string | null | undefined;
   readonly hasActiveRun: boolean;
   readonly canSubmit?: boolean | undefined;
   readonly placeholder?: string | undefined;
@@ -115,6 +120,21 @@ interface PermissionsPillProps {
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [] };
 const EMPTY_PENDING_UPLOADS: ReadonlyArray<PendingDraftUpload> = [];
+const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
+const EMPTY_IDS: ReadonlyArray<string> = [];
+
+function rosterSeatCount(roster: WireTeamRoster): number {
+  return roster.seats.reduce((total, seat) => total + (seat.count ?? 1), 0);
+}
+
+function rosterSeatSummary(seat: WireTeamRoster["seats"][number]): string {
+  const options = (seat.target?.options ?? []).map(
+    (option) => `${option.id} ${String(option.value)}`,
+  );
+  return [seat.target?.model ?? "inherit model", ...options, seat.isolation ?? "shared"].join(
+    " · ",
+  );
+}
 const MAX_LOCAL_PREVIEW_CACHE = 64;
 
 const localAttachmentPreviewUrls = new Map<string, string>();
@@ -391,6 +411,7 @@ export const Composer = memo(function Composer({
   runtimeMode,
   interactionMode,
   cwd,
+  projectId,
   hasActiveRun,
   canSubmit = true,
   placeholder,
@@ -430,8 +451,10 @@ export const Composer = memo(function Composer({
   const [slashIndex, setSlashIndex] = useState(0);
   const [dismissedSlash, setDismissedSlash] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [inspectedRosterId, setInspectedRosterId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slashMenuRef = useRef<HTMLDivElement | null>(null);
+  const rosterPopoverRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef(0);
 
   const uploadingItems = useMemo(
@@ -529,16 +552,68 @@ export const Composer = memo(function Composer({
     providerSlashCommands,
     slashQuery,
   ]);
+  const localTeamRosters = settings?.teamRosters ?? EMPTY_ROSTERS;
+  const rosterProjectId = projectId ?? activeThreadProjectId;
+  const repoTeamRosters = useCockpitStore((state) =>
+    rosterProjectId === null
+      ? EMPTY_ROSTERS
+      : (state.shell.projectsById[rosterProjectId]?.repoTeamRosters ?? EMPTY_ROSTERS),
+  );
+  const teamRosters = useMemo(
+    () => resolveRosters(localTeamRosters, repoTeamRosters),
+    [localTeamRosters, repoTeamRosters],
+  );
+  const suppressedRosterIds = storedDraft.suppressedRosterIds ?? EMPTY_IDS;
+  const deferredDraftText = useDeferredValue(storedDraft.text);
+  const matchedRosters = useMemo(
+    () =>
+      teamRosters.length === 0
+        ? EMPTY_ROSTERS
+        : matchRosters(deferredDraftText, localTeamRosters, repoTeamRosters, suppressedRosterIds),
+    [deferredDraftText, localTeamRosters, repoTeamRosters, suppressedRosterIds, teamRosters],
+  );
+  const inspectedRoster = matchedRosters.find((roster) => roster.id === inspectedRosterId) ?? null;
+  const rosterPopoverOpen = inspectedRoster !== null;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- dismisses the seat popover on pointer presses outside it and its chips
+  useEffect(() => {
+    if (!rosterPopoverOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (rosterPopoverRef.current?.contains(target) || target.closest("[data-matched-roster]")) {
+        return;
+      }
+      setInspectedRosterId(null);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [rosterPopoverOpen]);
+
+  const rosterMention = slashQuery === null ? /(?:^|\s)@([^\s@]*)$/u.exec(storedDraft.text) : null;
+  const rosterQuery = rosterMention?.[1]?.toLowerCase() ?? null;
+  const rosterOptions =
+    rosterQuery === null || dismissedSlash
+      ? EMPTY_ROSTERS
+      : teamRosters.filter(
+          (roster) =>
+            roster.keywords.length > 0 &&
+            [roster.id, roster.name, ...roster.keywords].some((value) =>
+              value.toLowerCase().includes(rosterQuery),
+            ),
+        );
   const showSlashMenu = slashQuery !== null && !dismissedSlash && slashCommands.length > 0;
-  const clampedSlashIndex = Math.min(slashIndex, Math.max(0, slashCommands.length - 1));
+  const showRosterMenu = rosterOptions.length > 0;
+  const menuLength = showSlashMenu ? slashCommands.length : rosterOptions.length;
+  const clampedSlashIndex = Math.min(slashIndex, Math.max(0, menuLength - 1));
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scrolls keyboard-selected slash command option into view inside the bounded menu
   useEffect(() => {
-    if (!showSlashMenu) return;
+    if (!showSlashMenu && !showRosterMenu) return;
     slashMenuRef.current
       ?.querySelector<HTMLElement>(`[data-slash-index="${clampedSlashIndex}"]`)
       ?.scrollIntoView?.({ block: "nearest" });
-  }, [clampedSlashIndex, showSlashMenu]);
+  }, [clampedSlashIndex, showRosterMenu, showSlashMenu]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- resets inline textarea height on empty draft and resizes smoothly when CSS field-sizing: content is unsupported
   useLayoutEffect(() => {
@@ -666,6 +741,23 @@ export const Composer = memo(function Composer({
     textareaRef.current?.focus();
   };
 
+  const applyRosterSelection = (roster: WireTeamRoster) => {
+    const keyword = roster.keywords[0];
+    if (keyword === undefined || rosterMention === null) return;
+    const atIndex = storedDraft.text.length - (rosterMention[1]?.length ?? 0) - 1;
+    setDismissedSlash(false);
+    updateDraft({
+      text: `${storedDraft.text.slice(0, atIndex)}${keyword} `,
+      suppressedRosterIds: suppressedRosterIds.filter((id) => id !== roster.id),
+    });
+    textareaRef.current?.focus();
+  };
+
+  const muteRoster = (rosterId: string) => {
+    if (inspectedRosterId === rosterId) setInspectedRosterId(null);
+    updateDraft({ suppressedRosterIds: [...suppressedRosterIds, rosterId] });
+  };
+
   const uploadFiles = (files: ReadonlyArray<File>) => {
     if (files.length === 0) return;
     for (const file of files) {
@@ -777,6 +869,7 @@ export const Composer = memo(function Composer({
         intent,
         modelSelection: effectiveSelection,
         freshContext,
+        ...(suppressedRosterIds.length > 0 ? { suppressedRosterIds } : {}),
       });
 
       const cleanedOptions = effectiveSelection?.options
@@ -808,15 +901,21 @@ export const Composer = memo(function Composer({
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
 
-    if (showSlashMenu) {
+    if (event.key === "Escape" && inspectedRoster !== null && !showSlashMenu && !showRosterMenu) {
+      event.preventDefault();
+      setInspectedRosterId(null);
+      return;
+    }
+
+    if (showSlashMenu || showRosterMenu) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setSlashIndex((prev) => (prev + 1) % slashCommands.length);
+        setSlashIndex((prev) => (prev + 1) % menuLength);
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setSlashIndex((prev) => (prev - 1 + slashCommands.length) % slashCommands.length);
+        setSlashIndex((prev) => (prev - 1 + menuLength) % menuLength);
         return;
       }
       if (event.key === "Escape") {
@@ -825,10 +924,16 @@ export const Composer = memo(function Composer({
         return;
       }
       if (event.key === "Enter" || event.key === "Tab") {
-        const picked = slashCommands[clampedSlashIndex];
-        if (picked) {
+        const pickedCommand = showSlashMenu ? slashCommands[clampedSlashIndex] : undefined;
+        const pickedRoster = showSlashMenu ? undefined : rosterOptions[clampedSlashIndex];
+        if (pickedCommand) {
           event.preventDefault();
-          applySlashCommandSelection(picked);
+          applySlashCommandSelection(pickedCommand);
+          return;
+        }
+        if (pickedRoster) {
+          event.preventDefault();
+          applyRosterSelection(pickedRoster);
           return;
         }
       }
@@ -849,7 +954,10 @@ export const Composer = memo(function Composer({
   const submitDisabled = !hasContent || submitting || !canSubmit || hasBlockingAttachments;
   const textareaStyle = { fieldSizing: "content" } as CSSProperties;
   const showAttachmentStrip =
-    freshContext || storedDraft.attachments.length > 0 || pendingUploads.length > 0;
+    freshContext ||
+    storedDraft.attachments.length > 0 ||
+    pendingUploads.length > 0 ||
+    matchedRosters.length > 0;
 
   const shouldRenderFullPermissionsPill =
     runtimeMode !== undefined &&
@@ -915,6 +1023,75 @@ export const Composer = memo(function Composer({
                   {cmd.source}
                 </span>
               </button>
+            ))}
+          </div>
+        ) : showRosterMenu ? (
+          <div
+            ref={slashMenuRef}
+            role="listbox"
+            aria-label="Team rosters"
+            className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
+          >
+            {rosterOptions.map((roster, idx) => (
+              <button
+                key={roster.id}
+                data-slash-index={idx}
+                type="button"
+                role="option"
+                aria-selected={idx === clampedSlashIndex}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  applyRosterSelection(roster);
+                }}
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-xs transition-colors ${
+                  idx === clampedSlashIndex
+                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                    : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 font-semibold text-[var(--ink-primary)]">
+                    {roster.name}
+                  </span>
+                  <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
+                    {roster.keywords.join(", ")}
+                  </span>
+                </span>
+                <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-muted)] uppercase">
+                  {rosterSeatCount(roster)} seats
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : inspectedRoster !== null ? (
+          <div
+            ref={rosterPopoverRef}
+            role="dialog"
+            aria-label={`${inspectedRoster.name} seats`}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              setInspectedRosterId(null);
+            }}
+            className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
+          >
+            {inspectedRoster.seats.map((seat) => (
+              <div
+                key={seat.id}
+                className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-xs text-[var(--ink-secondary)]"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 font-semibold text-[var(--ink-primary)]">
+                    {seat.label}
+                  </span>
+                  <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
+                    {rosterSeatSummary(seat)}
+                  </span>
+                </span>
+                <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-muted)] uppercase">
+                  ×{seat.count ?? 1}
+                </span>
+              </div>
             ))}
           </div>
         ) : null}
@@ -1006,6 +1183,33 @@ export const Composer = memo(function Composer({
                   </button>
                 </span>
               ) : null}
+
+              {matchedRosters.map((roster) => (
+                <span
+                  key={roster.id}
+                  data-matched-roster={roster.id}
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-primary)]"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={inspectedRosterId === roster.id}
+                    onClick={() =>
+                      setInspectedRosterId((current) => (current === roster.id ? null : roster.id))
+                    }
+                    className="cursor-pointer"
+                  >
+                    Matched: {roster.name} · {rosterSeatCount(roster)} seats
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => muteRoster(roster.id)}
+                    aria-label={`Mute ${roster.name} for this message`}
+                    className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
 
               {storedDraft.attachments.map((attachment) => {
                 const removeButton = (
@@ -1142,7 +1346,11 @@ export const Composer = memo(function Composer({
             onChange={(event) => {
               setDismissedSlash(false);
               setSlashIndex(0);
-              updateDraft({ text: event.target.value });
+              updateDraft(
+                event.target.value === ""
+                  ? { text: "", suppressedRosterIds: [] }
+                  : { text: event.target.value },
+              );
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}

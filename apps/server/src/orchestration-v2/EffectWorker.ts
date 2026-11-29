@@ -1,3 +1,5 @@
+import * as ThreadLaunchService from "./ThreadLaunchService.ts";
+import { waveSeatCommandId } from "./WaveCoordinator.ts";
 import { CommandId, type RunId } from "@hobotnica/contracts";
 import { latestExecutedRun } from "@hobotnica/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
@@ -106,6 +108,9 @@ export interface OrchestrationEffectExecutorV2Shape {
     effect: EffectOutbox.OrchestrationEffectV2,
     options?: { readonly willRetry: boolean },
   ) => Effect.Effect<void, OrchestrationEffectExecutionError>;
+  readonly onExhausted?: (
+    effect: EffectOutbox.OrchestrationEffectV2,
+  ) => Effect.Effect<void, OrchestrationEffectExecutionError>;
   readonly onSettled?: (
     effect: EffectOutbox.OrchestrationEffectV2,
     outcome: "succeeded" | "failed",
@@ -149,6 +154,7 @@ export const layerExecutor: Layer.Layer<
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
     const settlementCleanup = yield* Effect.serviceOption(ThreadSettlementCleanup);
+    const threadLaunch = yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService);
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -187,9 +193,82 @@ export const layerExecutor: Layer.Layer<
         ),
       );
     return OrchestrationEffectExecutorV2.of({
+      onExhausted: Effect.fn("OrchestrationEffectExecutorV2.onExhausted")(function* (effect) {
+        if (effect.request.type !== "wave.member.launch") return;
+        const { waveId, seatIndex } = effect.request;
+        yield* threads
+          .dispatch({
+            type: "wave.member.launch",
+            commandId: CommandId.make(`${waveSeatCommandId(waveId, seatIndex)}:failed`),
+            parentThreadId: effect.threadId,
+            waveId,
+            seatIndex,
+            launchFailed: true,
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationEffectExecutionError({
+                  effectId: effect.id,
+                  effectType: effect.request.type,
+                  cause,
+                }),
+            ),
+          );
+      }),
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
         switch (effect.request.type) {
+          case "wave.member.launch": {
+            const { waveId, seatIndex } = effect.request;
+            return threads
+              .dispatch({
+                type: "wave.member.launch",
+                commandId: waveSeatCommandId(waveId, seatIndex),
+                parentThreadId: effect.threadId,
+                waveId,
+                seatIndex,
+                finalAttempt: !willRetry,
+              })
+              .pipe(
+                Effect.asVoid,
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationEffectExecutionError({
+                      effectId: effect.id,
+                      effectType: effect.request.type,
+                      cause,
+                    }),
+                ),
+              );
+          }
+          case "wave.member.prepare": {
+            if (Option.isNone(threadLaunch)) {
+              return Effect.fail(
+                new OrchestrationEffectExecutionError({
+                  effectId: effect.id,
+                  effectType: effect.request.type,
+                  cause: "Workspace preparation service is unavailable.",
+                }),
+              );
+            }
+            return threadLaunch.value
+              .prepareWaveRun({
+                commandId: effect.commandId,
+                threadId: effect.threadId,
+                runId: effect.request.runId,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationEffectExecutionError({
+                      effectId: effect.id,
+                      effectType: effect.request.type,
+                      cause,
+                    }),
+                ),
+              );
+          }
           case "provider-runtime.continue": {
             const sourceRunId = effect.request.sourceRunId;
             return continueRestartedRun({
@@ -429,6 +508,9 @@ export const layerExecutor: Layer.Layer<
                             }
                           : {}),
                         text: message.text,
+                        ...(message.suppressedRosterIds === undefined
+                          ? {}
+                          : { suppressedRosterIds: message.suppressedRosterIds }),
                         ...(message.context ? { context: message.context } : {}),
                         attachments: message.attachments,
                         ...(error.steerDeclined && effect.request.modelSelection !== undefined
@@ -1047,9 +1129,17 @@ export const layerWithOptions = (
             : terminalSteerFailure ||
                 terminalRestartTimeout ||
                 (effect.attemptCount >= maxAttempts &&
+                  effect.request.type !== "wave.member.prepare" &&
                   (!ownsStartingRun(effect.request.type) || cannotSettleRun(exit.cause)))
               ? ("failed" as const)
               : null;
+          if (settledOutcome === "failed") {
+            yield* (
+              executor
+                .onExhausted?.(effect)
+                .pipe(Effect.onError((cause) => requeueClaim(effect, cause))) ?? Effect.void
+            );
+          }
           const updated =
             settledOutcome === "succeeded"
               ? yield* outbox

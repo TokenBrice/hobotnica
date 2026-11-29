@@ -129,7 +129,9 @@ describe("runMigrations", () => {
           SELECT name, type, rootpage, sql FROM sqlite_schema ORDER BY name
         `;
         const before = yield* schema;
-        assert.deepEqual(yield* runMigrations(), [[3, "PerformanceHotQueryIndexes"]]);
+        assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 3 }), [
+          [3, "PerformanceHotQueryIndexes"],
+        ]);
         const after = yield* schema;
         const originalNames = new Set(before.map((row) => row.name));
         assert.deepEqual(
@@ -139,6 +141,30 @@ describe("runMigrations", () => {
         const added = after.filter((row) => !originalNames.has(row.name));
         assert.lengthOf(added, 5);
         assert.isTrue(added.every((row) => row.type === "index"));
+        assert.deepEqual(yield* runMigrations(), [[4, "Waves"]]);
+        const withWaves = yield* schema;
+        const waveColumns = yield* sql<{ readonly name: string; readonly notnull: number }>`
+          PRAGMA table_info(orchestration_v2_projection_waves)
+        `;
+        assert.deepEqual(
+          waveColumns
+            .filter(({ name }) => name === "parent_run_id" || name === "client_request_id")
+            .map(({ name, notnull }) => [name, notnull]),
+          [
+            ["parent_run_id", 1],
+            ["client_request_id", 1],
+          ],
+        );
+        assert.deepEqual(
+          withWaves.filter((row) => after.some(({ name }) => name === row.name)),
+          after,
+        );
+        assert.deepEqual(
+          withWaves
+            .filter((row) => row.type === "table" && !after.some(({ name }) => name === row.name))
+            .map(({ name }) => name),
+          ["orchestration_v2_projection_wave_members", "orchestration_v2_projection_waves"],
+        );
         assert.deepEqual(
           yield* sql`SELECT payload_json FROM orchestration_v2_projection_threads ORDER BY thread_id`,
           [

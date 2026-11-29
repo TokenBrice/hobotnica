@@ -682,6 +682,8 @@ function CockpitWorkspace() {
         closeContextMenu({ restoreFocus: true });
       } else if (lightboxOpenRef.current) {
         setLightbox(null);
+      } else if (currentState.saveRosterTarget !== null) {
+        currentState.openSaveRosterDialog(null);
       } else if (currentState.settingsModalOpen) {
         currentState.closeSettingsModal();
       } else if (currentState.addProjectModalOpen) {
@@ -836,6 +838,9 @@ function CockpitWorkspace() {
           attachments: payload.attachments,
           ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
           ...(payload.freshContext ? { freshContext: true } : {}),
+          ...(payload.suppressedRosterIds
+            ? { suppressedRosterIds: payload.suppressedRosterIds }
+            : {}),
           deliveryIntent: "steer",
           dispatchMode: { type: "steer_active", targetRunId: activeRunId },
         });
@@ -854,6 +859,9 @@ function CockpitWorkspace() {
           attachments: payload.attachments,
           ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
           ...(payload.freshContext ? { freshContext: true } : {}),
+          ...(payload.suppressedRosterIds
+            ? { suppressedRosterIds: payload.suppressedRosterIds }
+            : {}),
           explicitQueue: true,
           dispatchMode: { type: "queue_after_active" },
         });
@@ -871,6 +879,9 @@ function CockpitWorkspace() {
         attachments: payload.attachments,
         ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
         ...(payload.freshContext ? { freshContext: true } : {}),
+        ...(payload.suppressedRosterIds
+          ? { suppressedRosterIds: payload.suppressedRosterIds }
+          : {}),
         dispatchMode: { type: "start_immediately" },
       });
     },

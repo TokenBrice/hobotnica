@@ -2,6 +2,8 @@ import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpDelegateTaskInput,
+  OrchestratorMcpDelegateWaveInput,
+  OrchestratorMcpDelegateWaveResult,
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpRequestSecretInput,
@@ -57,6 +59,18 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
+
+const DelegateWaveTool = Tool.make("delegate_wave", {
+  description:
+    "Start parallel children from tasks or a roster with brief or seatBriefs. Completion wakes this thread.",
+  parameters: OrchestratorMcpDelegateWaveInput,
+  success: OrchestratorMcpDelegateWaveResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
@@ -271,6 +285,7 @@ const ThreadInterruptTool = Tool.make("hobotnica_thread_interrupt", {
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,
+  DelegateWaveTool,
   TaskStatusTool,
   TaskCancelTool,
   BackgroundWaitTool,

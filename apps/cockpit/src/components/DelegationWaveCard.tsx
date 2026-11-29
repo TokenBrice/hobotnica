@@ -2,6 +2,7 @@ import type {
   WireOrchestrationV2DynamicToolTurnItem,
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
+  WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
@@ -9,13 +10,16 @@ import {
   ChevronRight,
   Columns2,
   Crosshair,
+  Save,
   Wrench,
 } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { FleetAgentEntry, FleetWaveGroup } from "../state/fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
+import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectChildPendingOperatorActionsForRoot } from "../state/shellReducer.ts";
 import {
@@ -27,11 +31,21 @@ import {
   summarizeFleet,
   type AgentStatusDescription,
 } from "../state/subagentFormat.ts";
+import {
+  availableRosterId,
+  rosterFromDraft,
+  seatsFromAgents,
+  slugifyRosterId,
+  validateRosterDraft,
+  type RosterDraft,
+  type RosterSourceAgent,
+} from "../state/teamRosters.ts";
 import { selectPendingOperatorActions } from "../state/threadSync.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { resolveDynamicToolDisplayLabel } from "./CommandRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
+import { RosterEditor } from "./RosterEditor.tsx";
 
 export interface DelegationWaveCardProps {
   readonly threadId: string;
@@ -43,6 +57,7 @@ export interface DelegationWaveCardProps {
 }
 
 const EMPTY_FOLDED_TOOLS: ReadonlyArray<WireOrchestrationV2DynamicToolTurnItem> = [];
+const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const MAX_VISIBLE_AVATARS = 6;
 const MAX_EXPANDED_WAVE_CHILDREN = 4;
 
@@ -510,6 +525,107 @@ const SubagentChildRow = memo(function SubagentChildRow({
   );
 });
 
+function SaveRosterDialog({
+  agents,
+  defaultName,
+  onClose,
+}: {
+  readonly agents: ReadonlyArray<RosterSourceAgent>;
+  readonly defaultName: string;
+  readonly onClose: () => void;
+}) {
+  const providers = useCockpitStore((state) => state.providers);
+  const rosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
+  const settingsLoaded = useCockpitStore((state) => state.settings !== null);
+  const updateSettings = useCockpitStore((state) => state.updateSettings);
+  const [draft, setDraft] = useState<RosterDraft>(() => ({
+    id: availableRosterId(slugifyRosterId(defaultName), rosters),
+    idTouched: false,
+    name: defaultName,
+    keywordsText: "",
+    maxParallelText: "",
+    seats: seatsFromAgents(agents, providers),
+  }));
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  useRestoreFocus(true, nameInputRef);
+
+  const validationError = validateRosterDraft(draft, rosters);
+
+  const handleSave = async () => {
+    if (validationError !== null || saving || !settingsLoaded) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await updateSettings({ patch: { teamRosters: [...rosters, rosterFromDraft(draft)] } });
+      onClose();
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : String(error));
+      setSaving(false);
+    }
+  };
+
+  const body = globalThis.document?.body;
+  if (!body) return null;
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--surface-scrim)] p-4"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Save as roster"
+        tabIndex={-1}
+        onKeyDown={(event) => handleModalFocusTrap(event, dialogRef.current)}
+        className="flex h-[min(640px,calc(100vh-48px))] w-[780px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)] focus:outline-none"
+      >
+        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-popover)] px-4 py-3">
+          <h2 className="truncate text-sm font-semibold text-[var(--ink-primary)]">
+            Save as roster
+          </h2>
+        </header>
+        <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4">
+          <p className="mb-2.5 text-2xs text-[var(--ink-secondary)]">
+            Seats come from this wave. Task prompts are not saved; add a brief template per seat if
+            you want one.
+          </p>
+          <RosterEditor
+            draft={draft}
+            providers={providers}
+            error={saveError ?? validationError}
+            nameInputRef={nameInputRef}
+            onChange={setDraft}
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--hairline-subtle)] px-4 py-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={saving || validationError !== null || !settingsLoaded}
+            onClick={() => void handleSave()}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {saving ? "Saving..." : "Save roster"}
+          </button>
+        </div>
+      </div>
+    </div>,
+    body,
+  );
+}
+
 export const DelegationWaveCard = memo(function DelegationWaveCard({
   threadId,
   wave,
@@ -527,6 +643,12 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const activeThreadProjection = useCockpitStore((state) =>
     state.activeThread.threadId === threadId ? state.activeThread.projection : null,
+  );
+  const openSaveRosterDialog = useCockpitStore((state) => state.openSaveRosterDialog);
+  const saveRosterOpen = useCockpitStore(
+    (state) =>
+      state.saveRosterTarget?.threadId === threadId &&
+      state.saveRosterTarget.waveId === wave.waveId,
   );
 
   const [toolsDrawerOpen, setToolsDrawerOpen] = useState(false);
@@ -872,7 +994,34 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
               {showAllChildren ? "Show fewer" : `Show ${hiddenCount} more`}
             </button>
           ) : null}
+          {wave.agents.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => openSaveRosterDialog({ threadId, waveId: wave.waveId })}
+              className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1 text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <Save className="h-3 w-3" />
+              Save as roster
+            </button>
+          ) : null}
         </div>
+      ) : null}
+
+      {saveRosterOpen ? (
+        <SaveRosterDialog
+          agents={wave.agents.map((agent) => {
+            const agentCwd = resolveAgentCwd(agent, subagentTelemetryByKey, threadsById);
+            return {
+              role: agent.role,
+              providerInstanceId: agent.providerInstanceId,
+              model: agent.model,
+              effort: agent.effort,
+              isolation: agentCwd && parentCwd && agentCwd !== parentCwd ? "worktree" : "shared",
+            };
+          })}
+          defaultName={wave.agents.find((agent) => agent.rosterName)?.rosterName ?? ""}
+          onClose={() => openSaveRosterDialog(null)}
+        />
       ) : null}
 
       {toolsDrawerOpen && foldedTools.length > 0 ? (

@@ -823,7 +823,10 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
           ? existingAtTarget.pendingActions
           : priorEntry.pendingActions
         : base.pendingActions;
-    const waveId = base.waveId ?? assignWaveId(subagent.threadId, subagent.runId, subagent.id);
+    const waveId =
+      subagent.waveId ??
+      base.waveId ??
+      assignWaveId(subagent.threadId, subagent.runId, subagent.id);
     const phase = mapSubagentStatusToPhase(subagent.status, mergedPendingActions.length > 0);
     const isTerminal = !isSubagentActivityPhaseActive(phase);
     const startedAtMs =
@@ -879,6 +882,8 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         projectName = yield* resolveProjectName(projectId, nowMs);
       }
     }
+    const rosterName = subagent.rosterName ?? base.rosterName;
+    const seatIndex = subagent.seatIndex ?? base.seatIndex;
     const next: SubagentTelemetryEntry = {
       ...base,
       key: targetKey,
@@ -888,6 +893,8 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       childThreadId: subagent.childThreadId ?? base.childThreadId,
       origin: subagent.origin,
       waveId,
+      ...(rosterName === undefined ? {} : { rosterName }),
+      ...(seatIndex === undefined ? {} : { seatIndex }),
       title: subagent.title ?? base.title,
       role: base.role ?? subagent.title ?? null,
       providerDriver: subagent.driver,
@@ -1397,7 +1404,9 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       const isQuestion = request.kind === "user_input";
       const kind = isQuestion ? ("question" as const) : ("approval" as const);
       const audience =
-        isQuestion && entry.origin !== "root" ? ("parent" as const) : ("operator" as const);
+        isQuestion && entry.origin !== "root" && entry.seatIndex === undefined
+          ? ("parent" as const)
+          : ("operator" as const);
       const hint = requestSummaryHints.get(request.id);
       const fallbackSummary = isQuestion
         ? "Question awaiting response"

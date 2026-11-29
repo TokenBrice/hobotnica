@@ -628,6 +628,7 @@ it.effect.each([
           runRecoveryOnce: Effect.succeed(false),
         }),
         Layer.mock(EffectOutbox.EffectOutboxV2)({
+          ownsWavePreparation: () => Effect.succeed(false),
           // Three earlier restarts each cut a resend the worker had claimed.
           listByCommandId: () =>
             Effect.succeed(

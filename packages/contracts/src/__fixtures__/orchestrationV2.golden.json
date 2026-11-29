@@ -664,6 +664,19 @@
                 "runOnWorktreeCreate": true
               }
             ],
+            "repoTeamRosters": [
+              {
+                "id": "repo-council",
+                "name": "Repo Council",
+                "keywords": ["council"],
+                "seats": [
+                  {
+                    "id": "reviewer",
+                    "label": "Reviewer"
+                  }
+                ]
+              }
+            ],
             "pinnedAt": "2026-06-20T12:00:00.000Z",
             "archivedAt": null,
             "createdAt": "2026-06-20T12:00:00.000Z",
@@ -734,6 +747,19 @@
             "name": "Install deps",
             "command": "vp i",
             "runOnWorktreeCreate": true
+          }
+        ],
+        "repoTeamRosters": [
+          {
+            "id": "repo-council",
+            "name": "Repo Council",
+            "keywords": ["council"],
+            "seats": [
+              {
+                "id": "reviewer",
+                "label": "Reviewer"
+              }
+            ]
           }
         ],
         "pinnedAt": "2026-06-20T12:00:00.000Z",
@@ -1235,6 +1261,19 @@
               "runOnWorktreeCreate": true
             }
           ],
+          "repoTeamRosters": [
+            {
+              "id": "repo-council",
+              "name": "Repo Council",
+              "keywords": ["council"],
+              "seats": [
+                {
+                  "id": "reviewer",
+                  "label": "Reviewer"
+                }
+              ]
+            }
+          ],
           "pinnedAt": "2026-06-20T12:00:00.000Z",
           "archivedAt": null,
           "createdAt": "2026-06-20T12:00:00.000Z",
@@ -1688,6 +1727,7 @@
         "runtimeRequests": [],
         "messages": [
           {
+            "suppressedRosterIds": ["schema-review"],
             "createdBy": "user",
             "creationSource": "web",
             "id": "msg-user-1",
@@ -2316,6 +2356,7 @@
         "runtimeRequests": [],
         "messages": [
           {
+            "suppressedRosterIds": ["schema-review"],
             "createdBy": "user",
             "creationSource": "web",
             "id": "msg-user-1",
@@ -2880,6 +2921,7 @@
         "runtimeRequests": [],
         "messages": [
           {
+            "suppressedRosterIds": [12],
             "createdBy": "user",
             "creationSource": "web",
             "id": 5,
@@ -2904,7 +2946,7 @@
           {
             "createdBy": "agent",
             "creationSource": "provider",
-            "id": 12,
+            "id": 13,
             "threadId": 0,
             "runId": 4,
             "nodeId": 6,
@@ -2940,9 +2982,9 @@
             "position": 0,
             "visibility": "local",
             "sourceThreadId": 0,
-            "sourceItemId": 13,
+            "sourceItemId": 14,
             "item": {
-              "id": 13,
+              "id": 14,
               "threadId": 0,
               "runId": 4,
               "nodeId": 6,
@@ -2987,14 +3029,14 @@
             "position": 1,
             "visibility": "local",
             "sourceThreadId": 0,
-            "sourceItemId": 14,
+            "sourceItemId": 15,
             "item": {
               "deferredWork": {
                 "cursor": "eyJ2IjoxLCJzZXEiOjEwMCwic3QiOiJ0aHJlYWQtbWFpbi0xIiwic2kiOiJpdGVtLXdvcmstYW5jaG9yLWxhc3QiLCJwIjoxMDAwMDA2LCJpbmNsdXNpdmUiOnRydWV9",
                 "itemCount": 4,
                 "lastOrdinal": 1000006
               },
-              "id": 14,
+              "id": 15,
               "threadId": 0,
               "runId": 4,
               "nodeId": 6,
@@ -3010,7 +3052,7 @@
               "updatedAt": "2026-06-20T12:01:00.000Z",
               "type": "assistant_message",
               "phase": "final_answer",
-              "messageId": 12,
+              "messageId": 13,
               "text": "Captured initial snapshot turn items.",
               "streaming": false
             }
@@ -3035,6 +3077,7 @@
         "pturn-1",
         "scope-root-1",
         "psession-codex-1",
+        "schema-review",
         "msg-assistant-1",
         "item-user-1",
         "item-assistant-1"
@@ -3510,7 +3553,10 @@
               "model": "claude-opus-5-5"
             },
             "executedModel": "claude-opus-5-5",
-            "completionWake": "settled_only",
+            "completionWake": "wave_barrier",
+            "waveId": "wave:wire-schema-review",
+            "rosterName": "Schema Review",
+            "seatIndex": 0,
             "completionDelivery": {
               "state": "pending",
               "observedByRunId": null
@@ -3553,7 +3599,10 @@
               "model": "claude-opus-5-5"
             },
             "executedModel": "claude-opus-5-5",
-            "completionWake": "settled_only",
+            "completionWake": "wave_barrier",
+            "waveId": "wave:wire-schema-review",
+            "rosterName": "Schema Review",
+            "seatIndex": 0,
             "completionDelivery": {
               "state": "pending",
               "observedByRunId": null
@@ -4916,6 +4965,87 @@
             "model": "claude-opus-5-5"
           }
         }
+      },
+      {
+        "kind": "event",
+        "sequence": 150,
+        "event": {
+          "id": "evt-150",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "wave.created",
+          "payload": {
+            "waveId": "wave:wire-schema-review",
+            "clientRequestId": "schema-review",
+            "fingerprint": "fixture-fingerprint",
+            "rosterId": "schema-review",
+            "rosterName": "Schema Review",
+            "maxParallel": 1,
+            "wakePolicy": "all_settled",
+            "parentNodeId": "node-root-2",
+            "members": [
+              {
+                "label": "Schema Auditor",
+                "brief": "Audit every schema field and report discrepancies.",
+                "modelSelection": {
+                  "instanceId": "claudeAgent",
+                  "model": "claude-opus-5-5"
+                },
+                "runtimeMode": "full-access",
+                "interactionMode": "default",
+                "seatId": "wave:wire-schema-review:0"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 151,
+        "event": {
+          "id": "evt-151",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "wave.member.launched",
+          "payload": {
+            "waveId": "wave:wire-schema-review",
+            "seatIndex": 0,
+            "taskId": "node-subagent-app",
+            "childThreadId": "thread-subagent-4"
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 152,
+        "event": {
+          "id": "evt-152",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:04:00.000Z",
+          "type": "wave.member.settled",
+          "payload": {
+            "waveId": "wave:wire-schema-review",
+            "seatIndex": 0,
+            "status": "completed"
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 153,
+        "event": {
+          "id": "evt-153",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:04:00.000Z",
+          "type": "wave.settled",
+          "payload": {
+            "waveId": "wave:wire-schema-review"
+          }
+        }
       }
     ],
     "forwardCompatibility": {
@@ -5382,6 +5512,7 @@
           "runtimeRequests": [],
           "messages": [
             {
+              "suppressedRosterIds": ["schema-review"],
               "createdBy": "user",
               "creationSource": "web",
               "id": "msg-user-1",
@@ -5740,7 +5871,10 @@
             "model": "claude-opus-5-5"
           },
           "executedModel": "claude-opus-5-5",
-          "completionWake": "settled_only",
+          "completionWake": "wave_barrier",
+          "waveId": "wave:wire-schema-review",
+          "rosterName": "Schema Review",
+          "seatIndex": 0,
           "completionDelivery": {
             "state": "pending",
             "observedByRunId": null
@@ -5860,7 +5994,10 @@
             "model": "claude-opus-5-5"
           },
           "executedModel": "claude-opus-5-5",
-          "completionWake": "settled_only",
+          "completionWake": "wave_barrier",
+          "waveId": 14,
+          "rosterName": "Schema Review",
+          "seatIndex": 0,
           "completionDelivery": {
             "state": "pending",
             "observedByRunId": null
@@ -5887,7 +6024,8 @@
         "run-2",
         "node-root-2",
         "claudeAgent",
-        "thread-subagent-4"
+        "thread-subagent-4",
+        "wave:wire-schema-review"
       ]
     },
     "workAnchorPage": {
@@ -6182,6 +6320,27 @@
           "otlpLogsEnabled": false
         },
         "settings": {
+          "teamRosters": [
+            {
+              "id": "schema-review",
+              "name": "Schema Review",
+              "keywords": ["schema review"],
+              "seats": [
+                {
+                  "id": "auditor",
+                  "label": "Schema Auditor",
+                  "count": 2,
+                  "target": {
+                    "providerInstanceId": "claudeAgent",
+                    "model": "claude-opus-5-5"
+                  },
+                  "isolation": "worktree"
+                }
+              ],
+              "maxParallel": 1,
+              "wakePolicy": "first_failure_or_all"
+            }
+          ],
           "favorites": null,
           "providerModelPreferences": null,
           "worktreeCleanup": null,
@@ -6389,6 +6548,7 @@
       "type": "settingsUpdated",
       "payload": {
         "settings": {
+          "teamRosters": [],
           "favorites": null,
           "providerModelPreferences": null,
           "worktreeCleanup": null,

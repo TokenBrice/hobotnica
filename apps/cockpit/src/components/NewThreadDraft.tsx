@@ -501,6 +501,9 @@ export function NewThreadDraft({
           messageId: newClientId("msg"),
           text: payload.text,
           attachments: payload.attachments,
+          ...(payload.suppressedRosterIds
+            ? { suppressedRosterIds: payload.suppressedRosterIds }
+            : {}),
         },
       });
     } catch (error) {
@@ -670,6 +673,7 @@ export function NewThreadDraft({
               runtimeMode={effectiveRuntimeMode}
               interactionMode={interactionMode}
               cwd={effectiveProject?.workspaceRoot ?? null}
+              projectId={effectiveProjectId}
               hasActiveRun={false}
               canSubmit={
                 effectiveModelSelection !== null && !missingExistingWorktree && !settingsLoading

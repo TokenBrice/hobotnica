@@ -1,4 +1,4 @@
-import type { RepositoryIdentity } from "@hobotnica/contracts";
+import type { RepositoryIdentity, TeamRoster } from "@hobotnica/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -12,6 +12,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 
+import * as ProjectFileLoader from "./ProjectFileLoader.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 
@@ -25,6 +26,7 @@ const DEFAULT_FAILURE_TTL = Duration.seconds(5);
 
 export interface ProjectEnrichment {
   readonly repositoryIdentity: RepositoryIdentity | null;
+  readonly repoTeamRosters?: ReadonlyArray<TeamRoster>;
   readonly faviconPath: string | null;
   readonly repositoryIdentityResolved: boolean;
 }
@@ -89,6 +91,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
 ) {
   const repositoryIdentityResolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const faviconResolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+  const projectFiles = yield* ProjectFileLoader.make;
   const cacheCapacity = Math.max(1, options.cacheCapacity ?? DEFAULT_CACHE_CAPACITY);
   const maxPending = Math.max(1, options.maxPending ?? DEFAULT_MAX_PENDING);
   const concurrency = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY);
@@ -148,6 +151,13 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
         onSuccess: (result) => (Exit.isSuccess(result) ? DEFAULT_FAVICON_TTL : DEFAULT_FAILURE_TTL),
       }),
     },
+  );
+  const repoTeamRostersCache = yield* Cache.makeWith(
+    (workspaceRoot: string) =>
+      projectFiles
+        .load(workspaceRoot)
+        .pipe(Effect.map((file) => Option.getOrUndefined(file)?.teamRosters)),
+    { capacity: cacheCapacity, timeToLive: () => DEFAULT_SUCCESS_TTL },
   );
   const makeWorkLane = Effect.gen(function* () {
     const pendingRoots = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -308,8 +318,9 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
   const getAvailable: ProjectEnrichmentService["Service"]["getAvailable"] = Effect.fnUntraced(
     function* (workspaceRoot) {
       const available = yield* peek(workspaceRoot);
+      const repoTeamRosters = yield* Cache.get(repoTeamRostersCache, workspaceRoot);
       yield* request(workspaceRoot);
-      return available;
+      return { ...available, ...(repoTeamRosters?.length ? { repoTeamRosters } : {}) };
     },
   );
 
@@ -333,6 +344,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
               lastRepositoryIdentities.delete(workspaceRoot);
             }),
             Cache.invalidate(faviconCache, workspaceRoot),
+            Cache.invalidate(repoTeamRostersCache, workspaceRoot),
             // The resolver keeps its own misses, which would outlive a clone filling the folder.
             faviconResolver.invalidate(workspaceRoot),
           ],

@@ -310,6 +310,7 @@ export default defineConfig({
                     "../**/packages/shared/**",
                     "!@hobotnica/shared/orchestrationV2Timeline",
                     "!@hobotnica/shared/pinOrderKey",
+                    "!@hobotnica/shared/rosterMatch",
                   ],
                   allowTypeImports: true,
                   message:
@@ -324,6 +325,7 @@ export default defineConfig({
         files: [
           "packages/shared/src/orchestrationV2Timeline.ts",
           "packages/shared/src/pinOrderKey.ts",
+          "packages/shared/src/rosterMatch.ts",
         ],
         rules: {
           "eslint/no-restricted-imports": [

@@ -85,6 +85,7 @@ export type ThreadLaunchWorkspaceStrategy =
   | {
       readonly type: "worktree";
       readonly baseRef: string;
+      readonly baseCommitSha?: string | undefined;
       readonly branch?: string | undefined;
       readonly startFromOrigin?: boolean | undefined;
       readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
@@ -99,6 +100,7 @@ export interface ThreadLaunchInitialMessage {
   readonly context?: import("@hobotnica/contracts").OrchestrationMessageContext | undefined;
   /** Ask the first run for a result as data matching this JSON Schema. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
+  readonly suppressedRosterIds?: ReadonlyArray<string> | undefined;
 }
 
 export interface ThreadLaunchInput {
@@ -263,13 +265,18 @@ export class ThreadLaunchService extends Context.Service<
     /** True only when the project's folder is known not to be a Git repository. */
     readonly isNonGitProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     readonly retryPreparation: (
-      input: ThreadLaunchPreparationInput,
+      input: ThreadLaunchPreparationInput & {
+        readonly suppressedRosterIds?: ReadonlyArray<string> | undefined;
+      },
     ) => Effect.Effect<
       Orchestrator.OrchestratorV2DispatchResult,
       | Orchestrator.OrchestratorV2Error
       | ThreadManagement.ThreadManagementProviderInstanceDisabledError
     >;
     readonly prepareRun: (input: ThreadLaunchPreparationInput) => Effect.Effect<void>;
+    readonly prepareWaveRun: (
+      input: ThreadLaunchPreparationInput,
+    ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
   }
 >()("hobotnica/orchestration-v2/ThreadLaunchService") {}
 
@@ -758,10 +765,13 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
         }
         const requestedBaseRef = input.workspaceStrategy.baseRef;
-        let startRef = requestedBaseRef;
+        const pinnedCommit = input.workspaceStrategy.baseCommitSha;
+        let startRef = pinnedCommit ?? requestedBaseRef;
         let baseRefName = requestedBaseRef;
         const remote =
-          input.workspaceStrategy.startFromOrigin === true && projectIsRepository
+          pinnedCommit === undefined &&
+          input.workspaceStrategy.startFromOrigin === true &&
+          projectIsRepository
             ? yield* git
                 .resolveWorktreeBaseRemote({
                   cwd: project.workspaceRoot,
@@ -801,6 +811,20 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId))));
         if (!recordedBaseResolves) {
+          if (pinnedCommit !== undefined) {
+            return yield* mapError(
+              input,
+              "provision-worktree",
+              threadId,
+            )(
+              new ThreadLaunchBaseRefError({
+                projectId: project.id,
+                projectTitle: project.title,
+                workspaceRoot: project.workspaceRoot,
+                baseRef: pinnedCommit,
+              }),
+            );
+          }
           const remoteName =
             remote?.remoteName ??
             (yield* git
@@ -914,7 +938,11 @@ const make = Effect.gen(function* () {
                 .create({
                   plan: taskPlan,
                   branch: branch!,
-                  projectStart: { refName: startRef, baseRefName },
+                  projectStart: {
+                    refName: startRef,
+                    baseRefName,
+                    ...(pinnedCommit === undefined ? {} : { pinnedCommit }),
+                  },
                   baseBranch: input.workspaceStrategy.baseRef,
                   startFromOrigin: input.workspaceStrategy.startFromOrigin === true,
                   projectCommands: projectCommandsNow,
@@ -1395,6 +1423,7 @@ const make = Effect.gen(function* () {
     input: PreparationInput,
     threadId: ThreadId,
     runId: RunId | null,
+    durable = false,
   ) {
     const preparation = Effect.gen(function* () {
       const prepare = Effect.acquireUseRelease(
@@ -1430,12 +1459,14 @@ const make = Effect.gen(function* () {
     });
     yield* preparation.pipe(
       Effect.onError((cause) =>
-        failPreparedRun(
-          input,
-          threadId,
-          runId,
-          Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
-        ),
+        durable && Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : failPreparedRun(
+              input,
+              threadId,
+              runId,
+              Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
+            ),
       ),
       Effect.ignoreCause,
       Effect.ensuring(releasePreparation(input.commandId)),
@@ -1556,6 +1587,9 @@ const make = Effect.gen(function* () {
                 ...(input.initialMessage.outputSchema === undefined
                   ? {}
                   : { outputSchema: input.initialMessage.outputSchema }),
+                ...(input.initialMessage.suppressedRosterIds === undefined
+                  ? {}
+                  : { suppressedRosterIds: input.initialMessage.suppressedRosterIds }),
                 ...(input.generateTitle === true ? { titleSeed: input.title } : {}),
               };
         const claimDispatch =
@@ -1754,30 +1788,52 @@ const make = Effect.gen(function* () {
     Effect.uninterruptible,
   );
 
-  const prepareRun: ThreadLaunchService["Service"]["prepareRun"] = Effect.fn(
-    "ThreadLaunchService.prepareRun",
-  )(function* (input) {
+  const prepareRun = Effect.fn("ThreadLaunchService.prepareRun")(function* (
+    input: ThreadLaunchPreparationInput,
+    durable: boolean,
+  ) {
+    const afterSequence = durable ? yield* threads.getThreadEventSequence(input.threadId) : 0;
     const scheduled = yield* Effect.gen(function* () {
       const { thread, runs } = yield* threads.getThreadRecords(input.threadId, ["runs"], {
         runIds: [input.runId],
       });
       const run = runs.find((candidate) => candidate.id === input.runId);
       const workspacePreparation = run?.workspacePreparation;
-      if (run?.status !== "preparing" || workspacePreparation === undefined) return;
-      if (!(yield* reservePreparation(input.commandId))) return;
-      yield* scheduleRunPreparation(input, thread, run, workspacePreparation).pipe(
-        Effect.onError(() => releasePreparation(input.commandId)),
-      );
+      if (run?.status !== "preparing" || workspacePreparation === undefined) return false;
+      if (yield* reservePreparation(input.commandId)) {
+        yield* scheduleRunPreparation(input, thread, run, workspacePreparation, durable).pipe(
+          Effect.onError(() => releasePreparation(input.commandId)),
+        );
+      }
+      return true;
     }).pipe(Effect.exit);
     if (Exit.isFailure(scheduled)) {
+      if (durable && Cause.hasInterruptsOnly(scheduled.cause))
+        return yield* Effect.failCause(scheduled.cause);
       yield* failPreparedRun(
         input,
         input.threadId,
         input.runId,
         Cause.squash(scheduled.cause),
-        false,
+        durable,
       );
-    }
+    } else if (!scheduled.value) return;
+    if (!durable) return;
+    yield* threads
+      .streamStoredEventsFrom({
+        threadId: input.threadId,
+        afterSequence,
+        eventType: "run.updated",
+      })
+      .pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === "run.updated" &&
+            stored.event.payload.id === input.runId &&
+            stored.event.payload.status !== "preparing",
+        ),
+        Stream.runHead,
+      );
   });
 
   const retryPreparation: ThreadLaunchService["Service"]["retryPreparation"] = Effect.fn(
@@ -1788,8 +1844,11 @@ const make = Effect.gen(function* () {
       commandId: input.commandId,
       threadId: input.threadId,
       runId: input.runId,
+      ...(input.suppressedRosterIds === undefined
+        ? {}
+        : { suppressedRosterIds: input.suppressedRosterIds }),
     });
-    yield* prepareRun(input);
+    yield* prepareRun(input, false).pipe(Effect.orDie);
     return dispatched;
   });
 
@@ -1798,6 +1857,7 @@ const make = Effect.gen(function* () {
     thread: OrchestrationV2ThreadProjection["thread"],
     run: OrchestrationV2ThreadProjection["runs"][number],
     workspacePreparation: ThreadLaunchWorkspaceStrategy,
+    durable: boolean,
   ) {
     const { messages } = yield* threads.getThreadRecords(input.threadId, ["messages"], {
       messageIds: [run.userMessageId],
@@ -1837,6 +1897,7 @@ const make = Effect.gen(function* () {
       },
       input.threadId,
       run.id,
+      durable,
     );
   });
 
@@ -1845,7 +1906,12 @@ const make = Effect.gen(function* () {
     checkWorktreeBase,
     isNonGitProject,
     retryPreparation,
-    prepareRun,
+    prepareRun: Effect.fn("ThreadLaunchService.scheduleRun")((input) =>
+      prepareRun(input, false).pipe(Effect.orDie),
+    ),
+    prepareWaveRun: Effect.fn("ThreadLaunchService.prepareWaveRun")((input) =>
+      prepareRun(input, true),
+    ),
   });
 });
 

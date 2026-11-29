@@ -107,7 +107,11 @@ export class TaskFolders extends Context.Service<
       readonly plan: TaskFolderPlan;
       readonly branch: string;
       /** Where the project folder's branch starts; unused when it is not a repository. */
-      readonly projectStart: { readonly refName: string; readonly baseRefName: string };
+      readonly projectStart: {
+        readonly refName: string;
+        readonly baseRefName: string;
+        readonly pinnedCommit?: string;
+      };
       /**
        * The branch the thread starts from. A repository that has it starts there; one that does
        * not starts from its own default branch.
@@ -1211,7 +1215,7 @@ const make = Effect.gen(function* () {
               layout.command,
               empty,
               branch,
-              input.baseBranch,
+              input.projectStart.pinnedCommit ?? input.baseBranch,
               taskPlan.repositories.map((repository) => repository.path),
               Effect.succeed(() => {
                 layoutStarted = true;
@@ -1247,6 +1251,17 @@ const make = Effect.gen(function* () {
               operation: "create",
               detail: `The project's worktree layout command must make each checkout with git worktree add on the thread's branch: ${refused.join("; ")}.`,
             });
+          }
+          if (taskPlan.projectIsRepository && input.projectStart.pinnedCommit !== undefined) {
+            const checkedOut = yield* gitDriver
+              .resolveCommit({ cwd: empty.projectPath, revision: "HEAD" })
+              .pipe(Effect.option);
+            if (Option.getOrUndefined(checkedOut)?.commitSha !== input.projectStart.pinnedCommit) {
+              return yield* new TaskFolderError({
+                operation: "create",
+                detail: `The project's worktree layout command must check out the wave's pinned commit ${input.projectStart.pinnedCommit}.`,
+              });
+            }
           }
           const taskFolder: TaskFolder = {
             ...current(),

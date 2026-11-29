@@ -871,6 +871,9 @@ export const make = Effect.gen(function* () {
       Effect.map((enrichment) => ({
         ...shell,
         repositoryIdentity: enrichment.repositoryIdentity,
+        ...(enrichment.repoTeamRosters === undefined
+          ? {}
+          : { repoTeamRosters: enrichment.repoTeamRosters }),
       })),
     );
 

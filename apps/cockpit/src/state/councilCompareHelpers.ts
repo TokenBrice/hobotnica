@@ -674,106 +674,170 @@ function resolveCompareSeatDuration(entry: FleetAgentEntry): string {
   return formatElapsedDuration(entry.startedAtMs, endMs);
 }
 
-export function buildCouncilCompareDigest(
-  seats: ReadonlyArray<{
-    readonly entry: FleetAgentEntry;
-    readonly verdict: CouncilVerdictSummary;
-    readonly markdown: string;
-  }>,
-): string {
-  if (seats.length === 0) return "";
+export interface CouncilDigestSeat {
+  readonly entry: FleetAgentEntry;
+  readonly verdict: CouncilVerdictSummary;
+  readonly markdown: string;
+  readonly hasFullReport?: boolean | undefined;
+}
 
-  const hasReviewFindings = seats.some(
+function formatDigestModelLabel(entry: FleetAgentEntry): string {
+  const providerMeta = resolveProviderVisualMeta(entry.providerDriver || entry.providerInstanceId);
+  return [providerMeta.label, entry.model ?? null, entry.effort ? `(${entry.effort})` : null]
+    .filter((part): part is string => part !== null && part.length > 0)
+    .join(" · ");
+}
+
+function pluralize(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function resolveMissingReportReason(seat: CouncilDigestSeat): string {
+  if (seat.entry.isActive) return "still running";
+  return nonEmptyString(seat.markdown) !== null ? "preview only" : "no report";
+}
+
+function buildDigestCoverageLines(input: {
+  readonly seatCount: number;
+  readonly fullCount: number;
+  readonly missing: ReadonlyArray<string>;
+  readonly failed: ReadonlyArray<string>;
+  readonly truncated: ReadonlyArray<string>;
+}): ReadonlyArray<string> {
+  const summary = [
+    pluralize(input.seatCount, "seat", "seats"),
+    pluralize(input.fullCount, "full report", "full reports"),
+  ];
+  if (input.missing.length > 0) summary.push(`${input.missing.length} missing`);
+  if (input.failed.length > 0) summary.push(`${input.failed.length} failed`);
+  if (input.truncated.length > 0) summary.push(`${input.truncated.length} truncated`);
+  const lines = [`**Coverage:** ${summary.join(" · ")}`];
+  if (input.missing.length > 0) lines.push(`Missing: ${input.missing.join(", ")}`);
+  if (input.failed.length > 0) lines.push(`Failed: ${input.failed.join(", ")}`);
+  if (input.truncated.length > 0) lines.push(`Truncated: ${input.truncated.join(", ")}`);
+  return lines;
+}
+
+const DIGEST_SECTION_TRUNCATION_MARKER = "\n…(truncated)";
+
+// Water-filling: every section gets an equal share of the budget, and slack left by short
+// sections is redistributed so later seats are never tail-chopped off the digest.
+function allocateSectionBudgets(lengths: ReadonlyArray<number>, budget: number): number[] {
+  const allocations = lengths.map(() => 0);
+  let remaining = Math.max(0, budget);
+  const order = lengths.map((_, index) => index).toSorted((a, b) => lengths[a]! - lengths[b]!);
+  for (let position = 0; position < order.length; position += 1) {
+    const index = order[position]!;
+    const share = Math.floor(remaining / (order.length - position));
+    allocations[index] = Math.min(lengths[index]!, share);
+    remaining -= allocations[index];
+  }
+  return allocations;
+}
+
+function clipDigestSection(section: string, allocation: number): string | null {
+  if (section.length <= allocation) return section;
+  const room = allocation - DIGEST_SECTION_TRUNCATION_MARKER.length;
+  if (room <= 0) return null;
+  return `${section.slice(0, room).trimEnd()}${DIGEST_SECTION_TRUNCATION_MARKER}`;
+}
+
+function buildDigestSeatSection(seat: CouncilDigestSeat, reviewMode: boolean): string | null {
+  const reportNote = seat.hasFullReport === false ? ", preview only" : "";
+  if (!reviewMode) {
+    const excerpt = truncatePreview(
+      nonEmptyString(seat.markdown) ?? seat.entry.resultPreview,
+      DIGEST_NON_REVIEW_EXCERPT_MAX_CHARS,
+    );
+    if (excerpt === null) return null;
+    const heading = reportNote ? `${seat.entry.title} (preview only)` : seat.entry.title;
+    return `\n\n### ${heading}\n${excerpt}`;
+  }
+
+  const sections = parseSeveritySections(seat.markdown);
+  const blockers = sections.blockerItems.slice(0, DIGEST_MAX_ITEMS_PER_SEVERITY);
+  const majors = sections.majorItems.slice(0, DIGEST_MAX_ITEMS_PER_SEVERITY);
+  if (blockers.length === 0 && majors.length === 0) return null;
+
+  const lines = ["", `### ${seat.entry.title} (${seat.verdict.label}${reportNote})`];
+  for (const item of blockers) {
+    lines.push(`- **[Blocker]** ${truncatePreview(item, DIGEST_ITEM_MAX_CHARS) ?? item}`);
+  }
+  for (const item of majors) {
+    lines.push(`- **[Major]** ${truncatePreview(item, DIGEST_ITEM_MAX_CHARS) ?? item}`);
+  }
+  return `\n${lines.join("\n")}`;
+}
+
+export function buildCouncilCompareDigest(
+  seats: ReadonlyArray<CouncilDigestSeat>,
+  unresolvedSeatKeys: ReadonlyArray<string> = [],
+): string {
+  if (seats.length === 0 && unresolvedSeatKeys.length === 0) return "";
+
+  const reviewMode = seats.some(
     (seat) => seat.verdict.blockersCount + seat.verdict.majorsCount + seat.verdict.minorsCount > 0,
   );
 
-  if (!hasReviewFindings) {
-    const lines: string[] = [
-      "## Council Compare Digest",
-      "",
-      "| Seat | Provider / Model | Status | Duration |",
-      "| --- | --- | --- | --- |",
-    ];
-
-    for (const seat of seats) {
-      const providerMeta = resolveProviderVisualMeta(
-        seat.entry.providerDriver || seat.entry.providerInstanceId,
-      );
-      const modelLabel = [
-        providerMeta.label,
-        seat.entry.model ?? null,
-        seat.entry.effort ? `(${seat.entry.effort})` : null,
+  const tableLines: string[] = reviewMode
+    ? [
+        "| Seat | Provider / Model | Verdict | Blockers | Majors | Minors |",
+        "| --- | --- | --- | ---: | ---: | ---: |",
       ]
-        .filter((part): part is string => part !== null && part.length > 0)
-        .join(" · ");
-      const statusLabel = resolveCompareSeatStatusLabel(seat.entry, seat.verdict);
-      const durationLabel = resolveCompareSeatDuration(seat.entry);
-
-      lines.push(
-        `| ${escapeMarkdownTableCell(seat.entry.title)} | ${escapeMarkdownTableCell(modelLabel)} | ${escapeMarkdownTableCell(statusLabel)} | ${escapeMarkdownTableCell(durationLabel)} |`,
-      );
-    }
-
-    for (const seat of seats) {
-      const excerpt = truncatePreview(
-        nonEmptyString(seat.markdown) ?? seat.entry.resultPreview,
-        DIGEST_NON_REVIEW_EXCERPT_MAX_CHARS,
-      );
-      if (excerpt === null) continue;
-      lines.push("", `### ${seat.entry.title}`, excerpt);
-    }
-
-    const joined = lines.join("\n");
-    if (joined.length <= DIGEST_MAX_CHARS) {
-      return joined;
-    }
-    return `${joined.slice(0, DIGEST_MAX_CHARS - 20).trimEnd()}\n\n…(truncated)`;
+    : ["| Seat | Provider / Model | Status | Duration |", "| --- | --- | --- | --- |"];
+  for (const seat of seats) {
+    const title = escapeMarkdownTableCell(seat.entry.title);
+    const modelLabel = escapeMarkdownTableCell(formatDigestModelLabel(seat.entry));
+    tableLines.push(
+      reviewMode
+        ? `| ${title} | ${modelLabel} | ${escapeMarkdownTableCell(seat.verdict.label)} | ${seat.verdict.blockersCount} | ${seat.verdict.majorsCount} | ${seat.verdict.minorsCount} |`
+        : `| ${title} | ${modelLabel} | ${escapeMarkdownTableCell(resolveCompareSeatStatusLabel(seat.entry, seat.verdict))} | ${escapeMarkdownTableCell(resolveCompareSeatDuration(seat.entry))} |`,
+    );
   }
+  const table = tableLines.join("\n");
 
-  const lines: string[] = [
-    "## Council Compare Digest",
-    "",
-    "| Seat | Provider / Model | Verdict | Blockers | Majors | Minors |",
-    "| --- | --- | --- | ---: | ---: | ---: |",
+  const isFullReport = (seat: CouncilDigestSeat) =>
+    seat.hasFullReport ?? nonEmptyString(seat.markdown) !== null;
+  const fullCount = seats.filter(isFullReport).length;
+  const missing = [
+    ...seats
+      .filter((seat) => !isFullReport(seat))
+      .map((seat) => `${seat.entry.title} (${resolveMissingReportReason(seat)})`),
+    ...unresolvedSeatKeys.map((key) => `${key} (not found)`),
   ];
+  const failed = seats.filter((seat) => seat.entry.isFailed).map((seat) => seat.entry.title);
+  const coverageFor = (truncated: ReadonlyArray<string>) =>
+    buildDigestCoverageLines({
+      seatCount: seats.length + unresolvedSeatKeys.length,
+      fullCount,
+      missing,
+      failed,
+      truncated,
+    }).join("\n");
 
-  for (const seat of seats) {
-    const providerMeta = resolveProviderVisualMeta(
-      seat.entry.providerDriver || seat.entry.providerInstanceId,
-    );
-    const modelLabel = [
-      providerMeta.label,
-      seat.entry.model ?? null,
-      seat.entry.effort ? `(${seat.entry.effort})` : null,
-    ]
-      .filter((part): part is string => part !== null && part.length > 0)
-      .join(" · ");
+  const rawSections = seats.flatMap((seat) => {
+    const section = buildDigestSeatSection(seat, reviewMode);
+    return section === null ? [] : [{ title: seat.entry.title, section }];
+  });
+  const digestHeading = "## Council Compare Digest";
+  // Reserve the worst-case coverage header (every section truncated) so the real one always fits.
+  const worstCaseCoverage = coverageFor(rawSections.map((item) => item.title));
+  const fixedLength = digestHeading.length + 2 + worstCaseCoverage.length + 2 + table.length;
+  const allocations = allocateSectionBudgets(
+    rawSections.map((item) => item.section.length),
+    DIGEST_MAX_CHARS - fixedLength,
+  );
 
-    lines.push(
-      `| ${escapeMarkdownTableCell(seat.entry.title)} | ${escapeMarkdownTableCell(modelLabel)} | ${escapeMarkdownTableCell(seat.verdict.label)} | ${seat.verdict.blockersCount} | ${seat.verdict.majorsCount} | ${seat.verdict.minorsCount} |`,
-    );
+  const truncated: string[] = [];
+  const sections: string[] = [];
+  for (const [index, item] of rawSections.entries()) {
+    const clipped = clipDigestSection(item.section, allocations[index]!);
+    if (clipped !== item.section) truncated.push(item.title);
+    if (clipped !== null) sections.push(clipped);
   }
 
-  for (const seat of seats) {
-    const sections = parseSeveritySections(seat.markdown);
-    const blockers = sections.blockerItems.slice(0, DIGEST_MAX_ITEMS_PER_SEVERITY);
-    const majors = sections.majorItems.slice(0, DIGEST_MAX_ITEMS_PER_SEVERITY);
-    if (blockers.length === 0 && majors.length === 0) continue;
-
-    lines.push("", `### ${seat.entry.title} (${seat.verdict.label})`);
-    for (const item of blockers) {
-      const clipped = truncatePreview(item, DIGEST_ITEM_MAX_CHARS) ?? item;
-      lines.push(`- **[Blocker]** ${clipped}`);
-    }
-    for (const item of majors) {
-      const clipped = truncatePreview(item, DIGEST_ITEM_MAX_CHARS) ?? item;
-      lines.push(`- **[Major]** ${clipped}`);
-    }
-  }
-
-  const joined = lines.join("\n");
-  if (joined.length <= DIGEST_MAX_CHARS) {
-    return joined;
-  }
-  return `${joined.slice(0, DIGEST_MAX_CHARS - 20).trimEnd()}\n\n…(truncated)`;
+  const joined = `${digestHeading}\n\n${coverageFor(truncated)}\n\n${table}${sections.join("")}`;
+  if (joined.length <= DIGEST_MAX_CHARS) return joined;
+  const boundary = joined.lastIndexOf("\n", DIGEST_MAX_CHARS);
+  return joined.slice(0, boundary > 0 ? boundary : DIGEST_MAX_CHARS);
 }

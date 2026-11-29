@@ -453,6 +453,25 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("keeps the operator's muted rosters on a launched thread's first message", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const input = launchInput({
+      command: "command:muted-rosters",
+      thread: "thread:muted-rosters",
+      message: "Run the review council",
+    });
+    const launched = yield* launches.launch({
+      ...input,
+      initialMessage: { ...input.initialMessage!, suppressedRosterIds: ["review-council"] },
+    });
+    const projection = yield* threads.getThreadProjection(launched.threadId);
+    assert.deepStrictEqual(projection.messages[0]?.suppressedRosterIds, ["review-council"]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("retains automation and sender attribution while a message waits in the queue", () => {
   const harness = makeHarness({ runSetup: () => Effect.never });
   return Effect.gen(function* () {
@@ -1742,6 +1761,75 @@ it.effect.each(["fails", "is interrupted"] as const)(
     }),
 );
 
+it.effect("holds wave preparation until release and checks out the admitted commit", () =>
+  Effect.gen(function* () {
+    const setupEntered = yield* Deferred.make<void>();
+    const allowSetup = yield* Deferred.make<void>();
+    const baseCommitSha = "a".repeat(40);
+    const harness = makeHarness({
+      hasCommit: ({ refName }) => Effect.succeed(refName === baseCommitSha || refName === "main"),
+      runSetup: () =>
+        Deferred.succeed(setupEntered, undefined).pipe(
+          Effect.andThen(Deferred.await(allowSetup)),
+          Effect.as({ status: "no-script" as const }),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const workspaceStrategy = { type: "worktree", baseRef: "main", baseCommitSha } as const;
+      const input = launchInput({
+        command: "command:prepare-wave",
+        thread: "thread:prepare-wave",
+        message: "Review the admitted commit",
+        workspace: workspaceStrategy,
+      });
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: input.commandId,
+        threadId: input.threadId,
+        projectId: input.projectId,
+        title: input.title,
+        modelSelection: input.modelSelection,
+        runtimeMode: input.runtimeMode,
+        interactionMode: input.interactionMode,
+        branch: null,
+        worktreePath: null,
+        createdBy: input.createdBy,
+        creationSource: input.creationSource,
+      });
+      yield* threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:prepare-wave:message"),
+        threadId: input.threadId,
+        messageId: MessageId.make("message:prepare-wave"),
+        text: "Review the admitted commit",
+        attachments: [],
+        dispatchMode: { type: "defer_start", workspaceStrategy },
+        createdBy: input.createdBy,
+        creationSource: input.creationSource,
+      });
+      const { runs } = yield* threads.getThreadRecords(input.threadId, ["runs"]);
+      const run = runs[0]!;
+      const preparing = yield* Effect.forkScoped(
+        launches.prepareWaveRun({
+          commandId: CommandId.make("command:prepare-wave:seat"),
+          threadId: input.threadId,
+          runId: run.id,
+        }),
+      );
+      yield* Deferred.await(setupEntered);
+      assert.isUndefined(preparing.pollUnsafe());
+      assert.equal(harness.createWorktree.mock.calls[0]?.[0].refName, baseCommitSha);
+      assert.equal(harness.createWorktree.mock.calls[0]?.[0].baseRefName, "main");
+      yield* Deferred.succeed(allowSetup, undefined);
+      yield* Fiber.join(preparing);
+      const { runs: released } = yield* threads.getThreadRecords(input.threadId, ["runs"]);
+      assert.equal(released[0]?.status, "starting");
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 it.effect("returns from prepareRun without retrying a scheduling failure", () =>
   Effect.gen(function* () {
     const rejected = yield* Deferred.make<void>();
@@ -2567,6 +2655,7 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
         isNonGitProject: launches.isNonGitProject,
         retryPreparation: launches.retryPreparation,
         prepareRun: launches.prepareRun,
+        prepareWaveRun: launches.prepareWaveRun,
       }),
       Effect.flip,
     );

@@ -469,6 +469,10 @@
       "types": "./src/cloneUrl.ts",
       "import": "./src/cloneUrl.ts"
     },
+    "./rosterMatch": {
+      "types": "./src/rosterMatch.ts",
+      "import": "./src/rosterMatch.ts"
+    },
     "./pinOrderKey": {
       "types": "./src/pinOrderKey.ts",
       "import": "./src/pinOrderKey.ts"

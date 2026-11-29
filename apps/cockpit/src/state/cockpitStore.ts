@@ -134,7 +134,12 @@ import {
 
 export type CockpitAuthStatus = "unknown" | "authenticated" | "unauthenticated";
 
-export type SettingsModalTab = "providers" | "general" | "keybindings" | "bridge";
+export type SettingsModalTab = "providers" | "general" | "teams" | "keybindings" | "bridge";
+
+export interface SaveRosterTarget {
+  readonly threadId: string;
+  readonly waveId: string;
+}
 
 export interface FocusNeedsYouTarget {
   readonly nonce: number;
@@ -261,6 +266,10 @@ export interface CockpitStoreState {
   readonly addProjectModalOpen: boolean;
   readonly settingsModalOpen: boolean;
   readonly settingsModalTab: SettingsModalTab;
+  /** Unsaved edits in the settings modal; closing it first asks to discard them. */
+  readonly settingsDirty: boolean;
+  readonly settingsDiscardPrompt: SettingsModalTab | "close" | null;
+  readonly saveRosterTarget: SaveRosterTarget | null;
   readonly providerAuthByInstanceId: Readonly<Record<string, WireProviderAuthState | null>>;
   readonly projectClonesById: Readonly<Record<string, WireProjectCloneSnapshot>>;
   readonly uiPrefs: CockpitUiPrefs;
@@ -319,6 +328,9 @@ export interface CockpitStoreState {
   readonly openSettingsModal: (tab?: SettingsModalTab) => void;
   readonly closeSettingsModal: () => void;
   readonly setSettingsModalTab: (tab: SettingsModalTab) => void;
+  readonly setSettingsDirty: (dirty: boolean) => void;
+  readonly setSettingsDiscardPrompt: (prompt: SettingsModalTab | "close" | null) => void;
+  readonly openSaveRosterDialog: (target: SaveRosterTarget | null) => void;
   readonly setShowRawDelegationTools: (show: boolean) => void;
   readonly setStreamWidth: (width: CockpitStreamWidth) => void;
   readonly setSidebarCollapsed: (collapsed: boolean) => void;
@@ -2078,6 +2090,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       addProjectModalOpen: false,
       settingsModalOpen: false,
       settingsModalTab: "providers",
+      settingsDirty: false,
+      settingsDiscardPrompt: null,
+      saveRosterTarget: null,
       providerAuthByInstanceId: {},
       projectClonesById: {},
       uiPrefs: persistedUiPrefs,
@@ -2186,6 +2201,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             addProjectModalOpen: false,
             settingsModalOpen: false,
             settingsModalTab: "providers",
+            settingsDirty: false,
+            settingsDiscardPrompt: null,
+            saveRosterTarget: null,
             providerAuthByInstanceId: {},
             projectClonesById: {},
             lastVisitedAtByThreadId: {},
@@ -2990,15 +3008,34 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         set((state) => ({
           settingsModalOpen: true,
           settingsModalTab: tab ?? state.settingsModalTab,
+          ...(state.settingsModalOpen && (tab === undefined || tab === state.settingsModalTab)
+            ? {}
+            : { settingsDirty: false, settingsDiscardPrompt: null }),
         }));
       },
 
       closeSettingsModal: () => {
-        set({ settingsModalOpen: false });
+        set((state) =>
+          state.settingsDirty
+            ? { settingsDiscardPrompt: state.settingsDiscardPrompt === null ? "close" : null }
+            : { settingsModalOpen: false, settingsDiscardPrompt: null },
+        );
       },
 
       setSettingsModalTab: (settingsModalTab) => {
         set({ settingsModalTab });
+      },
+
+      setSettingsDirty: (settingsDirty) => {
+        set(settingsDirty ? { settingsDirty } : { settingsDirty, settingsDiscardPrompt: null });
+      },
+
+      setSettingsDiscardPrompt: (settingsDiscardPrompt) => {
+        set({ settingsDiscardPrompt });
+      },
+
+      openSaveRosterDialog: (saveRosterTarget) => {
+        set({ saveRosterTarget });
       },
 
       setShowRawDelegationTools: (show) => {
@@ -3797,13 +3834,15 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           if (latest === undefined && expected.nextModelSelection === undefined) {
             return state;
           }
-          const base = latest ?? EMPTY_COMPOSER_DRAFT;
+          const { suppressedRosterIds, ...base } = latest ?? EMPTY_COMPOSER_DRAFT;
           const remainingAttachments = base.attachments.filter(
             (attachment) => !submittedAttachmentIds.has(attachment.id),
           );
+          const sentText = base.text === expected.text;
           const nextDraft: ComposerDraft = {
             ...base,
-            text: base.text === expected.text ? "" : base.text,
+            ...(sentText || suppressedRosterIds === undefined ? {} : { suppressedRosterIds }),
+            text: sentText ? "" : base.text,
             attachments: remainingAttachments,
             ultrathink: false,
             ...(expected.nextModelSelection !== undefined
@@ -3967,6 +4006,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           addProjectModalOpen: false,
           settingsModalOpen: false,
           settingsModalTab: "providers",
+          settingsDirty: false,
+          settingsDiscardPrompt: null,
+          saveRosterTarget: null,
           providerAuthByInstanceId: {},
           projectClonesById: {},
           uiPrefs: DEFAULT_PERSISTED_UI_PREFS,

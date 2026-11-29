@@ -27,6 +27,7 @@ export interface ComposerDraft {
   readonly workspaceMode?: WireThreadEnvMode;
   readonly baseRef?: string | null;
   readonly ultrathink?: boolean;
+  readonly suppressedRosterIds?: ReadonlyArray<string>;
   readonly updatedAtMs?: number;
 }
 

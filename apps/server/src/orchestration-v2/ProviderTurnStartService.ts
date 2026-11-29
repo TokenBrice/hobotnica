@@ -1,3 +1,4 @@
+import { makeMatchedRosterContext } from "./MatchedRosterContext.ts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import { projectComposerContextForProvider } from "@hobotnica/shared/composerContextReferences";
@@ -359,6 +360,7 @@ export const layer: Layer.Layer<
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const projects = yield* ProjectService.ProjectService;
+    const matchedRosterContext = yield* makeMatchedRosterContext;
     const setupScripts = yield* WorktreeSetupRunner.WorktreeSetupRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -1189,6 +1191,10 @@ export const layer: Layer.Layer<
         }),
       );
       const slashCommand = isSlashCommandMessage(providerMessage);
+      const rosterHint = yield* matchedRosterContext(
+        providerMessage,
+        Effect.succeed(projection.thread.projectId),
+      );
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
@@ -2321,7 +2327,9 @@ export const layer: Layer.Layer<
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
-          const text = slashCommand ? userText : withInlineContext(context, requestText);
+          const prompt = slashCommand ? userText : withInlineContext(context, requestText);
+          const inlineContextLength = prompt.length - requestText.length;
+          const text = prompt + rosterHint;
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
@@ -2340,9 +2348,7 @@ export const layer: Layer.Layer<
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
                   },
-                  ...(text === userText
-                    ? {}
-                    : { inlineContextLength: text.length - userText.length }),
+                  ...(inlineContextLength === 0 ? {} : { inlineContextLength }),
                 });
           yield* operation.pipe(
             // Clear pending handoff markers for refused prompts so the next turn retains the native session.

@@ -290,7 +290,7 @@ describe("SettingsModal", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders all 3 tabs, switches cleanly, and subscribes/unsubscribes Antigravity auth on tab switch and close", () => {
+  it("renders all 4 tabs, switches cleanly, and subscribes/unsubscribes Antigravity auth on tab switch and close", () => {
     const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
     const claude = makeProvider({
       instanceId: "claudeAgent",
@@ -364,9 +364,9 @@ describe("SettingsModal", () => {
     expect(container.textContent).not.toContain("Digit1");
     expect(container.textContent).not.toContain("event.code");
 
-    // ClaudeVille Bridge is folded into General -> Integrations (3 tabs total).
+    // ClaudeVille Bridge is folded into General -> Integrations (4 tabs total).
     expect(findButtonByText(container, "ClaudeVille Bridge")).toBeNull();
-    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(4);
     act(() => {
       findButtonByText(container, "General")!.click();
     });
@@ -1577,7 +1577,7 @@ describe("SettingsModal", () => {
 
       const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
       const tabs = Array.from(dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-      expect(tabs).toHaveLength(3);
+      expect(tabs).toHaveLength(4);
       expect(tabs[0]!.getAttribute("aria-controls")).toBe("settings-tabpanel-providers");
       expect(dialog.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-providers");
 
@@ -1598,6 +1598,14 @@ describe("SettingsModal", () => {
         );
       });
       expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
+      expect(dialog.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-teams");
+
+      act(() => {
+        tabs[2]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(tabs[3]!.getAttribute("aria-selected")).toBe("true");
       expect(dialog.textContent).toContain("Select numbered visible model in Model Picker");
       expect(dialog.textContent).not.toContain("Select favorite model inside Model Picker");
 
@@ -1606,11 +1614,11 @@ describe("SettingsModal", () => {
           new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
         );
       });
-      expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
-      expect(document.activeElement).toBe(tabs[2]);
+      expect(tabs[3]!.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tabs[3]);
 
       act(() => {
-        tabs[2]!.dispatchEvent(
+        tabs[3]!.dispatchEvent(
           new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
         );
       });
@@ -1812,5 +1820,330 @@ describe("SettingsModal", () => {
       backdrop.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("creates, edits, and deletes team rosters with native selects, warns on generic keywords and unavailable providers, caps seats at 20, and guards dirty edits on Escape and close", async () => {
+    const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
+    const existing = {
+      id: "legacy-team",
+      name: "Legacy Team",
+      keywords: ["legacy sweep"],
+      seats: [{ id: "seat-1", label: "critic", target: { providerInstanceId: "gone-provider" } }],
+    };
+    const settings = makeSettings({ teamRosters: [existing] });
+    const updateSettings = vi.fn(async (input: { readonly patch: Partial<WireServerSettings> }) => {
+      const next = { ...useCockpitStore.getState().settings!, ...input.patch };
+      useCockpitStore.setState({ settings: next });
+      return next;
+    });
+    useCockpitStore.setState({
+      providers: [codex],
+      settings,
+      serverConfig: makeServerConfigState(settings, [codex]),
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+      updateSettings: updateSettings as never,
+    });
+    const onClose = vi.fn();
+
+    function Harness() {
+      const [tab, setTab] = useState<SettingsModalTab>("teams");
+      return <SettingsModal open tab={tab} onTabChange={setTab} onClose={onClose} />;
+    }
+    act(() => {
+      root.render(<Harness />);
+    });
+    const input = (label: string) =>
+      container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+    const select = (label: string) =>
+      container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+    const pressEscape = () =>
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+
+    expect(container.querySelector('[data-team-roster="legacy-team"]')?.textContent).toContain(
+      "Legacy Team · 1 seats",
+    );
+
+    act(() => {
+      findButtonByText(container, "Edit")!.click();
+    });
+    expect(container.textContent).toContain("Provider gone-provider is not available right now.");
+    expect(select("Seat 1 provider").value).toBe("gone-provider");
+    act(() => {
+      findButtonByText(container, "Cancel")!.click();
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+
+    act(() => {
+      findButtonByText(container, "New roster")!.click();
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+    pressEscape();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    onClose.mockClear();
+    act(() => {
+      setInputValue(input("Roster name"), "Review Council");
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+    act(() => {
+      setInputValue(input("Roster keywords"), "audit, review council");
+    });
+    act(() => {
+      setInputValue(input("Seat 1 role"), "reviewer");
+    });
+    expect(input("Roster ID").value).toBe("review-council");
+    expect(container.querySelector('[role="note"]')?.textContent).toContain(
+      "audit may match ordinary messages",
+    );
+    act(() => {
+      setSelectValue(select("Seat 1 provider"), "codex");
+    });
+    act(() => {
+      setSelectValue(select("Seat 1 model"), "gpt-5.4");
+    });
+    act(() => {
+      setSelectValue(select("Seat 1 Reasoning"), "high");
+    });
+    act(() => {
+      setSelectValue(select("Seat 1 isolation"), "worktree");
+    });
+    act(() => {
+      setInputValue(input("Seat 1 count"), "21");
+    });
+    const saveButton = () => findButtonByText(container, "Save roster")!;
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "A roster can expand to at most 20 seats.",
+    );
+    expect(saveButton().disabled).toBe(true);
+    act(() => {
+      setInputValue(input("Seat 1 count"), "4");
+    });
+    expect(saveButton().disabled).toBe(false);
+    const brief = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Seat 1 brief template"]',
+    )!;
+    expect(brief.className).toContain("overflow-x-hidden");
+
+    pressEscape();
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      "Discard unsaved roster edits?",
+    );
+    expect(document.activeElement).toBe(findButtonByText(container, "Keep editing"));
+    expect(onClose).not.toHaveBeenCalled();
+    pressEscape();
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')!.click();
+    });
+    act(() => {
+      findButtonByText(container, "Keep editing")!.click();
+    });
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    act(() => {
+      findButtonByText(container, "General")!.click();
+    });
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-teams");
+    expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
+    act(() => {
+      findButtonByText(container, "Keep editing")!.click();
+    });
+    const teamsTab = container.querySelector<HTMLButtonElement>(
+      '[role="tab"][aria-controls="settings-tabpanel-teams"]',
+    )!;
+    teamsTab.focus();
+    act(() => {
+      teamsTab.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-teams");
+    expect(document.activeElement).toBe(findButtonByText(container, "Keep editing"));
+    act(() => {
+      findButtonByText(container, "Keep editing")!.click();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      saveButton().click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: {
+        teamRosters: [
+          existing,
+          {
+            id: "review-council",
+            name: "Review Council",
+            keywords: ["audit", "review council"],
+            seats: [
+              {
+                id: "seat-1",
+                label: "reviewer",
+                count: 4,
+                target: {
+                  providerInstanceId: "codex",
+                  model: "gpt-5.4",
+                  options: [{ id: "reasoningEffort", value: "high" }],
+                },
+                isolation: "worktree",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+    expect(container.querySelector('[data-team-roster="review-council"]')?.textContent).toContain(
+      "Review Council · 4 seats",
+    );
+
+    const callsBeforeDelete = updateSettings.mock.calls.length;
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Delete Legacy Team"]')!
+        .click();
+    });
+    expect(updateSettings).toHaveBeenCalledTimes(callsBeforeDelete);
+    act(() => {
+      findButtonByText(container, "Cancel")!.click();
+    });
+    expect(container.querySelector('button[aria-label="Confirm delete Legacy Team"]')).toBeNull();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Delete Legacy Team"]')!
+        .click();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Confirm delete Legacy Team"]')!
+        .click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: { teamRosters: [expect.objectContaining({ id: "review-council" })] },
+    });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Duplicate Review Council"]')!
+        .click();
+    });
+    expect(input("Roster ID").value).toBe("review-council-copy");
+    act(() => {
+      setInputValue(input("Roster name"), "Review Council two");
+    });
+    pressEscape();
+    act(() => {
+      findButtonByText(container, "Discard")!.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+  });
+
+  it("lists read-only hobotnica.json rosters, overrides one locally without copying the rest, and disables saves until settings load", async () => {
+    const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
+    const repoReview = {
+      id: "repo-review",
+      name: "Repo Review",
+      keywords: ["repo review"],
+      seats: [{ id: "seat-1", label: "reviewer", count: 2 }],
+    };
+    const repoSweep = {
+      id: "repo-sweep",
+      name: "Repo Sweep",
+      keywords: ["repo sweep"],
+      seats: [{ id: "seat-1", label: "critic" }],
+    };
+    const localOverride = { ...repoSweep, name: "My Sweep" };
+    const settings = makeSettings({ teamRosters: [localOverride] });
+    const updateSettings = vi.fn(async (input: { readonly patch: Partial<WireServerSettings> }) => {
+      const next = { ...useCockpitStore.getState().settings!, ...input.patch };
+      useCockpitStore.setState({ settings: next });
+      return next;
+    });
+    const shell = useCockpitStore.getState().shell;
+    useCockpitStore.setState({
+      providers: [codex],
+      settings,
+      serverConfig: makeServerConfigState(settings, [codex]),
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+      updateSettings: updateSettings as never,
+      shell: {
+        ...shell,
+        projectsById: {
+          "project-1": {
+            id: "project-1",
+            title: "Hobotnica",
+            workspaceRoot: "/repo",
+            defaultModelSelection: null,
+            scripts: [],
+            repoTeamRosters: [repoReview, repoSweep],
+            createdAt: "2026-11-29T10:00:00.000Z",
+            updatedAt: "2026-11-29T10:00:00.000Z",
+          },
+        },
+      },
+    });
+    act(() => {
+      root.render(<SettingsModal open tab="teams" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const repoRow = (id: string) => container.querySelector(`[data-repo-team-roster="${id}"]`);
+    expect(repoRow("repo-review")?.textContent).toContain("Repo Review · 2 seats");
+    expect(repoRow("repo-review")?.textContent).toContain("Defined in hobotnica.json");
+    expect(repoRow("repo-sweep")?.textContent).toContain("Overridden locally");
+    expect(container.querySelector('[data-team-roster="repo-sweep"]')?.textContent).toContain(
+      "Overrides hobotnica.json",
+    );
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Override Repo Review locally"]')!
+        .click();
+    });
+    const input = (label: string) =>
+      container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+    expect(input("Roster ID").value).toBe("repo-review");
+    expect(input("Seat 1 count").value).toBe("2");
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+
+    act(() => {
+      useCockpitStore.setState({ settings: null });
+    });
+    expect(findButtonByText(container, "Save roster")!.disabled).toBe(true);
+    act(() => {
+      useCockpitStore.setState({ settings });
+    });
+    await act(async () => {
+      findButtonByText(container, "Save roster")!.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: { teamRosters: [localOverride, repoReview] },
+    });
+    expect(container.querySelector('[data-team-roster="repo-review"]')?.textContent).toContain(
+      "Overrides hobotnica.json",
+    );
+  });
+
+  it("clears the dirty flag when another surface switches the open settings tab", () => {
+    useCockpitStore.setState({
+      settingsModalOpen: true,
+      settingsModalTab: "teams",
+      settingsDirty: true,
+      settingsDiscardPrompt: "close",
+    });
+    useCockpitStore.getState().openSettingsModal("teams");
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+    useCockpitStore.getState().openSettingsModal("general");
+    expect(useCockpitStore.getState()).toMatchObject({
+      settingsModalTab: "general",
+      settingsDirty: false,
+      settingsDiscardPrompt: null,
+    });
   });
 });

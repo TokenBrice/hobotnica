@@ -1,3 +1,4 @@
+import { WaveWakePolicy } from "./settings.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
@@ -743,10 +744,13 @@ export const OrchestrationV2DelegatedCompletionTaskDelivery = Schema.Struct({
 export type OrchestrationV2DelegatedCompletionTaskDelivery =
   typeof OrchestrationV2DelegatedCompletionTaskDelivery.Type;
 
+const WaveNotice = Schema.Struct({ id: Schema.String, text: Schema.String });
+
 export const OrchestrationV2DelegatedCompletionDelivery = Schema.Struct({
   generation: PositiveInt,
   messageId: MessageId,
   taskIds: Schema.Array(NodeId),
+  waveNotice: Schema.optional(WaveNotice),
 });
 export type OrchestrationV2DelegatedCompletionDelivery =
   typeof OrchestrationV2DelegatedCompletionDelivery.Type;
@@ -757,6 +761,7 @@ export const OrchestrationV2DelegatedCompletionCohort = Schema.Struct({
   reopenedAfterStop: Schema.optionalKey(Schema.Literal(true)),
   nextGeneration: PositiveInt,
   delivery: Schema.NullOr(OrchestrationV2DelegatedCompletionDelivery),
+  pendingWaveNotices: Schema.optional(Schema.Array(WaveNotice)),
 });
 export type OrchestrationV2DelegatedCompletionCohort =
   typeof OrchestrationV2DelegatedCompletionCohort.Type;
@@ -791,6 +796,9 @@ export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("worktree"),
     baseRef: GitRefName,
+    baseCommitSha: Schema.optional(
+      Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u)),
+    ),
     branch: Schema.optional(GitRefName),
     startFromOrigin: Schema.optional(Schema.Boolean),
     repositories: Schema.optional(
@@ -1030,6 +1038,17 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+export function isTerminalDelegatedTaskStatus(
+  status: string,
+): status is "completed" | "failed" | "cancelled" | "interrupted" {
+  return (
+    status === "completed" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "interrupted"
+  );
+}
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1048,7 +1067,10 @@ export const OrchestrationV2Subagent = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   modelSelection: Schema.optional(ModelSelection),
   executedModel: Schema.optional(Schema.String),
-  completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
+  completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "wave_barrier"])),
+  waveId: Schema.optional(Schema.String),
+  rosterName: Schema.optional(Schema.String),
+  seatIndex: Schema.optional(NonNegativeInt),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
   cancelledRunId: Schema.optional(RunId),
@@ -1524,6 +1546,7 @@ export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpire
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
 export const OrchestrationV2ConversationMessage = Schema.Struct({
+  suppressedRosterIds: Schema.optional(Schema.Array(Schema.String)),
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -1553,6 +1576,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
       parentRunId: RunId,
       generation: PositiveInt,
       taskIds: Schema.Array(NodeId),
+      waveNoticeId: Schema.optional(Schema.String),
     }),
   ),
 });
@@ -2083,6 +2107,50 @@ export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
 });
 export type OrchestrationV2ProjectedTurnItem = typeof OrchestrationV2ProjectedTurnItem.Type;
 
+export const OrchestrationV2WaveSeat = Schema.Struct({
+  label: Schema.optional(TrimmedNonEmptyString),
+  brief: TrimmedNonEmptyString,
+  modelSelection: ModelSelection,
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+  workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+});
+export type OrchestrationV2WaveSeat = typeof OrchestrationV2WaveSeat.Type;
+
+const WaveCreatedPayload = Schema.Struct({
+  waveId: Schema.String,
+  clientRequestId: TrimmedNonEmptyString,
+  fingerprint: Schema.String,
+  rosterId: Schema.optional(Schema.String),
+  rosterName: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  maxParallel: PositiveInt,
+  wakePolicy: WaveWakePolicy,
+  parentNodeId: NodeId,
+  members: Schema.Array(
+    Schema.Struct({ ...OrchestrationV2WaveSeat.fields, seatId: Schema.String }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+});
+export type OrchestrationV2WaveCreated = typeof WaveCreatedPayload.Type;
+
+const waveEventPayloads = {
+  "wave.created": WaveCreatedPayload,
+  "wave.member.launched": Schema.Struct({
+    waveId: Schema.String,
+    seatIndex: NonNegativeInt,
+    taskId: NodeId,
+    childThreadId: ThreadId,
+  }),
+  "wave.member.settled": Schema.Struct({
+    waveId: Schema.String,
+    seatIndex: NonNegativeInt,
+    status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
+    nextSeatIndex: Schema.optional(NonNegativeInt),
+    earlyFailureNotified: Schema.optional(Schema.Literal(true)),
+  }),
+  "wave.settled": Schema.Struct({ waveId: Schema.String }),
+} as const;
+
 const OrchestrationV2EventBase = Schema.Struct({
   id: EventId,
   threadId: ThreadId,
@@ -2095,6 +2163,27 @@ const OrchestrationV2EventBase = Schema.Struct({
 });
 
 export const OrchestrationV2DomainEvent = Schema.Union([
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("wave.created"),
+    runId: RunId,
+    payload: waveEventPayloads["wave.created"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("wave.member.launched"),
+    payload: waveEventPayloads["wave.member.launched"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("wave.member.settled"),
+    payload: waveEventPayloads["wave.member.settled"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("wave.settled"),
+    payload: waveEventPayloads["wave.settled"],
+  }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("thread.created"),
@@ -3052,6 +3141,27 @@ const OrchestrationV2JsonEventBaseFields = {
 export const OrchestrationV2DomainEventJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("wave.created"),
+    runId: RunId,
+    payload: waveEventPayloads["wave.created"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("wave.member.launched"),
+    payload: waveEventPayloads["wave.member.launched"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("wave.member.settled"),
+    payload: waveEventPayloads["wave.member.settled"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("wave.settled"),
+    payload: waveEventPayloads["wave.settled"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("thread.created"),
     payload: OrchestrationV2AppThreadJson,
   }),
@@ -3239,6 +3349,7 @@ const ThreadCreateCommand = Schema.Struct({
       senderThreadId: Schema.optional(ThreadId),
       outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
       workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+      suppressedRosterIds: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
 });
@@ -3368,6 +3479,7 @@ const ThreadModelSelectionSetCommand = Schema.Struct({
 });
 
 const PublicMessageDispatchCommandFields = {
+  suppressedRosterIds: Schema.optional(Schema.Array(Schema.String)),
   type: Schema.Literal("message.dispatch"),
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
@@ -3401,6 +3513,7 @@ const PublicMessageDispatchCommandFields = {
       parentRunId: RunId,
       generation: PositiveInt,
       taskIds: Schema.Array(NodeId),
+      waveNoticeId: Schema.optional(Schema.String),
     }),
   ),
   dispatchMode: Schema.Union([
@@ -3424,6 +3537,7 @@ const InternalMessageDispatchCommand = Schema.Struct({
 });
 
 const PreparedRunRetryCommand = Schema.Struct({
+  suppressedRosterIds: Schema.optional(Schema.Array(Schema.String)),
   type: Schema.Literal("prepared-run.retry"),
   commandId: CommandId,
   threadId: ThreadId,
@@ -3484,6 +3598,7 @@ const QueuedRunCancelCommand = Schema.Struct({
 });
 
 const QueuedRunEditCommand = Schema.Struct({
+  suppressedRosterIds: Schema.optional(Schema.Array(Schema.String)),
   type: Schema.Literal("queued-run.edit"),
   modelSelection: Schema.optional(ModelSelection),
   context: Schema.optional(OrchestrationMessageContext),
@@ -3830,6 +3945,37 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("wave.request"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    clientRequestId: TrimmedNonEmptyString,
+    fingerprint: Schema.String,
+    manifest: Schema.optional(
+      Schema.Struct({
+        parentRunId: RunId,
+        parentNodeId: NodeId,
+        rosterId: Schema.optional(Schema.String),
+        rosterName: Schema.optional(Schema.String),
+        title: Schema.optional(TrimmedNonEmptyString),
+        maxParallel: PositiveInt,
+        wakePolicy: WaveWakePolicy,
+        seats: Schema.Array(OrchestrationV2WaveSeat).check(
+          Schema.isMinLength(1),
+          Schema.isMaxLength(20),
+        ),
+      }),
+    ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("wave.member.launch"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    waveId: Schema.String,
+    seatIndex: NonNegativeInt,
+    finalAttempt: Schema.optional(Schema.Boolean),
+    launchFailed: Schema.optional(Schema.Boolean),
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),
@@ -4160,6 +4306,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
       text: Schema.String,
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
+      suppressedRosterIds: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
 });

@@ -1,0 +1,178 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  buildCouncilCompareDigest,
+  parseCouncilVerdict,
+  type CouncilDigestSeat,
+} from "./councilCompareHelpers.ts";
+import type { FleetAgentEntry } from "./fleetReducer.ts";
+
+const T0_MS = Date.parse("2026-11-27T10:00:00.000Z");
+const DIGEST_MAX_CHARS = 6_000;
+
+function makeEntry(
+  overrides: Partial<FleetAgentEntry> & { readonly key: string },
+): FleetAgentEntry {
+  return {
+    subagentId: overrides.key,
+    owningThreadId: "thread-council",
+    childThreadId: null,
+    origin: "app_owned",
+    waveId: "run-1:wave-0",
+    waveOrder: 0,
+    role: "reviewer",
+    title: overrides.key,
+    providerInstanceId: "codex",
+    providerDriver: "codex",
+    model: "gpt-6.2-astra",
+    effort: null,
+    status: "completed",
+    phase: "completed",
+    isActive: false,
+    isFailed: false,
+    isStopped: false,
+    activeToolName: null,
+    currentActivityLabel: null,
+    latestSnippet: null,
+    planProgress: null,
+    workingSet: [],
+    tokenUsage: null,
+    toolCount: 0,
+    pendingActions: [],
+    pendingActionCount: 0,
+    operatorPendingActions: [],
+    operatorPendingActionCount: 0,
+    failureSummary: null,
+    failureClass: null,
+    promptPreview: "Review the patch",
+    resultPreview: null,
+    fullResult: null,
+    turnItemId: null,
+    nativeSessionId: null,
+    startedAtMs: T0_MS,
+    updatedAtMs: T0_MS + 10_000,
+    completedAtMs: T0_MS + 10_000,
+    ...overrides,
+  };
+}
+
+function longReviewMarkdown(seatLabel: string): string {
+  const item = (kind: string, index: number) =>
+    `- ${seatLabel} ${kind} ${index}: ${"detailed explanation of the defect ".repeat(6)}`;
+  return [
+    "## Verdict",
+    "BLOCK",
+    "## Blockers",
+    ...[1, 2, 3, 4, 5].map((index) => item("blocker", index)),
+    "## Majors",
+    ...[1, 2, 3, 4, 5].map((index) => item("major", index)),
+  ].join("\n");
+}
+
+function makeSeat(
+  title: string,
+  markdown: string,
+  overrides?: Partial<FleetAgentEntry> & { readonly hasFullReport?: boolean },
+): CouncilDigestSeat {
+  const { hasFullReport = true, ...entryOverrides } = overrides ?? {};
+  return {
+    entry: makeEntry({ key: title.toLowerCase().replace(/\s+/gu, "-"), title, ...entryOverrides }),
+    verdict: parseCouncilVerdict(markdown),
+    markdown,
+    hasFullReport,
+  };
+}
+
+function sectionFor(digest: string, title: string): string {
+  const start = digest.indexOf(`### ${title} (`);
+  expect(start).toBeGreaterThanOrEqual(0);
+  const next = digest.indexOf("\n\n### ", start + 1);
+  return digest.slice(start, next === -1 ? undefined : next);
+}
+
+describe("buildCouncilCompareDigest whole-round coverage", () => {
+  it("covers all 6 seats with a per-seat budget, names the preview-only seat, and reports post-truncation coverage", () => {
+    const fullSeats = [1, 2, 3, 4, 5].map((index) =>
+      makeSeat(`Seat ${index}`, longReviewMarkdown(`S${index}`)),
+    );
+    const previewSeat = makeSeat("Seat 6", "## Blockers\n- Preview-only blocker note", {
+      hasFullReport: false,
+    });
+
+    const digest = buildCouncilCompareDigest([...fullSeats, previewSeat]);
+
+    expect(digest.length).toBeLessThanOrEqual(DIGEST_MAX_CHARS);
+    for (const index of [1, 2, 3, 4, 5, 6]) {
+      expect(digest).toContain(`| Seat ${index} |`);
+    }
+    expect(digest).toContain("**Coverage:** 6 seats · 5 full reports · 1 missing · 5 truncated");
+    expect(digest).toContain("Missing: Seat 6 (preview only)");
+    expect(digest).toContain("Truncated: Seat 1, Seat 2, Seat 3, Seat 4, Seat 5");
+
+    // Seats 4-6 keep their own findings instead of being tail-chopped off the end.
+    expect(digest).toContain("S4 blocker 1");
+    expect(digest).toContain("S5 blocker 1");
+    expect(digest).toContain(
+      "### Seat 6 (BLOCK, preview only)\n- **[Blocker]** Preview-only blocker note",
+    );
+    expect(digest.trimEnd().endsWith("Preview-only blocker note")).toBe(true);
+
+    const fullSectionLengths = [1, 2, 3, 4, 5].map(
+      (index) => sectionFor(digest, `Seat ${index}`).length,
+    );
+    expect(Math.max(...fullSectionLengths) - Math.min(...fullSectionLengths)).toBeLessThan(40);
+    for (const index of [1, 2, 3, 4, 5]) {
+      expect(sectionFor(digest, `Seat ${index}`).endsWith("…(truncated)")).toBe(true);
+    }
+  });
+
+  it("reports every seat as full and untruncated when the round fits the budget", () => {
+    const seats = [1, 2, 3, 4, 5, 6].map((index) =>
+      makeSeat(`Seat ${index}`, `## Majors\n- Short finding ${index}`),
+    );
+
+    const digest = buildCouncilCompareDigest(seats);
+
+    expect(digest).toContain("**Coverage:** 6 seats · 6 full reports\n");
+    expect(digest).not.toContain("Missing:");
+    expect(digest).not.toContain("Truncated:");
+    for (const index of [1, 2, 3, 4, 5, 6]) {
+      expect(digest).toContain(`- **[Major]** Short finding ${index}`);
+    }
+  });
+
+  it("counts unresolved selected keys, running, empty, and failed seats in the denominator and names them", () => {
+    const digest = buildCouncilCompareDigest(
+      [
+        makeSeat("Seat Done", "Migration plan looks good."),
+        makeSeat("Seat Running", "", { hasFullReport: false, isActive: true, status: "running" }),
+        makeSeat("Seat Empty", "", { hasFullReport: false }),
+        makeSeat("Seat Failed", "Timed out while running tests.", {
+          isFailed: true,
+          status: "failed",
+        }),
+      ],
+      ["seat-gone"],
+    );
+
+    expect(digest).toContain("**Coverage:** 5 seats · 2 full reports · 3 missing · 1 failed");
+    expect(digest).toContain(
+      "Missing: Seat Running (still running), Seat Empty (no report), seat-gone (not found)",
+    );
+    expect(digest).toContain("Failed: Seat Failed");
+    expect(digest).toContain("| Seat Failed | Codex · gpt-6.2-astra | Failed | 10s |");
+  });
+
+  it("clips an oversized seat table at a row boundary instead of mid-row", () => {
+    const seats = Array.from({ length: 120 }, (_, index) =>
+      makeSeat(`Seat ${index}`, "Looks good."),
+    );
+
+    const digest = buildCouncilCompareDigest(seats);
+
+    expect(digest.length).toBeLessThanOrEqual(DIGEST_MAX_CHARS);
+    expect(digest.length).toBeGreaterThan(DIGEST_MAX_CHARS - 600);
+    expect(digest.endsWith(" |")).toBe(true);
+    expect(digest.split("\n").at(-1)).toMatch(/^\| Seat \d+ \| .* \| 10s \|$/u);
+  });
+});

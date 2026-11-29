@@ -471,7 +471,10 @@ function summarizeSubagentWithOverlay(
     driver: subagent.driver,
     providerInstanceId: subagent.providerInstanceId,
     childThreadId: overlay?.childThreadId ?? subagent.childThreadId,
-    waveId: overlay?.waveId ?? subagent.waveId ?? null,
+    waveId:
+      subagent.seatIndex === undefined ? (overlay?.waveId ?? subagent.waveId) : subagent.waveId,
+    ...(subagent.rosterName === undefined ? {} : { rosterName: subagent.rosterName }),
+    ...(subagent.seatIndex === undefined ? {} : { seatIndex: subagent.seatIndex }),
     role: overlay?.role ?? subagent.title ?? null,
     title: overlay?.title ?? subagent.title,
     model:
@@ -546,6 +549,9 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
               project: {
                 ...project,
                 repositoryIdentity: enrichment.repositoryIdentity,
+                ...(enrichment.repoTeamRosters === undefined
+                  ? {}
+                  : { repoTeamRosters: enrichment.repoTeamRosters }),
               },
               repositoryIdentityResolved: enrichment.repositoryIdentityResolved,
             })),
@@ -986,18 +992,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       Stream.groupedWithin(64, Duration.millis(25)),
       Stream.mapEffect((changes) =>
         Effect.gen(function* () {
-          const identities = new Map(
-            Array.from(changes, (change) => [
-              change.workspaceRoot,
-              change.enrichment.repositoryIdentity,
-            ]),
-          );
+          const roots = new Set(Array.from(changes, (change) => change.workspaceRoot));
           const snapshotSequence = yield* applicationEvents.latestApplicationSequence;
-          const changedProjects = (yield* projects.listShells()).flatMap((project) =>
-            identities.has(project.workspaceRoot)
-              ? [{ ...project, repositoryIdentity: identities.get(project.workspaceRoot) ?? null }]
-              : [],
-          );
+          const changedProjects = (yield* enrichProjectShells(
+            (yield* projects.listShells()).filter((project) => roots.has(project.workspaceRoot)),
+          )).projects;
           return shellStreamItemFromEnrichmentRefresh({
             snapshot: {
               schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
@@ -1578,6 +1577,12 @@ export const layerWsRpc = (
                                   ...(input.initialMessage.context === undefined
                                     ? {}
                                     : { context: input.initialMessage.context }),
+                                  ...(input.initialMessage.suppressedRosterIds === undefined
+                                    ? {}
+                                    : {
+                                        suppressedRosterIds:
+                                          input.initialMessage.suppressedRosterIds,
+                                      }),
                                 },
                               }),
                           createdBy: "user",

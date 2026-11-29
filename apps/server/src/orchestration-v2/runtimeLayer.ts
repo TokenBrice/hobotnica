@@ -279,38 +279,42 @@ const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
     ),
   ),
 );
-const layerEffectWorkerProvided = EffectWorker.layer.pipe(
-  Layer.provide(Layer.merge(layerStores, layerEffectExecutorProvided)),
-);
-const layerProviderRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      layerEffectWorkerProvided,
-      layerStores,
-      layerEventSink,
-      IdAllocator.layer,
-      ProjectionStore.layer,
-    ),
-  ),
-);
+const makeWorkerLayer = <R>(
+  executor: Layer.Layer<EffectWorker.OrchestrationEffectExecutorV2, never, R>,
+) => EffectWorker.layer.pipe(Layer.provide(Layer.merge(layerStores, executor)));
 
-export const layer = Layer.mergeAll(
+const makeRecoveryLayer = <R>(
+  worker: Layer.Layer<EffectWorker.OrchestrationEffectWorkerV2, never, R>,
+) =>
+  ProviderRuntimeRecoveryService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(worker, layerStores, layerEventSink, IdAllocator.layer, ProjectionStore.layer),
+    ),
+  );
+
+const worker = makeWorkerLayer(layerEffectExecutorProvided);
+const productionWorker = makeWorkerLayer(
+  layerEffectExecutorProvided.pipe(Layer.provide(layerThreadLaunchProvided)),
+);
+const coreLayer = Layer.mergeAll(
   layerCommandOutputHubProvided,
   layerSubagentActivityHubProvided,
   layerOrchestratorProvided,
   layerThreadManagementProvided,
-  layerEffectWorkerProvided,
   layerProviderSessionManagerProvided,
   layerProviderAuthServiceProvided,
-  layerProviderRuntimeRecoveryProvided,
   layerProjectionMaintenanceProvided,
 );
+
+export const layer = Layer.mergeAll(coreLayer, worker, makeRecoveryLayer(worker));
 
 export const layerProduction = Layer.mergeAll(
   WorktreeBranchSync.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
   ),
-  layer,
+  coreLayer,
+  productionWorker,
+  makeRecoveryLayer(productionWorker),
   layerManagedProjectFoldersProvided,
   layerThreadLaunchProvided,
   layerSecretRequestsProvided,

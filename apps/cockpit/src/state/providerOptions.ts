@@ -118,7 +118,7 @@ export const INTERACTION_MODE_OPTIONS: ReadonlyArray<{
 
 const QUOTA_LOW_REMAINING_THRESHOLD_PERCENT = 20;
 
-const EFFORT_OPTION_IDS: ReadonlySet<string> = new Set([
+export const EFFORT_OPTION_IDS: ReadonlySet<string> = new Set([
   "reasoningEffort",
   "effort",
   "reasoning",

@@ -94,11 +94,15 @@ function humanizeWaveRole(role: string): string | null {
 }
 
 export function deriveWaveDisplayLabel(
-  wave: Pick<FleetWaveGroup, "label" | "waveNumber" | "agents">,
+  wave: Pick<FleetWaveGroup, "label" | "rosterName" | "waveNumber" | "agents">,
   foldedTools?: ReadonlyArray<WireOrchestrationV2DynamicToolTurnItem>,
 ): string {
   const existing = nonEmptyString(wave.label);
-  if (existing !== null && !GENERIC_WAVE_LABEL_REGEX.test(existing)) {
+  if (
+    existing !== null &&
+    !GENERIC_WAVE_LABEL_REGEX.test(existing) &&
+    existing !== nonEmptyString(wave.rosterName)
+  ) {
     return existing;
   }
 

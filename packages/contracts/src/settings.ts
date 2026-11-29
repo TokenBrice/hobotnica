@@ -15,6 +15,7 @@ import {
   ForwardCompatibleNullable,
   ForwardCompatibleOptional,
   OmittedWhenNull,
+  PositiveInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -29,11 +30,12 @@ import {
   CustomModelSetting,
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
+  ProviderOptionSelection,
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
-import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
+import { DEFAULT_RUNTIME_MODE, ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
 import {
   BrowserRecordingFrameRate,
@@ -1324,7 +1326,50 @@ const UsageHistoryRetentionDays = Schema.Union([
   Schema.Literal("unlimited"),
 ]);
 
+export const WaveWakePolicy = Schema.Literals(["all_settled", "first_failure_or_all", "each"]);
+
+export const TeamRosterSeat = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  count: Schema.optional(PositiveInt),
+  target: Schema.optional(
+    Schema.Struct({
+      providerInstanceId: Schema.optional(ProviderInstanceId),
+      driverKind: Schema.optional(ProviderDriverKind),
+      model: Schema.optional(TrimmedNonEmptyString),
+      options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+    }),
+  ),
+  runtimeMode: Schema.optional(Schema.Union([Schema.Literal("inherit"), RuntimeMode])),
+  interactionMode: Schema.optional(
+    Schema.Union([Schema.Literal("inherit"), ProviderInteractionMode]),
+  ),
+  isolation: Schema.optional(Schema.Literals(["shared", "worktree"])),
+  briefTemplate: Schema.optional(Schema.String),
+});
+export type TeamRosterSeat = typeof TeamRosterSeat.Type;
+
+export const TeamRoster = Schema.Struct({
+  id: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(64),
+    Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
+  ),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
+  keywords: Schema.Array(TrimmedNonEmptyString),
+  seats: Schema.Array(TeamRosterSeat).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  maxParallel: Schema.optional(PositiveInt),
+  wakePolicy: Schema.optional(WaveWakePolicy),
+}).check(
+  Schema.makeFilter(
+    (roster) =>
+      roster.seats.reduce((total, seat) => total + (seat.count ?? 1), 0) <= 20 ||
+      "A team roster can contain at most 20 expanded seats.",
+  ),
+);
+export type TeamRoster = typeof TeamRoster.Type;
+
 export const ServerSettings = Schema.Struct({
+  teamRosters: Schema.Array(TeamRoster).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -1747,6 +1792,7 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  teamRosters: Schema.optionalKey(Schema.Array(TeamRoster)),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
   ),

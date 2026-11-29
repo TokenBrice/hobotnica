@@ -86,6 +86,8 @@ export const DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_projection_context_handoffs",
   "orchestration_v2_projection_runtime_requests",
   "orchestration_v2_projection_plans",
+  "orchestration_v2_projection_waves",
+  "orchestration_v2_projection_wave_members",
 ] as const;
 
 type MetadataRow = {
@@ -726,7 +728,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 )`,
                 ...DELETED_THREAD_CONTENT_TABLES.map(
                   (table) =>
-                    sql`EXISTS (SELECT 1 FROM ${sql(table)} WHERE thread_id = thread.thread_id)`,
+                    sql`EXISTS (
+                      SELECT 1 FROM ${sql(table)} WHERE thread_id = thread.thread_id
+                      ${
+                        table === "orchestration_v2_projection_wave_members"
+                          ? sql`OR parent_thread_id = thread.thread_id`
+                          : sql``
+                      }
+                    )`,
                 ),
               ])
         }
@@ -786,7 +795,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           yield* drain(sql`
             DELETE FROM ${sql(table)}
             WHERE rowid IN (
-              SELECT rowid FROM ${sql(table)} WHERE thread_id = ${threadId} LIMIT ${PURGE_BATCH_SIZE}
+              SELECT rowid FROM ${sql(table)} WHERE thread_id = ${threadId}
+              ${
+                table === "orchestration_v2_projection_wave_members"
+                  ? sql`OR parent_thread_id = ${threadId}`
+                  : sql``
+              }
+              LIMIT ${PURGE_BATCH_SIZE}
             )
             RETURNING 1 AS purged
           `);

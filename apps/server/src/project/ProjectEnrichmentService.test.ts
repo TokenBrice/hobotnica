@@ -1,10 +1,13 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import type { RepositoryIdentity } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
@@ -48,8 +51,51 @@ const layer = (
   options: ProjectEnrichment.ProjectEnrichmentServiceOptions = {},
 ) =>
   Layer.effect(ProjectEnrichment.ProjectEnrichmentService, ProjectEnrichment.make(options)).pipe(
-    Layer.provide(metadataLayer),
+    Layer.provide(Layer.merge(metadataLayer, NodeServices.layer)),
   );
+
+it.effect("reads repo rosters on the first project metadata read", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const service = yield* ProjectEnrichment.ProjectEnrichmentService;
+    const root = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "hobotnica-project-rosters-",
+    });
+    const repoTeamRosters = [
+      {
+        id: "repo-review",
+        name: "Repo Review",
+        keywords: ["review"],
+        seats: [{ id: "reviewer", label: "Reviewer" }],
+      },
+    ];
+    yield* fileSystem.writeFileString(
+      path.join(root, "hobotnica.json"),
+      JSON.stringify({
+        teamRosters: repoTeamRosters,
+      }),
+    );
+    assert.deepEqual((yield* service.getAvailable(root)).repoTeamRosters, repoTeamRosters);
+  }).pipe(
+    Effect.provide(
+      Layer.merge(
+        NodeServices.layer,
+        layer(
+          Layer.merge(
+            Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+              resolve: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+              invalidate: () => Effect.void,
+              resolvePath: () => Effect.succeed(null),
+            }),
+          ),
+        ),
+      ),
+    ),
+  ),
+);
 
 it.effect("publishes repository completion while favicon enrichment is still pending", () =>
   Effect.gen(function* () {

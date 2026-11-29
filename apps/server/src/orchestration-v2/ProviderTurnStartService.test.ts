@@ -98,11 +98,14 @@ const normalize = (target: string) => {
   }
   return `/${parts.join("/")}`;
 };
-const layerWorktreeLocation = (worktreesDir = managedWorktreesDir) =>
+const layerWorktreeLocation = (
+  worktreesDir = managedWorktreesDir,
+  teamRosters?: NonNullable<Parameters<typeof ServerSettings.layerTest>[0]>["teamRosters"],
+) =>
   Layer.mergeAll(
     Path.layer,
     Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as ServerConfig.ServerConfig["Service"]),
-    ServerSettings.layerTest(),
+    ServerSettings.layerTest(teamRosters === undefined ? {} : { teamRosters }),
   );
 
 function startWithMissingWorktree(
@@ -470,13 +473,14 @@ it.each([
 
 function makeLocalCommandHarness(input: {
   readonly text: string;
+  readonly teamRosters?: NonNullable<Parameters<typeof ServerSettings.layerTest>[0]>["teamRosters"];
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
   readonly nativeGoals?: boolean;
   readonly canForkWhileSourceRunning?: boolean;
   readonly exposesNativeTurnId?: boolean;
-  readonly goalDriver?: "opencode" | "antigravity";
+  readonly goalDriver?: "opencode" | "antigravity" | "claudeAgent";
   readonly worktreePath?: string;
   readonly worktreesDir?: string;
   readonly workspaceRoot?: string;
@@ -1380,7 +1384,7 @@ function makeLocalCommandHarness(input: {
               };
             }),
         }),
-        layerWorktreeLocation(input.worktreesDir),
+        layerWorktreeLocation(input.worktreesDir, input.teamRosters),
         layerNoTaskFolders,
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
@@ -2397,6 +2401,32 @@ effectIt.effect("refuses unsupported resume instead of manufacturing a user prom
           }),
         }),
       ]),
+    );
+  }),
+);
+
+effectIt.effect("keeps Claude's user-text offset when appending a roster hint", () =>
+  Effect.gen(function* () {
+    const userText = "$review with council";
+    const harness = makeLocalCommandHarness({
+      text: userText,
+      nativeGoals: false,
+      goalDriver: "claudeAgent",
+      sideChat: { contextRun: "current" },
+      teamRosters: [
+        {
+          id: "council",
+          name: "Council",
+          keywords: ["council"],
+          seats: [{ id: "reviewer", label: "Reviewer" }],
+        },
+      ],
+    });
+    yield* harness.start;
+    const turn = harness.startTurn.mock.calls[0]?.[0];
+    expect(turn?.inlineContextLength).toBe(withInlineContext("SIDE_CHAT_CONTEXT", "").length);
+    expect(turn?.message.text.slice(turn.inlineContextLength)).toMatch(
+      /^\$review with council\n\n<hobotnica_matched_rosters>/u,
     );
   }),
 );

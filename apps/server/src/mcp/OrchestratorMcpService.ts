@@ -1,3 +1,7 @@
+import { resolveRosters } from "@hobotnica/shared/rosterMatch";
+import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
 import {
   CommandId,
   type RunId,
@@ -19,6 +23,9 @@ import {
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpModelOption,
   type OrchestratorMcpDelegateTaskInput,
+  type OrchestratorMcpDelegateWaveInput,
+  type OrchestratorMcpDelegateWaveResult,
+  type OrchestrationV2ServerCommand,
   type OrchestratorMcpDelegateTaskResult,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
@@ -159,6 +166,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input?: OrchestratorMcpCapabilitiesInput,
   ) => Effect.Effect<OrchestratorMcpCapabilitiesResult, OrchestratorMcpFailure>;
+  readonly delegateWave: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpDelegateWaveInput,
+  ) => Effect.Effect<OrchestratorMcpDelegateWaveResult, OrchestratorMcpFailure>;
   readonly delegateTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpDelegateTaskInput,
@@ -826,6 +837,22 @@ function stablePart(value: string): string {
   return encodeURIComponent(value);
 }
 
+function waveRequestFingerprint(input: OrchestratorMcpDelegateWaveInput) {
+  const json = JSON.stringify(input, (_, value: unknown) =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).sort(([left], [right]) =>
+            left < right ? -1 : Number(left !== right),
+          ),
+        )
+      : value,
+  );
+  return Effect.promise(async () => {
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(json));
+    return new Uint8Array(digest).toHex();
+  });
+}
+
 function stableCommandId(input: {
   readonly scope: McpInvocationScope;
   readonly requestKey: string;
@@ -1296,6 +1323,26 @@ const make = Effect.gen(function* () {
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const projectFiles = yield* ProjectFileLoader.make.pipe(
+    Effect.provide([NodeFileSystem.layer, NodePath.layer]),
+  );
+  const rostersFor = Effect.fn("OrchestratorMcpService.rostersFor")(function* (
+    projectId: ProjectId,
+    currentSettings?: ReadonlyArray<import("@hobotnica/contracts").TeamRoster>,
+  ) {
+    const local =
+      currentSettings ??
+      (yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      )).teamRosters;
+    const project = yield* projects
+      .getById(projectId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    const projectFile = Option.isSome(project)
+      ? Option.getOrUndefined(yield* projectFiles.load(project.value.workspaceRoot))
+      : undefined;
+    return resolveRosters(local, projectFile?.teamRosters ?? []);
+  });
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -1599,6 +1646,7 @@ const make = Effect.gen(function* () {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
+    readonly requireAvailableModel?: boolean;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
@@ -1694,7 +1742,9 @@ const make = Effect.gen(function* () {
         `Provider ${instanceId} has no model available for inheritance.`,
       );
     }
-    if (requestedModel !== undefined) yield* requireAdvertisedModel(provider, model);
+    if (requestedModel !== undefined || input.requireAvailableModel === true) {
+      yield* requireAdvertisedModel(provider, model);
+    }
     const advertised = advertisedModel(provider, model);
     const descriptors = advertised?.capabilities?.optionDescriptors;
     const requestedOptions = yield* validateModelOptions(provider, model, input.target?.options);
@@ -2195,6 +2245,60 @@ const make = Effect.gen(function* () {
       effect.pipe(Effect.timeoutOption(Duration.millis(timeoutMs)), Effect.map(Option.flatten)),
   );
 
+  const delegatedWorkspaceStrategy = Effect.fn("OrchestratorMcpService.delegatedWorkspaceStrategy")(
+    function* (
+      parent: Pick<OrchestrationV2ThreadProjection, "thread">,
+      pinBase = false,
+    ): Effect.fn.Return<OrchestrationV2ThreadLaunchWorkspaceStrategy, OrchestratorMcpFailure> {
+      if (yield* threadLaunch.isNonGitProject(parent.thread.projectId)) {
+        return { type: "worktree", baseRef: "HEAD" };
+      }
+      const project = yield* requireProject(parent.thread.projectId);
+      const base = yield* gitDriver
+        .resolveCommit({
+          cwd: parent.thread.worktreePath ?? project.workspaceRoot,
+          revision: "HEAD",
+        })
+        .pipe(
+          Effect.mapError(() =>
+            failure("invalid_request", "Unable to resolve the parent checkout commit."),
+          ),
+        );
+      // Launch preparation creates the worktree from the project root, so a
+      // parent checkout in another repository (such as a Git folder inside
+      // Scratch) would hand it a commit it cannot find.
+      if (parent.thread.worktreePath !== null) {
+        yield* gitDriver
+          .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+          .pipe(
+            Effect.mapError(() =>
+              failure(
+                "invalid_request",
+                `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
+              ),
+            ),
+          );
+      }
+      // Other repositories in the project can only match a branch name, so name the
+      // parent's branch when it still points at the parent's commit.
+      const branch = parent.thread.branch;
+      const branchAtBase =
+        branch !== null &&
+        (yield* gitDriver
+          .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
+          .pipe(
+            Effect.map((resolved) => resolved.commitSha === base.commitSha),
+            Effect.orElseSucceed(() => false),
+          ));
+      return {
+        type: "worktree",
+        baseRef: branchAtBase ? branch : base.commitSha,
+        ...(pinBase ? { baseCommitSha: base.commitSha } : {}),
+        startFromOrigin: false,
+      };
+    },
+  );
+
   return OrchestratorMcpService.of({
     requestSecret: Effect.fn("OrchestratorMcpService.requestSecret")(function* (scope, input) {
       const { scope: threadScope, parent } = yield* loadThreadCaller(scope, "request_secret");
@@ -2438,6 +2542,23 @@ const make = Effect.gen(function* () {
       }
       return {
         parentThreadId: parent?.thread.id ?? null,
+        rosters: (parent === undefined
+          ? settings.teamRosters
+          : yield* rostersFor(parent.thread.projectId, settings.teamRosters)
+        ).map((roster) => ({
+          id: roster.id,
+          name: roster.name,
+          keywords: roster.keywords,
+          seatCount: roster.seats.reduce((count, seat) => count + (seat.count ?? 1), 0),
+          seats: roster.seats.map((seat) => ({
+            label: seat.label,
+            count: seat.count ?? 1,
+            ...(seat.target?.providerInstanceId === undefined
+              ? {}
+              : { providerInstanceId: seat.target.providerInstanceId }),
+            ...(seat.target?.model === undefined ? {} : { model: seat.target.model }),
+          })),
+        })),
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
         inheritedModel: inherited?.model ?? null,
         inheritedOptions:
@@ -2501,6 +2622,185 @@ const make = Effect.gen(function* () {
         },
       };
     }),
+    delegateWave: Effect.fn("OrchestratorMcpService.delegateWave")(function* (callerScope, input) {
+      if (
+        input.tasks !== undefined
+          ? input.roster !== undefined ||
+            input.brief !== undefined ||
+            input.seatBriefs !== undefined
+          : input.roster === undefined ||
+            (input.brief === undefined) === (input.seatBriefs === undefined)
+      ) {
+        return yield* failure(
+          "invalid_request",
+          "Pass tasks, or a roster with exactly one of brief or seatBriefs.",
+        );
+      }
+      const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_wave");
+      const fingerprint = yield* waveRequestFingerprint(input);
+      const commandId = CommandId.make(
+        `command:mcp:wave:${stablePart(parent.thread.id)}:${stablePart(input.clientRequestId)}`,
+      );
+      const command = {
+        type: "wave.request" as const,
+        commandId,
+        parentThreadId: parent.thread.id,
+        clientRequestId: input.clientRequestId,
+        fingerprint,
+      };
+      const dispatch = (
+        manifest?: NonNullable<
+          Extract<OrchestrationV2ServerCommand, { type: "wave.request" }>["manifest"]
+        >,
+      ) =>
+        threadManagement
+          .dispatch({ ...command, ...(manifest === undefined ? {} : { manifest }) })
+          .pipe(
+            Effect.mapError((error) =>
+              failure(
+                "orchestration_error",
+                userFacingDispatchErrorMessage(error) ?? errorMessage(error),
+              ),
+            ),
+          );
+      const existing = yield* dispatch();
+      if (existing.wave !== undefined) return existing.wave;
+
+      const parentRun =
+        ThreadManagementService.latestActiveRun(parent) ??
+        (yield* backgroundSubagentRun(scope, parent.thread.id));
+      if (
+        parentRun === undefined ||
+        parentRun.rootNodeId === null ||
+        parentRun.providerInstanceId !== scope.thread.providerInstanceId
+      ) {
+        return yield* failure(
+          "parent_not_active",
+          "A wave requires an active run owned by this MCP provider session.",
+        );
+      }
+
+      const roster =
+        input.roster === undefined
+          ? undefined
+          : (yield* rostersFor(parent.thread.projectId)).find(
+              (roster) => roster.id === input.roster,
+            );
+      if (input.roster !== undefined && roster === undefined) {
+        return yield* failure("invalid_request", `Unknown team roster ${input.roster}.`);
+      }
+      const seatCount =
+        roster?.seats.reduce((count, seat) => count + (seat.count ?? 1), 0) ??
+        input.tasks?.length ??
+        0;
+      if (seatCount < 1 || seatCount > 20) {
+        return yield* failure("invalid_request", "A wave requires 1 to 20 expanded seats.");
+      }
+      const maxParallel = input.maxParallel ?? roster?.maxParallel ?? seatCount;
+      if (!Number.isSafeInteger(maxParallel) || maxParallel < 1) {
+        return yield* failure("invalid_request", "maxParallel must be a positive integer.");
+      }
+      if (input.seatBriefs !== undefined && input.seatBriefs.length !== seatCount) {
+        return yield* failure(
+          "invalid_request",
+          `Roster ${input.roster} requires ${seatCount} seatBriefs.`,
+        );
+      }
+      let index = 0;
+      const tasks: ReadonlyArray<NonNullable<OrchestratorMcpDelegateWaveInput["tasks"]>[number]> =
+        input.tasks ??
+        roster?.seats.flatMap((seat) =>
+          Array.from({ length: seat.count ?? 1 }, () => {
+            const brief = input.seatBriefs?.[index++] ?? input.brief!;
+            return {
+              ...seat,
+              title: seat.label,
+              task: (seat.briefTemplate ?? "{{brief}}")
+                .replace(/\{\{(brief|seatLabel)\}\}/gu, (_, key) =>
+                  key === "brief" ? brief : seat.label,
+                )
+                .trim(),
+            };
+          }),
+        ) ??
+        [];
+      const providers = yield* loadProviders;
+      const cwd = yield* parentWorkspaceCwd(parent);
+      const worktreeStrategy = yield* Effect.cached(delegatedWorkspaceStrategy(parent, true));
+      const seats = yield* Effect.forEach(tasks, (task, seatIndex) =>
+        Effect.gen(function* () {
+          if (
+            (task.target?.environmentId !== undefined &&
+              task.target.environmentId !== scope.environmentId) ||
+            (task.target?.projectId !== undefined &&
+              task.target.projectId !== parent.thread.projectId)
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "A wave seat must use the parent project and environment.",
+            );
+          }
+          if (task.task.trim() === "" || task.task.length > 120_000) {
+            return yield* failure(
+              "invalid_request",
+              "Seat brief must contain 1 to 120,000 characters.",
+            );
+          }
+          const target = yield* resolveTargetRechecking({
+            parent,
+            target: task.target,
+            providers,
+            cwd,
+            requireAvailableModel: true,
+          });
+          yield* threadManagement
+            .assertProviderInstanceEnabled({
+              projectId: parent.thread.projectId,
+              commandId,
+              instanceId: target.modelSelection.instanceId,
+            })
+            .pipe(Effect.mapError(threadManagementFailure));
+          const runtimeMode = yield* resolveRuntimeMode(
+            parent.thread.runtimeMode,
+            task.runtimeMode,
+            target,
+          );
+          const interactionMode = yield* resolveInteractionMode(
+            parent.thread.interactionMode,
+            task.interactionMode,
+          );
+          const workspaceStrategy =
+            task.isolation === "worktree" ? yield* worktreeStrategy : undefined;
+          return {
+            brief: taskPrompt(task),
+            ...(task.title === undefined ? {} : { label: task.title }),
+            modelSelection: target.modelSelection,
+            runtimeMode,
+            interactionMode,
+            ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+          };
+        }).pipe(
+          Effect.mapError((error) =>
+            failure(
+              error.code,
+              `Seat ${seatIndex + 1}${task.title === undefined ? "" : ` (${task.title})`}: ${error.message}`,
+            ),
+          ),
+        ),
+      );
+      const result = yield* dispatch({
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId,
+        seats,
+        ...(roster === undefined ? {} : { rosterId: roster.id, rosterName: roster.name }),
+        ...(input.title === undefined ? {} : { title: input.title }),
+        maxParallel,
+        wakePolicy: input.wakePolicy ?? roster?.wakePolicy ?? "all_settled",
+      });
+      if (result.wave === undefined)
+        return yield* failure("orchestration_error", "Wave was not recorded.");
+      return result.wave;
+    }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       if (
         input.target?.environmentId !== undefined &&
@@ -2556,58 +2856,10 @@ const make = Effect.gen(function* () {
         parent.thread.interactionMode,
         input.interactionMode,
       );
-      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-      if (
-        input.isolation === "worktree" &&
-        !isRetryOfAcceptedDelegation &&
-        (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
-      ) {
-        // A plain project folder has no commit of its own; `HEAD` leaves each repository on its default branch.
-        workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
-      } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-        const project = yield* requireProject(parent.thread.projectId);
-        const base = yield* gitDriver
-          .resolveCommit({
-            cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-            revision: "HEAD",
-          })
-          .pipe(
-            Effect.mapError(() =>
-              failure("invalid_request", "Unable to resolve the parent checkout commit."),
-            ),
-          );
-        // Launch preparation creates the worktree from the project root, so a
-        // parent checkout in another repository (such as a Git folder inside
-        // Scratch) would hand it a commit it cannot find.
-        if (parent.thread.worktreePath !== null) {
-          yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
-            .pipe(
-              Effect.mapError(() =>
-                failure(
-                  "invalid_request",
-                  `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
-                ),
-              ),
-            );
-        }
-        // Other repositories in the project can only match a branch name, so name the
-        // parent's branch when it still points at the parent's commit.
-        const branch = parent.thread.branch;
-        const branchAtBase =
-          branch !== null &&
-          (yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
-            .pipe(
-              Effect.map((resolved) => resolved.commitSha === base.commitSha),
-              Effect.orElseSucceed(() => false),
-            ));
-        workspaceStrategy = {
-          type: "worktree",
-          baseRef: branchAtBase ? branch : base.commitSha,
-          startFromOrigin: false,
-        };
-      }
+      const workspaceStrategy =
+        input.isolation === "worktree" && !isRetryOfAcceptedDelegation
+          ? yield* delegatedWorkspaceStrategy(parent)
+          : undefined;
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.

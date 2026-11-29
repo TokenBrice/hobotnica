@@ -85,6 +85,7 @@ interface ResolvedCouncilSeat {
   readonly entry: FleetAgentEntry;
   readonly status: AgentStatusDescription;
   readonly markdown: string;
+  readonly hasFullReport: boolean;
   readonly verdict: CouncilVerdictSummary;
   readonly headings: ReadonlyArray<MarkdownHeadingAnchor>;
 }
@@ -361,21 +362,27 @@ export function CouncilCompare({
     [projection, subagentTelemetryByKey, subagentsCache?.entries, threadId],
   );
 
-  const candidateEntries = useMemo<ReadonlyArray<FleetAgentEntry>>(() => {
+  const { candidateEntries, unresolvedSeatKeys } = useMemo<{
+    readonly candidateEntries: ReadonlyArray<FleetAgentEntry>;
+    readonly unresolvedSeatKeys: ReadonlyArray<string>;
+  }>(() => {
     const byKey = new Map(allAgents.map((agent) => [agent.key, agent]));
     if (compareSeatKeys.length > 0) {
       const resolved = compareSeatKeys
         .map((key) => byKey.get(key))
         .filter((entry): entry is FleetAgentEntry => entry !== undefined);
-      if (resolved.length > 0) {
-        return resolved;
-      }
+      return {
+        candidateEntries: resolved,
+        unresolvedSeatKeys: compareSeatKeys.filter((key) => !byKey.has(key)),
+      };
     }
     const candidateKeys = resolveCompareCandidateKeys(allAgents, pinnedKeys);
-    if (candidateKeys.length === 0) return [];
-    return candidateKeys
-      .map((key) => byKey.get(key))
-      .filter((entry): entry is FleetAgentEntry => entry !== undefined);
+    return {
+      candidateEntries: candidateKeys
+        .map((key) => byKey.get(key))
+        .filter((entry): entry is FleetAgentEntry => entry !== undefined),
+      unresolvedSeatKeys: EMPTY_STRINGS,
+    };
   }, [allAgents, compareSeatKeys, pinnedKeys]);
 
   const seats = useMemo<ReadonlyArray<ResolvedCouncilSeat>>(
@@ -385,11 +392,13 @@ export function CouncilCompare({
           entry.childThreadId !== null ? (shell.threadsById[entry.childThreadId] ?? null) : null;
         const hydrated =
           entry.turnItemId !== null ? (hydratedMarkdownByItemId[entry.turnItemId] ?? null) : null;
-        const markdown = hydrated ?? entry.fullResult ?? entry.resultPreview ?? "";
+        const fullReport = hydrated ?? entry.fullResult;
+        const markdown = fullReport ?? entry.resultPreview ?? "";
         return {
           entry,
           status: describeAgentStatus(entry, childShell),
           markdown,
+          hasFullReport: fullReport !== null && fullReport.trim().length > 0,
           verdict: parseCouncilVerdict(markdown),
           headings: extractMarkdownHeadings(markdown),
         };
@@ -650,7 +659,7 @@ export function CouncilCompare({
   };
 
   const handleCopyDigest = () => {
-    const digest = buildCouncilCompareDigest(openSeats);
+    const digest = buildCouncilCompareDigest(seats, unresolvedSeatKeys);
     if (!digest) return;
     void globalThis.navigator?.clipboard?.writeText(digest).then(() => {
       setCopiedDigest(true);
@@ -659,7 +668,7 @@ export function CouncilCompare({
   };
 
   const handleInsertDigest = () => {
-    const digest = buildCouncilCompareDigest(openSeats);
+    const digest = buildCouncilCompareDigest(seats, unresolvedSeatKeys);
     if (digest) {
       if (onInsertIntoComposer) {
         onInsertIntoComposer(digest);
@@ -677,6 +686,8 @@ export function CouncilCompare({
   const shouldShowNavToggle = showNavToggle ?? (onOpenNav !== undefined || isHalfTileViewport);
   const handleOpenNav = onOpenNav ?? (() => setNavOverlayOpen(true));
   const visibleCount = openSeats.length;
+  const roundSeatCount = seats.length + unresolvedSeatKeys.length;
+  const roundSeatLabel = `${roundSeatCount} ${roundSeatCount === 1 ? "seat" : "seats"}`;
 
   const columnGridClass =
     visibleCount <= 1 ? "grid-cols-1" : visibleCount === 2 ? "grid-cols-2" : "grid-cols-3";
@@ -719,24 +730,24 @@ export function CouncilCompare({
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              disabled={visibleCount === 0}
+              disabled={roundSeatCount === 0}
               onClick={handleCopyDigest}
-              aria-label={`Copy digest for ${visibleCount} visible ${visibleCount === 1 ? "column" : "columns"}`}
+              aria-label={`Copy digest for all ${roundSeatLabel} in this round`}
               className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
             >
               {copiedDigest ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copiedDigest ? "Copied" : `Copy Digest (${visibleCount} visible)`}</span>
+              <span>{copiedDigest ? "Copied" : `Copy Digest (${roundSeatLabel})`}</span>
             </button>
 
             <button
               type="button"
-              disabled={visibleCount === 0}
+              disabled={roundSeatCount === 0}
               onClick={handleInsertDigest}
-              aria-label={`Insert digest for ${visibleCount} visible ${visibleCount === 1 ? "column" : "columns"} into Composer`}
+              aria-label={`Insert digest for all ${roundSeatLabel} into Composer`}
               className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
-              <span>Insert Digest ({visibleCount} visible)</span>
+              <span>Insert Digest ({roundSeatLabel})</span>
             </button>
 
             <button

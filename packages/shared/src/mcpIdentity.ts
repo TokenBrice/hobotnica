@@ -54,6 +54,7 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   // orchestrator
   "orchestrator_capabilities",
   "delegate_task",
+  "delegate_wave",
   "task_status",
   "task_cancel",
   "hobotnica_background_wait",

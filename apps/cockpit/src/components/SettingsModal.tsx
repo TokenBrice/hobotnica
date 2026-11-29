@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Server,
   SlidersHorizontal,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -53,6 +54,7 @@ import { readViewportWidth } from "../state/workspaceLayout.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
+import { TeamsSettingsTab } from "./TeamsSettingsTab.tsx";
 
 export interface SettingsModalProps {
   readonly open: boolean;
@@ -109,6 +111,7 @@ const NAV_TABS: ReadonlyArray<NavTabItem> = [
     label: "General",
     icon: <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />,
   },
+  { id: "teams", label: "Teams & Rosters", icon: <Users className="h-3.5 w-3.5 shrink-0" /> },
   { id: "keybindings", label: "Keybindings", icon: <Keyboard className="h-3.5 w-3.5 shrink-0" /> },
 ];
 
@@ -2187,6 +2190,10 @@ const NARROW_SETTINGS_BREAKPOINT_PX = 640;
 export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModalProps) {
   const providers = useCockpitStore((state) => state.providers);
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
+  const settingsDirty = useCockpitStore((state) => state.settingsDirty);
+  const discardPrompt = useCockpitStore((state) => state.settingsDiscardPrompt);
+  const setSettingsDirty = useCockpitStore((state) => state.setSettingsDirty);
+  const setSettingsDiscardPrompt = useCockpitStore((state) => state.setSettingsDiscardPrompt);
 
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -2196,8 +2203,38 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const tabButtonRefs = useRef<Partial<Record<SettingsModalTab, HTMLButtonElement | null>>>({});
+  const keepEditingRef = useRef<HTMLButtonElement | null>(null);
+  const discardPromptOpen = discardPrompt !== null;
 
   useRestoreFocus(open, dialogRef);
+
+  const requestClose = useCallback(() => {
+    const state = useCockpitStore.getState();
+    if (state.settingsDirty) state.closeSettingsModal();
+    else onClose();
+  }, [onClose]);
+
+  const requestTab = (next: SettingsModalTab) => {
+    setActionError(null);
+    if (settingsDirty && next !== tab) {
+      setSettingsDiscardPrompt(next);
+      return false;
+    }
+    onTabChange(next);
+    return true;
+  };
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- moves DOM focus to the safe choice when the discard prompt appears
+  useEffect(() => {
+    if (discardPromptOpen) keepEditingRef.current?.focus();
+  }, [discardPromptOpen]);
+
+  const handleDiscard = () => {
+    const target = discardPrompt;
+    setSettingsDirty(false);
+    if (target === "close" || target === null) onClose();
+    else onTabChange(target);
+  };
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- syncs tablist aria-orientation with responsive horizontal/vertical layout on viewport resize
   useEffect(() => {
@@ -2225,7 +2262,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
       ) {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        requestClose();
         return;
       }
       handleModalFocusTrap(event, dialogRef.current);
@@ -2234,7 +2271,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
     return () => {
       globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [onClose, open]);
+  }, [open, requestClose]);
 
   const providerCounts = useMemo(() => {
     const canonicalProviders = CANONICAL_SETTINGS_PROVIDERS.map((spec) =>
@@ -2285,16 +2322,14 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
     if (nextIndex === null) return;
     event.preventDefault();
     const nextTab = NAV_TABS[nextIndex]!;
-    setActionError(null);
-    onTabChange(nextTab.id);
-    tabButtonRefs.current[nextTab.id]?.focus();
+    if (requestTab(nextTab.id)) tabButtonRefs.current[nextTab.id]?.focus();
   };
 
   return (
     <div
       className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--surface-scrim)] p-4"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <div
@@ -2333,10 +2368,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                   aria-controls={`settings-tabpanel-${item.id}`}
                   tabIndex={selected ? 0 : -1}
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
-                  onClick={() => {
-                    setActionError(null);
-                    onTabChange(item.id);
-                  }}
+                  onClick={() => requestTab(item.id)}
                   className={`flex cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-xs font-medium whitespace-nowrap transition-colors ${
                     selected
                       ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
@@ -2380,7 +2412,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 aria-label="Close settings"
                 className="cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
@@ -2388,6 +2420,33 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
               </button>
             </div>
           </header>
+
+          {discardPrompt !== null ? (
+            <div
+              role="alertdialog"
+              aria-label="Discard unsaved roster edits"
+              className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] px-3 py-1.5 text-2xs text-[var(--ink-primary)]"
+            >
+              <span>Discard unsaved roster edits?</span>
+              <span className="flex items-center gap-1.5">
+                <button
+                  ref={keepEditingRef}
+                  type="button"
+                  onClick={() => setSettingsDiscardPrompt(null)}
+                  className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  Keep editing
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDiscard}
+                  className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--status-failed)] hover:bg-[var(--surface-hover)]"
+                >
+                  Discard
+                </button>
+              </span>
+            </div>
+          ) : null}
 
           {actionError ? (
             <div
@@ -2415,6 +2474,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
             {activeTab === "general" ? (
               <GeneralTab onActionError={setActionError} focusIntegrations={tab === "bridge"} />
             ) : null}
+            {activeTab === "teams" ? <TeamsSettingsTab onActionError={setActionError} /> : null}
             {activeTab === "keybindings" ? <KeybindingsTab onActionError={setActionError} /> : null}
           </div>
         </div>

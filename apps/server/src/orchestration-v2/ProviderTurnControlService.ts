@@ -21,6 +21,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { makeMatchedRosterContext } from "./MatchedRosterContext.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
 export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnControlError>()(
@@ -106,12 +107,14 @@ export const layer: Layer.Layer<
   | EventSink.EventSinkV2
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
+  | Effect.Services<typeof makeMatchedRosterContext>
 > = Layer.effect(
   ProviderTurnControlServiceV2,
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const matchedRosterContext = yield* makeMatchedRosterContext;
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -431,7 +434,7 @@ export const layer: Layer.Layer<
               cohort?.disposition !== "open" ||
               cohort.delivery?.messageId !== input.messageId ||
               cohort.delivery.generation !== ownership.generation ||
-              cohort.delivery.taskIds.length === 0
+              (cohort.delivery.taskIds.length === 0 && cohort.delivery.waveNotice === undefined)
             )
               return;
           }
@@ -446,6 +449,10 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
+          const rosterHint = yield* matchedRosterContext(
+            message,
+            projections.getThread(input.threadId).pipe(Effect.map((thread) => thread.projectId)),
+          );
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -457,13 +464,14 @@ export const layer: Layer.Layer<
                 : { modelSelection: input.modelSelection }),
               message: {
                 messageId: message.id,
-                text: withMessageSenderNote(
-                  message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
-                ),
+                text:
+                  withMessageSenderNote(
+                    message,
+                    projectComposerContextForProvider({
+                      text: message.text,
+                      records: message.context?.records ?? [],
+                    }),
+                  ) + rosterHint,
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

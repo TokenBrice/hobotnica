@@ -32,6 +32,8 @@ export interface FleetAgentEntry {
   readonly origin: "app_owned" | "provider_native";
   readonly waveId: string;
   readonly waveOrder: number;
+  readonly rosterName?: string;
+  readonly seatIndex?: number;
   readonly runId?: string | null;
   readonly role: string | null;
   readonly title: string;
@@ -70,6 +72,7 @@ export interface FleetAgentEntry {
 export interface FleetWaveGroup {
   readonly waveId: string;
   readonly label: string;
+  readonly rosterName?: string;
   readonly waveNumber: number;
   readonly agents: ReadonlyArray<FleetAgentEntry>;
   readonly totalCount: number;
@@ -534,7 +537,16 @@ function deriveFleetAgents(
           (childThreadId ? "app_owned" : "provider_native"));
 
     const runId = proj?.runId ?? summary?.runId ?? turnItem?.runId ?? null;
+    const durable =
+      proj?.seatIndex !== undefined
+        ? proj
+        : summary?.seatIndex !== undefined
+          ? summary
+          : telemetry?.seatIndex !== undefined
+            ? telemetry
+            : undefined;
     const waveId =
+      nonEmptyString(durable?.waveId) ??
       nonEmptyString(telemetry?.waveId) ??
       nonEmptyString(summary?.waveId) ??
       (runId !== null ? `${runId}:wave-1` : "wave-default");
@@ -717,6 +729,8 @@ function deriveFleetAgents(
       childThreadId,
       origin,
       waveId,
+      ...(durable?.rosterName === undefined ? {} : { rosterName: durable.rosterName }),
+      ...(durable?.seatIndex === undefined ? {} : { seatIndex: durable.seatIndex }),
       waveOrder: startedAtMs,
       runId,
       role,
@@ -881,6 +895,13 @@ export function groupFleetAgentsByWave(
   const chronologicalWaves = [...buckets.entries()]
     .map(([waveId, waveAgents]) => {
       const sortedAgents = waveAgents.toSorted((left, right) => {
+        if (
+          left.seatIndex !== undefined &&
+          right.seatIndex !== undefined &&
+          left.seatIndex !== right.seatIndex
+        ) {
+          return left.seatIndex - right.seatIndex;
+        }
         if (left.startedAtMs !== right.startedAtMs) return left.startedAtMs - right.startedAtMs;
         return left.key.localeCompare(right.key);
       });
@@ -947,9 +968,11 @@ export function groupFleetAgentsByWave(
       continue;
     }
 
+    const rosterName = wave.allAgents[0]?.rosterName;
     numberedWaves.push({
       waveId: wave.waveId,
-      label: `Wave ${waveNumber}`,
+      label: rosterName ?? `Wave ${waveNumber}`,
+      ...(rosterName === undefined ? {} : { rosterName }),
       waveNumber,
       agents: filteredAgents,
       totalCount: wave.totalCount,

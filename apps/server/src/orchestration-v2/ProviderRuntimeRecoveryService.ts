@@ -261,7 +261,13 @@ export const make = Effect.gen(function* () {
     ) {
       const now = yield* DateTime.now;
       const projection = yield* rewindUnacceptedRuns(stored);
-      let runs = nonterminalRuns(projection);
+      let runs = yield* Effect.filter(nonterminalRuns(projection), (run) =>
+        run.status !== "preparing"
+          ? Effect.succeed(true)
+          : outbox
+              .ownsWavePreparation(projection.thread.id, run.id)
+              .pipe(Effect.map((owns) => !owns)),
+      );
       const pendingRequests = projection.runtimeRequests.filter(
         (request) => request.status === "pending",
       );
@@ -404,8 +410,15 @@ export const make = Effect.gen(function* () {
         retryableMessageIds.has(run.userMessageId),
       );
       // Nobody reviews a delegated, agent-sent or scheduled prompt, so it is sent again instead.
-      const unattendedRuns = continueAfterRestart
-        ? unstartedRuns.filter((run) =>
+      const waveNoticeMessageIds = new Set(
+        queuedMessages.flatMap((message) =>
+          message.delegatedCompletion?.waveNoticeId === undefined ? [] : [message.id],
+        ),
+      );
+      const unattendedRuns = unstartedRuns.filter(
+        (run) =>
+          waveNoticeMessageIds.has(run.userMessageId) ||
+          (continueAfterRestart &&
             queuedMessages.some(
               (message) =>
                 message.id === run.userMessageId &&
@@ -413,9 +426,8 @@ export const make = Effect.gen(function* () {
                 message.notification === undefined &&
                 message.delegatedCompletion === undefined &&
                 (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
-            ),
-          )
-        : [];
+            )),
+      );
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of unattendedRuns) {
@@ -548,6 +560,7 @@ export const make = Effect.gen(function* () {
           runs.push(run);
           continue;
         }
+        if (waveNoticeMessageIds.has(run.userMessageId)) continue;
         if (run.queueHeld === true && retryableRuns.length === 0) continue;
         events.push({
           id: yield* allocateEventId(),
@@ -803,6 +816,7 @@ export const make = Effect.gen(function* () {
           task.origin !== "app_owned" ||
           task.runId === null ||
           !cutRunIds.has(task.runId) ||
+          // Wave barriers replay their own completion cohort after recovery.
           task.completionWake !== "settled_only" ||
           !isOrchestrationV2WorkActive(task.status)
         )

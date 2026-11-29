@@ -1,3 +1,6 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
@@ -392,7 +395,15 @@ it.effect.each(storageCases)(
       }).pipe(
         Effect.provide(
           Layer.merge(ProviderTurnControlService.layer, RuntimeRequestService.layer).pipe(
-            Layer.provide(Layer.mergeAll(layerSessions, layerEvents)),
+            Layer.provide(
+              Layer.mergeAll(
+                layerSessions,
+                layerEvents,
+                NodeServices.layer,
+                ServerSettings.layerTest(),
+                Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+              ),
+            ),
           ),
         ),
       );

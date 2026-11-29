@@ -812,6 +812,58 @@ it.live.each([{ linked: false }, { linked: true }])(
     ),
 );
 
+it.live.each([true, false])(
+  "checks the pinned commit when a custom layout uses it: %s",
+  (usePinned) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, run, repository } = yield* fixture;
+        const root = yield* repository("pinned");
+        const pinnedCommit = yield* run(root, "rev-parse", "HEAD");
+        const nextCommit = yield* run(
+          root,
+          "commit-tree",
+          "HEAD^{tree}",
+          "-p",
+          pinnedCommit,
+          "-m",
+          "Advance main",
+        );
+        yield* run(root, "update-ref", "refs/heads/main", nextCommit, pinnedCommit);
+        yield* fileSystem.writeFileString(
+          path.join(root, "hobotnica.json"),
+          JSON.stringify({
+            worktreeLayout: {
+              create: `git worktree add -q -b "$HOBOTNICA_WORKTREE_BRANCH" "$HOBOTNICA_WORKTREE_PROJECT_PATH" ${usePinned ? '"$HOBOTNICA_WORKTREE_BASE"' : "HEAD"}`,
+            },
+          }),
+        );
+        state.workspaceRoot = root;
+        yield* approveLayoutCommands;
+        const folders = yield* TaskFolders.TaskFolders;
+        const plan = yield* folders.plan({ projectId });
+        assert.isNotNull(plan);
+        const created = folders.create({
+          plan: plan!,
+          branch: "feature",
+          projectStart: { refName: pinnedCommit, baseRefName: "main", pinnedCommit },
+          baseBranch: "main",
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        if (usePinned) {
+          const { taskFolder } = yield* created;
+          assert.equal(yield* run(taskFolder.projectPath, "rev-parse", "HEAD"), pinnedCommit);
+        } else {
+          assert.include(
+            (yield* Effect.flip(created)).detail,
+            "must check out the wave's pinned commit",
+          );
+        }
+      }),
+    ),
+);
+
 it.live("starts each repository from the base branch where it has one", () =>
   withState((state) =>
     Effect.gen(function* () {

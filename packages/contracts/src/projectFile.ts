@@ -3,7 +3,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { ProjectScriptIcon } from "./project.ts";
-import type { ProjectScopedServerSettingKey, ServerSettings } from "./settings.ts";
+import { TeamRoster, type ProjectScopedServerSettingKey, type ServerSettings } from "./settings.ts";
 
 export const HOBOTNICA_PROJECT_FILE_NAME = "hobotnica.json";
 export const T3_PROJECT_FILE_NAME = "t3.json";
@@ -69,6 +69,7 @@ export const ProjectFileScript = Schema.Struct({
 export type ProjectFileScript = typeof ProjectFileScript.Type;
 
 export const ProjectFile = Schema.Struct({
+  teamRosters: Schema.optionalKey(Schema.Array(TeamRoster)),
   $schema: Schema.optionalKey(
     Schema.String.annotate({
       description: `URL of the JSON Schema for this file, typically "${PROJECT_FILE_SCHEMA_URL}".`,
