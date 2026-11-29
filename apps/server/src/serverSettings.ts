@@ -1,3 +1,4 @@
+import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
 import {
   DEFAULT_SERVER_SETTINGS,
   ModelSelection,
@@ -158,6 +159,23 @@ const stripUnknownSettingsSecrets = (settings: ServerSettings): ServerSettings =
       : {}),
   };
 };
+
+const validateVerifyGateApprovals = Effect.fn("ServerSettings.validateVerifyGateApprovals")(
+  function* (patch: ServerSettingsPatch, settingsPath: string) {
+    for (const overrides of Object.values(patch.projectSettingsOverrides ?? {})) {
+      const names = new Set<string>();
+      for (const gate of overrides?.verifyGates ?? []) {
+        if (names.has(gate.name) || gate.definitionHash !== verifyGateDefinitionHash(gate)) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "validate-verify-gates",
+          });
+        }
+        names.add(gate.name);
+      }
+    }
+  },
+);
 
 const normalizeServerSettings = (
   settings: ServerSettings,
@@ -372,11 +390,14 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     getSettings,
     updateSettings: (patch) =>
       updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        validateVerifyGateApprovals(patch, "test settings").pipe(
+          Effect.as(applyServerSettingsPatch(currentSettings, patch)),
+        ),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
+          yield* validateVerifyGateApprovals(patch, "test settings");
           yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
           const patched = applyServerSettingsPatch(currentSettings, patch);
           return applyProviderInstanceMutation(patched, mutation);
@@ -1190,6 +1211,7 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
+        yield* validateVerifyGateApprovals(patch, settingsPath);
         const { settings: current, parseFailure } = yield* reloadSettings;
         if (Option.isSome(parseFailure)) {
           return yield* new ServerSettingsError({

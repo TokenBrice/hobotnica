@@ -6,6 +6,8 @@ import { ProviderInteractionMode } from "./providerPolicy.ts";
 import { ProjectScriptIcon } from "./project.ts";
 import { TeamRoster, type ProjectScopedServerSettingKey, type ServerSettings } from "./settings.ts";
 
+import { VerifyGateDefinition } from "./verifyGate.ts";
+
 export const HOBOTNICA_PROJECT_FILE_NAME = "hobotnica.json";
 export const T3_PROJECT_FILE_NAME = "t3.json";
 export const PROJECT_FILE_NAMES = [HOBOTNICA_PROJECT_FILE_NAME, T3_PROJECT_FILE_NAME] as const;
@@ -72,6 +74,11 @@ export type ProjectFileScript = typeof ProjectFileScript.Type;
 export const ProjectFile = Schema.Struct({
   defaultInteractionMode: Schema.optionalKey(ProviderInteractionMode),
   teamRosters: Schema.optionalKey(Schema.Array(TeamRoster)),
+  verifyGates: Schema.optionalKey(
+    Schema.Array(VerifyGateDefinition).check(Schema.isMaxLength(50)).annotate({
+      description: "Verification commands proposed for explicit operator approval.",
+    }),
+  ),
   $schema: Schema.optionalKey(
     Schema.String.annotate({
       description: `URL of the JSON Schema for this file, typically "${PROJECT_FILE_SCHEMA_URL}".`,

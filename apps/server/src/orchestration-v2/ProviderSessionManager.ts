@@ -1,4 +1,8 @@
 import { AgentScope } from "@hobotnica/shared/AgentScope";
+import * as SqlClient from "effect/sql/SqlClient";
+import { getWorkerSession } from "../provider/worker/Client.ts";
+import { makeWorkerReplay } from "../provider/worker/Replay.ts";
+import type { AdoptedWorkerThread } from "../provider/worker/AdoptedWork.ts";
 import * as KeyedLock from "@hobotnica/shared/KeyedLock";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import {
@@ -244,12 +248,18 @@ export type ProviderSessionManagerV2Error = typeof ProviderSessionManagerV2Error
 
 export interface ProviderSessionManagerV2Shape {
   readonly shutdown: Effect.Effect<void>;
+  readonly disconnectWorkers?: Effect.Effect<ReadonlyMap<ThreadId, AdoptedWorkerThread>>;
   readonly open: (input: {
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
     readonly modelSelection: ModelSelection;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly resumeFromSession?: OrchestrationV2ProviderSession;
+    readonly adoptedRuntime?: ProviderAdapter.ProviderAdapterV2SessionRuntime;
+    readonly adoptedTurn?: {
+      readonly providerThreadId: ProviderThreadId;
+      readonly runOrdinal: number;
+    };
     readonly initialNativeThreadId?: string;
     readonly requireInitialNativeThread?: boolean;
     readonly initialProviderItemIdentityVersion?: 2;
@@ -480,6 +490,7 @@ export const layerWithOptions = (
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const eventSink = yield* EventSink.EventSinkV2;
+      const workerSql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
       const commandOutput = yield* CommandOutputHub.CommandOutputHub;
       const promptSuggestionStore = yield* SubscriptionRef.make<
         ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
@@ -553,10 +564,12 @@ export const layerWithOptions = (
         );
       });
       const layerScope = yield* Effect.scope;
-      // Group signals stop providers before restart capture; drop post-signal events so recovery owns that state.
+      // Once shutdown starts, interrupt replay without acknowledging any unapplied frame.
       const shutdownSignal = { received: false };
+      const stopWorkerReplay = yield* Deferred.make<void>();
       const onShutdownSignal = () => {
         shutdownSignal.received = true;
+        Deferred.doneUnsafe(stopWorkerReplay, Effect.void);
       };
       yield* Effect.acquireRelease(
         Effect.sync(() => {
@@ -2558,6 +2571,16 @@ export const layerWithOptions = (
               }),
             ),
             Effect.andThen(
+              getWorkerSession(runtime) === undefined ||
+                mcpSessionRegistry.bindWorkerRun === undefined
+                ? Effect.void
+                : Effect.gen(function* () {
+                    const config = yield* mcpSessions.read(input.threadId);
+                    if (config !== undefined)
+                      yield* mcpSessionRegistry.bindWorkerRun!(config, input.runId);
+                  }),
+            ),
+            Effect.andThen(
               Effect.acquireUseRelease(
                 markBusy(
                   providerSessionId,
@@ -3011,156 +3034,200 @@ export const layerWithOptions = (
         };
       };
 
-      const startEventPump = (entry: LiveSessionEntry, sessionClosed: Deferred.Deferred<void>) => {
+      const startEventPump = Effect.fn("ProviderSessionManager.startEventPump")((
+        entry: LiveSessionEntry,
+        sessionClosed: Deferred.Deferred<void>,
+      ) => {
         let stoppedByProvider = false;
         let lastSessionStatus = entry.runtime.providerSession.status;
         const retryStalls = makeRetryStallWatch(entry);
-        return entry.runtime.events.pipe(
-          // Several adapters never end their event stream, and a parked pump retains the whole session.
-          Stream.interruptWhen(Deferred.await(sessionClosed)),
-          Stream.runForEach((nativeEvent) => {
-            if (shutdownSignal.received) return Effect.void;
-            // Live output bypasses persistence and subscribers so floods cannot delay domain events.
-            if (nativeEvent.type === "command_output.delta") {
-              return commandOutput.append(nativeEvent);
-            }
-            // A query process can exit under a live session, after the run's last event.
-            if (nativeEvent.type === "background_work.lost") {
-              return writeReleasedWorkNote({
-                threadId: nativeEvent.threadId,
-                providerSessionId: entry.runtime.providerSessionId,
-                providerThreadId: nativeEvent.providerThreadId,
-                lostTasks: nativeEvent.tasks,
-                lostItems: [],
-              }).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterEventStreamError({
-                      driver: entry.runtime.driver,
-                      providerSessionId: entry.runtime.providerSessionId,
-                      raisedByT3: true,
-                      cause,
-                    }),
-                ),
-              );
-            }
-            if (nativeEvent.type === "prompt_suggestion.updated") {
-              return SubscriptionRef.update(promptSuggestionStore, (current) => {
-                const next = new Map(current);
-                next.delete(nativeEvent.threadId);
-                next.set(nativeEvent.threadId, {
-                  runId: nativeEvent.runId,
-                  text: nativeEvent.text,
-                });
-                for (const threadId of next.keys()) {
-                  if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
-                  next.delete(threadId);
-                }
-                return next;
-              });
-            }
-            const tracked = retryStalls.track(nativeEvent);
-            const event = tracked.event;
-            const armRetryStall = retryStalls.update(tracked);
-            const releaseLiveOutput =
-              event.type === "turn_item.updated" &&
-              event.turnItem.type === "command_execution" &&
-              !isOrchestrationV2WorkActive(event.turnItem.status)
-                ? commandOutput.finish({
-                    threadId: event.turnItem.threadId,
-                    itemId: event.turnItem.id,
-                  })
-                : Effect.void;
-            // Metadata can change while idle without extending the runtime's lifetime.
-            const metadataOnly =
-              event.type === "provider_session.updated" &&
-              event.providerSession.status === lastSessionStatus;
-            if (event.type === "provider_session.updated") {
-              lastSessionStatus = event.providerSession.status;
-              if (lastSessionStatus === "stopped") stoppedByProvider = true;
-            }
-            return observeActivity(
-              entry.runtime.providerSessionId,
-              event.type === "turn.terminal"
-                ? markIdle(
-                    entry.runtime.providerSessionId,
-                    event.providerThreadId,
-                    event.runOrdinal,
-                  )
-                : metadataOnly
-                  ? Effect.void
-                  : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
-            ).pipe(
-              Effect.andThen(armRetryStall),
-              Effect.andThen(
-                event.type === "provider_session.updated"
-                  ? persistProviderSessionUpdate(entry, event)
-                  : Effect.void,
-              ),
-              Effect.andThen(
-                Effect.gen(function* () {
-                  if (
-                    event.type === "provider_thread.updated" &&
-                    event.providerThread.status === "error"
-                  ) {
-                    const threadId = event.providerThread.appThreadId;
-                    yield* Ref.update(sessions, (sessions) => {
-                      const key = sessionKey(entry.runtime.providerSessionId);
-                      const latest = sessions.get(key);
-                      if (latest?.runtime !== entry.runtime || threadId === null) return sessions;
-                      const loadedProviderThreadKeyByThread = new Map(
-                        latest.loadedProviderThreadKeyByThread,
-                      );
-                      loadedProviderThreadKeyByThread.delete(threadId);
-                      return new Map(sessions).set(key, {
-                        ...latest,
-                        loadedProviderThreadKeyByThread,
-                      });
-                    });
-                  }
-                  // Requests and recovered background commands can arrive before a run subscribes.
-                  const threadId = sessionScopedArtifactThreadId(event);
-                  if (threadId !== undefined) {
-                    yield* Effect.gen(function* () {
-                      const current = (yield* Ref.get(sessions)).get(
-                        sessionKey(entry.runtime.providerSessionId),
-                      );
-                      if (
-                        current?.runtime !== entry.runtime ||
-                        ((event.type === "provider_thread.updated" ||
-                          (event.type === "turn_item.updated" &&
-                            event.turnItem.type === "command_execution")) &&
-                          !current.attachedThreadIds.has(threadId))
-                      )
-                        return;
-                      yield* providerEventIngestor
-                        .ingestNormalized({
-                          providerSessionId: entry.runtime.providerSessionId,
-                          providerInstanceId: entry.runtime.instanceId,
-                          threadId,
-                          event,
-                        })
-                        .pipe(
-                          Effect.mapError(
-                            (cause) =>
-                              new ProviderAdapter.ProviderAdapterEventStreamError({
-                                driver: entry.runtime.driver,
-                                providerSessionId: entry.runtime.providerSessionId,
-                                raisedByT3: true,
-                                cause,
-                              }),
-                          ),
-                        );
-                    }).pipe(entry.requestEventPermit.withPermits(1));
-                    yield* releaseLiveOutput;
-                    return;
-                  }
-                  yield* publishToSubscribers(entry.eventSubscribers, { type: "event", event });
-                  yield* releaseLiveOutput;
-                }),
+        const worker = getWorkerSession(entry.runtime);
+        const apply = Effect.fn("ProviderSessionManager.applyEvent")((
+          nativeEvent: ProviderAdapter.ProviderAdapterV2Event,
+        ) => {
+          if (worker === undefined && shutdownSignal.received) return Effect.void;
+          // Live output bypasses persistence and subscribers so floods cannot delay domain events.
+          if (nativeEvent.type === "command_output.delta") {
+            return commandOutput.append(nativeEvent);
+          }
+          // A query process can exit under a live session, after the run's last event.
+          if (nativeEvent.type === "background_work.lost") {
+            return writeReleasedWorkNote({
+              threadId: nativeEvent.threadId,
+              providerSessionId: entry.runtime.providerSessionId,
+              providerThreadId: nativeEvent.providerThreadId,
+              lostTasks: nativeEvent.tasks,
+              lostItems: [],
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterEventStreamError({
+                    driver: entry.runtime.driver,
+                    providerSessionId: entry.runtime.providerSessionId,
+                    raisedByT3: true,
+                    cause,
+                  }),
               ),
             );
-          }),
+          }
+          if (nativeEvent.type === "prompt_suggestion.updated") {
+            return SubscriptionRef.update(promptSuggestionStore, (current) => {
+              const next = new Map(current);
+              next.delete(nativeEvent.threadId);
+              next.set(nativeEvent.threadId, {
+                runId: nativeEvent.runId,
+                text: nativeEvent.text,
+              });
+              for (const threadId of next.keys()) {
+                if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
+                next.delete(threadId);
+              }
+              return next;
+            });
+          }
+          const tracked = retryStalls.track(nativeEvent);
+          const event = tracked.event;
+          const armRetryStall = retryStalls.update(tracked);
+          const releaseLiveOutput =
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            !isOrchestrationV2WorkActive(event.turnItem.status)
+              ? commandOutput.finish({
+                  threadId: event.turnItem.threadId,
+                  itemId: event.turnItem.id,
+                })
+              : Effect.void;
+          // Metadata can change while idle without extending the runtime's lifetime.
+          const metadataOnly =
+            event.type === "provider_session.updated" &&
+            event.providerSession.status === lastSessionStatus;
+          if (event.type === "provider_session.updated") {
+            lastSessionStatus = event.providerSession.status;
+            if (lastSessionStatus === "stopped") stoppedByProvider = true;
+          }
+          return observeActivity(
+            entry.runtime.providerSessionId,
+            event.type === "turn.terminal"
+              ? markIdle(entry.runtime.providerSessionId, event.providerThreadId, event.runOrdinal)
+              : metadataOnly
+                ? Effect.void
+                : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
+          ).pipe(
+            Effect.andThen(armRetryStall),
+            Effect.andThen(
+              event.type === "provider_session.updated"
+                ? persistProviderSessionUpdate(entry, event)
+                : Effect.void,
+            ),
+            Effect.andThen(
+              Effect.gen(function* () {
+                if (
+                  event.type === "provider_thread.updated" &&
+                  event.providerThread.status === "error"
+                ) {
+                  const threadId = event.providerThread.appThreadId;
+                  yield* Ref.update(sessions, (sessions) => {
+                    const key = sessionKey(entry.runtime.providerSessionId);
+                    const latest = sessions.get(key);
+                    if (latest?.runtime !== entry.runtime || threadId === null) return sessions;
+                    const loadedProviderThreadKeyByThread = new Map(
+                      latest.loadedProviderThreadKeyByThread,
+                    );
+                    loadedProviderThreadKeyByThread.delete(threadId);
+                    return new Map(sessions).set(key, {
+                      ...latest,
+                      loadedProviderThreadKeyByThread,
+                    });
+                  });
+                }
+                // Requests and recovered background commands can arrive before a run subscribes.
+                const threadId = sessionScopedArtifactThreadId(event);
+                if (threadId !== undefined) {
+                  yield* Effect.gen(function* () {
+                    const current = (yield* Ref.get(sessions)).get(
+                      sessionKey(entry.runtime.providerSessionId),
+                    );
+                    if (
+                      current?.runtime !== entry.runtime ||
+                      ((event.type === "provider_thread.updated" ||
+                        (event.type === "turn_item.updated" &&
+                          event.turnItem.type === "command_execution")) &&
+                        !current.attachedThreadIds.has(threadId))
+                    )
+                      return;
+                    yield* providerEventIngestor
+                      .ingestNormalized({
+                        providerSessionId: entry.runtime.providerSessionId,
+                        providerInstanceId: entry.runtime.instanceId,
+                        threadId,
+                        event,
+                      })
+                      .pipe(
+                        Effect.mapError(
+                          (cause) =>
+                            new ProviderAdapter.ProviderAdapterEventStreamError({
+                              driver: entry.runtime.driver,
+                              providerSessionId: entry.runtime.providerSessionId,
+                              raisedByT3: true,
+                              cause,
+                            }),
+                        ),
+                      );
+                  }).pipe(entry.requestEventPermit.withPermits(1));
+                  yield* releaseLiveOutput;
+                  return;
+                }
+                if (worker === undefined) {
+                  yield* publishToSubscribers(entry.eventSubscribers, { type: "event", event });
+                } else {
+                  yield* Effect.forEach(worker.consumers, (consumer) => consumer.apply(event), {
+                    discard: true,
+                  });
+                }
+                yield* releaseLiveOutput;
+              }),
+            ),
+          );
+        });
+        const run =
+          worker === undefined
+            ? entry.runtime.events.pipe(
+                Stream.interruptWhen(Deferred.await(sessionClosed)),
+                Stream.runForEach(apply),
+              )
+            : Effect.gen(function* () {
+                if (workerSql === undefined)
+                  return yield* worker.transportError("Worker database unavailable.");
+                yield* Deferred.await(worker.replayReady);
+                const replay = yield* makeWorkerReplay(
+                  worker.record.identity.workerIncarnationId,
+                  eventSink,
+                ).pipe(Effect.provideService(SqlClient.SqlClient, workerSql));
+                const after = yield* replay.read;
+                yield* worker.frames(after).pipe(
+                  Stream.interruptWhen(Deferred.await(sessionClosed)),
+                  Stream.runForEach((frame) =>
+                    replay
+                      .commitFrame(
+                        frame.seq,
+                        frame.event === undefined ? Effect.void : apply(frame.event),
+                        worker.connection.acknowledge(frame.seq),
+                        () => shutdownSignal.received,
+                      )
+                      .pipe(
+                        Effect.tap(() =>
+                          Effect.forEach(worker.consumers, (consumer) => consumer.committed, {
+                            discard: true,
+                          }),
+                        ),
+                      ),
+                  ),
+                );
+              }).pipe(
+                Effect.raceFirst(Deferred.await(stopWorkerReplay)),
+                Effect.mapError(worker.transportError),
+              );
+        return run.pipe(
           Effect.exit,
           Effect.flatMap((exit) =>
             Effect.gen(function* () {
@@ -3197,6 +3264,12 @@ export const layerWithOptions = (
                 providerSessionId: entry.runtime.providerSessionId,
                 cause,
               });
+              if (worker !== undefined && !(yield* Effect.isSuccess(worker.stop))) {
+                yield* Effect.logWarning("Provider worker scope could not be fenced", {
+                  providerSessionId: entry.runtime.providerSessionId,
+                });
+                return;
+              }
               yield* releaseEntry({
                 providerSessionId: entry.runtime.providerSessionId,
                 reason: "runtime_error",
@@ -3207,10 +3280,35 @@ export const layerWithOptions = (
           ),
           Effect.forkIn(layerScope),
         );
-      };
+      });
 
       // Shutdown must fit the launcher's 5 s deadline with up to 15 sessions.
       const sessionScopes = yield* Scope.make("parallel");
+      const disconnectWorkers = Effect.gen(function* () {
+        yield* Effect.sync(onShutdownSignal);
+        const active = yield* Ref.get(sessions);
+        const adopted = new Map<ThreadId, AdoptedWorkerThread>();
+        for (const [key, entry] of active) {
+          const worker = getWorkerSession(entry.runtime);
+          if (worker === undefined || !(yield* Effect.isSuccess(worker.disconnect))) continue;
+          yield* Ref.update(sessions, (current) => {
+            const next = new Map(current);
+            next.delete(key);
+            return next;
+          });
+          yield* cancelIdleFiber(entry.idleFiber);
+          yield* interruptSubscribers(entry);
+          yield* closeScopeWithin(entry.scope, { reason: "server_shutdown" });
+          for (const threadId of entry.attachedThreadIds) {
+            adopted.set(threadId, {
+              providerSessionId: entry.runtime.providerSessionId,
+              startedRunIds: new Set(),
+              writtenResponses: new Set(),
+            });
+          }
+        }
+        return adopted;
+      }).pipe(Effect.withSpan("ProviderSessionManager.disconnectWorkers"));
       const shutdown = Effect.gen(function* () {
         const activeSessions = [...(yield* Ref.get(sessions)).values()];
         yield* Effect.forEach(
@@ -3238,6 +3336,7 @@ export const layerWithOptions = (
 
       return ProviderSessionManagerV2.of({
         shutdown,
+        disconnectWorkers,
         open: (input) =>
           sessionOpen.withLock(
             input.providerSessionId,
@@ -3274,6 +3373,13 @@ export const layerWithOptions = (
                   threadId: input.threadId,
                   providerInstanceId: existing.runtime.instanceId,
                 });
+                if (input.adoptedTurn !== undefined) {
+                  yield* markBusy(
+                    input.providerSessionId,
+                    busyTurnKey(input.adoptedTurn.providerThreadId, input.adoptedTurn.runOrdinal),
+                    existing.runtime,
+                  );
+                }
                 yield* touchActivity(input.providerSessionId);
                 return existing.exposedRuntime;
               }
@@ -3306,63 +3412,71 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
-              const runtime = yield* installationGate
-                .execute(
-                  input.modelSelection.instanceId,
-                  adapter.openSession({
-                    threadId: input.threadId,
-                    providerSessionId: input.providerSessionId,
-                    modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
-                    promptSuggestions: promptSuggestionsEnabled,
-                    ...(input.resumeFromSession === undefined
-                      ? {}
-                      : { resumeFromSession: input.resumeFromSession }),
-                    ...(input.initialNativeThreadId === undefined
-                      ? {}
-                      : { initialNativeThreadId: input.initialNativeThreadId }),
-                    ...(input.requireInitialNativeThread === true
-                      ? { requireInitialNativeThread: true }
-                      : {}),
-                    ...(input.initialProviderItemIdentityVersion === undefined
-                      ? {}
-                      : {
-                          initialProviderItemIdentityVersion:
-                            input.initialProviderItemIdentityVersion,
-                        }),
-                  }),
-                )
-                .pipe(
-                  Effect.provideService(Scope.Scope, sessionScope),
-                  // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
-                  Effect.onError(() =>
-                    dropReservation.pipe(
-                      Effect.andThen(
-                        prepared.issued
-                          ? clearMcpSession(input.threadId, mcpCredentialId)
-                          : Effect.void,
-                      ),
-                      Effect.ensuring(
-                        closeScopeWithin(sessionScope, {
-                          providerSessionId: input.providerSessionId,
-                          reason: "open_failed",
-                        }),
-                      ),
+              const runtime = yield* (
+                input.adoptedRuntime === undefined
+                  ? installationGate.execute(
+                      input.modelSelection.instanceId,
+                      adapter.openSession({
+                        threadId: input.threadId,
+                        providerSessionId: input.providerSessionId,
+                        modelSelection: input.modelSelection,
+                        runtimePolicy: input.runtimePolicy,
+                        promptSuggestions: promptSuggestionsEnabled,
+                        ...(input.resumeFromSession === undefined
+                          ? {}
+                          : { resumeFromSession: input.resumeFromSession }),
+                        ...(input.initialNativeThreadId === undefined
+                          ? {}
+                          : { initialNativeThreadId: input.initialNativeThreadId }),
+                        ...(input.requireInitialNativeThread === true
+                          ? { requireInitialNativeThread: true }
+                          : {}),
+                        ...(input.initialProviderItemIdentityVersion === undefined
+                          ? {}
+                          : {
+                              initialProviderItemIdentityVersion:
+                                input.initialProviderItemIdentityVersion,
+                            }),
+                      }),
+                    )
+                  : Effect.succeed(input.adoptedRuntime)
+              ).pipe(
+                Effect.provideService(Scope.Scope, sessionScope),
+                // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
+                Effect.onError(() =>
+                  dropReservation.pipe(
+                    Effect.andThen(
+                      prepared.issued
+                        ? clearMcpSession(input.threadId, mcpCredentialId)
+                        : Effect.void,
+                    ),
+                    Effect.ensuring(
+                      closeScopeWithin(sessionScope, {
+                        providerSessionId: input.providerSessionId,
+                        reason: "open_failed",
+                      }),
                     ),
                   ),
-                  Effect.mapError(
-                    (cause) =>
-                      new ProviderSessionOpenError({
-                        instanceId: input.modelSelection.instanceId,
-                        providerSessionId: input.providerSessionId,
-                        cause,
-                      }),
-                  ),
-                  withMetrics({
-                    counter: providerSessionsTotal,
-                    attributes: { provider: adapter.driver, operation: "open" },
-                  }),
-                );
+                ),
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSessionOpenError({
+                      instanceId: input.modelSelection.instanceId,
+                      providerSessionId: input.providerSessionId,
+                      cause,
+                    }),
+                ),
+                withMetrics({
+                  counter: providerSessionsTotal,
+                  attributes: { provider: adapter.driver, operation: "open" },
+                }),
+              );
+              if (input.adoptedRuntime !== undefined) {
+                const worker = getWorkerSession(runtime);
+                if (worker !== undefined) {
+                  yield* Scope.addFinalizer(sessionScope, worker.stop.pipe(Effect.ignore));
+                }
+              }
               const eventSubscribers = yield* Ref.make<
                 ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
               >(new Map());
@@ -3385,7 +3499,16 @@ export const layerWithOptions = (
                 requestEventPermit: yield* Semaphore.make(1),
                 scope: sessionScope,
                 idleGeneration: 0,
-                busyTurns: new Set(),
+                busyTurns: new Set(
+                  input.adoptedTurn === undefined
+                    ? []
+                    : [
+                        busyTurnKey(
+                          input.adoptedTurn.providerThreadId,
+                          input.adoptedTurn.runOrdinal,
+                        ),
+                      ],
+                ),
                 idleFiber: null,
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),

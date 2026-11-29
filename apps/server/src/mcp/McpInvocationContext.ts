@@ -8,7 +8,9 @@ import {
   type ProviderInstanceId,
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
+  type OrchestrationV2ThreadShell,
   type RuntimeMode,
+  type RunId,
   type ThreadId,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
@@ -17,7 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { formatThreadLink, hostedThreadLink } from "@hobotnica/shared/threadLinks";
 
-const ALL_MCP_CAPABILITIES = [
+export const ALL_MCP_CAPABILITIES = [
   "preview",
   "orchestration",
   "worktree",
@@ -34,6 +36,7 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  readonly workerRunId?: RunId;
 }
 
 export interface McpClientCaller {
@@ -144,6 +147,7 @@ export interface McpInvocationScope {
   readonly origin?: string | undefined;
   /** False when the calling thread's project is on no forge Hobotnica reads; `/mcp` reads it per request. */
   readonly forge?: boolean;
+  readonly verifyGateSubagentAllowed?: boolean;
 }
 
 /**
@@ -231,6 +235,45 @@ export const hiddenWithoutForge = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.forge !== false;
+};
+
+const localVerificationMode = (shell: OrchestrationV2ThreadShell | null) =>
+  shell !== null &&
+  shell.deletedAt === null &&
+  shell.archivedAt === null &&
+  shell.linkOrigin === undefined &&
+  shell.delegatedFrom === undefined &&
+  shell.runtimeMode === "full-access" &&
+  shell.interactionMode === "default";
+
+export const hasVerificationAuthority = Effect.fn("mcp.hasVerificationAuthority")(function* <E>(
+  scope: McpInvocationScope,
+  thread: OrchestrationV2ThreadShell | null,
+  getThreadShell: (id: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null, E>,
+) {
+  if (
+    scope.thread === undefined ||
+    scope.client?.linked === true ||
+    scope.client?.access === "read-only" ||
+    (scope.runtimeModeCeiling !== undefined && scope.runtimeModeCeiling !== "full-access") ||
+    thread === null ||
+    !localVerificationMode(thread)
+  )
+    return false;
+  if (scope.thread.subagent !== true && thread.lineage.relationshipToParent !== "subagent")
+    return true;
+  const parentId = thread.lineage.parentThreadId;
+  return parentId !== null && localVerificationMode(yield* getThreadShell(parentId));
+});
+
+export const verificationGateVisible = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope === undefined ||
+    (scope.thread !== undefined &&
+      (scope.thread.subagent !== true || scope.verifyGateSubagentAllowed === true))
+  );
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

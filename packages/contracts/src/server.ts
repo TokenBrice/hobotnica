@@ -740,7 +740,49 @@ export const ServerFeatureFlags = Schema.Struct({
 });
 export type ServerFeatureFlags = typeof ServerFeatureFlags.Type;
 
+export const ServerBuildInfo = Schema.Struct({
+  commitSha: Schema.String,
+  artifactId: Schema.String,
+  stagedCommitSha: Schema.optional(Schema.String),
+  stagedArtifactId: Schema.optional(Schema.String),
+  serviceManaged: Schema.Boolean,
+});
+export type ServerBuildInfo = typeof ServerBuildInfo.Type;
+
+export const ServerDrainState = Schema.Struct({
+  draining: Schema.Boolean,
+  requestedAt: Schema.NullOr(Schema.String),
+  deadlineAt: Schema.NullOr(Schema.String),
+  stagedRelease: Schema.NullOr(Schema.String),
+  activeCount: NonNegativeInt,
+  blockers: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      kind: Schema.Literals([
+        "active_run",
+        "background_command",
+        "pending_request",
+        "leased_start",
+      ]),
+    }),
+  ),
+  reason: Schema.NullOr(Schema.String),
+});
+export type ServerDrainState = typeof ServerDrainState.Type;
+
+export const RequestDrainAndRestartInput = Schema.Struct({
+  deadlineMs: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  stagedRelease: Schema.optional(Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/))),
+});
+export type RequestDrainAndRestartInput = typeof RequestDrainAndRestartInput.Type;
+
+export class ServerDrainError extends Schema.TaggedError<ServerDrainError>()("ServerDrainError", {
+  message: Schema.String,
+}) {}
+
 export const ServerConfig = Schema.Struct({
+  buildInfo: Schema.optional(ServerBuildInfo),
+  drainState: Schema.optional(ServerDrainState),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,

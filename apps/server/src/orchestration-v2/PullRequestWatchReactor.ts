@@ -1,3 +1,4 @@
+import * as EffectOutbox from "./EffectOutbox.ts";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
@@ -275,6 +276,7 @@ export const subscribeWatchBaselines = Effect.fn("PullRequestWatchReactor.subscr
 /** @public */
 export const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
+  const outbox = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
   const sink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const pullRequests = yield* PullRequestService.PullRequestService;
@@ -811,6 +813,7 @@ export const make = Effect.gen(function* () {
   /** Every watch, or with `changed`, only that pull request's after its host reported a change. */
   // The sweep and change reads each name their own span.
   const pass = Effect.fnUntraced(function* (changed: string | undefined) {
+    if (Option.isSome(outbox) && (yield* outbox.value.draining)) return;
     held = [];
     const threads = yield* projections.getThreadsWithPullRequests();
     const targets = threads.flatMap((thread) =>

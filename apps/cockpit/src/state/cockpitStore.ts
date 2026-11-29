@@ -28,6 +28,10 @@ import type {
   WireProjectCloneCancelResult,
   WireProjectCloneSnapshot,
   WireProjectCloneStartInput,
+  WireServerBuildInfo,
+  WireServerDrainState,
+  WireVerifyGateDiffInput,
+  WireVerifyGateDiffResult,
   WireProjectCloneStartResult,
   WireProjectCreateNewInput,
   WireProjectCreateNewResult,
@@ -76,13 +80,16 @@ import {
   CockpitRpcError,
   type RpcSubscriptionHandle,
 } from "../wire/rpcClient.ts";
+import { readSessionStorage, recordChunkReloadAttempt } from "./chunkReloadGuard.ts";
 import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
 import { newClientId, type HtmlRenderMetadata, type LightboxImage } from "./cockpitHelpers.ts";
 import type { BoardSelectionItem } from "./htmlRenderBridge.ts";
 import { ManagedRpcStream } from "./managedRpcStream.ts";
 import {
   DEFAULT_PERSISTED_UI_PREFS,
+  pruneBoardOperatorNotesLru,
   pruneBoardSelectionsLru,
+  readPersistedBoardOperatorNotes,
   readPersistedBoardSelections,
   readPersistedDrafts,
   readPersistedNavigation,
@@ -90,11 +97,13 @@ import {
   readPersistedUiPrefs,
   resolveCockpitUiPrefs,
   writeCockpitUiPrefs,
+  writePersistedBoardOperatorNotes,
   writePersistedBoardSelections,
   writePersistedDrafts,
   writePersistedNavigation,
   writePersistedScrollPositions,
   writePersistedUiPrefs,
+  type BoardOperatorNoteEntry,
   type BoardSelectionEntry,
   type CockpitStreamWidth,
   type CockpitUiPrefs,
@@ -141,6 +150,17 @@ import {
 export type CockpitAuthStatus = "unknown" | "authenticated" | "unauthenticated";
 
 export type SettingsModalTab = "providers" | "general" | "teams" | "keybindings" | "bridge";
+
+export interface VerifyGateDiffTarget {
+  readonly threadId: string;
+  readonly gate: string;
+  readonly treeOid: string;
+  readonly baseCommitOid?: string;
+}
+
+export interface ChunkReloadState {
+  readonly reloadedRecently: boolean;
+}
 
 export interface SaveRosterTarget {
   readonly threadId: string;
@@ -254,6 +274,7 @@ export interface CockpitStoreDependencies {
   readonly storage?: StorageLike | null;
   readonly setDocumentTitle?: (title: string) => void;
   readonly getViewportWidth?: () => number;
+  readonly reloadPage?: () => void;
 }
 
 export interface CockpitStoreState {
@@ -282,6 +303,8 @@ export interface CockpitStoreState {
   readonly compareOpen: boolean;
   /** Keyed by `${producingThreadId}::${attachmentId}`; persisted so selections survive reloads. */
   readonly boardSelectionsByKey: Readonly<Record<string, BoardSelectionEntry>>;
+  /** Host-only operator feedback notes keyed by `${producingThreadId}::${attachmentId}`; never sent to iframes. */
+  readonly boardOperatorNotesByKey: Readonly<Record<string, BoardOperatorNoteEntry>>;
   readonly pinnedVisualRefsByThreadId: Readonly<Record<string, ReadonlyArray<PinnedVisualRef>>>;
   readonly visualCompareOpen: boolean;
   readonly runControlBarExpandedByThreadId: Readonly<Record<string, boolean>>;
@@ -313,8 +336,24 @@ export interface CockpitStoreState {
   readonly pendingUploadsByDraftKey: Readonly<Record<string, ReadonlyArray<PendingDraftUpload>>>;
   readonly scrollByThreadId: Readonly<Record<string, ThreadScrollPosition>>;
   readonly lastError: string | null;
+  /** First buildInfo seen by this page load; a later mismatch means the loaded bundle is stale. */
+  readonly bundleBuildInfo: WireServerBuildInfo | null;
+  readonly chunkReloadRequired: ChunkReloadState | null;
+  readonly verifyGateDiffTarget: VerifyGateDiffTarget | null;
 
   readonly initialize: () => Promise<WireLocalAuthSessionState>;
+  readonly flushUnsavedWork: () => void;
+  readonly reloadUi: () => void;
+  readonly markChunkReloadRequired: (state: ChunkReloadState) => void;
+  readonly requestDrainAndRestart: (input: {
+    readonly deadlineMs?: number;
+    readonly stagedRelease?: string;
+  }) => Promise<WireServerDrainState>;
+  readonly cancelDrain: () => Promise<WireServerDrainState>;
+  readonly fetchVerifyGateDiff: (
+    input: WireVerifyGateDiffInput,
+  ) => Promise<WireVerifyGateDiffResult>;
+  readonly openVerifyGateDiff: (target: VerifyGateDiffTarget | null) => void;
   readonly signInWithToken: (token: string) => Promise<void>;
   readonly signOut: () => Promise<void>;
   readonly selectThread: (threadId: string | null) => void;
@@ -343,6 +382,7 @@ export interface CockpitStoreState {
   readonly setCompareOpen: (open: boolean) => void;
   readonly openCompareWithKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
   readonly setBoardSelection: (key: string, items: ReadonlyArray<BoardSelectionItem>) => void;
+  readonly setBoardOperatorNote: (key: string, note: string) => void;
   readonly pinVisualReference: (threadId: string, ref: PinnedVisualRef) => void;
   readonly unpinVisualReference: (threadId: string, refKey: string) => void;
   readonly swapVisualReferences: (threadId: string) => void;
@@ -504,6 +544,19 @@ function defaultSetDocumentTitle(title: string): void {
   if (globalThis.document && globalThis.document.title !== title) {
     globalThis.document.title = title;
   }
+}
+
+function defaultReloadPage(): void {
+  recordChunkReloadAttempt(readSessionStorage(), Date.now);
+  globalThis.window?.location.reload();
+}
+
+function withDrainState(
+  serverConfig: ServerConfigState,
+  drainState: WireServerDrainState,
+): ServerConfigState {
+  if (serverConfig.config === null) return serverConfig;
+  return { ...serverConfig, config: { ...serverConfig.config, drainState } };
 }
 
 function defaultGetViewportWidth(): number {
@@ -735,6 +788,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   const storage = deps.storage;
   const setDocumentTitle = deps.setDocumentTitle ?? defaultSetDocumentTitle;
   const getViewportWidth = deps.getViewportWidth ?? defaultGetViewportWidth;
+  const reloadPage = deps.reloadPage ?? defaultReloadPage;
   const uiCommandsWindowId = newClientId("cockpit-win");
 
   let rpcClient: CockpitRpcClient | null = null;
@@ -767,6 +821,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   };
   let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
   let draftPersistDirty = false;
+  let boardNotesPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  let boardNotesPersistDirty = false;
   let highlightWaveTimer: ReturnType<typeof setTimeout> | null = null;
   const commandOutputSubs = new Map<string, RpcSubscriptionHandle>();
   const commandOutputTrailingCr = new Map<string, boolean>();
@@ -919,6 +975,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       draftPersistDirty = false;
     };
 
+    const cancelBoardNotesPersistTimer = () => {
+      if (boardNotesPersistTimer !== null) {
+        clearTimeout(boardNotesPersistTimer);
+        boardNotesPersistTimer = null;
+      }
+      boardNotesPersistDirty = false;
+    };
+
     const flushPersistedDrafts = () => {
       if (draftPersistTimer !== null) {
         clearTimeout(draftPersistTimer);
@@ -927,6 +991,18 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (!draftPersistDirty) return;
       draftPersistDirty = false;
       writePersistedDrafts(get().draftsByThreadId, storage);
+    };
+
+    const flushPersistedBoardNotes = (forceIfNonEmpty = false) => {
+      if (boardNotesPersistTimer !== null) {
+        clearTimeout(boardNotesPersistTimer);
+        boardNotesPersistTimer = null;
+      }
+      const dirty = boardNotesPersistDirty;
+      boardNotesPersistDirty = false;
+      const notes = get().boardOperatorNotesByKey;
+      if (!dirty && !(forceIfNonEmpty && Object.keys(notes).length > 0)) return;
+      writePersistedBoardOperatorNotes(notes, storage);
     };
 
     const schedulePersistedDraftsWrite = () => {
@@ -942,8 +1018,26 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       }, DRAFT_PERSIST_DEBOUNCE_MS);
     };
 
+    const schedulePersistedBoardNotesWrite = () => {
+      boardNotesPersistDirty = true;
+      if (boardNotesPersistTimer !== null) {
+        clearTimeout(boardNotesPersistTimer);
+      }
+      boardNotesPersistTimer = setTimeout(() => {
+        boardNotesPersistTimer = null;
+        if (!boardNotesPersistDirty) return;
+        boardNotesPersistDirty = false;
+        writePersistedBoardOperatorNotes(get().boardOperatorNotesByKey, storage);
+      }, DRAFT_PERSIST_DEBOUNCE_MS);
+    };
+
+    const flushPersistedWorkOnPageHide = () => {
+      flushPersistedDrafts();
+      flushPersistedBoardNotes();
+    };
+
     if (typeof globalThis.window?.addEventListener === "function") {
-      globalThis.window.addEventListener("pagehide", flushPersistedDrafts);
+      globalThis.window.addEventListener("pagehide", flushPersistedWorkOnPageHide);
     }
 
     const allocateInspectedChildGeneration = (currentGeneration = 0): number => {
@@ -1443,6 +1537,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               }
               return {
                 serverConfig,
+                ...(state.bundleBuildInfo === null && serverConfig.config?.buildInfo !== undefined
+                  ? { bundleBuildInfo: serverConfig.config.buildInfo }
+                  : {}),
                 environment: serverConfig.environment,
                 providers: serverConfig.providers,
                 settings: serverConfig.settings,
@@ -2131,6 +2228,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       compareSeatKeysByThreadId: {},
       compareOpen: false,
       boardSelectionsByKey: readPersistedBoardSelections(storage),
+      boardOperatorNotesByKey: readPersistedBoardOperatorNotes(storage),
       pinnedVisualRefsByThreadId: {},
       visualCompareOpen: false,
       runControlBarExpandedByThreadId: {},
@@ -2164,6 +2262,47 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       pendingUploadsByDraftKey: {},
       scrollByThreadId: persistedScroll,
       lastError: null,
+      bundleBuildInfo: null,
+      chunkReloadRequired: null,
+      verifyGateDiffTarget: null,
+
+      flushUnsavedWork: () => {
+        flushPersistedDrafts();
+        flushPersistedBoardNotes(true);
+        const boards = get().boardSelectionsByKey;
+        if (Object.keys(boards).length > 0) writePersistedBoardSelections(boards, storage);
+      },
+
+      reloadUi: () => {
+        get().flushUnsavedWork();
+        reloadPage();
+      },
+
+      markChunkReloadRequired: (chunkReloadRequired) => {
+        set({ chunkReloadRequired });
+      },
+
+      requestDrainAndRestart: async (input) => {
+        const drainState = await requireConnectedClient().callUnary(
+          "system.requestDrainAndRestart",
+          input,
+        );
+        set((state) => ({ serverConfig: withDrainState(state.serverConfig, drainState) }));
+        return drainState;
+      },
+
+      cancelDrain: async () => {
+        const drainState = await requireConnectedClient().callUnary("system.cancelDrain", {});
+        set((state) => ({ serverConfig: withDrainState(state.serverConfig, drainState) }));
+        return drainState;
+      },
+
+      fetchVerifyGateDiff: (input) =>
+        requireConnectedClient().callUnary("threads.verifyGateDiff", input),
+
+      openVerifyGateDiff: (verifyGateDiffTarget) => {
+        set({ verifyGateDiffTarget });
+      },
 
       initialize: async () => {
         try {
@@ -3015,6 +3154,26 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           };
         });
         writePersistedBoardSelections(get().boardSelectionsByKey, storage);
+      },
+
+      setBoardOperatorNote: (key, note) => {
+        const current = get().boardOperatorNotesByKey[key]?.note ?? "";
+        if (current === note) return;
+        set((state) => {
+          const rest = Object.fromEntries(
+            Object.entries(state.boardOperatorNotesByKey).filter(([existing]) => existing !== key),
+          );
+          if (note.length === 0) {
+            return { boardOperatorNotesByKey: rest };
+          }
+          return {
+            boardOperatorNotesByKey: pruneBoardOperatorNotesLru({
+              ...rest,
+              [key]: { note, updatedAtMs: Date.now() },
+            }),
+          };
+        });
+        schedulePersistedBoardNotesWrite();
       },
 
       pinVisualReference: (threadId, ref) => {
@@ -4119,8 +4278,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         pendingFavoriteChains.clear();
         draftUploadRunToken.clear();
         cancelDraftPersistTimer();
+        cancelBoardNotesPersistTimer();
         if (typeof globalThis.window?.removeEventListener === "function") {
-          globalThis.window.removeEventListener("pagehide", flushPersistedDrafts);
+          globalThis.window.removeEventListener("pagehide", flushPersistedWorkOnPageHide);
         }
         teardownStreams(true);
         rpcClient?.close();
@@ -4150,6 +4310,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           compareSeatKeysByThreadId: {},
           compareOpen: false,
           boardSelectionsByKey: {},
+          boardOperatorNotesByKey: {},
           pinnedVisualRefsByThreadId: {},
           visualCompareOpen: false,
           runControlBarExpandedByThreadId: {},
@@ -4180,6 +4341,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           pendingUploadsByDraftKey: {},
           scrollByThreadId: {},
           lastError: null,
+          verifyGateDiffTarget: null,
         });
       },
     };

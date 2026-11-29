@@ -2,8 +2,9 @@ import { StrictMode } from "react";
 import { createRoot, type RootOptions } from "react-dom/client";
 
 import { App } from "./App.tsx";
-import { PanelErrorBoundary } from "./components/PanelErrorBoundary.tsx";
+import { PanelErrorBoundary, PanelErrorReloadContext } from "./components/PanelErrorBoundary.tsx";
 import { installChunkReloadGuard } from "./state/chunkReloadGuard.ts";
+import { useCockpitStore } from "./state/cockpitStore.ts";
 import "./styles/tokens.css";
 
 const rootElement = document.getElementById("root");
@@ -22,8 +23,9 @@ const crashStorage = (() => {
 installChunkReloadGuard({
   target: window,
   storage: crashStorage,
-  reload: () => window.location.reload(),
   now: Date.now,
+  flushUnsavedWork: () => useCockpitStore.getState().flushUnsavedWork(),
+  onReloadRequired: (state) => useCockpitStore.getState().markChunkReloadRequired(state),
 });
 
 const reportCrash: NonNullable<RootOptions["onCaughtError"]> = (error, { componentStack }) => {
@@ -42,10 +44,14 @@ const reportCrash: NonNullable<RootOptions["onCaughtError"]> = (error, { compone
   console.error("Cockpit render error", error, componentStack);
 };
 
+const handleReloadApp = () => useCockpitStore.getState().reloadUi();
+
 createRoot(rootElement, { onUncaughtError: reportCrash, onCaughtError: reportCrash }).render(
   <StrictMode>
-    <PanelErrorBoundary panelName="Cockpit" placement="main">
-      <App />
-    </PanelErrorBoundary>
+    <PanelErrorReloadContext.Provider value={handleReloadApp}>
+      <PanelErrorBoundary panelName="Cockpit" placement="main" onReloadApp={handleReloadApp}>
+        <App />
+      </PanelErrorBoundary>
+    </PanelErrorReloadContext.Provider>
   </StrictMode>,
 );

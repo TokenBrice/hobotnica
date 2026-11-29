@@ -242,7 +242,8 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
           }
-          case "wave.member.prepare": {
+          case "wave.member.prepare":
+          case "run.workspace.prepare": {
             if (Option.isNone(threadLaunch)) {
               return Effect.fail(
                 new OrchestrationEffectExecutionError({
@@ -1130,6 +1131,7 @@ export const layerWithOptions = (
                 terminalRestartTimeout ||
                 (effect.attemptCount >= maxAttempts &&
                   effect.request.type !== "wave.member.prepare" &&
+                  effect.request.type !== "run.workspace.prepare" &&
                   (!ownsStartingRun(effect.request.type) || cannotSettleRun(exit.cause)))
               ? ("failed" as const)
               : null;

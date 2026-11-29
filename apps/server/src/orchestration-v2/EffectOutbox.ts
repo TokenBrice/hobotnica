@@ -27,9 +27,12 @@ import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { forkParked } from "../serverActivation.ts";
+import { AdoptedWork } from "../provider/worker/AdoptedWork.ts";
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
@@ -38,7 +41,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     seatIndex: NonNegativeInt,
   }),
   Schema.Struct({
-    type: Schema.Literal("wave.member.prepare"),
+    type: Schema.Literals(["wave.member.prepare", "run.workspace.prepare"]),
     runId: RunId,
   }),
   Schema.Struct({
@@ -147,6 +150,7 @@ export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.T
 export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "wave.member.launch",
   "wave.member.prepare",
+  "run.workspace.prepare",
   "provider-runtime.continue",
   "provider-session.detach",
   "run.finalize",
@@ -220,6 +224,10 @@ export class EffectOutboxError extends Schema.TaggedError<EffectOutboxError>()(
 const isEffectOutboxError = Schema.is(EffectOutboxError);
 
 export interface EffectOutboxV2Shape {
+  readonly withAdmission: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  readonly withDrainFence: EffectOutboxV2Shape["withAdmission"];
+  readonly draining: Effect.Effect<boolean, EffectOutboxError>;
+
   readonly awaitAvailable: Effect.Effect<void>;
   readonly notifyAvailable: (count?: number) => Effect.Effect<void>;
   /** Persist rows only. Notify workers after the surrounding transaction commits. */
@@ -336,6 +344,47 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const available = yield* Queue.dropping<void>(64);
+    const admissionPermits = 64;
+    const admission = yield* Semaphore.make(admissionPermits);
+    const admissionGate = yield* Semaphore.make(1);
+    // Once a final check is queued, new readers cannot keep its permits perpetually occupied.
+    const admit = <A, E, R>(permits: number, effect: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Scope.make(),
+        (scope) =>
+          admissionGate
+            .withPermit(admission.takeScoped(permits).pipe(Scope.provide(scope)))
+            .pipe(Effect.andThen(effect)),
+        Scope.close,
+      );
+    const admissionOwners = new Set<number>();
+    const withAdmission: EffectOutboxV2Shape["withAdmission"] = (effect) =>
+      Effect.withFiber((fiber) =>
+        admissionOwners.has(fiber.id)
+          ? effect
+          : admit(
+              1,
+              Effect.sync(() => {
+                admissionOwners.add(fiber.id);
+              }).pipe(
+                Effect.andThen(effect),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    admissionOwners.delete(fiber.id);
+                  }),
+                ),
+              ),
+            ),
+      );
+    const drainRow = sql<{ readonly draining: number }>`
+      SELECT draining FROM server_drain_state WHERE id = 1
+    `;
+    const draining = drainRow.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.map(([row]) => row?.draining === 1),
+      Effect.mapError((cause) => new EffectOutboxError({ operation: "read drain state", cause })),
+    );
+
     const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
     const settledSignals = new Map<string, Deferred.Deferred<void>>();
     const signalSettled = (effectIds: ReadonlyArray<string>) =>
@@ -354,6 +403,28 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         available,
         Array.from({ length: Math.min(64, Math.max(0, Math.floor(count))) }, () => undefined),
       ).pipe(Effect.asVoid);
+    // A start already planned in the active projection has been admitted.
+    const drainEligible = (row: "candidate" | "active") => {
+      const type = sql(`${row}.effect_type`);
+      const payload = sql(`${row}.payload_json`);
+      return sql`(
+        NOT EXISTS (SELECT 1 FROM server_drain_state WHERE id = 1 AND draining = 1)
+        OR (
+          ${type} NOT IN (
+            'provider-turn.start', 'provider-turn.restart', 'wave.member.prepare', 'run.workspace.prepare',
+            'wave.member.launch', 'provider-runtime.continue'
+          )
+        )
+        OR (
+          ${type} IN ('provider-turn.start', 'provider-turn.restart', 'wave.member.prepare', 'run.workspace.prepare')
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs AS admitted
+            WHERE admitted.run_id = json_extract(${payload}, '$.runId')
+              AND admitted.status IN ('preparing', 'starting', 'running', 'waiting')
+          )
+        )
+      )`;
+    };
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       availableBefore?: string,
@@ -367,6 +438,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             : sql`candidate.available_at <= ${availableBefore}`
         }
         AND candidate.status = 'pending'
+        AND ${drainEligible("candidate")}
         AND NOT EXISTS (
           SELECT 1
           FROM orchestration_v2_effect_outbox AS active
@@ -376,6 +448,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               OR (
                 active.status = 'pending'
                 AND active.rowid < candidate.rowid
+                AND ${drainEligible("active")}
                 AND ${
                   excludeRestartContinuations
                     ? sql`active.effect_type != 'provider-runtime.continue'`
@@ -424,6 +497,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       );
 
     const service: EffectOutboxV2Shape = {
+      withAdmission,
+      withDrainFence: (effect) => admit(admissionPermits, effect),
+      draining,
       enqueue: Effect.fn("EffectOutbox.enqueue")(
         function* (effects) {
           const now = yield* DateTime.now;
@@ -517,7 +593,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         sql<{ readonly effect_id: string }>`
           SELECT effect_id FROM orchestration_v2_effect_outbox
           WHERE thread_id = ${threadId}
-            AND effect_type = 'wave.member.prepare'
+            AND effect_type IN ('wave.member.prepare', 'run.workspace.prepare')
             AND status IN ('pending', 'running')
             AND json_extract(payload_json, '$.runId') = ${runId}
           LIMIT 1
@@ -615,6 +691,47 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       ),
       reconcileAfterProcessLoss: Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);
+        const adopted = yield* AdoptedWork;
+        let requeuedAdopted = 0;
+        for (const [threadId, work] of adopted) {
+          if (work.startedRunIds.size > 0) {
+            yield* sql`
+              UPDATE orchestration_v2_effect_outbox
+              SET status = 'succeeded', lease_owner = NULL, completed_at = ${now},
+                updated_at = ${now}, last_error = NULL
+              WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
+                AND effect_type = 'provider-turn.start'
+                AND json_extract(payload_json, '$.runId') IN ${sql.in([...work.startedRunIds])}
+            `;
+          }
+          if (work.writtenResponses.size > 0) {
+            yield* sql`
+              UPDATE orchestration_v2_effect_outbox
+              SET status = 'succeeded', lease_owner = NULL, completed_at = ${now},
+                updated_at = ${now}, last_error = NULL
+              WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
+                AND effect_type = 'runtime-request.respond'
+                AND json_extract(payload_json, '$.providerSessionId') = ${work.providerSessionId}
+                AND json_extract(payload_json, '$.requestId') IN ${sql.in([...work.writtenResponses])}
+            `;
+          }
+          const requeued = yield* sql<{ readonly effect_id: string }>`
+            UPDATE orchestration_v2_effect_outbox
+            SET status = 'pending', lease_owner = NULL, available_at = ${now},
+              updated_at = ${now}, last_error = NULL
+            WHERE thread_id = ${threadId} AND status = 'running'
+              AND effect_type IN ('runtime-request.respond', 'provider-turn.interrupt')
+              AND json_extract(payload_json, '$.providerSessionId') = ${work.providerSessionId}
+            RETURNING effect_id
+          `;
+          requeuedAdopted += requeued.length;
+        }
+        const protectedEffects = [...adopted].map(
+          ([threadId, work]) => sql`AND NOT (
+          effect_type IN ('runtime-request.respond', 'provider-turn.interrupt') AND thread_id = ${threadId}
+          AND json_extract(payload_json, '$.providerSessionId') = ${work.providerSessionId}
+        )`,
+        );
         const cancelledRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
           SET
@@ -625,6 +742,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             last_error = 'Cancelled because the server process ended before the effect completed.'
           WHERE status IN ('pending', 'running')
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
+            ${sql.join(" ")(protectedEffects)}
           RETURNING effect_id
         `;
         const requeuedRows = yield* sql<{ readonly effect_id: string }>`
@@ -639,9 +757,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             AND effect_type IN ${sql.in(REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS)}
           RETURNING effect_id
         `;
-        if (requeuedRows.length > 0) yield* notifyAvailable(requeuedRows.length);
-        return { requeued: requeuedRows.length, cancelled: cancelledRows.length };
+        return {
+          requeued: requeuedRows.length + requeuedAdopted,
+          cancelled: cancelledRows.length,
+        };
       }).pipe(
+        sql.withTransaction,
+        Effect.tap(({ requeued }) => (requeued > 0 ? notifyAvailable(requeued) : Effect.void)),
         Effect.mapError(
           (cause) => new EffectOutboxError({ operation: "reconcile-process-loss", cause }),
         ),
@@ -696,6 +818,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             });
           }
         },
+        withAdmission,
         Effect.mapError((cause) =>
           isEffectOutboxError(cause) ? cause : new EffectOutboxError({ operation: "claim", cause }),
         ),

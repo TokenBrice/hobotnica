@@ -7,8 +7,13 @@ import {
   buildChildSteerBoardRouting,
   type BoardFeedbackRouting,
 } from "../state/boardFeedbackRouting.ts";
+import { installChunkReloadGuard } from "../state/chunkReloadGuard.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { PERSISTENCE_KEYS } from "../state/localPersistence.ts";
+import {
+  PERSISTENCE_KEYS,
+  readPersistedBoardOperatorNotes,
+  readPersistedBoardSelections,
+} from "../state/localPersistence.ts";
 import { BOARD_CLICKJACK_GUARD_MS, HtmlRenderFrame } from "./HtmlRenderFrame.tsx";
 
 const META = { attachmentId: "att-1", title: "Logo board", height: 300 };
@@ -594,5 +599,94 @@ describe("HtmlRenderFrame interactive boards", () => {
     expect(
       container.querySelector('button[aria-label="Unpin reference"]')?.getAttribute("aria-pressed"),
     ).toBe("true");
+  });
+
+  it("flushes an unsaved operator note via chunkReloadGuard, restores it after remount, never sends it to the iframe, and clears it on send or explicit clear", async () => {
+    const routing = {
+      threadId: "thread-1",
+      insert: vi.fn(),
+      send: vi.fn().mockResolvedValue(undefined),
+    };
+    await mount({ routing });
+    await bindDocument(createFakePort());
+    await boardReady();
+    await selectionChanged([{ id: "a", state: "pick", label: "Option A" }]);
+    await act(async () => {
+      vi.advanceTimersByTime(BOARD_CLICKJACK_GUARD_MS);
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click();
+    });
+    const setTextareaValue = (value: string) => {
+      const textarea = container.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        textarea,
+        value,
+      );
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    act(() => {
+      setTextareaValue("Keep contrast high on Option A");
+    });
+    expect(localStorage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
+
+    const target = new EventTarget();
+    installChunkReloadGuard({
+      target,
+      storage: null,
+      now: Date.now,
+      flushUnsavedWork: () => useCockpitStore.getState().flushUnsavedWork(),
+      onReloadRequired: (state) => useCockpitStore.getState().markChunkReloadRequired(state),
+    });
+    target.dispatchEvent(new Event("vite:preloadError"));
+    expect(localStorage.getItem(PERSISTENCE_KEYS.boardNotes)).toContain(
+      "Keep contrast high on Option A",
+    );
+
+    // Simulate a full page reload: unmount, reset memory, and hydrate from localStorage.
+    act(() => {
+      root.unmount();
+    });
+    useCockpitStore.getState().reset();
+    useCockpitStore.setState({
+      mintAssetUrl: vi.fn().mockResolvedValue({
+        relativeUrl: "/api/assets/tok-html/board.html",
+        expiresAt: 1_900_000_000_000,
+      }),
+      boardSelectionsByKey: readPersistedBoardSelections(localStorage),
+      boardOperatorNotesByKey: readPersistedBoardOperatorNotes(localStorage),
+    });
+
+    root = createRoot(container);
+    await mount({ routing });
+    const reloadedPort = createFakePort();
+    await bindDocument(reloadedPort);
+    await boardReady();
+
+    expect(JSON.stringify(reloadedPort.posted)).not.toContain("Keep contrast high on Option A");
+    expect(container.querySelector("textarea")?.value).toBe("Keep contrast high on Option A");
+
+    // Explicit clear removes the stored entry.
+    act(() => {
+      setTextareaValue("");
+    });
+    expect(useCockpitStore.getState().boardOperatorNotesByKey[BOARD_KEY]).toBeUndefined();
+
+    // Typing again and sending feedback clears the persisted note.
+    act(() => {
+      setTextareaValue("Ship Option A");
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(BOARD_CLICKJACK_GUARD_MS);
+    });
+    await act(async () => {
+      button("Send feedback")!.click();
+      await flush();
+    });
+    expect(routing.send).toHaveBeenCalledTimes(1);
+    expect(routing.send.mock.calls[0]![0]).toContain("Operator note: Ship Option A");
+    expect(useCockpitStore.getState().boardOperatorNotesByKey[BOARD_KEY]).toBeUndefined();
+    expect(container.querySelector("textarea")?.value).toBe("");
   });
 });

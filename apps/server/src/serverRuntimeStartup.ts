@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -37,6 +38,13 @@ import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
+import { WorkerRegistry } from "./provider/worker/Registry.ts";
+import { AdoptedWork, FencedWorkerInstances } from "./provider/worker/AdoptedWork.ts";
+import { adoptWorkers } from "./provider/worker/Adoption.ts";
+import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
+import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
+import * as RunExecutionService from "./orchestration-v2/RunExecutionService.ts";
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
@@ -412,6 +420,19 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const workerRegistry = Option.getOrUndefined(yield* Effect.serviceOption(WorkerRegistry));
+  const projections = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2),
+  );
+  const runs = Option.getOrUndefined(
+    yield* Effect.serviceOption(RunExecutionService.RunExecutionServiceV2),
+  );
+  const mcpSessions = Option.getOrUndefined(
+    yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions),
+  );
+  const mcpRegistry = Option.getOrUndefined(
+    yield* Effect.serviceOption(McpSessionRegistry.McpSessionRegistry),
+  );
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
@@ -420,6 +441,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
   const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
+  let workersFenced = workerRegistry === undefined;
 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
@@ -435,10 +457,17 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       if (workerFiber !== null) {
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
+      if (!workersFenced) return;
+      const adopted = yield* workerRegistry?.enabled === true
+        ? (providerSessions.disconnectWorkers ?? AdoptedWork)
+        : AdoptedWork;
       yield* providerRuntimeRecovery.prepareForShutdown.pipe(
+        Effect.provideService(AdoptedWork, adopted),
         Effect.ensuring(providerSessions.shutdown),
       );
-      const reconciliation = yield* providerRuntimeRecovery.reconcile("shutdown");
+      const reconciliation = yield* providerRuntimeRecovery
+        .reconcile("shutdown")
+        .pipe(Effect.provideService(AdoptedWork, adopted));
       yield* Effect.logInfo("V2 orchestration shutdown reconciliation completed", reconciliation);
     }).pipe(
       Effect.withSpan("server.shutdown"),
@@ -483,8 +512,44 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
 
     const welcomeBase = yield* resolveWelcomeBase;
     const environment = yield* serverEnvironment.getDescriptor;
+    const workerRecovery =
+      workerRegistry?.enabled === true &&
+      projections !== undefined &&
+      runs !== undefined &&
+      mcpSessions !== undefined &&
+      mcpRegistry !== undefined
+        ? yield* runStartupPhase(
+            "provider-workers.adopt",
+            adoptWorkers({
+              registry: workerRegistry,
+              projections,
+              sessions: providerSessions,
+              runs,
+              mcpSessions,
+              mcpRegistry,
+            }),
+          )
+        : undefined;
+    if (workerRegistry !== undefined) {
+      if (workerRecovery === undefined) {
+        yield* runStartupPhase("provider-workers.fence", workerRegistry.fenceLeftovers());
+      }
+      workersFenced = true;
+    }
+    const fenced = yield* workerRegistry?.fencedInstances ?? FencedWorkerInstances;
+    const recover = providerRuntimeRecovery.recover.pipe(
+      Effect.provideService(FencedWorkerInstances, fenced),
+    );
     const { recovery, bootstrap: bootstrapTargets } = yield* runOrderedV2StartupPhases({
-      recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
+      recover: runStartupPhase(
+        "orchestration-v2.recovery",
+        workerRecovery === undefined
+          ? recover
+          : recover.pipe(
+              Effect.provideService(AdoptedWork, workerRecovery.adopted),
+              Effect.tap(() => workerRecovery.replay),
+            ),
+      ),
       recoverDelegatedTasks: runStartupPhase(
         "orchestration-v2.delegated-tasks.recover",
         orchestrator.recoverDelegatedTasks,
@@ -507,6 +572,8 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         : Effect.succeed({})
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
+    if (workerRegistry !== undefined)
+      yield* Deferred.succeed(workerRegistry.trafficReady, undefined);
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.

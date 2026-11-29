@@ -80,7 +80,13 @@ import {
   PullRequestUnavailableError,
 } from "./pullRequest.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
-import { ServerConfigStreamEvent, ServerProviderUpdatedPayload } from "./server.ts";
+import {
+  RequestDrainAndRestartInput,
+  ServerConfigStreamEvent,
+  ServerDrainError,
+  ServerDrainState,
+  ServerProviderUpdatedPayload,
+} from "./server.ts";
 import { ClientServerSettingsPatch, ServerSettings, ServerSettingsError } from "./settings.ts";
 import {
   SourceControlRepositoryError,
@@ -96,7 +102,10 @@ import {
   WorktreeSetupSubscribeInput,
 } from "./worktreeSetup.ts";
 
+import { VerifyGateDiffInput, VerifyGateDiffResult, VerifyGateError } from "./verifyGate.ts";
+
 export const WS_METHODS = {
+  threadsVerifyGateDiff: "threads.verifyGateDiff",
   projectsMutate: "projects.mutate",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
@@ -137,6 +146,8 @@ export const WS_METHODS = {
   subscribeWorktreeSetup: "orchestration.subscribeWorktreeSetup",
   worktreeSetupCancel: "orchestration.worktreeSetup.cancel",
   subscribeServerConfig: "subscribeServerConfig",
+  systemRequestDrainAndRestart: "system.requestDrainAndRestart",
+  systemCancelDrain: "system.cancelDrain",
 
   claudevilleFocus: "claudeville.focus",
   cockpitSubscribeUiCommands: "cockpit.subscribeUiCommands",
@@ -473,6 +484,18 @@ const WsCockpitSubscribeUiCommandsRpc = Rpc.make(WS_METHODS.cockpitSubscribeUiCo
   stream: true,
 });
 
+const WsSystemRequestDrainAndRestartRpc = Rpc.make(WS_METHODS.systemRequestDrainAndRestart, {
+  payload: RequestDrainAndRestartInput,
+  success: ServerDrainState,
+  error: ServerDrainError,
+});
+
+const WsSystemCancelDrainRpc = Rpc.make(WS_METHODS.systemCancelDrain, {
+  payload: Schema.Struct({}),
+  success: ServerDrainState,
+  error: ServerDrainError,
+});
+
 export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerConfig, {
   payload: Schema.Struct({
     /** Advertise client handling before the server offers /usage-limits, or older clients send it as a prompt. */
@@ -499,10 +522,19 @@ const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsThreadsVerifyGateDiffRpc = Rpc.make(WS_METHODS.threadsVerifyGateDiff, {
+  payload: VerifyGateDiffInput,
+  success: VerifyGateDiffResult,
+  error: VerifyGateError,
+});
+
 export const WsRpcGroup = RpcGroup.make(
+  WsThreadsVerifyGateDiffRpc,
   WsServerRefreshProvidersRpc,
   WsServerUpdateSettingsRpc,
   WsSubscribeServerConfigRpc,
+  WsSystemRequestDrainAndRestartRpc,
+  WsSystemCancelDrainRpc,
   WsProviderAuthStartRpc,
   WsProviderAuthRespondRpc,
   WsProviderAuthCancelRpc,

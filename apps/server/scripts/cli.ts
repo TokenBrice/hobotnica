@@ -1,7 +1,11 @@
 #!/usr/bin/env node
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
+import * as DateTime from "effect/DateTime";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import { latestMigrationId } from "../src/persistence/Migrations.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
@@ -29,6 +33,8 @@ class ServerCliBuildLockError extends Schema.TaggedError<ServerCliBuildLockError
   "ServerCliBuildLockError",
   { lockfilePath: Schema.String, cause: Schema.Defect() },
 ) {}
+
+const encodeMetadata = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const RepoRoot = Effect.service(Path.Path).pipe(
   Effect.flatMap((path) => path.fromFileUrl(new URL("../../..", import.meta.url))),
@@ -84,6 +90,18 @@ const buildCmd = Command.make(
         }),
       );
 
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const commitSha = (yield* spawner.string(
+        ChildProcess.make("git", ["rev-parse", "HEAD"], { cwd: repoRoot }),
+      )).trim();
+      const random = yield* SecureRandom.SecureRandom;
+      const metadata = yield* encodeMetadata({
+        commitSha,
+        artifactId: yield* random.uuidV4(),
+        builtAt: DateTime.formatIso(yield* DateTime.now),
+        schemaVersion: latestMigrationId,
+      });
+      yield* fs.writeFileString(path.join(staging, "build-info.json"), metadata + "\n");
       const outputs = new Set(yield* fs.readDirectory(staging));
       const entrypoints = ["bin.mjs", "process-launcher.mjs", "claude-history-worker.mjs"];
       for (const entry of entrypoints) {
@@ -94,6 +112,17 @@ const buildCmd = Command.make(
         }
       }
 
+      const workerChunk = [...outputs].find((entry) => /^Entry-[\w-]+\.mjs$/.test(entry));
+      if (
+        workerChunk === undefined ||
+        !(yield* fs.readFileString(path.join(staging, workerChunk))).includes(
+          "runProviderWorkerCli",
+        )
+      ) {
+        return yield* new ServerCliBuildAssetMissingError({
+          assetPath: path.join(staging, "Entry-*.mjs (__provider-worker)"),
+        });
+      }
       const lockfilePath = path.join(serverDir, ".hobotnica", "dist.lock");
       yield* fs.makeDirectory(path.dirname(lockfilePath), { recursive: true });
       yield* Effect.acquireRelease(
@@ -212,6 +241,6 @@ const cli = Command.make("cli").pipe(
 
 Command.run(cli, { version: "0.0.0" }).pipe(
   Effect.scoped,
-  Effect.provide([Logger.layer([Logger.consolePretty()]), NodeServices.layer]),
+  Effect.provide([Logger.layer([Logger.consolePretty()]), NodeServices.layer, NodeCrypto.layer]),
   NodeRuntime.runMain,
 );

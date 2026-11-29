@@ -5,6 +5,7 @@ shopt -u patsub_replacement 2>/dev/null || true
 DRY_RUN=0
 PORT="3873"
 NO_ENABLE=0
+STAGED=0
 
 usage() {
   cat <<'EOF'
@@ -18,6 +19,7 @@ Options:
   --dry-run       Print rendered unit, desktop entry, and target paths without writing files
   --port <port>   Server loopback port (default: 3873)
   --no-enable     Install files only without reloading or restarting the service
+  --staged        Use the existing release selected by HOBOTNICA_HOME/releases/current
   -h, --help      Show this help message
 EOF
 }
@@ -38,6 +40,10 @@ while (($# > 0)); do
       ;;
     --port=*)
       PORT="${1#--port=}"
+      shift
+      ;;
+    --staged)
+      STAGED=1
       shift
       ;;
     --no-enable)
@@ -72,6 +78,7 @@ reject_control_chars() {
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+HOBOTNICA_CUSTOM_BIN="${HOBOTNICA_BIN:-}"
 HOBOTNICA_BIN="${HOBOTNICA_BIN:-${REPO_ROOT}/apps/server/dist/bin.mjs}"
 HOBOTNICA_DESKTOP_BIN="${HOBOTNICA_DESKTOP_BIN:-${REPO_ROOT}/apps/desktop/target/release/hobotnica-desktop}"
 HOBOTNICA_HOME="${HOBOTNICA_HOME:-${HOME}/.local/share/hobotnica}"
@@ -143,11 +150,33 @@ if is_forbidden_stock_path "$HOBOTNICA_DESKTOP_BIN"; then
   exit 1
 fi
 
+HOBOTNICA_WORKDIR="$REPO_ROOT"
+RELEASE_DIR="$(resolve_canonical_path "$HOBOTNICA_HOME")/releases"
+if ((STAGED == 1)) || [[ -z "$HOBOTNICA_CUSTOM_BIN" && -L "$RELEASE_DIR/current" ]]; then
+  STAGED=1
+  CURRENT_RELEASE="$(readlink -- "$RELEASE_DIR/current" 2>/dev/null || true)"
+  if [[ ! "$CURRENT_RELEASE" =~ ^([0-9a-f]{40}|baseline-[0-9a-f]{40}-unstamped)$ ]] ||
+     [[ "$(resolve_canonical_path "$RELEASE_DIR/current")" != "$RELEASE_DIR/$CURRENT_RELEASE" ]]; then
+    printf 'Error: stage and select a valid release under %s before installing in staged mode.\n' "$RELEASE_DIR" >&2
+    exit 1
+  fi
+  HOBOTNICA_WORKDIR="$RELEASE_DIR/current"
+  HOBOTNICA_BIN="$HOBOTNICA_WORKDIR/dist/bin.mjs"
+  reject_t3_path "HOBOTNICA_BIN" "$HOBOTNICA_BIN"
+fi
+
 if [[ ! -f "$HOBOTNICA_BIN" ]]; then
   printf 'Error: missing built server bundle at %s\n' "$HOBOTNICA_BIN" >&2
   printf 'Build it first with:\n  vp run --filter hobotnica build\n' >&2
   exit 1
 fi
+
+XDG_CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}"
+XDG_DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}"
+reject_control_chars "XDG_CONFIG_HOME" "$XDG_CONFIG_DIR"
+reject_control_chars "XDG_DATA_HOME" "$XDG_DATA_DIR"
+reject_t3_path "XDG_CONFIG_HOME" "$XDG_CONFIG_DIR"
+reject_t3_path "XDG_DATA_HOME" "$XDG_DATA_DIR"
 
 NODE_BIN="$(command -v node 2>/dev/null || true)"
 if [[ -z "$NODE_BIN" || ! -x "$NODE_BIN" ]]; then
@@ -155,11 +184,17 @@ if [[ -z "$NODE_BIN" || ! -x "$NODE_BIN" ]]; then
   exit 1
 fi
 reject_control_chars "NODE_BIN" "$NODE_BIN"
-
-if is_forbidden_stock_path "$NODE_BIN"; then
-  printf 'Error: resolved node binary lies inside a forbidden path: %s\n' "$NODE_BIN" >&2
-  exit 1
+reject_t3_path "NODE_BIN" "$NODE_BIN"
+# A version-manager shim can provision a runtime while answering a probe.
+if ((DRY_RUN == 0)); then
+  NODE_EXEC_PATH="$("$NODE_BIN" -p 'process.execPath' 2>/dev/null || true)"
+  if [[ "$NODE_EXEC_PATH" == /* && -x "$NODE_EXEC_PATH" ]]; then
+    NODE_BIN="$NODE_EXEC_PATH"
+  fi
 fi
+NODE_BIN="$(realpath -- "$NODE_BIN")"
+reject_control_chars "NODE_BIN" "$NODE_BIN"
+reject_t3_path "NODE_BIN" "$NODE_BIN"
 
 validate_node_version() {
   local node_bin="$1"
@@ -172,22 +207,15 @@ validate_node_version() {
     if (( 10#$major > 26 || (10#$major == 26 && (10#$minor > 13 || (10#$minor == 13 && 10#$patch >= 1))) )); then
       return 0
     fi
-    if ((DRY_RUN == 1)); then
-      printf 'Warning: installation requires Node.js >=26.13.1, but %s reports %s.\n' "$node_bin" "$raw_ver" >&2
-      return 0
-    fi
     printf 'Error: unsupported Node.js version %s at %s (requires >=26.13.1).\n' \
       "$raw_ver" "$node_bin" >&2
     return 1
-  fi
-  if ((DRY_RUN == 1)); then
-    return 0
   fi
   printf 'Error: could not determine Node.js version from %s.\n' "$node_bin" >&2
   return 1
 }
 
-validate_node_version "$NODE_BIN"
+if ((DRY_RUN == 0)); then validate_node_version "$NODE_BIN"; fi
 
 VERSION_MANAGER_PATH='/(\.?nvm|\.?fnm|\.?mise|\.?asdf|\.?volta|\.vite-plus)/'
 if [[ "$NODE_BIN" =~ $VERSION_MANAGER_PATH || "$(resolve_canonical_path "$NODE_BIN")" =~ $VERSION_MANAGER_PATH ]]; then
@@ -384,13 +412,6 @@ escape_sh_single_quoted() {
 
 EXTRA_PATH="$(collect_extra_path)"
 
-XDG_CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}"
-XDG_DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}"
-reject_control_chars "XDG_CONFIG_HOME" "$XDG_CONFIG_DIR"
-reject_control_chars "XDG_DATA_HOME" "$XDG_DATA_DIR"
-reject_t3_path "XDG_CONFIG_HOME" "$XDG_CONFIG_DIR"
-reject_t3_path "XDG_DATA_HOME" "$XDG_DATA_DIR"
-
 TARGET_SERVICE="${XDG_CONFIG_DIR%/}/systemd/user/hobotnica.service"
 TARGET_DESKTOP="${XDG_DATA_DIR%/}/applications/hobotnica.desktop"
 TARGET_ICON="${XDG_DATA_DIR%/}/icons/hicolor/scalable/apps/hobotnica.svg"
@@ -435,11 +456,20 @@ reject_control_chars "RESOLVED_HOBOTNICA_HOME" "$RESOLVED_HOBOTNICA_HOME"
 
 SD_NODE_BIN="$(escape_systemd_quoted "$NODE_BIN")"
 SD_HOBOTNICA_BIN="$(escape_systemd_quoted "$HOBOTNICA_BIN")"
-SD_WORKDIR="$(escape_systemd_unquoted_path "$REPO_ROOT")"
+SD_WORKDIR="$(escape_systemd_unquoted_path "$HOBOTNICA_WORKDIR")"
+RELEASE_HOOKS=""
+if ((STAGED == 1)); then
+  RELEASE_HOOKS="$(cat <<'EOF'
+ExecStartPost=:/bin/sh -c 'if test -f ../handoff.pending; then exec "$1" ../previousRelease/dist/bin.mjs update check-handoff; fi' hobotnica "@NODE_BIN@"
+ExecStopPost=:/bin/sh -c 'if test "$SERVICE_RESULT" != success && test -f ../handoff.pending; then exec "$1" ../previousRelease/dist/bin.mjs update recover-handoff; fi' hobotnica "@NODE_BIN@"
+TimeoutStartSec=120s
+EOF
+)"
+fi
 SD_EXTRA_PATH="$(escape_systemd_quoted "$EXTRA_PATH")"
 SD_CUSTOM_HOME="$(escape_systemd_quoted "$RESOLVED_HOBOTNICA_HOME")"
 
-RENDERED_SERVICE="$SERVICE_TEMPLATE"
+RENDERED_SERVICE="${SERVICE_TEMPLATE//"@HOBOTNICA_RELEASE_HOOKS@"/$RELEASE_HOOKS}"
 RENDERED_SERVICE="${RENDERED_SERVICE//"@NODE_BIN@"/$SD_NODE_BIN}"
 RENDERED_SERVICE="${RENDERED_SERVICE//"@HOBOTNICA_BIN@"/$SD_HOBOTNICA_BIN}"
 RENDERED_SERVICE="${RENDERED_SERVICE//"@HOBOTNICA_WORKDIR@"/$SD_WORKDIR}"

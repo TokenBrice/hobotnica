@@ -212,7 +212,7 @@ describe("Linux production cutover packaging", () => {
 
         // Spaces in paths produce properly quoted ExecStart=, Environment=, and Exec= lines.
         expect(serviceText).toContain(
-          `ExecStart="${spacedNodeBin}" "${mockBin}" serve --host 127.0.0.1 --port 3873 --no-browser`,
+          `ExecStart="${NodeFS.realpathSync(spacedNodeBin)}" "${mockBin}" serve --host 127.0.0.1 --port 3873 --no-browser`,
         );
         expect(serviceText).toContain(`Environment="HOBOTNICA_HOME=${customDataHome}"`);
         expect(serviceText).toContain('Environment="PATH=');
@@ -429,7 +429,7 @@ describe("Linux production cutover packaging", () => {
         expect(launchOut).toContain(`HOME=${customDataHome}`);
         expect(launchOut).toContain("HOST=127.0.0.1");
         expect(launchOut).toContain("PORT=3915");
-        expect(launchOut).toContain(`NODE=${stubNode}`);
+        expect(launchOut).toContain(`NODE=${NodeFS.realpathSync(stubNode)}`);
         expect(launchOut).toContain(`BIN=${stubBin}`);
         expect(launchOut).toContain("ARGS=--flag");
 

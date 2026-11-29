@@ -1,0 +1,260 @@
+// @effect-diagnostics nodeBuiltinImport:off -- The loopback fixture drops responses after the real MCP handler writes.
+import * as NodeHttp from "node:http";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  ProviderInstanceId,
+  RunId,
+  SourceControlProviderKind,
+  ThreadId,
+} from "@hobotnica/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { HttpRouter } from "effect/http";
+import { fetch } from "undici";
+import * as ServerConfig from "../../config.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
+import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
+import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
+import * as GitManager from "../../git/GitManager.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as PullRequestService from "../../pullRequest/PullRequestService.ts";
+import * as SecretStore from "../../security/ServerSecretStore.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import { makeWorkerMcpProxy } from "./McpProxy.ts";
+
+const providerInstanceId = ProviderInstanceId.make("codex");
+const threadId = ThreadId.make("thread:mcp-worker");
+const workerRunId = RunId.make("run:mcp-test");
+const shell = McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: workerRunId });
+const environment = ServerEnvironment.ServerEnvironment.of({
+  getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:mcp-worker")),
+  getDescriptor: Effect.die("unused"),
+});
+const nodeLayers = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+
+it.live(
+  "retries an annotated read and refuses a duplicate PR response through the restarted MCP endpoint",
+  () =>
+    Effect.gen(function* () {
+      const secrets = yield* SecretStore.ServerSecretStore;
+      const worker = yield* makeWorkerMcpProxy(McpHttpServer.isWorkerToolRetryable);
+      let posts = 0;
+      let forwardedReads = 0;
+      let forwardedUpdates = 0;
+      let updates = 0;
+      let upstreamEndpoint = "";
+      let dropTool: string | undefined;
+      const shim = NodeHttp.createServer((req, res) => {
+        const forward = async () => {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req as AsyncIterable<Buffer>) chunks.push(chunk);
+          const tool = req.headers["mcp-name"];
+          if (tool === "list_thread_pull_requests") forwardedReads++;
+          if (tool === "pull_request_update") forwardedUpdates++;
+          const headers = Object.fromEntries(
+            Object.entries(req.headers).flatMap(([key, value]) =>
+              typeof value === "string" && key !== "host" && key !== "connection"
+                ? [[key, value]]
+                : [],
+            ),
+          );
+          const response = await fetch(upstreamEndpoint, {
+            method: "POST",
+            headers,
+            body: Buffer.concat(chunks),
+          });
+          const body = await response.text();
+          if (tool === dropTool) {
+            dropTool = undefined;
+            req.socket.destroy();
+            return;
+          }
+          res.writeHead(response.status, {
+            "content-type": response.headers.get("content-type") ?? "application/json",
+          });
+          res.end(body);
+        };
+        void forward().catch(() => res.writeHead(500).end());
+      });
+      const target = yield* Effect.acquireRelease(
+        Effect.callback<string>((resume) => {
+          shim.listen(0, "127.0.0.1", () => {
+            const address = shim.address();
+            if (address === null || typeof address === "string") {
+              resume(Effect.die("Fixture did not bind an IP socket."));
+            } else resume(Effect.succeed(`http://127.0.0.1:${address.port}/mcp`));
+          });
+        }),
+        () =>
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                shim.closeAllConnections();
+                shim.close(() => resolve());
+              }),
+          ),
+      );
+      const registrations = McpHttpServer.layerPullRequestsToolkit.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectService.ProjectService)({}),
+            Layer.mock(GitManager.GitManager)({}),
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              getThreadShell: () => Effect.succeed(shell),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: () => Effect.succeed(shell),
+            }),
+            Layer.mock(PullRequestService.PullRequestService)({
+              servesProject: () => Effect.succeed(true),
+              addressedProject: () =>
+                Effect.succeed({
+                  id: shell.projectId,
+                  title: "Pilot",
+                  workspaceRoot: "/example",
+                  defaultModelSelection: null,
+                  scripts: [],
+                  repositoryIdentity: {
+                    canonicalKey: "github.com/owner/repo",
+                    locator: {
+                      source: "git-remote",
+                      remoteName: "origin",
+                      remoteUrl: "git@github.com:owner/repo.git",
+                    },
+                    provider: SourceControlProviderKind.make("github"),
+                    displayName: "owner/repo",
+                    owner: "owner",
+                    name: "repo",
+                  },
+                  createdAt: "2026-08-01T00:00:00.000Z",
+                  updatedAt: "2026-08-01T00:00:00.000Z",
+                }),
+              update: () =>
+                Effect.sync(() => {
+                  updates++;
+                }),
+              comment: () =>
+                Effect.sync(() => {
+                  posts++;
+                }),
+            }),
+            ServerSettings.layerTest(),
+            McpToolAccessTestkit.liveThreadsLayer,
+          ),
+        ),
+      );
+      const serve = Effect.fn("WorkerMcpProxy.testServe")(function* () {
+        const registry = yield* McpSessionRegistry.__testing
+          .make({ persistence: secrets })
+          .pipe(Effect.provideService(ServerEnvironment.ServerEnvironment, environment));
+        const router = McpHttpServer.layerMcpTransport(registrations).pipe(
+          Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: () => Effect.succeed(shell),
+            }),
+          ),
+        );
+        yield* Layer.build(
+          HttpRouter.serve(router, { disableListenLog: true, disableLogger: true }),
+        );
+        return registry;
+      });
+      const call = (authorization: string, tool: string, input: Record<string, unknown>) =>
+        Effect.promise(async () => {
+          const response = await fetch(worker.endpoint, {
+            method: "POST",
+            headers: {
+              authorization,
+              "content-type": "application/json",
+              "mcp-method": "tools/call",
+              "mcp-name": tool,
+              "mcp-protocol-version": "2026-07-28",
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 7,
+              method: "tools/call",
+              params: {
+                name: tool,
+                arguments: input,
+                _meta: {
+                  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                  "io.modelcontextprotocol/clientCapabilities": {},
+                  "io.modelcontextprotocol/clientInfo": { name: "worker-test", version: "1.0.0" },
+                },
+              },
+            }),
+          });
+          return { status: response.status, result: await response.text() };
+        });
+      const input = { repository: "owner/repo", number: 8, body: "One reply" };
+      const creds = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const registry = yield* serve();
+          const active = yield* registry.issue({ threadId, providerInstanceId, workerRunId });
+          const revoked = yield* registry.issue({ threadId, providerInstanceId, workerRunId });
+          upstreamEndpoint = active.config.endpoint;
+          yield* worker.configure(active.config.authorizationHeader, target);
+          yield* worker.configure(revoked.config.authorizationHeader, target);
+          dropTool = "pull_request_respond";
+          const result = yield* call(
+            active.config.authorizationHeader,
+            "pull_request_respond",
+            input,
+          );
+          assert.include(result.result, "server restarted during tool call; outcome unknown");
+          assert.equal(posts, 1);
+          dropTool = "pull_request_update";
+          const update = yield* call(active.config.authorizationHeader, "pull_request_update", {
+            repository: "owner/repo",
+            number: 8,
+            title: "New title",
+          });
+          assert.include(update.result, "server restarted during tool call; outcome unknown");
+          assert.equal(forwardedUpdates, 1);
+          assert.equal(updates, 1);
+          yield* registry.revokeProviderSession(revoked.config.providerSessionId);
+          return {
+            active: active.config.authorizationHeader,
+            revoked: revoked.config.authorizationHeader,
+          };
+        }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const registry = yield* serve();
+          const entry = yield* registry.issue({ threadId, providerInstanceId });
+          upstreamEndpoint = entry.config.endpoint;
+          const repeat = yield* call(creds.active, "pull_request_respond", input);
+          assert.include(repeat.result, "server restarted during tool call; outcome unknown");
+          assert.equal(posts, 1);
+
+          dropTool = "list_thread_pull_requests";
+          const result = yield* call(creds.active, "list_thread_pull_requests", {});
+          assert.equal(result.status, 200);
+          assert.include(result.result, "pullRequests");
+          assert.equal(forwardedReads, 2);
+          const denied = yield* call(creds.revoked, "pull_request_respond", input);
+          assert.equal(denied.status, 401);
+          assert.equal(posts, 1);
+        }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        SecretStore.layer.pipe(
+          Layer.provide(ServerConfig.layerTest("/example", { prefix: "worker-mcp-proxy-" })),
+          Layer.provideMerge(nodeLayers),
+        ),
+      ),
+    ),
+);

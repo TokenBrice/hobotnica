@@ -300,6 +300,10 @@ export function layerWithRegistry<Error>(
   | EffectWorker.OrchestrationEffectWorkerV2
   | EventSink.EventSinkV2
   | ProviderSessionManager.ProviderSessionManagerV2
+  | RunExecutionService.RunExecutionServiceV2
+  | ProjectionStore.ProjectionStoreV2
+  | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService
+  | McpProviderSessions.McpProviderSessions
   | CommandOutputRecorder.CommandOutputRecorder
   | ThreadCommandExecutor.ThreadCommandExecutor,
   Error | MigrationError | PlatformError.PlatformError | SqlError
@@ -418,6 +422,7 @@ export function layerWithRegistry<Error>(
         McpSessionRegistryTestkit.layer,
         layerProviderEventIngestorProvided,
         layerStores,
+        layerDatabase,
         ProviderInstallationGate.layer,
       ),
     ),
@@ -545,6 +550,14 @@ export function layerWithRegistry<Error>(
     Layer.provide(Layer.merge(layerStores, layerEffectExecutorProvided)),
   );
   const layerReplayRuntime = Layer.mergeAll(
+    ProviderRuntimeRecoveryService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(layerStores, layerEventSinkProvided, IdAllocator.layer, layerServerSettings),
+      ),
+    ),
+    layerRunExecutionServiceProvided,
+    layerStores,
+    McpProviderSessions.layer,
     layerEffectOutboxProvided,
     layerOrchestratorProvided,
     layerProviderSessionManagerProvided,

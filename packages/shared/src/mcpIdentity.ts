@@ -122,6 +122,7 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "hobotnica_worktree_handoff",
   "hobotnica_worktree_status",
   "hobotnica_worktree_list",
+  "hobotnica_verify_gate",
 ]);
 
 /** Server names accepted across Claude, Codex, Codex Direct, and ACP adapters. */

@@ -16,11 +16,13 @@ import {
   type RefObject,
 } from "react";
 
+import { AppStatusBanner } from "./components/AppStatusBanner.tsx";
 import { AuthGate } from "./components/AuthGate.tsx";
 import type { ComposerSubmitPayload } from "./components/Composer.tsx";
 import { NavRail } from "./components/NavRail.tsx";
 import {
   PanelErrorBoundary,
+  PanelErrorReloadContext,
   retryableLazy,
   type PanelErrorBoundaryProps,
 } from "./components/PanelErrorBoundary.tsx";
@@ -63,6 +65,11 @@ const NewThreadDraft = retryableLazy(() =>
 );
 const SettingsModal = retryableLazy(() =>
   import("./components/SettingsModal.tsx").then((mod) => ({ default: mod.SettingsModal })),
+);
+const VerifyGateDiffModal = retryableLazy(() =>
+  import("./components/VerifyGateDiffModal.tsx").then((mod) => ({
+    default: mod.VerifyGateDiffModal,
+  })),
 );
 const VisualRoundCompare = retryableLazy(() =>
   import("./components/VisualRoundCompare.tsx").then((mod) => ({
@@ -210,6 +217,7 @@ function CockpitWorkspace() {
   const addProjectModalOpen = useCockpitStore((state) => state.addProjectModalOpen);
   const settingsModalOpen = useCockpitStore((state) => state.settingsModalOpen);
   const settingsModalTab = useCockpitStore((state) => state.settingsModalTab);
+  const verifyGateDiffTarget = useCockpitStore((state) => state.verifyGateDiffTarget);
   const lastError = useCockpitStore((state) => state.lastError);
   const setLastError = useCockpitStore((state) => state.setLastError);
   const selectThread = useCockpitStore((state) => state.selectThread);
@@ -302,7 +310,8 @@ function CockpitWorkspace() {
         hasPendingOperatorActions(state.activeThread.projection) ||
         hasPausedDelegatedTask(state, state.activeThreadId)),
   );
-  const hasBlockingModalOpen = settingsModalOpen || addProjectModalOpen || commandPaletteOpen;
+  const hasBlockingModalOpen =
+    settingsModalOpen || addProjectModalOpen || commandPaletteOpen || verifyGateDiffTarget !== null;
   const hasPendingInUnloadedActiveThread = Boolean(
     activeThreadId &&
     projectedThread?.id !== activeThreadId &&
@@ -695,6 +704,10 @@ function CockpitWorkspace() {
         }
         if (lightboxOpenRef.current) {
           setLightbox(null);
+          return true;
+        }
+        if (currentState.verifyGateDiffTarget !== null) {
+          currentState.openVerifyGateDiff(null);
           return true;
         }
         if (currentState.saveRosterTarget !== null) {
@@ -1121,6 +1134,13 @@ function CockpitWorkspace() {
     </div>
   ) : null;
 
+  const topBanners = (
+    <>
+      <AppStatusBanner />
+      {errorBanner}
+    </>
+  );
+
   const visualCompare =
     layout.visualCompare !== "off" && activeThreadId ? (
       <PanelErrorBoundary
@@ -1157,23 +1177,26 @@ function CockpitWorkspace() {
         ) : null}
 
         {layout.showCompare && activeThreadId ? (
-          <PanelErrorBoundary
-            panelName="Council Compare"
-            placement="main"
-            onDismiss={() => setCompareOpen(false)}
-          >
-            <Suspense fallback={null}>
-              <CouncilCompare
-                threadId={activeThreadId}
-                showNavToggle={!layout.showNavInline}
-                isSidebarCollapsed={isDesktopSidebarCollapsed}
-                onOpenNav={handleOpenNav}
-                onInsertIntoComposer={handleInsertCompareDigest}
-                onOpenImage={handleOpenImage}
-                onForwardedShortcut={handleForwardedShortcut}
-              />
-            </Suspense>
-          </PanelErrorBoundary>
+          <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
+            {topBanners}
+            <PanelErrorBoundary
+              panelName="Council Compare"
+              placement="main"
+              onDismiss={() => setCompareOpen(false)}
+            >
+              <Suspense fallback={null}>
+                <CouncilCompare
+                  threadId={activeThreadId}
+                  showNavToggle={!layout.showNavInline}
+                  isSidebarCollapsed={isDesktopSidebarCollapsed}
+                  onOpenNav={handleOpenNav}
+                  onInsertIntoComposer={handleInsertCompareDigest}
+                  onOpenImage={handleOpenImage}
+                  onForwardedShortcut={handleForwardedShortcut}
+                />
+              </Suspense>
+            </PanelErrorBoundary>
+          </main>
         ) : null}
 
         {layout.showStream ? (
@@ -1187,7 +1210,7 @@ function CockpitWorkspace() {
                 >
                   <StreamColumn
                     threadId={activeThreadId}
-                    errorBanner={errorBanner}
+                    errorBanner={topBanners}
                     hasNeedsYou={hasNeedsYou}
                     fleetVisible={layout.showFleet}
                     pendingComposerFocusRef={pendingComposerFocusRef}
@@ -1224,7 +1247,7 @@ function CockpitWorkspace() {
               </PanelErrorBoundary>
             ) : activeThreadId !== null ? (
               <>
-                {errorBanner}
+                {topBanners}
                 {!layout.showNavInline ? (
                   <header className="flex h-[var(--topbar-height)] shrink-0 items-center px-3.5">
                     <button
@@ -1282,7 +1305,7 @@ function CockpitWorkspace() {
               </>
             ) : (
               <>
-                {errorBanner}
+                {topBanners}
                 <PanelErrorBoundary panelName="New Thread" inline={true}>
                   <Suspense fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}>
                     <NewThreadDraft
@@ -1488,6 +1511,18 @@ function CockpitWorkspace() {
         </PanelErrorBoundary>
       ) : null}
 
+      {verifyGateDiffTarget !== null ? (
+        <PanelErrorBoundary
+          panelName="Verification diff"
+          overlay={true}
+          onDismiss={() => useCockpitStore.getState().openVerifyGateDiff(null)}
+        >
+          <Suspense fallback={null}>
+            <VerifyGateDiffModal target={verifyGateDiffTarget} />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : null}
+
       {commandPaletteOpen ? (
         <PanelErrorBoundary
           panelName="Command Palette"
@@ -1539,10 +1574,14 @@ function CockpitWorkspace() {
   );
 }
 
+const handleAppReload = () => useCockpitStore.getState().reloadUi();
+
 export function App() {
   return (
-    <AuthGate>
-      <CockpitWorkspace />
-    </AuthGate>
+    <PanelErrorReloadContext.Provider value={handleAppReload}>
+      <AuthGate>
+        <CockpitWorkspace />
+      </AuthGate>
+    </PanelErrorReloadContext.Provider>
   );
 }

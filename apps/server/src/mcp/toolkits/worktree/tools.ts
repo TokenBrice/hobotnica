@@ -1,5 +1,8 @@
 import {
   WorktreeMcpFailure,
+  VerifyGateFailure,
+  VerifyGateName,
+  VerifyGateResult,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   VcsListRefsInput,
@@ -15,6 +18,10 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import {
+  VerificationOracleService,
+  verifyGateToolName,
+} from "../../../vcs/VerificationOracleService.ts";
 import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
 
 const dependencies = [
@@ -84,8 +91,26 @@ const WorktreeListTool = Tool.make("hobotnica_worktree_list", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const VerifyGateTool = Tool.make(verifyGateToolName, {
+  description: "Run an operator-approved verification gate in this thread.",
+  parameters: Schema.Struct({ gate: VerifyGateName }),
+  success: VerifyGateResult,
+  failure: Schema.Union([VerifyGateFailure, OrchestratorMcpFailure]),
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    VerificationOracleService,
+  ],
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.verificationGateVisible);
+
 export const WorktreeToolkit = Toolkit.make(
   WorktreeHandoffTool,
   WorktreeStatusTool,
   WorktreeListTool,
+  VerifyGateTool,
 );

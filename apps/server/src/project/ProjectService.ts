@@ -580,8 +580,10 @@ export const make = Effect.gen(function* () {
       : serverSettings.getSettings.pipe(
           // A patch replaces the project's whole entry, so its other overrides are carried over.
           Effect.flatMap(({ projectSettingsOverrides }) => {
+            const { verifyGates: _verifyGates, ...current } =
+              projectSettingsOverrides[projectId] ?? {};
             const entry = {
-              ...projectSettingsOverrides[projectId],
+              ...current,
               ...(input.scripts === undefined ? {} : { defaultProjectScripts: input.scripts }),
               ...(input.defaultModelSelection == null
                 ? {}
@@ -867,7 +869,7 @@ export const make = Effect.gen(function* () {
   );
 
   const enrichShell = (shell: OrchestrationProjectShell) =>
-    projectEnrichment.getAvailable(shell.workspaceRoot).pipe(
+    projectEnrichment.getAvailable(shell.workspaceRoot, shell.id).pipe(
       Effect.map((enrichment) => ({
         ...shell,
         repositoryIdentity: enrichment.repositoryIdentity,
@@ -877,6 +879,9 @@ export const make = Effect.gen(function* () {
         ...(enrichment.repoTeamRosters === undefined
           ? {}
           : { repoTeamRosters: enrichment.repoTeamRosters }),
+        ...(enrichment.proposedVerifyGates === undefined
+          ? {}
+          : { proposedVerifyGates: enrichment.proposedVerifyGates }),
       })),
     );
 

@@ -22,6 +22,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as Schedule from "effect/Schedule";
+import { VerificationOracleService } from "./vcs/VerificationOracleService.ts";
+import * as DrainService from "./orchestration-v2/DrainService.ts";
 import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import {
@@ -58,6 +61,9 @@ import {
   ProjectMutationError,
   ProviderSetupError,
   type ServerConfig as ClientServerConfig,
+  ServerDrainError,
+  ServerSettingsError,
+  VerifyGateError,
   type ServerConfigStreamEvent,
   type ServerProvider,
   serverProviderDeltas,
@@ -234,6 +240,9 @@ export const withLateConfigDiscovery = <E, R>(
   config: ClientServerConfig,
   liveUpdates: Stream.Stream<ServerConfigStreamEvent, E, R>,
   launcher: EditorDiscovery,
+  releaseUpdates: Stream.Stream<
+    Pick<ClientServerConfig, "buildInfo" | "drainState">
+  > = Stream.empty,
 ) => {
   const lateEditorConfig = Stream.fromEffect(launcher.resolveAvailableEditors()).pipe(
     Stream.filter(
@@ -254,7 +263,10 @@ export const withLateConfigDiscovery = <E, R>(
     Stream.map((editorConfig) => ({ type: "editorsResolved" as const, editorConfig })),
   );
 
-  return Stream.merge(liveUpdates, lateEditorConfig).pipe(
+  return Stream.merge(
+    Stream.merge(liveUpdates, lateEditorConfig),
+    releaseUpdates.pipe(Stream.map((state) => ({ type: "releaseUpdated" as const, state }))),
+  ).pipe(
     Stream.mapAccum(
       (): ClientServerConfig => config,
       (current, event): readonly [ClientServerConfig, ReadonlyArray<ServerConfigStreamEvent>] => {
@@ -267,6 +279,10 @@ export const withLateConfigDiscovery = <E, R>(
               ...rest
             } = current;
             const next = { ...rest, ...event.editorConfig };
+            return [next, [{ version: 1, type: "snapshot", config: next }]];
+          }
+          case "releaseUpdated": {
+            const next = { ...current, ...event.state };
             return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
           case "keybindingsUpdated":
@@ -555,7 +571,7 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
       Effect.forEach(
         projects,
         (project) =>
-          projectEnrichment.getAvailable(project.workspaceRoot).pipe(
+          projectEnrichment.getAvailable(project.workspaceRoot, project.id).pipe(
             Effect.map((enrichment) => ({
               project: {
                 ...project,
@@ -566,6 +582,9 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
                 ...(enrichment.repoTeamRosters === undefined
                   ? {}
                   : { repoTeamRosters: enrichment.repoTeamRosters }),
+                ...(enrichment.proposedVerifyGates === undefined
+                  ? {}
+                  : { proposedVerifyGates: enrichment.proposedVerifyGates }),
               },
               repositoryIdentityResolved: enrichment.repositoryIdentityResolved,
             })),
@@ -1209,6 +1228,19 @@ export const layerWsRpc = (
   ServerWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      const drain = Option.getOrUndefined(yield* Effect.serviceOption(DrainService.DrainService));
+      const releaseState: Effect.Effect<Pick<ClientServerConfig, "buildInfo" | "drainState">> =
+        drain === undefined
+          ? Effect.succeed({})
+          : Effect.all({
+              buildInfo: drain.buildInfo,
+              drainState: drain.snapshot.pipe(Effect.orElseSucceed(() => undefined)),
+            }).pipe(
+              Effect.map(({ buildInfo, drainState }) => ({
+                buildInfo,
+                ...(drainState === undefined ? {} : { drainState }),
+              })),
+            );
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
@@ -1327,6 +1359,7 @@ export const layerWsRpc = (
         });
 
         return {
+          ...(yield* releaseState),
           environment,
           auth,
           cwd: config.cwd,
@@ -1438,7 +1471,35 @@ export const layerWsRpc = (
           detail: "Provider authentication service is not available on this server.",
         });
 
+      const localOwner =
+        currentSession.subject === "local-owner" || currentSession.subject === "local-browser";
+      const verification = Option.getOrUndefined(
+        yield* Effect.serviceOption(VerificationOracleService),
+      );
+
+      const ownerDrain = (
+        use: (
+          service: DrainService.DrainService["Service"],
+        ) => Effect.Effect<import("@hobotnica/contracts").ServerDrainState, ServerDrainError>,
+      ) =>
+        localOwner && drain !== undefined
+          ? use(drain)
+          : Effect.fail(
+              new ServerDrainError({
+                message: "A local owner session is required for fleet drain.",
+              }),
+            );
+
       return ServerWsRpcGroup.of({
+        [WS_METHODS.threadsVerifyGateDiff]: (input) =>
+          !localOwner
+            ? Effect.fail(new VerifyGateError({ code: "owner_required" }))
+            : verification === undefined
+              ? Effect.fail(new VerifyGateError({ code: "diff_unavailable" }))
+              : verification.diff(input),
+        [WS_METHODS.systemRequestDrainAndRestart]: (input) =>
+          ownerDrain((service) => service.request(input)),
+        [WS_METHODS.systemCancelDrain]: () => ownerDrain((service) => service.cancel),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
@@ -1902,6 +1963,16 @@ export const layerWsRpc = (
         [WS_METHODS.serverUpdateSettings]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({ patch, providerInstanceMutation }) {
+            if (
+              !localOwner &&
+              Object.values(patch.projectSettingsOverrides ?? {}).some(
+                (entry) => entry !== null && Object.hasOwn(entry, "verifyGates"),
+              )
+            )
+              return yield* new ServerSettingsError({
+                operation: "approve-verify-gates",
+                settingsPath: config.settingsPath,
+              });
             const settings = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(patch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, patch);
@@ -2268,7 +2339,29 @@ export const layerWsRpc = (
                 Stream.merge(providerStatuses, settingsUpdates),
               );
 
-              const updates = withLateConfigDiscovery(config, liveUpdates, externalLauncher);
+              const releases =
+                drain === undefined
+                  ? Stream.empty
+                  : Stream.concat(
+                      Stream.succeed({
+                        buildInfo: config.buildInfo,
+                        drainState: config.drainState,
+                      }),
+                      Stream.fromEffect(releaseState).pipe(
+                        Stream.repeat(Schedule.spaced("1 second")),
+                      ),
+                    ).pipe(
+                      Stream.changesWith(
+                        (previous, next) => JSON.stringify(previous) === JSON.stringify(next),
+                      ),
+                      Stream.drop(1),
+                    );
+              const updates = withLateConfigDiscovery(
+                config,
+                liveUpdates,
+                externalLauncher,
+                releases,
+              );
               return Stream.concat(
                 rpcInitialItems([{ version: 1 as const, type: "snapshot" as const, config }]),
                 input.providerStatusDeltas === true
@@ -2291,6 +2384,7 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const pullRequests = yield* PullRequestService.PullRequestService;
     const sql = yield* SqlClient.SqlClient;
+    const drain = yield* Effect.serviceOption(DrainService.DrainService);
     const subagentActivityHub = yield* Effect.serviceOption(
       SubagentActivityHub.SubagentActivityHub,
     );
@@ -2310,6 +2404,7 @@ export const layer = Layer.unwrap(
       RepositoryIdentityResolver.RepositoryIdentityResolver,
     );
     const optionalServicesLayer = Layer.mergeAll(
+      Option.isSome(drain) ? Layer.succeed(DrainService.DrainService, drain.value) : Layer.empty,
       Option.isSome(subagentActivityHub)
         ? Layer.succeed(SubagentActivityHub.SubagentActivityHub, subagentActivityHub.value)
         : Layer.empty,

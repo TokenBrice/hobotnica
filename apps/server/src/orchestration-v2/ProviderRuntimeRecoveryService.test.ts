@@ -25,6 +25,7 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { AdoptedWork, FencedWorkerInstances } from "../provider/worker/AdoptedWork.ts";
 
 it.effect("expires orphaned runtime requests before command readiness", () => {
   const threadId = ThreadId.make("thread_recovery_requests");
@@ -428,6 +429,7 @@ it.effect.each([
   "starting-other-request",
   "starting-own-request",
   "starting-scheduled",
+  "starting-scheduled-fenced",
   "starting-steered",
   "running",
   "running-delegated",
@@ -441,8 +443,10 @@ it.effect.each([
     : scenario.startsWith("running")
       ? "running"
       : scenario;
+  const fenced = scenario === "starting-scheduled-fenced";
   const resent = scenario === "starting-scheduled" || scenario === "running-delegated";
   const terminalized =
+    fenced ||
     status === "preparing" ||
     scenario === "starting-own-request" ||
     scenario === "starting-steered" ||
@@ -572,7 +576,9 @@ it.effect.each([
                 : scenario === "running-resume"
                   ? { createdBy: "agent", creationSource: "server" }
                   : { createdBy: "user" }),
-              ...(scenario === "starting-scheduled" ? { scheduledTaskId: "scheduled-task" } : {}),
+              ...(scenario.startsWith("starting-scheduled")
+                ? { scheduledTaskId: "scheduled-task" }
+                : {}),
             },
           ]
         : [],
@@ -643,8 +649,14 @@ it.effect.each([
   );
 
   return Effect.gen(function* () {
-    const summary =
-      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+    const summary = yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)
+      .reconcile("startup")
+      .pipe(
+        Effect.provideService(
+          FencedWorkerInstances,
+          new Set(fenced ? [ProviderInstanceId.make("codex")] : []),
+        ),
+      );
     assert.equal(summary.terminalizedRuns, terminalized ? 1 : 0);
     const command = committedInput;
     assert.isNotNull(command);
@@ -653,7 +665,7 @@ it.effect.each([
     const attemptEvent = command.events.find((event) => event.type === "run-attempt.updated");
     const nodeEvent = command.events.find((event) => event.type === "node.updated");
     assert.deepInclude(runEvent?.type === "run.updated" ? runEvent.payload : null, {
-      status: terminalized ? "cancelled" : resent ? "starting" : "queued",
+      status: fenced ? "interrupted" : terminalized ? "cancelled" : resent ? "starting" : "queued",
       startedAt: scenario === "starting-steered" ? startedAt : null,
     });
     assert.isEmpty(command.effects);
@@ -664,7 +676,7 @@ it.effect.each([
     if (terminalized) {
       assert.equal(
         attemptEvent?.type === "run-attempt.updated" ? attemptEvent.payload.status : null,
-        "cancelled",
+        fenced ? "interrupted" : "cancelled",
       );
       assert.equal(
         nodeEvent?.type === "node.updated" ? nodeEvent.payload.status : null,
@@ -1582,4 +1594,62 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
     );
     assert.deepEqual(noted, [`subagent ${nativeSubagentId}`]);
   }).pipe(Effect.provide(layer));
+});
+
+it.effect("does not stop a live adopted session through an idle sibling binding", () => {
+  const idle = ThreadId.make("thread:idle-worker-sibling");
+  const active = ThreadId.make("thread:active-worker-sibling");
+  const providerSessionId = ProviderSessionId.make("session:shared-worker");
+  const adopted = new Map([
+    [
+      active,
+      {
+        providerSessionId,
+        startedRunIds: new Set([RunId.make("run:adopted")]),
+        writtenResponses: new Set<RuntimeRequestId>(),
+      },
+    ],
+  ]);
+  const projection = {
+    thread: { id: idle, projectId: "project:shared-worker" },
+    providerSessions: [{ id: providerSessionId, status: "ready" }],
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    runs: [],
+    attempts: [],
+    nodes: [],
+    turnItems: [],
+    subagents: [],
+  } as unknown as ProjectionStore.ProjectionRuntimeRecoveryState;
+  const layer = ProviderRuntimeRecovery.layer.pipe(
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getRecoveryThreadIds: () => Effect.succeed([idle, active]),
+          getRuntimeRecoveryProjection: (threadId) => {
+            assert.equal(threadId, idle);
+            return Effect.succeed(projection);
+          },
+        }),
+        Layer.mock(EventSink.EventSinkV2)({
+          commitCommand: () => Effect.die("Recovery must not stop the adopted session"),
+        }),
+        IdAllocator.layer,
+        Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+          runRecoveryOnce: Effect.succeed(false),
+        }),
+        Layer.mock(EffectOutbox.EffectOutboxV2)({
+          cancelUnsettled: () => Effect.succeed([]),
+          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+        }),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+    const summary = yield* recovery.reconcile("startup");
+    assert.equal(summary.stoppedSessions, 0);
+  }).pipe(Effect.provide(layer), Effect.provideService(AdoptedWork, adopted));
 });

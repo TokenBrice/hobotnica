@@ -10,12 +10,14 @@ import {
   useRef,
   type ComponentProps,
   type ComponentType,
+  type ContextType,
   type LazyExoticComponent,
   type ReactNode,
 } from "react";
 
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 
+export const PanelErrorReloadContext = createContext<(() => void) | null>(null);
 const RetryNonceContext = createContext(0);
 let nextRetryGeneration = 1;
 const CHUNK_LOAD_ERROR =
@@ -115,6 +117,7 @@ export interface PanelErrorBoundaryProps {
   readonly placement?: "rail" | "left-rail" | "main" | undefined;
   readonly resetKey?: string | number | null | undefined;
   readonly onDismiss?: (() => void) | undefined;
+  readonly onReloadApp?: (() => void) | undefined;
 }
 
 interface PanelErrorBoundaryState {
@@ -127,6 +130,9 @@ export class PanelErrorBoundary extends Component<
   PanelErrorBoundaryProps,
   PanelErrorBoundaryState
 > {
+  static override contextType = PanelErrorReloadContext;
+  declare context: ContextType<typeof PanelErrorReloadContext>;
+
   override state: PanelErrorBoundaryState = {
     error: null,
     retryNonce: nextRetryGeneration++,
@@ -156,6 +162,11 @@ export class PanelErrorBoundary extends Component<
   };
 
   private readonly handleReloadApp = () => {
+    const reload = this.props.onReloadApp ?? this.context;
+    if (reload) {
+      reload();
+      return;
+    }
     globalThis.window?.location?.reload();
   };
 

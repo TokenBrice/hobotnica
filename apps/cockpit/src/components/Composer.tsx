@@ -424,6 +424,9 @@ export const Composer = memo(function Composer({
   onSettleThread,
 }: ComposerProps) {
   const settings = useCockpitStore((state) => state.settings);
+  const serverDraining = useCockpitStore(
+    (state) => state.serverConfig.config?.drainState?.draining === true,
+  );
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const shellThread = useCockpitStore((state) =>
     threadId !== null ? (state.shell.threadsById[threadId] ?? null) : null,
@@ -1087,6 +1090,12 @@ export const Composer = memo(function Composer({
               </div>
             ))}
           </div>
+        ) : null}
+
+        {serverDraining ? (
+          <p data-drain-hint="true" className="px-1 pb-1.5 text-2xs text-[var(--status-working)]">
+            Server is draining for restart. Messages you send now are queued for after restart.
+          </p>
         ) : null}
 
         {hasActiveRun && threadId !== null ? (

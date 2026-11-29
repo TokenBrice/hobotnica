@@ -1,11 +1,16 @@
 mod config;
 
 use config::{
-    encode_uri_component, is_local_fallback, is_same_app_origin, is_server_reachable, needs_launch,
-    url_origin_root, DesktopConfig, EnvSnapshot,
+    encode_uri_component, is_local_fallback, is_loopback_host, is_same_app_origin, needs_launch,
+    recovery_target, url_origin_root, DesktopConfig, EnvSnapshot,
 };
 use std::fs;
+use std::io::Read;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +22,9 @@ use url::Url;
 
 const APP_TITLE: &str = "Hobotnica";
 const NONCE_RETRY_DELAY: Duration = Duration::from_secs(30);
+const READINESS_TIMEOUT: Duration = Duration::from_millis(300);
+#[cfg(target_os = "linux")]
+const RESUME_ARG: &str = "--resume-after-upgrade";
 
 const INIT_SCRIPT: &str = r#"
 (() => {
@@ -75,27 +83,203 @@ fn open_external_url(url: &Url) {
         .spawn();
 }
 
+#[cfg(target_os = "linux")]
+fn installed_binary_changed(running: &Path, installed: &Path, uid: u32) -> bool {
+    let (Ok(running), Ok(file)) = (fs::metadata(running), fs::symlink_metadata(installed)) else {
+        return false;
+    };
+    if !installed.is_absolute()
+        || !file.is_file()
+        || file.uid() != uid
+        || file.mode() & 0o100 == 0
+        || file.mode() & 0o022 != 0
+        || (file.dev(), file.ino()) == (running.dev(), running.ino())
+    {
+        return false;
+    }
+    installed.ancestors().skip(1).all(|parent| {
+        fs::symlink_metadata(parent).is_ok_and(|dir| {
+            dir.is_dir()
+                && (dir.uid() == 0 || dir.uid() == uid)
+                // Trusted sticky directories (such as /tmp) protect their owned entries.
+                && (dir.mode() & 0o022 == 0 || dir.mode() & 0o1000 != 0)
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn replacement_binary(home: &Path) -> Option<PathBuf> {
+    let running = Path::new("/proc/self/exe");
+    let installed = home.join(".local/bin/hobotnica-desktop");
+    let current_path = fs::read_link(running).ok()?;
+    let mut unlinked = installed.as_os_str().to_os_string();
+    unlinked.push(" (deleted)");
+    // Development or custom binaries should not switch to a separate user installation.
+    if current_path != installed && current_path.as_os_str() != unlinked {
+        return None;
+    }
+    let uid = gtk::gio::Credentials::new().unix_user().ok()?;
+    installed_binary_changed(running, &installed, uid).then_some(installed)
+}
+
+#[cfg(target_os = "linux")]
+fn replacement_command(path: &Path, target: &Url) -> Command {
+    let mut command = Command::new(path);
+    command
+        .arg(RESUME_ARG)
+        .env("HOBOTNICA_URL", target.as_str());
+    command
+}
+
+#[cfg(target_os = "linux")]
+fn release_before_relaunch<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    event: tauri::RunEvent,
+    replacement: &Mutex<Option<Command>>,
+) {
+    if matches!(event, tauri::RunEvent::Exit) && replacement.lock().unwrap().is_some() {
+        tauri_plugin_single_instance::destroy(app);
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerRuntimeRecord {
+    pid: u32,
+    started_at: String,
+    origin: String,
+    dev_url: Option<String>,
+}
+
+fn server_boot(config: &DesktopConfig, env: &EnvSnapshot) -> Option<(u32, String)> {
+    ["userdata", "dev"].iter().find_map(|dir| {
+        let path = config.hobotnica_home.join(dir).join("server-runtime.json");
+        let home = Path::new(env.home.as_deref()?);
+        config::reject_stock_t3_path("server runtime record", &path, home).ok()?;
+        if !fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        let record: ServerRuntimeRecord =
+            serde_json::from_reader(fs::File::open(path).ok()?.take(64 * 1024)).ok()?;
+        let origin = Url::parse(record.dev_url.as_deref().unwrap_or(&record.origin)).ok()?;
+        config::is_same_server_origin(&origin, &config.base_url, false)
+            .then_some((record.pid, record.started_at))
+    })
+}
+
+#[derive(Default)]
+struct ServerRecovery {
+    had_readiness: bool,
+    lost_readiness: bool,
+    boot: Option<(u32, String)>,
+}
+
+impl ServerRecovery {
+    fn observe(&mut self, ready: bool, boot: Option<(u32, String)>) -> bool {
+        if !ready {
+            self.lost_readiness = self.had_readiness;
+            return false;
+        }
+        self.had_readiness = true;
+        let recovered = std::mem::take(&mut self.lost_readiness);
+        let restarted = match (&self.boot, &boot) {
+            (Some(old), Some(new)) => old != new,
+            (Some(_), None) => false,
+            (None, _) => recovered,
+        };
+        if boot.is_some() {
+            self.boot = boot;
+        }
+        restarted
+    }
+}
+
 struct LaunchRecovery {
     config: DesktopConfig,
     env: EnvSnapshot,
     initial_launch: Mutex<Option<Url>>,
     next_mint: Mutex<Option<Instant>>,
+    server: Mutex<ServerRecovery>,
     pending: AtomicBool,
+    #[cfg(target_os = "linux")]
+    replacement: Arc<Mutex<Option<Command>>>,
+}
+
+fn monitors_server_restart(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && is_loopback_host(url)
+}
+
+#[cfg(target_os = "linux")]
+fn discard_resume_nonce(config: &mut DesktopConfig, argument: Option<&std::ffi::OsStr>) {
+    if argument.is_some_and(|arg| arg == RESUME_ARG) {
+        config.initial_launch_url = None;
+    }
 }
 
 impl LaunchRecovery {
+    fn is_on_server(&self, current: Option<&Url>) -> bool {
+        current.is_some_and(|url| config::is_same_server_origin(url, &self.config.base_url, false))
+    }
+
     fn try_launch(self: &Arc<Self>, window: &tauri::WebviewWindow, manual: bool) {
         let current = window.url().ok();
-        if !needs_launch(current.as_ref(), manual) || self.pending.swap(true, Ordering::AcqRel) {
+        let recovering = needs_launch(current.as_ref(), manual);
+        let local = is_loopback_host(&self.config.base_url);
+        let monitor = monitors_server_restart(&self.config.base_url);
+        if !(recovering || monitor && self.is_on_server(current.as_ref()))
+            || self.pending.swap(true, Ordering::AcqRel)
+        {
             return;
         }
 
         let window = window.clone();
         let recovery = Arc::clone(self);
         tauri::async_runtime::spawn_blocking(move || {
-            let reachable =
-                is_server_reachable(&recovery.config.base_url, Duration::from_millis(300));
-            let minted = if reachable && recovery.initial_launch.lock().unwrap().is_none() {
+            let ready = if local {
+                recovery
+                    .config
+                    .is_server_ready(&recovery.env, READINESS_TIMEOUT)
+            } else {
+                manual || current.as_ref().is_none_or(is_connecting_fallback)
+            };
+            let restarted = local
+                && recovery.server.lock().unwrap().observe(
+                    ready,
+                    if ready {
+                        server_boot(&recovery.config, &recovery.env)
+                    } else {
+                        None
+                    },
+                );
+            if !recovering && !restarted {
+                recovery.pending.store(false, Ordering::Release);
+                return;
+            }
+            if restarted {
+                recovery.initial_launch.lock().unwrap().take();
+                recovery.next_mint.lock().unwrap().take();
+            }
+            #[cfg(target_os = "linux")]
+            let replacement = if restarted {
+                recovery
+                    .env
+                    .home
+                    .as_deref()
+                    .map(Path::new)
+                    .and_then(replacement_binary)
+            } else {
+                None
+            };
+            #[cfg(target_os = "linux")]
+            let relaunching = replacement.is_some();
+            #[cfg(not(target_os = "linux"))]
+            let relaunching = false;
+
+            let minted = if ready
+                && local
+                && !relaunching
+                && recovery.initial_launch.lock().unwrap().is_none()
+            {
                 let mut next_mint = recovery.next_mint.lock().unwrap();
                 if next_mint.is_none_or(|deadline| Instant::now() >= deadline) {
                     let url = recovery.config.mint_launch_url(&recovery.env);
@@ -114,15 +298,48 @@ impl LaunchRecovery {
             if window
                 .run_on_main_thread(move || {
                     let current = main_window.url().ok();
-                    if needs_launch(current.as_ref(), manual) {
-                        if reachable {
-                            let mut initial_launch = main_recovery.initial_launch.lock().unwrap();
-                            let url = initial_launch
+                    if needs_launch(current.as_ref(), manual)
+                        || restarted && main_recovery.is_on_server(current.as_ref())
+                    {
+                        if ready {
+                            let resume = current
                                 .as_ref()
-                                .cloned()
-                                .or(minted)
-                                .unwrap_or_else(|| main_recovery.config.base_url.clone());
-                            if main_window.navigate(url).is_ok() {
+                                .filter(|url| is_local_fallback(url))
+                                .and_then(|url| {
+                                    url.query_pairs()
+                                        .find(|(key, _)| key == "resume")
+                                        .and_then(|(_, value)| Url::parse(&value).ok())
+                                });
+                            let mut target = recovery_target(
+                                &main_recovery.config.base_url,
+                                resume.as_ref().or(current.as_ref()),
+                            );
+                            #[cfg(target_os = "linux")]
+                            if let Some(path) = replacement {
+                                *main_recovery.replacement.lock().unwrap() =
+                                    Some(replacement_command(&path, &target));
+                                main_window.app_handle().exit(0);
+                                return;
+                            }
+                            let mut initial_launch = main_recovery.initial_launch.lock().unwrap();
+                            if let Some(launch) = initial_launch.as_ref().or(minted.as_ref()) {
+                                target.set_fragment(launch.fragment());
+                            }
+                            let navigation = if restarted
+                                && current.as_ref().is_some_and(|url| {
+                                    url.scheme() == target.scheme() && url.origin() == target.origin()
+                                })
+                            {
+                                // Fragment-only navigation skips Cockpit startup and nonce exchange.
+                                let href = serde_json::to_string(target.as_str())
+                                    .expect("URL serializes as JSON");
+                                main_window.eval(format!(
+                                    "history.replaceState(history.state, '', {href}); location.reload();"
+                                ))
+                            } else {
+                                main_window.navigate(target)
+                            };
+                            if navigation.is_ok() {
                                 initial_launch.take();
                             }
                         } else if let Some(mut url) = current.filter(is_connecting_fallback) {
@@ -452,13 +669,16 @@ fn configure_linux_webview(window: &tauri::WebviewWindow, recovery: Arc<LaunchRe
             {
                 return false;
             }
-            if !Url::parse(failing_uri).is_ok_and(|url| {
-                config::is_same_server_origin(&url, &failure_base, allow_non_loopback)
-            }) {
+            let Ok(failed) = Url::parse(failing_uri) else {
+                return false;
+            };
+            if !config::is_same_server_origin(&failed, &failure_base, allow_non_loopback) {
                 return false;
             }
+            let resume =
+                encode_uri_component(recovery_target(&failure_base, Some(&failed)).as_str());
             wv.load_uri(&format!(
-                "tauri://localhost/index.html?target={fallback_target}"
+                "tauri://localhost/index.html?target={fallback_target}&resume={resume}"
             ));
             true
         });
@@ -594,6 +814,11 @@ fn main() {
         }
     };
 
+    #[cfg(target_os = "linux")]
+    let replacement = Arc::new(Mutex::new(None));
+    #[cfg(target_os = "linux")]
+    let setup_replacement = Arc::clone(&replacement);
+
     let app_result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -609,13 +834,18 @@ fn main() {
             let mut config = config;
             ensure_private_dir(&config.webview_data_dir)?;
 
+            #[cfg(target_os = "linux")]
+            discard_resume_nonce(&mut config, std::env::args_os().nth(1).as_deref());
             let encoded = encode_uri_component(url_origin_root(&config.base_url).as_str());
             let initial_url =
                 WebviewUrl::App(format!("index.html?reason=connecting&target={encoded}").into());
             let recovery = Arc::new(LaunchRecovery {
                 initial_launch: Mutex::new(config.initial_launch_url.take()),
                 next_mint: Mutex::new(None),
+                server: Mutex::new(ServerRecovery::default()),
                 pending: AtomicBool::new(false),
+                #[cfg(target_os = "linux")]
+                replacement: setup_replacement,
                 config,
                 env,
             });
@@ -664,10 +894,237 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!());
+        .build(tauri::generate_context!());
 
-    if let Err(err) = app_result {
+    let app = app_result.unwrap_or_else(|err| {
         eprintln!("Error: failed to run hobotnica-desktop: {err}");
         std::process::exit(1);
+    });
+    #[cfg(target_os = "linux")]
+    {
+        let exit_replacement = Arc::clone(&replacement);
+        let exit_code = app
+            .run_return(move |app, event| release_before_relaunch(app, event, &exit_replacement));
+        if let Some(mut command) = replacement.lock().unwrap().take() {
+            if let Err(err) = command.spawn() {
+                eprintln!("Error: failed to relaunch hobotnica-desktop: {err}");
+                std::process::exit(1);
+            }
+        }
+        std::process::exit(exit_code);
+    }
+    #[cfg(not(target_os = "linux"))]
+    app.run(|_, _| {});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_restart_only_after_http_is_ready() {
+        let mut recovery = ServerRecovery::default();
+        let boot = |pid| Some((pid, format!("start-{pid}")));
+        assert!(!recovery.observe(false, None));
+        assert!(!recovery.observe(true, boot(1)));
+        assert!(!recovery.observe(false, boot(2)));
+        assert!(!recovery.observe(true, boot(1)));
+        assert!(recovery.observe(true, boot(2)));
+        assert!(!recovery.observe(true, boot(2)));
+
+        let mut no_record = ServerRecovery::default();
+        assert!(!no_record.observe(false, None));
+        assert!(!no_record.observe(true, None));
+        assert!(!no_record.observe(false, None));
+        assert!(no_record.observe(true, None));
+        assert!(!no_record.observe(true, None));
+    }
+
+    #[test]
+    fn monitors_restart_on_supported_loopback_https_origins() {
+        for origin in [
+            "https://localhost:7443",
+            "https://[::1]:7443",
+            "http://127.0.0.1:3873",
+        ] {
+            assert!(monitors_server_restart(&Url::parse(origin).unwrap()));
+        }
+        assert!(!monitors_server_restart(
+            &Url::parse("https://example.invalid").unwrap()
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::*;
+        use gtk::{gio, glib};
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        fn test_dir() -> PathBuf {
+            glib::mkdtemp(std::env::temp_dir().join("hobotnica-desktop-XXXXXX")).unwrap()
+        }
+
+        #[test]
+        fn resume_after_upgrade_discards_old_nonce_and_mints_for_the_sanitized_path() {
+            let home = test_dir();
+            let reader = home.join("mint");
+            let fresh = "a".repeat(43);
+            let stale = "b".repeat(43);
+            let env = EnvSnapshot {
+                home: Some(home.to_string_lossy().into_owned()),
+                hobotnica_home: None,
+                webview_data_dir: None,
+                hobotnica_url: Some(format!(
+                    "https://localhost:7443/thread/123?foo=1&token=old#nonce={stale}"
+                )),
+                hobotnica_host: None,
+                hobotnica_port: None,
+                hobotnica_node_bin: Some(reader.to_string_lossy().into_owned()),
+                no_mint: None,
+                devtools: None,
+                allow_non_loopback: None,
+                webview_hw_accel: None,
+            };
+            let mut config = DesktopConfig::from_snapshot(&env).unwrap();
+            let secrets = config.hobotnica_home.join("userdata/secrets");
+            fs::create_dir_all(&secrets).unwrap();
+            let token = secrets.join("owner-token.bin");
+            fs::write(&token, [0u8; 32]).unwrap();
+            fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::write(&reader, format!("#!/bin/sh\nprintf %s {fresh}")).unwrap();
+            fs::set_permissions(&reader, fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(config.initial_launch_url.is_some());
+            discard_resume_nonce(&mut config, Some(std::ffi::OsStr::new(RESUME_ARG)));
+            assert!(config.initial_launch_url.is_none());
+            assert_eq!(
+                config.mint_launch_url(&env).as_str(),
+                format!("https://localhost:7443/thread/123?foo=1#nonce={fresh}")
+            );
+            fs::remove_dir_all(home).unwrap();
+        }
+
+        #[test]
+        fn detects_an_atomic_install_and_rejects_unsafe_replacements() {
+            let home = test_dir();
+            let bin = home.join(".local/bin");
+            fs::create_dir_all(&bin).unwrap();
+            let installed = bin.join("hobotnica-desktop");
+            let running = home.join("running");
+            let staged = bin.join("staged");
+            fs::write(&installed, "old").unwrap();
+            fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::hard_link(&installed, &running).unwrap();
+            let uid = gtk::gio::Credentials::new().unix_user().unwrap();
+            assert!(!installed_binary_changed(&running, &installed, uid));
+
+            fs::write(&staged, "new").unwrap();
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::rename(staged, &installed).unwrap();
+            assert!(installed_binary_changed(&running, &installed, uid));
+            assert!(!installed_binary_changed(&running, &installed, uid ^ 1));
+
+            for mode in [0o644, 0o757] {
+                fs::set_permissions(&installed, fs::Permissions::from_mode(mode)).unwrap();
+                assert!(!installed_binary_changed(&running, &installed, uid));
+            }
+            fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o777)).unwrap();
+            assert!(!installed_binary_changed(&running, &installed, uid));
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+            fs::rename(&installed, home.join("new")).unwrap();
+            symlink(home.join("new"), &installed).unwrap();
+            assert!(!installed_binary_changed(&running, &installed, uid));
+            fs::remove_file(&installed).unwrap();
+            fs::create_dir(&installed).unwrap();
+            assert!(!installed_binary_changed(&running, &installed, uid));
+            fs::remove_dir_all(home).unwrap();
+        }
+
+        #[test]
+        fn releases_private_bus_name_before_fixed_path_relaunch() {
+            use glib::variant::ToVariant;
+            use tauri::test::{mock_builder, mock_context, noop_assets};
+
+            const PRIVATE_BUS: &str = "HOBOTNICA_DESKTOP_TEST_PRIVATE_BUS";
+            if std::env::var_os(PRIVATE_BUS).is_none() {
+                let output = Command::new("dbus-run-session")
+                    .arg("--")
+                    .arg(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "tests::linux::releases_private_bus_name_before_fixed_path_relaunch",
+                    ])
+                    .env(PRIVATE_BUS, "1")
+                    .output();
+                let output = match output {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        eprintln!("dbus-run-session is unavailable");
+                        return;
+                    }
+                    result => result.unwrap(),
+                };
+                assert!(
+                    output.status.success(),
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                return;
+            }
+
+            let mut context = mock_context(noop_assets());
+            context.config_mut().identifier = "dev.hobotnica.desktop".into();
+            let app = mock_builder()
+                .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
+                .build(context)
+                .unwrap();
+            let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
+            let has_owner = || {
+                bus.call_sync(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "NameHasOwner",
+                    Some(&("dev.hobotnica.desktop.SingleInstance",).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    5_000,
+                    gio::Cancellable::NONE,
+                )
+                .unwrap()
+                .get::<(bool,)>()
+                .unwrap()
+                .0
+            };
+
+            assert!(has_owner());
+            let home = test_dir();
+            let installed = home.join(".local/bin/hobotnica-desktop");
+            fs::create_dir_all(installed.parent().unwrap()).unwrap();
+            fs::write(
+                &installed,
+                "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$1\" \"$HOBOTNICA_URL\"",
+            )
+            .unwrap();
+            fs::set_permissions(&installed, fs::Permissions::from_mode(0o700)).unwrap();
+            let base = Url::parse("http://127.0.0.1:5833/").unwrap();
+            let current = base.join("thread/123?foo=1#nonce=old").unwrap();
+            let target = recovery_target(&base, Some(&current));
+            let replacement = Mutex::new(Some(replacement_command(&installed, &target)));
+
+            release_before_relaunch(app.handle(), tauri::RunEvent::Exit, &replacement);
+            assert!(!has_owner());
+            let output = replacement.into_inner().unwrap().unwrap().output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!(
+                    "{}\n{RESUME_ARG}\nhttp://127.0.0.1:5833/thread/123?foo=1\n",
+                    installed.display()
+                )
+            );
+            fs::remove_dir_all(home).unwrap();
+        }
     }
 }

@@ -42,7 +42,9 @@ export class CodexManagedTokenBroker extends Context.Service<
 
 const io = <A>(f: () => Promise<A>) =>
   Effect.tryPromise({ try: f, catch: (cause) => new BrokerStartError({ cause }) });
-const acquireListener = Effect.gen(function* () {
+const acquireListener = Effect.fn("CodexManagedTokenBroker.acquireListener")(function* (
+  runtimeSocketParent?: string,
+) {
   const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const environmentId = yield* identity.getEnvironmentId;
   const platform = yield* HostProcess.Platform;
@@ -64,6 +66,15 @@ const acquireListener = Effect.gen(function* () {
           )
         )
           throw new Error("Untrusted IPC parent");
+        if (
+          runtimeSocketParent !== undefined &&
+          (parent !== runtimeSocketParent ||
+            parent === "/tmp" ||
+            parent.startsWith("/tmp/") ||
+            stat.uid !== uid ||
+            (stat.mode & 0o777) !== 0o700)
+        )
+          throw new Error("Unprotected worker IPC parent");
         const directory = await NodeFSP.mkdtemp(NodePath.join(parent, "hobotnica-token-"));
         try {
           await NodeFSP.chmod(directory, 0o700);
@@ -84,7 +95,9 @@ const acquireListener = Effect.gen(function* () {
           throw error;
         }
       };
-      return acquireDirectory(NodeOS.tmpdir()).catch(() => acquireDirectory("/tmp"));
+      return runtimeSocketParent !== undefined
+        ? acquireDirectory(runtimeSocketParent)
+        : acquireDirectory(NodeOS.tmpdir()).catch(() => acquireDirectory("/tmp"));
     }),
     (owned) =>
       Effect.promise(async () => {
@@ -207,9 +220,12 @@ const acquireListener = Effect.gen(function* () {
   if (platform !== "win32") yield* io(() => NodeFSP.chmod(owned.endpoint, 0o600));
   return { endpoint: owned.endpoint, awaitIdle: FiberSet.awaitEmpty(jobs) };
 });
-const make = Effect.gen(function* () {
+const make = Effect.fn("CodexManagedTokenBroker.make")(function* (runtimeSocketParent?: string) {
   const scope = yield* Scope.fork(yield* Effect.scope);
-  const acquired = yield* acquireListener.pipe(Scope.provide(scope), Effect.result);
+  const acquired = yield* acquireListener(runtimeSocketParent).pipe(
+    Scope.provide(scope),
+    Effect.result,
+  );
   if (acquired._tag === "Failure") {
     yield* Scope.close(scope, Exit.fail(acquired.failure));
     return CodexManagedTokenBroker.of({
@@ -222,4 +238,6 @@ const make = Effect.gen(function* () {
     awaitIdle: acquired.success.awaitIdle,
   });
 });
-export const layer = Layer.effect(CodexManagedTokenBroker, make);
+export const layerAt = (runtimeSocketParent: string) =>
+  Layer.effect(CodexManagedTokenBroker, make(runtimeSocketParent));
+export const layer = Layer.effect(CodexManagedTokenBroker, make());

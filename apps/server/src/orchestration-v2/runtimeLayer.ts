@@ -313,6 +313,8 @@ export const layerProduction = Layer.mergeAll(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
   ),
   coreLayer,
+  layerRunExecutionServiceProvided,
+  EffectOutbox.layer,
   productionWorker,
   makeRecoveryLayer(productionWorker),
   layerManagedProjectFoldersProvided,

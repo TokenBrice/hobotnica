@@ -82,6 +82,8 @@ import {
 import { ThreadPullRequestLink } from "./threadPullRequest.ts";
 import { WorktreeSetupStreamEvent } from "./worktreeSetup.ts";
 
+import type { VerifyGateResult } from "./verifyGate.ts";
+
 const T0 = DateTime.makeUnsafe("2026-06-20T12:00:00.000Z");
 const T1 = DateTime.makeUnsafe("2026-06-20T12:01:00.000Z");
 const T2 = DateTime.makeUnsafe("2026-06-20T12:02:00.000Z");
@@ -337,6 +339,16 @@ function buildCockpitWireGoldenFixtures() {
     },
   };
 
+  const verifyGate = {
+    name: "unit",
+    command: "vp test run",
+    cwd: ".",
+    timeoutMs: 60_000,
+    isolatedCheckout: false,
+    maxConsecutiveFailures: 3,
+    definitionHash: "a737b2dab116925fd85e9a7c03c3f9ac04abb6f87c974bdfe6d8c040fdb0e4d4",
+  };
+
   const primaryProject: OrchestrationProjectShell = {
     id: PROJECT_ID,
     title: "hobotnica",
@@ -366,6 +378,7 @@ function buildCockpitWireGoldenFixtures() {
     autoPull: false,
     faviconPath: null,
     projectIcon: null,
+    proposedVerifyGates: [{ ...verifyGate, approvalStatus: "matches" }],
     repoTeamRosters: [
       {
         id: "repo-council",
@@ -1634,6 +1647,32 @@ function buildCockpitWireGoldenFixtures() {
     output: { width: 1280, height: 720, mimeType: "image/png" },
   };
 
+  const verification: VerifyGateResult = {
+    gate: verifyGate.name,
+    definitionHash: verifyGate.definitionHash,
+    passed: true,
+    verifiedGreen: true,
+    exitCode: 0,
+    durationMs: 420,
+    treeOid: "a".repeat(40),
+    submoduleOids: { vendor: { commitOid: "b".repeat(40), treeOid: "c".repeat(40) } },
+    commitOid: "d".repeat(40),
+    headSha: "e".repeat(40),
+    scopeId: null,
+    runId: RUN_2_ID,
+    tailOutput: "Tests passed.",
+    consecutiveFailures: 0,
+    maxConsecutiveFailures: 3,
+  };
+  const turnItemVerifyGate: OrchestrationV2TurnItem = {
+    ...run2ItemBase("item-r2-verify-gate", 2_000_090, { title: "unit" }),
+    type: "dynamic_tool",
+    toolName: "hobotnica_verify_gate",
+    input: { gate: "unit" },
+    verifyGate: verification,
+    verificationApprovalAt: T0_ISO,
+  };
+
   const turnItemWebSearch: OrchestrationV2TurnItem = {
     ...run2ItemBase("item-r2-web-search", 2_000_009, { title: "Search Effect RPC JSON framing" }),
     type: "web_search",
@@ -2132,6 +2171,7 @@ function buildCockpitWireGoldenFixtures() {
       turnItemDynamicToolHtmlRender,
       turnItemDynamicToolSentMessage,
       turnItemDynamicToolViewedImage,
+      turnItemVerifyGate,
       turnItemWebSearch,
       turnItemSubagentAppOwned,
       turnItemSubagentProviderNative,
@@ -2530,6 +2570,22 @@ function buildCockpitWireGoldenFixtures() {
   };
 
   const serverConfigSnapshot: ServerConfig = {
+    buildInfo: {
+      commitSha: "a".repeat(40),
+      artifactId: "build-running",
+      stagedCommitSha: "b".repeat(40),
+      stagedArtifactId: "build-staged",
+      serviceManaged: true,
+    },
+    drainState: {
+      draining: true,
+      requestedAt: T0_ISO,
+      deadlineAt: DateTime.formatIso(T5),
+      stagedRelease: "b".repeat(40),
+      activeCount: 1,
+      blockers: [{ threadId: THREAD_ID, kind: "background_command" }],
+      reason: "deadline",
+    },
     environment: {
       environmentId: ENV_ID,
       label: "hobotnica-dev",
@@ -2629,6 +2685,9 @@ function buildCockpitWireGoldenFixtures() {
           settings: {
             ...DEFAULT_SERVER_SETTINGS,
             defaultThreadEnvMode: "worktree",
+            projectSettingsOverrides: {
+              [PROJECT_ID]: { verifyGates: [{ ...verifyGate, approvedAt: T0_ISO }] },
+            },
           },
         },
       }),
@@ -3149,6 +3208,19 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
       ]),
     );
 
+    expect(decodedEvents).toContainEqual(
+      expect.objectContaining({
+        kind: "event",
+        event: expect.objectContaining({
+          type: "turn-item.updated",
+          payload: expect.objectContaining({
+            toolName: "hobotnica_verify_gate",
+            verifyGate: expect.objectContaining({ verifiedGreen: true }),
+          }),
+        }),
+      }),
+    );
+
     const turnItemTypes = new Set(
       decodedEvents.flatMap((item) =>
         item.kind === "event" && item.event.type === "turn-item.updated"
@@ -3240,6 +3312,10 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
       decodedConfigSnapshot.type === "snapshot" &&
       decodedConfigDeltas.type === "providerStatusDeltas"
     ) {
+      expect(decodedConfigSnapshot.config.buildInfo?.stagedArtifactId).toBe("build-staged");
+      expect(decodedConfigSnapshot.config.drainState?.blockers).toEqual([
+        { threadId: THREAD_ID, kind: "background_command" },
+      ]);
       const rebuilt = applyServerProviderDeltas(
         decodedConfigSnapshot.config.providers,
         decodedConfigDeltas.payload.providers,

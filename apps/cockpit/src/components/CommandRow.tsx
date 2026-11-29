@@ -3,6 +3,7 @@ import type {
   WireOrchestrationV2ErrorTurnItem,
   WireOrchestrationV2ProposedPlanTurnItem,
   WireOrchestrationV2TurnItem,
+  WireVerifyGateResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertCircle,
@@ -147,6 +148,11 @@ const HOBOTNICA_MCP_TOOL_LABELS: Readonly<Record<string, McpToolLabels>> = {
     "Hand off to git worktree",
     "Handing off to git worktree",
     "Handed off to git worktree",
+  ],
+  hobotnica_verify_gate: [
+    "Run verification gate",
+    "Running verification gate",
+    "Ran verification gate",
   ],
   hobotnica_worktree_status: [
     "Check worktree status",
@@ -956,6 +962,132 @@ function SentMessageCard({
   );
 }
 
+const VERIFICATION_REASON_LABELS: Readonly<
+  Record<NonNullable<WireVerifyGateResult["verificationReason"]>, string>
+> = {
+  command_failed: "Command failed",
+  command_unavailable: "Command unavailable",
+  timed_out: "Timed out",
+  aborted: "Aborted",
+  workspace_snapshot_unavailable: "Workspace snapshot unavailable",
+  submodule_snapshot_unavailable: "Submodule snapshot unavailable",
+  workspace_mutated_during_gate: "Workspace changed while the gate ran",
+  isolated_export_unavailable: "Isolated checkout unavailable",
+  isolated_export_mutated_during_gate: "Isolated checkout changed while the gate ran",
+};
+
+const VERIFY_BADGE_BASE =
+  "shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 text-2xs font-medium";
+
+function VerifyGateCard({
+  threadId,
+  result,
+}: {
+  readonly threadId: string;
+  readonly result: WireVerifyGateResult;
+}) {
+  const [outputOpen, setOutputOpen] = useState(false);
+  const reason = result.verificationReason
+    ? (VERIFICATION_REASON_LABELS[result.verificationReason] ?? result.verificationReason)
+    : null;
+  const submoduleCount = Object.keys(result.submoduleOids).length;
+  const { treeOid } = result;
+  const badge = result.verifiedGreen ? (
+    <span
+      data-verify-status="verified-green"
+      className={`${VERIFY_BADGE_BASE} bg-[var(--status-success-surface)] text-[var(--status-success)]`}
+    >
+      Verified green
+    </span>
+  ) : result.passed ? (
+    <span
+      data-verify-status="passed-unverified"
+      className={`${VERIFY_BADGE_BASE} bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]`}
+    >
+      Passed (unverified)
+    </span>
+  ) : (
+    <span
+      data-verify-status="failed"
+      className={`${VERIFY_BADGE_BASE} bg-[var(--status-failed-surface)] text-[var(--status-failed)]`}
+    >
+      Failed
+    </span>
+  );
+
+  return (
+    <div
+      data-verify-gate={result.gate}
+      className="space-y-1.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 text-xs"
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        {badge}
+        <span className="font-medium text-[var(--ink-primary)]">{result.gate}</span>
+        <span className="tabular-nums font-mono text-2xs text-[var(--ink-muted)]">
+          {formatDurationMs(result.durationMs)}
+        </span>
+        {!result.passed ? (
+          <span className="tabular-nums font-mono text-2xs text-[var(--status-failed)]">
+            exit {result.exitCode ?? "none"} · {result.consecutiveFailures}/
+            {result.maxConsecutiveFailures} consecutive failures
+          </span>
+        ) : null}
+      </div>
+      {reason !== null && !result.verifiedGreen ? (
+        <p className="text-2xs text-[var(--ink-secondary)]">{reason}</p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-2xs text-[var(--ink-muted)]">
+        <span title={result.definitionHash}>def {result.definitionHash.slice(0, 12)}</span>
+        {treeOid !== null ? <span title={treeOid}>tree {treeOid.slice(0, 12)}</span> : null}
+        {submoduleCount > 0 ? (
+          <span>
+            {submoduleCount} {submoduleCount === 1 ? "submodule" : "submodules"}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {result.tailOutput.length > 0 ? (
+          <button
+            type="button"
+            aria-expanded={outputOpen}
+            onClick={() => setOutputOpen((open) => !open)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            {outputOpen ? (
+              <ChevronDown className="h-3 w-3" />
+            ) : (
+              <ChevronRight className="h-3 w-3" />
+            )}
+            Output
+          </button>
+        ) : null}
+        {result.verifiedGreen && treeOid !== null ? (
+          <button
+            type="button"
+            onClick={() =>
+              useCockpitStore.getState().openVerifyGateDiff({
+                threadId,
+                gate: result.gate,
+                treeOid,
+                ...(result.commitOid === null ? {} : { baseCommitOid: result.commitOid }),
+              })
+            }
+            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+          >
+            <FileDiff className="h-3 w-3" aria-hidden="true" />
+            Inspect diff since last green
+          </button>
+        ) : null}
+      </div>
+      {outputOpen ? (
+        <pre className="max-h-48 overflow-auto rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-2 font-mono text-2xs whitespace-pre-wrap break-words text-[var(--ink-secondary)]">
+          {result.tailOutput}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
+
 function TrailingChevron({ expanded }: { readonly expanded: boolean }) {
   return expanded ? (
     <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)] opacity-100" />
@@ -1093,6 +1225,10 @@ export const CommandRow = memo(function CommandRow({
               />
             </Suspense>
           </PanelErrorBoundary>
+        ) : null}
+
+        {item.verifyGate ? (
+          <VerifyGateCard threadId={owningThreadId} result={item.verifyGate} />
         ) : null}
 
         {sentMessage ? (

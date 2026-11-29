@@ -709,14 +709,14 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
     expect(cockpitWireTypesSource).not.toMatch(/[:<|&]\s*any\b|\bas\s+any\b/);
   });
 
-  it("matches all 45 mounted WS RPC tags and all 31 public orchestration commands", () => {
+  it("matches all 48 mounted WS RPC tags and all 31 public orchestration commands", () => {
     const mountedTags = [...WsRpcGroup.requests.keys()].toSorted();
     const constantTags = [
       ...Object.values(WS_METHODS),
       ...Object.values(ORCHESTRATION_V2_WS_METHODS),
     ].toSorted();
 
-    expect(mountedTags).toHaveLength(45);
+    expect(mountedTags).toHaveLength(48);
     expect(mountedTags).toEqual(constantTags);
 
     expect(PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES).toHaveLength(31);
@@ -775,6 +775,20 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
       "paused_task",
     );
     expect(fixture.shellHttp.snapshot.projects[0]?.fileDefaultInteractionMode).toBe("plan");
+    expect(fixture.shellHttp.snapshot.projects[0]?.proposedVerifyGates?.[0]).toMatchObject({
+      name: "unit",
+      command: "vp test run",
+      approvalStatus: "matches",
+    });
+    expect(
+      fixture.threadStream.events.some(
+        (entry) =>
+          entry.kind === "event" &&
+          entry.event.type === "turn-item.updated" &&
+          entry.event.payload.type === "dynamic_tool" &&
+          entry.event.payload.verifyGate?.verifiedGreen === true,
+      ),
+    ).toBe(true);
     expect(fixture.shellHttp.resumable.resumable).toBe(true);
 
     // 3. Thread stream (full, bounded, compacted ID table, events, forward compatibility)

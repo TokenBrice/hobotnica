@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { App } from "../App.tsx";
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
-import { installChunkReloadGuard } from "../state/chunkReloadGuard.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { closeContextMenu, getContextMenuState, openContextMenu } from "../state/contextMenu.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
@@ -195,66 +194,6 @@ function projectRow(item: WireOrchestrationV2TurnItem): WireOrchestrationV2Proje
     sourceItemId: item.id,
   };
 }
-
-function dispatchPreloadError(target: EventTarget): Event {
-  const event = new Event("vite:preloadError", { cancelable: true });
-  target.dispatchEvent(event);
-  return event;
-}
-
-describe("stale-chunk reload guard", () => {
-  it("persists the reload across page loads and lets errors through during the cooldown", () => {
-    const storage = new Map<string, string>();
-    const reload = vi.fn();
-    let at = 0;
-    const mount = () => {
-      const target = new EventTarget();
-      installChunkReloadGuard({
-        target,
-        storage: {
-          getItem: (key) => storage.get(key) ?? null,
-          setItem: (key, value) => storage.set(key, value),
-        },
-        reload,
-        now: () => at,
-      });
-      return target;
-    };
-
-    expect(dispatchPreloadError(mount()).defaultPrevented).toBe(true);
-    expect(storage.get("hobotnica:chunk-reload-at")).toBe("0");
-    expect(reload).toHaveBeenCalledTimes(1);
-
-    const target = mount();
-    at = 29_999;
-    expect(dispatchPreloadError(target).defaultPrevented).toBe(false);
-    expect(reload).toHaveBeenCalledTimes(1);
-
-    at = 30_000;
-    expect(dispatchPreloadError(target).defaultPrevented).toBe(true);
-    expect(storage.get("hobotnica:chunk-reload-at")).toBe("30000");
-    expect(reload).toHaveBeenCalledTimes(2);
-  });
-
-  it("lets the error reach the boundary if storage cannot persist the cooldown", () => {
-    const target = new EventTarget();
-    const reload = vi.fn();
-    installChunkReloadGuard({
-      target,
-      storage: {
-        getItem: () => null,
-        setItem: () => {
-          throw new Error("Storage blocked");
-        },
-      },
-      reload,
-      now: () => 30_000,
-    });
-
-    expect(dispatchPreloadError(target).defaultPrevented).toBe(false);
-    expect(reload).not.toHaveBeenCalled();
-  });
-});
 
 describe("cockpit crash containment", () => {
   const originalStore = useCockpitStore.getState();

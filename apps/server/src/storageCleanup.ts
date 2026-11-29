@@ -1224,6 +1224,16 @@ const make = Effect.gen(function* () {
       );
       if (root !== null && !isFilesystemRoot(root, path)) roots.push(root);
     }
+    const releaseRoot = path.join(
+      yield* fs
+        .realPath(config.baseDir)
+        .pipe(Effect.orElseSucceed(() => path.resolve(config.baseDir))),
+      "releases",
+    );
+    const overlapsRelease = (folder: string) =>
+      pathKey(folder) === pathKey(releaseRoot) ||
+      inside(releaseRoot, folder) ||
+      inside(folder, releaseRoot);
     const scratchRoot = yield* fs
       .realPath(scratchFolderRoot(config.baseDir, path))
       .pipe(Effect.orElseSucceed(() => null));
@@ -1251,6 +1261,7 @@ const make = Effect.gen(function* () {
       const realParent = yield* fs.realPath(path.dirname(worktreePath));
       if (realPath !== path.join(realParent, path.basename(worktreePath)))
         return "worktree is a symbolic link";
+      if (overlapsRelease(realPath)) return "overlaps the local release directory";
       if (!roots.some((root) => inside(root, realPath)))
         return "outside the managed worktree folder";
       const linked = yield* isLinkedWorktree(worktreePath).pipe(
@@ -1364,6 +1375,7 @@ const make = Effect.gen(function* () {
       if (!worktreeCleanupEnabled(settings)) continue;
       const worktreePath = path.resolve(thread.worktreePath!);
       const worktreeKey = yield* canonical(worktreePath);
+      if (overlapsRelease(worktreeKey)) continue;
       const worktreePaths = [worktreePath, worktreeKey];
       const group = groups.get(worktreeKey) ?? [];
       // No project threads have no branch; their folders sit directly in the scratch root.

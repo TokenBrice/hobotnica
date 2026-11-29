@@ -3579,6 +3579,8 @@ it.effect.each([
         Effect.gen(function* () {
           yield* Deferred.await(consumerWaiting);
           assert.isFalse(yield* Deferred.isDone(closed));
+          const execution = yield* RunExecutionService.RunExecutionServiceV2;
+          assert.deepEqual(yield* execution.liveProviderWork, [ThreadId.make(`thread:${key}`)]);
           const activity = yield* PreviewAgentActivity.PreviewAgentActivity;
           assert.equal(yield* activity.active(ThreadId.make(`thread:${key}`)), openSubagent);
           yield* Deferred.succeed(release, undefined);
@@ -3709,7 +3711,11 @@ function captureRootRunTermination(input: {
   ) => Effect.Effect<boolean, EventSink.EventSinkV2Error>;
   readonly afterStart?: (
     closed: Deferred.Deferred<void>,
-  ) => Effect.Effect<void, never, PreviewAgentActivity.PreviewAgentActivity>;
+  ) => Effect.Effect<
+    void,
+    never,
+    PreviewAgentActivity.PreviewAgentActivity | RunExecutionService.RunExecutionServiceV2
+  >;
   /** Changes the stored rows after the provider reported them, as a concurrent Stop does. */
   readonly settleStored?: (
     work: RunExecutionService.UnsettledWork,

@@ -74,6 +74,48 @@ esac
       "--user is-active --quiet hobotnica.service\n--user show -p FragmentPath --value hobotnica.service\n--user daemon-reload\n--user restart hobotnica.service\n--user show-environment\n",
     );
 
+    const stagedHome = NodePath.join(home, "local-staged-home");
+    const releaseRoot = NodePath.join(stagedHome, "releases");
+    const sha = "a".repeat(40);
+    const stagedBin = NodePath.join(releaseRoot, sha, "dist/bin.mjs");
+    NodeFS.mkdirSync(NodePath.dirname(stagedBin), { recursive: true });
+    NodeFS.writeFileSync(stagedBin, "");
+    NodeFS.symlinkSync(sha, NodePath.join(releaseRoot, "current"));
+    const nodePath = NodePath.join(nodeBin, "node");
+    const realNodePath = NodePath.join(nodeBin, "real-node");
+    NodeFS.renameSync(nodePath, realNodePath);
+    NodeFS.writeFileSync(
+      nodePath,
+      `#!/bin/sh
+if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodePath}' "$@"; fi
+`,
+      { mode: 0o755 },
+    );
+    const stagedConfig = NodePath.join(stagedHome, "config");
+    const staged = install(
+      { HOBOTNICA_HOME: stagedHome, XDG_CONFIG_HOME: stagedConfig, XDG_DATA_HOME: stagedHome },
+      "--staged",
+      "--no-enable",
+    );
+    expect(staged.status, staged.stderr).toBe(0);
+    const stagedUnit = NodeFS.readFileSync(
+      NodePath.join(stagedConfig, "systemd/user/hobotnica.service"),
+      "utf8",
+    );
+    const stagedLauncher = NodeFS.readFileSync(
+      NodePath.join(home, ".local/bin/hobotnica-open"),
+      "utf8",
+    );
+    expect(stagedUnit).toContain(`WorkingDirectory=${releaseRoot}/current`);
+    expect(stagedUnit).toContain(
+      `ExecStart="${realNodePath}" "${releaseRoot}/current/dist/bin.mjs"`,
+    );
+    expect(stagedLauncher).toContain(
+      `_default_hobotnica_bin='${releaseRoot}/current/dist/bin.mjs'`,
+    );
+    expect(stagedUnit).toContain("update check-handoff");
+    expect(stagedUnit).toContain("update recover-handoff");
+
     const sentinel = NodePath.join(home, "sentinel");
     NodeFS.linkSync(desktop + ".bak", sentinel);
     NodeFS.unlinkSync(service);

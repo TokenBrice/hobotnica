@@ -1,6 +1,6 @@
 use std::env;
-use std::io::ErrorKind;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -410,6 +410,30 @@ pub fn url_origin_root(url: &Url) -> Url {
     Url::parse(&url.origin().ascii_serialization()).expect("configured HTTP(S) origin")
 }
 
+fn sanitize_launch_target(mut url: Url) -> Url {
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_fragment(None);
+    let query: Vec<_> = url
+        .query_pairs()
+        .filter(|(key, _)| key != "nonce" && key != "token")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    url.set_query(None);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    url
+}
+
+pub fn recovery_target(base: &Url, current: Option<&Url>) -> Url {
+    current
+        .filter(|url| url.scheme() == base.scheme() && url.origin() == base.origin())
+        .cloned()
+        .map(sanitize_launch_target)
+        .unwrap_or_else(|| base.clone())
+}
+
 pub fn is_local_fallback(candidate: &Url) -> bool {
     let is_custom_protocol =
         candidate.scheme() == "tauri" && candidate.host_str() == Some("localhost");
@@ -496,20 +520,54 @@ pub fn is_allowed_external_url(url: &Url) -> bool {
 }
 
 pub fn is_server_reachable(base_url: &Url, timeout: Duration) -> bool {
-    let Some(host) = base_url.host_str() else {
+    if base_url.scheme() != "http" || !is_loopback_host(base_url) {
         return false;
+    }
+    let addrs = match base_url.host() {
+        Some(Host::Ipv4(addr)) => [Some(addr.into()), None],
+        Some(Host::Ipv6(addr)) => [Some(addr.into()), None],
+        Some(Host::Domain("localhost")) => [
+            Some(Ipv4Addr::LOCALHOST.into()),
+            Some(Ipv6Addr::LOCALHOST.into()),
+        ],
+        _ => return false,
     };
-    let Some(port) = base_url.port_or_known_default() else {
-        return false;
-    };
-    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    let addrs: Vec<SocketAddr> = match (host_unbracketed, port).to_socket_addrs() {
-        Ok(iter) => iter.collect(),
-        Err(_) => return false,
-    };
+    let port = base_url.port_or_known_default().expect("HTTP port");
+    let host = base_url.host_str().expect("HTTP host");
+    let request = format!("GET / HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
     addrs
         .into_iter()
-        .any(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
+        .flatten()
+        .any(|ip| probe_http(SocketAddr::new(ip, port), &request, timeout).unwrap_or(false))
+}
+
+fn probe_http(addr: SocketAddr, request: &str, timeout: Duration) -> Option<bool> {
+    let deadline = Instant::now() + timeout;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
+    stream.write_all(request.as_bytes()).ok()?;
+
+    let mut line = [0u8; 512];
+    let mut len = 0;
+    while len < line.len() {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        stream.set_read_timeout(Some(remaining)).ok()?;
+        let read = stream.read(&mut line[len..]).ok()?;
+        if read == 0 {
+            break;
+        }
+        len += read;
+        if let Some(end) = line[..len].iter().position(|byte| *byte == b'\n') {
+            let line = line[..end].strip_suffix(b"\r")?;
+            let mut parts = line.splitn(3, |byte| *byte == b' ');
+            return Some(
+                matches!(parts.next(), Some(b"HTTP/1.0" | b"HTTP/1.1"))
+                    && matches!(parts.next(), Some([b'2' | b'3', b'0'..=b'9', b'0'..=b'9']))
+                    && parts.next().is_some(),
+            );
+        }
+    }
+    None
 }
 
 fn run_command_with_timeout(mut command: Command, timeout: Duration) -> Option<String> {
@@ -626,6 +684,32 @@ transport.request(endpoint, {
 }
 
 impl DesktopConfig {
+    pub fn is_server_ready(&self, env: &EnvSnapshot, timeout: Duration) -> bool {
+        if self.base_url.scheme() != "https" || !is_loopback_host(&self.base_url) {
+            return is_server_reachable(&self.base_url, timeout);
+        }
+        let mut cmd = Command::new(env.hobotnica_node_bin.as_deref().unwrap_or("node"));
+        cmd.args([
+            "-e",
+            r#"
+const addresses = [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }];
+require('node:https').get(process.argv[1], {
+  agent: false,
+  lookup(_host, options, callback) {
+    const matches = addresses.filter(({ family }) => !options.family || family === options.family);
+    if (options.all) callback(null, matches);
+    else callback(null, matches[0].address, matches[0].family);
+  },
+}, (response) => {
+  if (response.statusCode >= 200 && response.statusCode < 400) process.stdout.write('ready');
+  response.destroy();
+}).on('error', () => process.exit(1));
+"#,
+        ])
+        .arg(url_origin_root(&self.base_url).as_str());
+        run_command_with_timeout(cmd, timeout).as_deref() == Some("ready")
+    }
+
     pub fn mint_launch_url(&self, env: &EnvSnapshot) -> Url {
         if parse_bool_flag(env.no_mint.as_deref(), false) {
             return self.base_url.clone();
@@ -665,18 +749,9 @@ impl DesktopConfig {
         reject_stock_t3_path("HOBOTNICA_WEBVIEW_DATA_DIR", &webview_data_dir, &home_dir)?;
 
         let allow_non_loopback = parse_bool_flag(env.allow_non_loopback.as_deref(), false);
-        let mut base_url = resolve_base_url(env, allow_non_loopback)?;
+        let base_url = resolve_base_url(env, allow_non_loopback)?;
         let nonce = launch_nonce(&base_url);
-        base_url.set_fragment(None);
-        let query: Vec<_> = base_url
-            .query_pairs()
-            .filter(|(key, _)| key != "nonce" && key != "token")
-            .map(|(key, value)| (key.into_owned(), value.into_owned()))
-            .collect();
-        base_url.set_query(None);
-        if !query.is_empty() {
-            base_url.query_pairs_mut().extend_pairs(query);
-        }
+        let base_url = sanitize_launch_target(base_url);
         let initial_launch_url = nonce.and_then(|nonce| with_fresh_nonce(&base_url, &nonce));
 
         let devtools_enabled = parse_bool_flag(env.devtools.as_deref(), cfg!(debug_assertions));
@@ -952,6 +1027,31 @@ mod tests {
         assert!(launch_nonce(&target).is_none());
     }
 
+    #[test]
+    fn resumes_only_same_origin_paths_without_launch_credentials() {
+        let base = Url::parse("http://127.0.0.1:5833/").unwrap();
+        let nonce = "a".repeat(43);
+        let current = Url::parse(&format!(
+            "http://user:pass@127.0.0.1:5833/thread/123?foo=1&nonce=stale&token=secret#nonce={nonce}"
+        ))
+        .unwrap();
+        assert_eq!(
+            recovery_target(&base, Some(&current)).as_str(),
+            "http://127.0.0.1:5833/thread/123?foo=1"
+        );
+        for url in [
+            "http://localhost:5833/thread/123",
+            "http://127.0.0.1:5834/thread/123",
+            "blob:http://127.0.0.1:5833/thread/123",
+            "tauri://localhost/index.html?resume=http://example.invalid",
+        ] {
+            assert_eq!(
+                recovery_target(&base, Some(&Url::parse(url).unwrap())),
+                base
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn non_loopback_http_and_https_never_run_the_local_token_reader() {
@@ -990,7 +1090,53 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn reachable_loopback_falls_back_after_mint_failure_and_uses_dev_token_when_present() {
+    fn loopback_requires_a_valid_ready_http_status() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        for (response, ready) in [
+            ("", false),
+            ("not HTTP\r\n", false),
+            ("HTTP/1.1 2000 invalid\r\n", false),
+            ("HTTP/1.1 200 OK", false),
+            ("HTTP/1.1 503 Service Unavailable\r\n\r\n", false),
+            ("HTTP/1.1 200 OK\r\n\r\n", true),
+            ("HTTP/1.0 302 Found\r\n\r\n", true),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                if response.is_empty() {
+                    std::io::copy(&mut stream, &mut std::io::sink()).unwrap();
+                    return;
+                }
+                let mut request = BufReader::new(stream);
+                for expected in [
+                    "GET / HTTP/1.1\r\n".to_string(),
+                    format!("Host: {addr}\r\n"),
+                    "Connection: close\r\n".to_string(),
+                    "\r\n".to_string(),
+                ] {
+                    let mut line = String::new();
+                    request.read_line(&mut line).unwrap();
+                    assert_eq!(line, expected);
+                }
+                request.get_mut().write_all(response.as_bytes()).unwrap();
+            });
+            let url = Url::parse(&format!("http://{addr}/thread/123")).unwrap();
+            assert_eq!(
+                is_server_reachable(&url, Duration::from_millis(300)),
+                ready,
+                "{response:?}",
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uses_dev_token_when_present_and_falls_back_after_mint_failure() {
         let home = temp_test_dir("loopback-mint");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut env = base_env(&home);
@@ -1002,10 +1148,6 @@ mod tests {
         let reader = home.join("reader");
         env.hobotnica_node_bin = Some(reader.to_string_lossy().into_owned());
         let cfg = DesktopConfig::from_snapshot(&env).unwrap();
-        assert!(is_server_reachable(
-            &cfg.base_url,
-            Duration::from_millis(300)
-        ));
         assert_eq!(cfg.mint_launch_url(&env), cfg.base_url);
 
         let secrets = cfg.hobotnica_home.join("dev/secrets");

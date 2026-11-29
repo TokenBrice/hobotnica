@@ -54,7 +54,9 @@ import { readViewportWidth } from "../state/workspaceLayout.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
+import { ServerRuntimeSection } from "./ServerRuntimeSection.tsx";
 import { TeamsSettingsTab } from "./TeamsSettingsTab.tsx";
+import { VerifyGatesSection } from "./VerifyGatesSection.tsx";
 
 export interface SettingsModalProps {
   readonly open: boolean;
@@ -1927,6 +1929,10 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
           />
         </div>
       </section>
+
+      <VerifyGatesSection onActionError={onActionError} />
+
+      <ServerRuntimeSection onActionError={onActionError} />
 
       <IntegrationsSection focus={focusIntegrations} />
 

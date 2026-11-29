@@ -74,6 +74,7 @@ export const PERSISTENCE_KEYS = {
   scrollPositions: "hobotnica.cockpit.v1.scroll",
   prefs: "hobotnica.cockpit.v1.prefs",
   boards: "hobotnica.cockpit.v1.boards",
+  boardNotes: "hobotnica.cockpit.v1.boardNotes",
 } as const;
 
 const MAX_PERSISTED_THREADS = 100;
@@ -322,6 +323,57 @@ export function writePersistedBoardSelections(
     resolveStorage(storage),
     PERSISTENCE_KEYS.boards,
     pruneBoardSelectionsLru(boards),
+  );
+}
+
+export interface BoardOperatorNoteEntry {
+  readonly note: string;
+  readonly updatedAtMs: number;
+}
+
+export function pruneBoardOperatorNotesLru(
+  notes: Readonly<Record<string, BoardOperatorNoteEntry>>,
+): Record<string, BoardOperatorNoteEntry> {
+  const entries = Object.entries(notes);
+  if (entries.length <= MAX_PERSISTED_THREADS) return { ...notes };
+  return Object.fromEntries(
+    entries
+      .map((entry, index) => ({ entry, index }))
+      .toSorted((a, b) => a.entry[1].updatedAtMs - b.entry[1].updatedAtMs || a.index - b.index)
+      .slice(-MAX_PERSISTED_THREADS)
+      .map(({ entry }) => entry),
+  );
+}
+
+export function readPersistedBoardOperatorNotes(
+  storage?: StorageLike | null,
+): Readonly<Record<string, BoardOperatorNoteEntry>> {
+  const parsed = safeReadJson(resolveStorage(storage), PERSISTENCE_KEYS.boardNotes);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+  const result: Record<string, BoardOperatorNoteEntry> = {};
+  for (const [key, candidate] of Object.entries(parsed as Readonly<Record<string, unknown>>)) {
+    const entry = candidate as Partial<BoardOperatorNoteEntry> | null;
+    if (entry !== null && typeof entry.note === "string" && entry.note.length > 0) {
+      result[key] = {
+        note: entry.note,
+        updatedAtMs:
+          typeof entry.updatedAtMs === "number" && Number.isFinite(entry.updatedAtMs)
+            ? entry.updatedAtMs
+            : 0,
+      };
+    }
+  }
+  return pruneBoardOperatorNotesLru(result);
+}
+
+export function writePersistedBoardOperatorNotes(
+  notes: Readonly<Record<string, BoardOperatorNoteEntry>>,
+  storage?: StorageLike | null,
+): boolean {
+  return safeWriteJson(
+    resolveStorage(storage),
+    PERSISTENCE_KEYS.boardNotes,
+    pruneBoardOperatorNotesLru(notes),
   );
 }
 

@@ -57,6 +57,8 @@ import { ProviderRegistry } from "./ProviderRegistry.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
 
 // Registration only stores tool definitions, so the handlers' services are never called.
+import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
+
 const toolHandlerServices = Layer.mergeAll(
   Layer.mock(AssetSigner)({}),
   Layer.mock(DocumentText)({}),
@@ -89,6 +91,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(ThreadManagementService)({}),
   Layer.mock(ThreadSearch)({}),
   Layer.mock(VcsStatusBroadcaster)({}),
+  Layer.mock(VerificationOracleService)({}),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -136,24 +139,23 @@ it.effect("only request_secret and send_to_user ask Claude Code to load them up 
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 
-// Ceilings include reserved headroom for v0.2.0 additions.
 it.effect("agent context stays within the committed budget", () =>
   Effect.gen(function* () {
     const mcp = yield* McpServer.McpServer;
+    // The model sees these fields. outputSchema and annotations are protocol metadata.
+    const advertisedTools = mcp.tools.map(({ tool }) => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+    }));
     const measured = {
       claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
       codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
-      // The model sees these fields. outputSchema and annotations are protocol metadata.
-      mcpToolListJsonBytes: utf8Bytes(
-        JSON.stringify(
-          mcp.tools.map(({ tool }) => ({
-            name: tool.name,
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-          })),
-        ),
-      ),
+      mcpToolListJsonBytes: utf8Bytes(JSON.stringify(advertisedTools)),
     };
+    const verifyGate = advertisedTools.find((tool) => tool.name === "hobotnica_verify_gate");
+    expect(verifyGate).toBeDefined();
+    expect(utf8Bytes(JSON.stringify(verifyGate))).toBeLessThanOrEqual(620);
     expect(measured.claudeSystemAppendBytes).toBeLessThanOrEqual(budget.claudeSystemAppendBytes);
     expect(measured.codexAdditionalContextBytes).toBeLessThanOrEqual(
       budget.codexAdditionalContextBytes,

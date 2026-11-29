@@ -24,6 +24,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { AdoptedWork, FencedWorkerInstances } from "../provider/worker/AdoptedWork.ts";
 import {
   restartContinuationBlocked,
   restartContinuationRun,
@@ -307,6 +308,7 @@ export const make = Effect.gen(function* () {
           item.type === "subagent" && isAppOwnedDelegation(item) ? [item.subagentId] : [],
         ),
       ]);
+      const fencedWorkers = yield* FencedWorkerInstances;
       const detail = `Cancelled because the server ${trigger === "startup" ? "restarted" : "shut down"} before the provider work completed.`;
       const commandId = CommandId.make(
         `command:runtime-reconcile:${trigger}:${projection.thread.id}:${DateTime.formatIso(now)}`,
@@ -358,8 +360,12 @@ export const make = Effect.gen(function* () {
           cancelledBackgroundNativeIds.add(item.nativeItemRef.nativeId);
         }
       };
+      const wasFenced = (run: (typeof runs)[number]) =>
+        fencedWorkers.has(run.providerInstanceId) &&
+        (run.status === "starting" || run.status === "running" || run.status === "waiting");
       const unstartedRuns = runs.filter(
         (run) =>
+          !wasFenced(run) &&
           run.status === "starting" &&
           neverStarted(run) &&
           !projection.providerTurns.some((turn) => turn.runAttemptId === run.activeAttemptId) &&
@@ -664,6 +670,7 @@ export const make = Effect.gen(function* () {
         });
       }
       for (const run of runs) {
+        const interrupted = wasFenced(run);
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -671,7 +678,12 @@ export const make = Effect.gen(function* () {
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: { ...run, status: "cancelled", queuePosition: null, completedAt: now },
+          payload: {
+            ...run,
+            status: interrupted ? "interrupted" : "cancelled",
+            queuePosition: null,
+            completedAt: now,
+          },
         });
         for (const attempt of projection.attempts.filter(
           (candidate) =>
@@ -686,7 +698,11 @@ export const make = Effect.gen(function* () {
             nodeId: attempt.rootNodeId,
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
-            payload: { ...attempt, status: "cancelled", completedAt: now },
+            payload: {
+              ...attempt,
+              status: interrupted ? "interrupted" : "cancelled",
+              completedAt: now,
+            },
           });
         }
         for (const node of projection.nodes.filter(
@@ -805,7 +821,9 @@ export const make = Effect.gen(function* () {
             completedAt: now,
             updatedAt: now,
             type: "system_notice",
-            message: detail,
+            message: interrupted
+              ? "The provider worker could not be reattached. Its process scope was stopped before recovery."
+              : detail,
           },
         });
       }
@@ -977,13 +995,17 @@ export const make = Effect.gen(function* () {
           },
         });
       }
-      const continuationRun =
+      const continuationCandidate =
         continueAfterRestart && trigger === "startup"
           ? restartContinuationRun(
               { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
               now,
             )
           : undefined;
+      const continuationRun =
+        continuationCandidate === undefined || wasFenced(continuationCandidate)
+          ? undefined
+          : continuationCandidate;
       let processLossCount = 1;
       // Normal upgrades must not exhaust an unfinished turn's crash allowance.
       if (
@@ -1084,6 +1106,8 @@ export const make = Effect.gen(function* () {
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
   ) {
+    const adopted = yield* AdoptedWork;
+    const adoptedSessions = new Set([...adopted.values()].map((work) => work.providerSessionId));
     const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     const threadIds = yield* projections
       .getRecoveryThreadIds("runtime")
@@ -1105,7 +1129,8 @@ export const make = Effect.gen(function* () {
       // Read and decide on the writer so shared sessions see earlier updates in this group.
       const reconcileGroup = Effect.gen(function* () {
         for (const threadId of threadIds.slice(offset, offset + groupSize)) {
-          const projection = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
+          if (adopted.has(threadId)) continue;
+          const stored = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
             Effect.mapError(
               (cause) =>
                 new ProviderRuntimeRecoveryError({
@@ -1115,6 +1140,12 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
+          const projection = {
+            ...stored,
+            providerSessions: stored.providerSessions.filter(
+              (session) => !adoptedSessions.has(session.id),
+            ),
+          };
           const enabled =
             continueAfterRestart !== null &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
@@ -1169,6 +1200,7 @@ export const make = Effect.gen(function* () {
   });
 
   const prepareForShutdown = Effect.gen(function* () {
+    const adopted = yield* AdoptedWork;
     const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (!enabled) return;
     const enabledProjects = Object.entries(enabled.projectSettingsOverrides)
@@ -1188,6 +1220,7 @@ export const make = Effect.gen(function* () {
       threadIds,
       (threadId) =>
         Effect.gen(function* () {
+          if (adopted.has(threadId)) return;
           const projection = yield* projections.getRuntimeRecoveryProjection(threadId);
           if (
             !resolveProjectSettings(enabled, projection.thread.projectId).settings

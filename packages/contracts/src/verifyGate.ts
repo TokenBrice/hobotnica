@@ -1,0 +1,141 @@
+import * as Schema from "effect/Schema";
+
+import { CheckpointScopeId, IsoDateTime, NonNegativeInt, RunId, ThreadId } from "./baseSchemas.ts";
+
+export const VerifyGateName = Schema.String.check(
+  Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/),
+);
+export const VerifyGateDefinitionHash = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
+export const VerifyGateGitOid = Schema.String.check(
+  Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+);
+export const VerifyGateDefaultTimeoutMs = 60_000;
+export const VerifyGateDefaultMaxConsecutiveFailures = 3;
+
+const VerifyGateFields = {
+  name: VerifyGateName,
+  command: Schema.String.check(
+    Schema.isMaxLength(4096),
+    Schema.isPattern(/^[^\0]*$/),
+    Schema.isPattern(/\S/),
+  ),
+  cwd: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isMaxLength(512),
+      Schema.isPattern(
+        /^(?:\.|(?!\.{1,2}(?:\/|$))[^/\\:\x00-\x1f]+(?:\/(?!\.{1,2}(?:\/|$))[^/\\:\x00-\x1f]+)*)$/,
+      ),
+    ),
+  ),
+  timeoutMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 600_000 })),
+  ),
+  isolatedCheckout: Schema.optionalKey(Schema.Boolean),
+  maxConsecutiveFailures: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })),
+  ),
+};
+
+export const VerifyGateDefinition = Schema.Struct(VerifyGateFields);
+export type VerifyGateDefinition = typeof VerifyGateDefinition.Type;
+
+export const ApprovedVerifyGate = Schema.Struct({
+  ...VerifyGateFields,
+  definitionHash: VerifyGateDefinitionHash,
+  approvedAt: IsoDateTime.check(
+    Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/),
+  ),
+});
+export type ApprovedVerifyGate = typeof ApprovedVerifyGate.Type;
+
+export const ProposedVerifyGate = Schema.Struct({
+  ...VerifyGateFields,
+  definitionHash: VerifyGateDefinitionHash,
+  approvalStatus: Schema.Literals(["unapproved", "matches", "differs"]),
+});
+export type ProposedVerifyGate = typeof ProposedVerifyGate.Type;
+
+export const VerifyGateResult = Schema.Struct({
+  gate: VerifyGateName,
+  definitionHash: VerifyGateDefinitionHash,
+  passed: Schema.Boolean,
+  verifiedGreen: Schema.Boolean,
+  verificationReason: Schema.optionalKey(
+    Schema.Literals([
+      "command_failed",
+      "command_unavailable",
+      "timed_out",
+      "aborted",
+      "workspace_snapshot_unavailable",
+      "submodule_snapshot_unavailable",
+      "workspace_mutated_during_gate",
+      "isolated_export_unavailable",
+      "isolated_export_mutated_during_gate",
+    ]),
+  ),
+  exitCode: Schema.NullOr(Schema.Int),
+  durationMs: NonNegativeInt,
+  treeOid: Schema.NullOr(VerifyGateGitOid),
+  submoduleOids: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      commitOid: VerifyGateGitOid,
+      treeOid: VerifyGateGitOid,
+    }),
+  ),
+  commitOid: Schema.NullOr(VerifyGateGitOid),
+  headSha: Schema.NullOr(VerifyGateGitOid),
+  scopeId: Schema.NullOr(CheckpointScopeId),
+  runId: RunId,
+  tailOutput: Schema.String,
+  consecutiveFailures: NonNegativeInt,
+  maxConsecutiveFailures: NonNegativeInt,
+});
+export type VerifyGateResult = typeof VerifyGateResult.Type;
+
+export const VerifyGateDiffInput = Schema.Struct({
+  threadId: ThreadId,
+  treeOid: VerifyGateGitOid,
+  baseCommitOid: Schema.optionalKey(VerifyGateGitOid),
+});
+export const VerifyGateDiffResult = Schema.Struct({
+  diff: Schema.String,
+  truncated: Schema.Boolean,
+  treeOid: VerifyGateGitOid,
+  headSha: VerifyGateGitOid,
+  changedFiles: Schema.Array(Schema.String),
+});
+
+export class VerifyGateError extends Schema.TaggedError<VerifyGateError>()("VerifyGateError", {
+  code: Schema.Literals([
+    "owner_required",
+    "not_recorded",
+    "workspace_unavailable",
+    "diff_unavailable",
+  ]),
+}) {
+  override get message(): string {
+    switch (this.code) {
+      case "owner_required":
+        return "A local owner session is required to inspect verification diffs.";
+      case "not_recorded":
+        return "This thread has no matching verified green snapshot.";
+      case "workspace_unavailable":
+        return "The thread's Git workspace is unavailable.";
+      case "diff_unavailable":
+        return "Could not read the verification diff.";
+    }
+  }
+}
+
+export class VerifyGateFailure extends Schema.TaggedError<VerifyGateFailure>()(
+  "VerifyGateFailure",
+  {
+    code: Schema.Literal("failure_cap_reached"),
+    message: Schema.String,
+    gate: VerifyGateName,
+    definitionHash: VerifyGateDefinitionHash,
+    consecutiveFailures: NonNegativeInt,
+    maxConsecutiveFailures: NonNegativeInt,
+  },
+) {}

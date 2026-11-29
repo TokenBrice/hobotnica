@@ -1,6 +1,6 @@
 # Hobotnica systemd --user service template.
 # Rendered by packaging/linux/install-user-service.sh with absolute paths
-# for node, apps/server/dist/bin.mjs, working directory, and provider CLI PATH.
+# for Node, the selected server bundle, working directory, and provider CLI PATH.
 
 [Unit]
 Description=Hobotnica Multi-Provider Coding Agent Cockpit
@@ -14,6 +14,7 @@ StartLimitBurst=5
 Type=simple
 WorkingDirectory=@HOBOTNICA_WORKDIR@
 ExecStart="@NODE_BIN@" "@HOBOTNICA_BIN@" serve --host 127.0.0.1 --port 3873 --no-browser
+@HOBOTNICA_RELEASE_HOOKS@
 Environment="HOBOTNICA_HOME=%h/.local/share/hobotnica"
 Environment="HOBOTNICA_SERVICE_MANAGED=1"
 Environment="HOBOTNICA_CLAUDEVILLE_BRIDGE=0"

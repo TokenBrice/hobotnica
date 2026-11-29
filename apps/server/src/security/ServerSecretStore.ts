@@ -166,19 +166,17 @@ export class ServerSecretStore extends Context.Service<
 >()("hobotnica/security/ServerSecretStore") {}
 
 /** @public */
-export const make = Effect.gen(function* () {
+const makeAt = Effect.fn("ServerSecretStore.makeAt")(function* (secretsDir: string) {
   const crypto = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const serverConfig = yield* ServerConfig.ServerConfig;
-
-  yield* assertNotStockT3Home(serverConfig.secretsDir);
-  yield* fileSystem.makeDirectory(serverConfig.secretsDir, { recursive: true });
-  yield* fileSystem.chmod(serverConfig.secretsDir, 0o700).pipe(
+  yield* assertNotStockT3Home(secretsDir);
+  yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+  yield* fileSystem.chmod(secretsDir, 0o700).pipe(
     Effect.mapError(
       (cause) =>
         new SecretStoreSecureError({
-          resource: `secrets directory ${serverConfig.secretsDir}`,
+          resource: `secrets directory ${secretsDir}`,
           cause,
         }),
     ),
@@ -188,7 +186,7 @@ export const make = Effect.gen(function* () {
   const resolveSecretPath = (name: string): Effect.Effect<string, SecretStoreNameError> =>
     /[/\\\0]/.test(name)
       ? Effect.fail(new SecretStoreNameError({ resource: `secret ${JSON.stringify(name)}` }))
-      : Effect.succeed(path.join(serverConfig.secretsDir, `${name}.bin`));
+      : Effect.succeed(path.join(secretsDir, `${name}.bin`));
   const emptySecretRepair = yield* Semaphore.make(1);
   const isMissingOrNonEmpty = (secret: Option.Option<Uint8Array>) =>
     Option.isNone(secret) || secret.value.byteLength > 0;
@@ -231,10 +229,15 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((uuid) => {
         const tempPath = `${secretPath}.${uuid}.tmp`;
         return Effect.gen(function* () {
-          yield* fileSystem.writeFile(tempPath, value);
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const file = yield* fileSystem.open(tempPath, { flag: "wx", mode: 0o600 });
+              yield* file.writeAll(value);
+              yield* file.sync;
+            }),
+          );
           yield* fileSystem.chmod(tempPath, 0o600);
           yield* fileSystem.rename(tempPath, secretPath);
-          yield* fileSystem.chmod(secretPath, 0o600);
         }).pipe(
           Effect.catch((cause) =>
             fileSystem.remove(tempPath).pipe(
@@ -367,7 +370,7 @@ export const make = Effect.gen(function* () {
     );
 
   return ServerSecretStore.of({
-    directory: serverConfig.secretsDir,
+    directory: secretsDir,
     get,
     set,
     create,
@@ -376,4 +379,9 @@ export const make = Effect.gen(function* () {
   });
 });
 
+/** @public */
+export const make = Effect.flatMap(ServerConfig.ServerConfig, (config) =>
+  makeAt(config.secretsDir),
+);
 export const layer = Layer.effect(ServerSecretStore, make);
+export const layerAt = (directory: string) => Layer.effect(ServerSecretStore, makeAt(directory));

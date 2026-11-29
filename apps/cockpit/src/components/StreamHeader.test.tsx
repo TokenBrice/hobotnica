@@ -996,12 +996,9 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       );
     });
 
-    // Connection-lost banner sits BELOW <header> so header aligns flush at top: 0.
-    const header = container.querySelector("header")!;
-    const banner = container.querySelector('[data-connection-banner="true"]')!;
-    expect(header).not.toBeNull();
-    expect(banner).not.toBeNull();
-    expect(header.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    // The app-level status banner owns the connection-lost notice, so the header renders none.
+    expect(container.querySelector("header")).not.toBeNull();
+    expect(container.querySelector('[data-connection-banner="true"]')).toBeNull();
 
     // Standalone Force stop surfaces when activeRun !== null && latestRunStopRequested === true.
     const forceStopBtn = container.querySelector<HTMLButtonElement>(

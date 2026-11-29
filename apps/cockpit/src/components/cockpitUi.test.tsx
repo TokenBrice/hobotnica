@@ -135,10 +135,13 @@ describe("cockpit core MVP components", () => {
     });
     container.remove();
     useCockpitStore.getState().reset();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
   it("HtmlRenderFrame enforces opaque sandbox, clamps fileName <= 255, and always gates open-link behind explicit parent-origin confirmation", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(T0));
     const mintAssetUrl = vi.fn().mockResolvedValue({
       relativeUrl: "/api/assets/tok-html/chart.html",
       expiresAt: 1_900_000_000_000,
@@ -326,6 +329,8 @@ describe("cockpit core MVP components", () => {
           },
         }),
       );
+      // Advance past the 16ms pre-parse open-image frame gate before sending the valid image.
+      vi.advanceTimersByTime(20);
       window.dispatchEvent(
         new MessageEvent("message", {
           source: fakeFrameWindow,

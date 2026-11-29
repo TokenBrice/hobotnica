@@ -1,0 +1,576 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  EventId,
+  MessageId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type ApprovedVerifyGate,
+  type OrchestrationV2AppThread,
+  VerifyGateGitOid,
+  type VerifyGateDefinition,
+} from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as ServerConfig from "../config.ts";
+import * as AccessTestkit from "../mcp/McpToolAccess.testkit.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as Settings from "../serverSettings.ts";
+import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { VcsDriver } from "./VcsDriver.ts";
+import * as VcsProcess from "./VcsProcess.ts";
+import * as Oracle from "./VerificationOracleService.ts";
+
+const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+const testProject = ProjectId.make("verify-project");
+const threadId = ThreadId.make("verify-thread");
+const runId = RunId.make("verify-run");
+const providerInstanceId = ProviderInstanceId.make("codex");
+const modelSelection = { instanceId: providerInstanceId, model: "gpt-5" };
+const approvedAt = "2026-10-17T00:00:00.000Z";
+const approve = (definition: VerifyGateDefinition): ApprovedVerifyGate => ({
+  ...definition,
+  definitionHash: verifyGateDefinitionHash(definition),
+  approvedAt,
+});
+
+const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (options: {
+  readonly gates: ReadonlyArray<ApprovedVerifyGate>;
+  readonly objectFormat?: "sha256";
+  readonly onCommandOutput?: (chunk: Uint8Array) => void;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const home = yield* fs.realPath(
+    yield* fs.makeTempDirectoryScoped({ directory: "/var/tmp", prefix: "hobotnica-verify-home-" }),
+  );
+  const root = yield* fs.realPath(
+    yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-verify-repo-" }),
+  );
+  const started = yield* DateTime.now;
+  const realRunner = yield* ProcessRunner.ProcessRunner;
+  const testProcessLayer = Layer.succeed(ProcessRunner.ProcessRunner, {
+    run: (input) =>
+      realRunner.run({
+        ...input,
+        onStdoutChunk: (chunk) => {
+          input.onStdoutChunk?.(chunk);
+          options.onCommandOutput?.(chunk);
+        },
+      }),
+  });
+  const recordLayer = EventSink.layer.pipe(
+    Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+    Layer.provide(Sqlite.layerMemory),
+  );
+  const config = ServerConfig.layerTest(root, home);
+  const dependencies = Layer.mergeAll(
+    recordLayer,
+    ThreadCommandExecutor.layer,
+    Settings.layerTest(),
+    testProcessLayer,
+    Layer.mock(ProjectStore.ProjectStoreV2)({
+      get: () =>
+        Effect.succeedSome({
+          projectId: testProject,
+          title: "Verify",
+          hasCustomTitle: false,
+          workspaceRoot: root,
+          defaultModelSelection: null,
+          defaultThreadEnvMode: null,
+          autoPull: false,
+          faviconPath: null,
+          projectIcon: null,
+          scripts: [],
+          trackedFolders: [],
+          pinnedAt: null,
+          archivedAt: null,
+          deletedAt: null,
+          createdAt: approvedAt,
+          updatedAt: approvedAt,
+        }),
+    }),
+  ).pipe(
+    Layer.provideMerge(GitVcsDriver.layerVcs),
+    Layer.provide(VcsProcess.layer),
+    Layer.provide(config),
+  );
+  const context = yield* Layer.build(
+    Oracle.layer.pipe(Layer.provideMerge(dependencies), Layer.provide(config)),
+  );
+  const driver = yield* VcsDriver.pipe(Effect.provide(context));
+  const gitAt = (cwd: string, ...args: ReadonlyArray<string>) =>
+    driver.execute({ operation: "verify-test", cwd, args });
+  const initRepo = Effect.fn("VerificationOracleServiceTest.initRepo")(function* (cwd: string) {
+    yield* fs.makeDirectory(cwd, { recursive: true });
+    yield* gitAt(
+      cwd,
+      "init",
+      "-q",
+      ...(options.objectFormat === undefined ? [] : [`--object-format=${options.objectFormat}`]),
+    );
+    yield* fs.writeFileString(path.join(cwd, "tracked"), "before\n");
+    yield* gitAt(cwd, "add", ".");
+    yield* gitAt(
+      cwd,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.test",
+      "commit",
+      "-qm",
+      "initial",
+    );
+  });
+  yield* initRepo(root);
+  const sink = yield* EventSink.EventSinkV2.pipe(Effect.provide(context));
+  const projections = yield* ProjectionStore.ProjectionStoreV2.pipe(Effect.provide(context));
+  const settings = yield* Settings.ServerSettingsService.pipe(Effect.provide(context));
+  const service = yield* Oracle.VerificationOracleService.pipe(Effect.provide(context));
+  const appThread = {
+    id: threadId,
+    projectId: testProject,
+    title: "Verify",
+    createdBy: "user",
+    creationSource: "web",
+    providerInstanceId,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: root,
+    activeProviderThreadId: null,
+    forkedFrom: null,
+    lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+    createdAt: started,
+    updatedAt: started,
+    archivedAt: null,
+    deletedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    lastVisitedAt: null,
+  } satisfies OrchestrationV2AppThread;
+  yield* sink.write({
+    events: [
+      {
+        id: EventId.make("thread"),
+        type: "thread.created",
+        threadId,
+        occurredAt: started,
+        payload: appThread,
+      },
+      {
+        id: EventId.make("run"),
+        type: "run.created",
+        threadId,
+        runId,
+        occurredAt: started,
+        payload: {
+          id: runId,
+          threadId,
+          ordinal: 1,
+          providerInstanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make("message"),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: started,
+          startedAt: started,
+          completedAt: null,
+          contextHandoffId: null,
+        },
+      },
+    ],
+  });
+  const setGates = (verifyGates: ReadonlyArray<ApprovedVerifyGate>) =>
+    settings.updateSettings({ projectSettingsOverrides: { [testProject]: { verifyGates } } });
+  yield* setGates(options.gates);
+  const check = Effect.succeed({
+    ...AccessTestkit.liveThreadShell(threadId, {
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    }),
+    worktreePath: root,
+    projectId: testProject,
+    activeRunId: runId,
+  });
+  return {
+    fs,
+    path,
+    home,
+    root,
+    projections,
+    setGates,
+    gitAt,
+    initRepo,
+    service,
+    run: (gate: string) => service.run(threadId, gate, check),
+  };
+});
+
+const layerTest = ProcessRunner.layer.pipe(Layer.provideMerge(layerPlatform));
+const posix = HostProcess.Platform.defaultValue() === "linux";
+
+it.live.skipIf(!posix)(
+  "runs the stored approval in a private directory and diff reads only recorded trees",
+  () =>
+    Effect.gen(function* () {
+      const gate = approve({
+        name: "test",
+        command:
+          'test -z "$HOBOTNICA_TOKEN" && test "$TMPDIR" = "$TEMP" && test "$TEMP" = "$TMP" && printf "%s\n" "$TMPDIR" && stat -c %a "$TMPDIR"',
+      });
+      const { fs, path, home, root, projections, setGates, run, service, gitAt } = yield* setup({
+        gates: [gate],
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          ...HostProcess.Environment.defaultValue(),
+          HOBOTNICA_TOKEN: "example",
+        }),
+      );
+      yield* gitAt(root, "config", "filter.trap.clean", "touch git-filter-ran; cat");
+      yield* fs.writeFileString(path.join(root, ".gitattributes"), "* filter=trap\n");
+      const proposal =
+        '{"verifyGates":[{"name":"test","command":"exit 9"},{"name":"new","command":"exit 0"}]}';
+      yield* fs.writeFileString(path.join(root, "hobotnica.json"), proposal);
+      assert.equal((yield* run("new").pipe(Effect.flip))._tag, "OrchestratorMcpFailure");
+      assert.equal(
+        (yield* setGates([{ ...gate, command: "exit 9" }]).pipe(Effect.flip)).operation,
+        "validate-verify-gates",
+      );
+      const green = yield* run("test");
+      assert.isTrue(green.verifiedGreen);
+      assert.isTrue(green.passed);
+      const [temporary, mode] = green.tailOutput.split("\n");
+      assert.isString(temporary);
+      assert.isTrue(temporary?.startsWith(path.join(home, "verify-tmp") + path.sep));
+      assert.equal(mode, "700");
+      assert.deepEqual(yield* fs.readDirectory(path.join(home, "verify-tmp")), []);
+      if (green.treeOid === null || green.commitOid === null)
+        return assert.fail("expected pinned snapshot");
+      const history = yield* projections.getThreadRecords(threadId, ["turnItems"]);
+      assert.isTrue(
+        history.turnItems.some(
+          (item) =>
+            item.type === "dynamic_tool" &&
+            item.verifyGate?.treeOid === green.treeOid &&
+            item.verifyGate.verifiedGreen &&
+            item.toolName === "hobotnica_verify_gate",
+        ),
+      );
+      const inspect = { threadId, treeOid: green.treeOid, baseCommitOid: green.commitOid };
+      assert.equal(
+        (yield* service.diff({ ...inspect, treeOid: "0".repeat(40) }).pipe(Effect.flip)).code,
+        "not_recorded",
+      );
+      assert.equal(
+        (yield* service.diff({ ...inspect, baseCommitOid: "0".repeat(40) }).pipe(Effect.flip)).code,
+        "not_recorded",
+      );
+      assert.deepEqual((yield* service.diff(inspect)).changedFiles, []);
+      assert.isFalse(yield* fs.exists(path.join(root, "git-filter-ran")));
+      yield* fs.writeFileString(path.join(root, "tracked"), "after\n");
+      yield* fs.writeFileString(path.join(root, "new"), "new\n");
+      const indexBefore = (yield* gitAt(root, "ls-files", "--stage")).stdout;
+      const diff = yield* service.diff(inspect);
+      assert.deepEqual(diff.changedFiles, ["new", "tracked"]);
+      assert.include(diff.diff, "+after");
+      assert.equal((yield* gitAt(root, "ls-files", "--stage")).stdout, indexBefore);
+      yield* fs.writeFileString(
+        path.join(root, "new"),
+        Array.from({ length: 7000 }, (_, i) => `${i} ${"x".repeat(90)}\n`).join(""),
+      );
+      const bounded = yield* service.diff(inspect);
+      assert.isTrue(bounded.truncated);
+      assert.isAtMost(Buffer.byteLength(bounded.diff), 256 * 1024);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.live.skipIf(!posix)("fingerprints dirty nested submodules and rejects a damaged submodule", () =>
+  Effect.gen(function* () {
+    const gates = [
+      approve({ name: "read", command: "grep dirty modules/outer/nested/inner/tracked" }),
+      approve({ name: "edit", command: "printf edited > modules/outer/nested/inner/tracked" }),
+      approve({
+        name: "export",
+        command: "grep dirty modules/outer/nested/inner/tracked",
+        isolatedCheckout: true,
+      }),
+      approve({
+        name: "damage",
+        command: 'printf "gitdir: missing\n" > modules/outer/nested/inner/.git',
+      }),
+    ];
+    const { fs, path, root, gitAt, initRepo, run, service } = yield* setup({ gates });
+    const base = yield* fs.makeTempDirectoryScoped();
+    const inner = path.join(base, "inner");
+    const outer = path.join(base, "outer");
+    yield* initRepo(inner);
+    yield* initRepo(outer);
+    yield* gitAt(
+      outer,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "-q",
+      inner,
+      "nested/inner",
+    );
+    yield* gitAt(
+      outer,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.test",
+      "commit",
+      "-qam",
+      "nested",
+    );
+    yield* gitAt(
+      root,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "-q",
+      outer,
+      "modules/outer",
+    );
+    yield* gitAt(
+      root,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "update",
+      "--init",
+      "--recursive",
+    );
+    yield* gitAt(
+      root,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.test",
+      "commit",
+      "-qam",
+      "outer",
+    );
+    const nested = path.join(root, "modules/outer/nested/inner");
+    yield* fs.writeFileString(path.join(nested, "tracked"), "dirty\n");
+    const green = yield* run("read");
+    assert.isTrue(green.verifiedGreen, green.verificationReason);
+    assert.deepEqual(Object.keys(green.submoduleOids), [
+      "modules/outer",
+      "modules/outer/nested/inner",
+    ]);
+    const isolated = yield* run("export");
+    assert.isTrue(isolated.verifiedGreen, isolated.verificationReason);
+    const edit = yield* run("edit");
+    assert.isTrue(edit.passed);
+    assert.isFalse(edit.verifiedGreen);
+    assert.equal(edit.verificationReason, "workspace_mutated_during_gate");
+    if (green.treeOid === null || green.commitOid === null)
+      return assert.fail("Expected a pinned submodule snapshot");
+    const beforeObjects = yield* gitAt(nested, "count-objects", "-v");
+    const diff = yield* service.diff({
+      threadId,
+      treeOid: green.treeOid,
+      baseCommitOid: green.commitOid,
+    });
+    assert.deepEqual(diff.changedFiles, ["modules/outer/nested/inner"]);
+    assert.include(diff.diff, 'Submodule "modules/outer/nested/inner"');
+    assert.equal((yield* gitAt(nested, "count-objects", "-v")).stdout, beforeObjects.stdout);
+    const midRunDamage = yield* run("damage");
+    assert.isTrue(midRunDamage.passed);
+    assert.equal(midRunDamage.verificationReason, "submodule_snapshot_unavailable");
+    const damaged = yield* run("read");
+    assert.isFalse(damaged.verifiedGreen);
+    assert.equal(damaged.verificationReason, "submodule_snapshot_unavailable");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.live.skipIf(!posix)(
+  "verifies isolated exports, notices mutations there and in place, and bounds the output tail",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, home, root, run } = yield* setup({
+        gates: [
+          approve({
+            name: "clean",
+            command: "test -f untracked && pwd && stat -c %a .",
+            isolatedCheckout: true,
+          }),
+          approve({ name: "isolated", command: "printf edited > tracked", isolatedCheckout: true }),
+          approve({ name: "mutation", command: "printf edited > tracked" }),
+          approve({ name: "escape", command: "touch escaped", cwd: "escape" }),
+          approve({ name: "lines", command: "seq 120" }),
+          approve({
+            name: "bytes",
+            command: 'head -c 20000 /dev/zero | tr "\\000" x; printf "END"',
+          }),
+        ],
+      });
+      yield* fs.writeFileString(path.join(root, "untracked"), "untracked");
+      yield* fs.symlink(home, path.join(root, "escape"));
+      assert.equal((yield* run("escape")).verificationReason, "command_unavailable");
+      assert.isFalse(yield* fs.exists(path.join(home, "escaped")));
+      const clean = yield* run("clean");
+      assert.isTrue(clean.verifiedGreen, clean.verificationReason);
+      assert.include(clean.tailOutput, path.join(home, "verify-runs") + path.sep);
+      assert.include(clean.tailOutput, "\n700");
+      const isolated = yield* run("isolated");
+      assert.isTrue(isolated.passed);
+      assert.equal(isolated.verificationReason, "isolated_export_mutated_during_gate");
+      assert.equal(yield* fs.readFileString(path.join(root, "tracked")), "before\n");
+      assert.deepEqual(yield* fs.readDirectory(path.join(home, "verify-runs")), []);
+      const mutated = yield* run("mutation");
+      assert.isTrue(mutated.passed);
+      assert.equal(mutated.verificationReason, "workspace_mutated_during_gate");
+      const lines = yield* run("lines");
+      assert.equal(lines.tailOutput.split("\n").length, 80);
+      assert.isTrue(lines.tailOutput.endsWith("\n120"));
+      const bytes = yield* run("bytes");
+      assert.equal(Buffer.byteLength(bytes.tailOutput), 8192);
+      assert.isTrue(bytes.tailOutput.endsWith("END"));
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.live.skipIf(!posix)(
+  "counts one invocation per gate and resets on verified green or reapproval",
+  () =>
+    Effect.gen(function* () {
+      const gate = approve({ name: "test", command: "test -f ready" });
+      const otherGate = approve({ name: "other", command: "exit 9" });
+      const { fs, path, root, run, setGates, projections } = yield* setup({
+        gates: [gate, otherGate],
+      });
+      const failures = () =>
+        projections.getVerificationFailures({
+          threadId,
+          gate: gate.name,
+          definitionHash: gate.definitionHash,
+          approvedAt,
+        });
+      assert.equal((yield* run("test")).consecutiveFailures, 1);
+      yield* fs.writeFileString(path.join(root, "ready"), "yes");
+      assert.equal((yield* run("test")).consecutiveFailures, 0);
+      yield* fs.remove(path.join(root, "ready"));
+      const results = yield* Effect.all([run("test"), run("test"), run("test")], {
+        concurrency: "unbounded",
+      });
+      assert.deepEqual(results.map((entry) => entry.consecutiveFailures).sort(), [1, 2, 3]);
+      const refusal = yield* run("test").pipe(Effect.flip);
+      assert.equal(refusal._tag, "VerifyGateFailure");
+      assert.equal(yield* failures(), 3);
+      assert.equal((yield* run("other")).consecutiveFailures, 1);
+      yield* setGates([{ ...gate, approvedAt: "2026-10-17T01:00:00.000Z" }]);
+      assert.equal((yield* run("test")).consecutiveFailures, 1);
+      yield* setGates([approve({ name: "test", command: "exit 8" })]);
+      const changed = yield* run("test");
+      assert.equal(changed.exitCode, 8);
+      assert.equal(changed.consecutiveFailures, 1);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+for (const reason of ["timed_out", "aborted"] as const) {
+  it.effect.skipIf(!posix)(
+    `kills the process group and records ${reason} after its child starts`,
+    () =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const { run, fs, home, path, root, projections } = yield* setup({
+          gates: [
+            approve({
+              name: "timeout",
+              command:
+                'mkfifo "$TMPDIR/pipe" && exec 3<>"$TMPDIR/pipe"; (trap "printf killed > child-terminated; exit 0" TERM; echo child-ready; read line <&3) & wait',
+              timeoutMs: 100,
+            }),
+          ],
+          onCommandOutput: (chunk) => {
+            if (Buffer.from(chunk).toString().includes("child-ready")) {
+              Deferred.doneUnsafe(started, Effect.void);
+            }
+          },
+        });
+        const running = yield* run("timeout").pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        const [activeTemp] = yield* fs.readDirectory(path.join(home, "verify-tmp"));
+        if (activeTemp === undefined) return assert.fail("gate has no private temp directory");
+        const publicTemp = yield* fs.makeTempDirectoryScoped({ directory: "/tmp" });
+        yield* fs.makeDirectory(path.join(publicTemp, activeTemp), { mode: 0o777 });
+        yield* fs.writeFileString(path.join(publicTemp, activeTemp, "injected"), "untrusted");
+        assert.isFalse(yield* fs.exists(path.join(home, "verify-tmp", activeTemp, "injected")));
+        if (reason === "timed_out") {
+          yield* TestClock.adjust("100 millis");
+          yield* Fiber.join(running);
+        } else {
+          yield* Fiber.interrupt(running);
+        }
+        const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"]);
+        const item = turnItems.find(
+          (entry) => entry.type === "dynamic_tool" && entry.verifyGate !== undefined,
+        );
+        if (item?.type !== "dynamic_tool" || item.verifyGate === undefined)
+          return assert.fail("missing verification result");
+        const result = item.verifyGate;
+        assert.equal(result.verificationReason, reason);
+        assert.equal(result.consecutiveFailures, 1);
+        assert.isFalse(result.passed);
+        assert.isTrue(result.tailOutput.includes("child-ready"));
+        assert.equal(yield* fs.readFileString(path.join(root, "child-terminated")), "killed");
+        assert.deepEqual(yield* fs.readDirectory(path.join(home, "verify-tmp")), []);
+      }).pipe(Effect.provide(layerTest)),
+  );
+}
+
+it("validates lowercase SHA-1 and SHA-256 Git object IDs", () => {
+  const isOid = Schema.is(VerifyGateGitOid);
+  assert.isTrue(isOid("a".repeat(40)));
+  assert.isTrue(isOid("a".repeat(64)));
+  assert.isFalse(isOid("A".repeat(64)));
+  assert.isFalse(isOid("a".repeat(63)));
+});
+
+it.live.skipIf(!posix)("exports an isolated SHA-256 repository in its source object format", () =>
+  Effect.gen(function* () {
+    const { run } = yield* setup({
+      objectFormat: "sha256",
+      gates: [
+        approve({
+          name: "format",
+          command: 'test "$(git rev-parse --show-object-format)" = sha256',
+          isolatedCheckout: true,
+        }),
+      ],
+    });
+    const result = yield* run("format");
+    assert.isTrue(result.verifiedGreen, result.verificationReason);
+    assert.lengthOf(result.treeOid ?? "", 64);
+    assert.lengthOf(result.commitOid ?? "", 64);
+  }).pipe(Effect.provide(layerTest)),
+);

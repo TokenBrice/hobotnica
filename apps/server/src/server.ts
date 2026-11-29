@@ -1,3 +1,5 @@
+import * as FileSystem from "effect/FileSystem";
+import * as DrainService from "./orchestration-v2/DrainService.ts";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
 import * as AssetSigner from "./assets/AssetSigner.ts";
@@ -21,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as Schedule from "effect/Schedule";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
@@ -98,6 +101,8 @@ import * as LayoutCommandApprovals from "./workspace/LayoutCommandApprovals.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
+import * as VerificationOracleService from "./vcs/VerificationOracleService.ts";
+import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as VcsAutomaticFetchInterval from "./vcs/VcsAutomaticFetchInterval.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
@@ -122,6 +127,7 @@ import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
+import * as ProviderWorkerRegistry from "./provider/worker/Registry.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -368,9 +374,10 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   ),
 );
 
-const layerOrchestrationApplication = NativeChildWorkQuery.layer.pipe(
-  Layer.provideMerge(layerOrchestrationV2Runtime),
-);
+const layerOrchestrationApplication = Layer.merge(
+  NativeChildWorkQuery.layer,
+  DrainService.layer,
+).pipe(Layer.provideMerge(layerOrchestrationV2Runtime));
 
 const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
@@ -428,6 +435,16 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+  VerificationOracleService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        RuntimeLayer.layerEventSink,
+        GitVcsDriver.layerVcs,
+        ThreadCommandExecutor.layer,
+        ProjectionStoreV2.layer,
+      ),
+    ),
+  ),
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
@@ -511,10 +528,11 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
     ),
   ),
   Layer.provideMerge(layerWorkspace),
-  Layer.provideMerge(ProjectEnrichmentService.layer),
+  Layer.provideMerge(ProjectEnrichmentService.layer.pipe(Layer.provide(layerServerSettings))),
   Layer.provideMerge(Layer.mergeAll(NativeAppIconResolver.layer, layerProjectFaviconResolver)),
   Layer.provideMerge(layerRepositoryIdentityResolver),
   Layer.provideMerge(CodexManagedTokenBroker.layer),
+  Layer.provideMerge(ProviderWorkerRegistry.layer),
   Layer.provideMerge(layerServerEnvironment),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(Layer.mergeAll(AssetSigner.layer, WorkspacePreviewRevisions.layer)),
@@ -589,7 +607,13 @@ const layerMakeRoutes = Layer.mergeAll(
 
 const layerMakeServer = Layer.unwrap(
   Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
+    const initialConfig = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const staticDir =
+      initialConfig.staticDir === undefined
+        ? undefined
+        : yield* fs.realPath(initialConfig.staticDir);
+    const config = { ...initialConfig, staticDir };
     // Before anything opens the database: one server per Hobotnica home.
     const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
     const activation = yield* Deferred.make<void>();
@@ -617,18 +641,36 @@ const layerMakeServer = Layer.unwrap(
           return;
         }
 
+        const drain = yield* DrainService.DrainService;
+        const buildInfo = yield* drain.buildInfo;
         const state = yield* makePersistedServerRuntimeState({
           config,
           port: address.port,
-          serviceManaged: false,
+          serviceManaged: buildInfo.serviceManaged,
+          buildInfo,
         });
-        yield* ownership
-          .publish(state)
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to persist server runtime state", { cause }),
-            ),
-          );
+        const publish = (info: typeof buildInfo) =>
+          ownership
+            .publish({ ...state, buildInfo: info })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to persist server runtime state", { cause }),
+              ),
+            );
+        yield* publish(buildInfo);
+        yield* Stream.concat(
+          Stream.succeed(buildInfo),
+          Stream.fromEffect(drain.buildInfo).pipe(Stream.repeat(Schedule.spaced("1 second"))),
+        ).pipe(
+          Stream.changesWith(
+            (left, right) =>
+              left.stagedArtifactId === right.stagedArtifactId &&
+              left.stagedCommitSha === right.stagedCommitSha,
+          ),
+          Stream.drop(1),
+          Stream.runForEach(publish),
+          Effect.forkScoped({ startImmediately: true }),
+        );
       }),
     );
 
@@ -659,7 +701,12 @@ const layerMakeServer = Layer.unwrap(
 
     return layerServerApplication.pipe(
       Layer.provideMerge(layerRuntimeServices),
-      Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(ServerEnvironment.layer))),
+      Layer.provideMerge(
+        McpSessionRegistry.layerProduction.pipe(
+          Layer.provide(ServerEnvironment.layer),
+          Layer.provide(ServerSecretStore.layer),
+        ),
+      ),
       Layer.provide(layerActivation),
       Layer.provideMerge(layerHttpServer),
       Layer.provide(DatabaseMigrationProgress.layer),
@@ -669,6 +716,7 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(AgentScopeLive.layer),
       Layer.provideMerge(layerPlatformServices),
       Layer.provideMerge(FeatureFlags.layer),
+      Layer.provide(Layer.succeed(ServerConfig.ServerConfig, config)),
     );
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));

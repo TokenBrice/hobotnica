@@ -261,11 +261,15 @@ export function HtmlRenderFrame({
   const mintAssetUrl = useCockpitStore((state) => state.mintAssetUrl);
   const openExternal = useCockpitStore((state) => state.openExternal);
   const setBoardSelection = useCockpitStore((state) => state.setBoardSelection);
+  const setBoardOperatorNote = useCockpitStore((state) => state.setBoardOperatorNote);
   const boardKey = producingThreadId
     ? boardSelectionKey(producingThreadId, meta.attachmentId)
     : null;
   const boardEntry = useCockpitStore((state) =>
     boardKey === null ? undefined : state.boardSelectionsByKey[boardKey],
+  );
+  const operatorNote = useCockpitStore((state) =>
+    boardKey === null ? "" : (state.boardOperatorNotesByKey[boardKey]?.note ?? ""),
   );
   const pinThreadId = useCockpitStore((state) => state.activeThreadId) ?? producingThreadId ?? null;
   const pinKey = producingThreadId ? visualRefKey({ kind: "html", producingThreadId, meta }) : null;
@@ -295,9 +299,8 @@ export function HtmlRenderFrame({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [frameHeight, setFrameHeight] = useState(() => clampHtmlFrameHeight(meta.height));
   const [collapsed, setCollapsed] = useState(false);
-  const [stripExpanded, setStripExpanded] = useState(false);
+  const [stripExpanded, setStripExpanded] = useState(() => operatorNote.length > 0);
   const [showAllItems, setShowAllItems] = useState(false);
-  const [operatorNote, setOperatorNote] = useState("");
   const [sendingFeedback, setSendingFeedback] = useState(false);
   const [guardExpiredAt, setGuardExpiredAt] = useState(0);
   const [pendingExternalLink, setPendingExternalLink] = useState<{
@@ -627,16 +630,17 @@ export function HtmlRenderFrame({
   const handleInsertFeedback = () => {
     if (guardActive || !routing?.insert) return;
     routing.insert(buildFeedback());
-    setOperatorNote("");
+    if (boardKey !== null) setBoardOperatorNote(boardKey, "");
   };
 
   const handleSendFeedback = () => {
     const send = routing?.send;
     if (guardActive || !send || sendingFeedback) return;
+    const targetBoardKey = boardKey;
     setSendingFeedback(true);
     void send(buildFeedback())
       .then(() => {
-        if (mountedRef.current) setOperatorNote("");
+        if (targetBoardKey !== null) setBoardOperatorNote(targetBoardKey, "");
       })
       .catch((error: unknown) => {
         useCockpitStore
@@ -835,7 +839,9 @@ export function HtmlRenderFrame({
               <textarea
                 rows={2}
                 value={operatorNote}
-                onChange={(event) => setOperatorNote(event.target.value)}
+                onChange={(event) => {
+                  if (boardKey !== null) setBoardOperatorNote(boardKey, event.target.value);
+                }}
                 aria-label="Feedback note"
                 placeholder="Optional note for the agent"
                 className="block w-full resize-none overflow-x-hidden rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2 py-1 text-[11px] text-[var(--ink-primary)] focus:outline-none"

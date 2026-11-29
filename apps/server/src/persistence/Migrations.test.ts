@@ -65,6 +65,28 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("adds a single inactive drain row to a migration 005 database", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 5 });
+      assert.deepEqual(yield* runMigrations(), [[6, "DrainState"]]);
+      assert.deepEqual(yield* sql`SELECT * FROM server_drain_state`, [
+        {
+          id: 1,
+          draining: 0,
+          requested_at: null,
+          deadline_at: null,
+          staged_release: null,
+          previous_release: null,
+          reason: null,
+        },
+      ]);
+      assert.isTrue(
+        yield* sql`INSERT INTO server_drain_state (id) VALUES (2)`.pipe(Effect.isFailure),
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("backfills started runs from a Wave database without inventing usage", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -85,7 +107,10 @@ describe("runMigrations", () => {
           ('queued', 'child', 2, 'codex', 'codex-dev', 'queued',
           '2026-01-01T00:00:00.000Z', NULL, '{}')
       `;
-      assert.deepEqual(yield* runMigrations(), [[5, "RunLedger"]]);
+      assert.deepEqual(yield* runMigrations(), [
+        [5, "RunLedger"],
+        [6, "DrainState"],
+      ]);
       assert.deepEqual(
         yield* sql`
         SELECT run_id, parent_thread_id, provider_instance_id, model, duration_ms, usage_status,

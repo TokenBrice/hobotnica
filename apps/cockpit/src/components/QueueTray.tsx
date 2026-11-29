@@ -62,7 +62,8 @@ export function QueueTray({ threadId }: QueueTrayProps) {
   const activeRun = selectActiveRun(projection);
   if (queuedRuns.length === 0 || projection === null) return null;
 
-  const isHeld = queuedRuns.some((run) => run.queueHeld === true);
+  const isHeld = queuedRuns.some((run) => run.queueHeld === true && run.drainHeld !== true);
+  const isDrainHeld = queuedRuns.some((run) => run.drainHeld === true);
   const hasOverflow = queuedRuns.length > COLLAPSED_VISIBLE_QUEUE_COUNT;
   const isExpanded = hasOverflow && expandedForThreadId === threadId;
   const visibleRuns = isExpanded ? queuedRuns : queuedRuns.slice(0, COLLAPSED_VISIBLE_QUEUE_COUNT);
@@ -216,6 +217,9 @@ export function QueueTray({ threadId }: QueueTrayProps) {
           <span className="font-medium text-[var(--ink-muted)]">
             Queued · <span className="tabular-nums font-mono">{queuedRuns.length}</span>
           </span>
+          {isDrainHeld && !isHeld ? (
+            <span className="text-[var(--status-working)]">Queued for after restart</span>
+          ) : null}
           {isHeld ? (
             <div className="flex items-center gap-2">
               <span className="text-[var(--status-needs-you)]">Queue paused</span>
@@ -311,6 +315,14 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                       <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
                         #{index + 1}
                       </span>
+                      {run.drainHeld === true ? (
+                        <span
+                          data-drain-held="true"
+                          className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-working-surface)] px-1.5 py-0.5 text-2xs text-[var(--status-working)]"
+                        >
+                          Queued for after restart
+                        </span>
+                      ) : null}
                       {attachmentCount > 0 ? (
                         <span
                           aria-label={`${attachmentCount} ${

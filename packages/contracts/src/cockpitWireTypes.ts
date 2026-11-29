@@ -772,6 +772,75 @@ export type WireProjectIcon =
   | { readonly kind: "emoji"; readonly emoji: string }
   | { readonly kind: "monogram"; readonly text: string; readonly color: WireProjectIconColor };
 
+export interface WireVerifyGateDefinition {
+  readonly name: string;
+  readonly command: string;
+  readonly cwd?: string;
+  readonly timeoutMs?: number;
+  readonly isolatedCheckout?: boolean;
+  readonly maxConsecutiveFailures?: number;
+}
+
+export interface WireApprovedVerifyGate extends WireVerifyGateDefinition {
+  readonly definitionHash: string;
+  readonly approvedAt: WireIsoDateTime;
+}
+
+export interface WireProposedVerifyGate extends WireVerifyGateDefinition {
+  readonly definitionHash: string;
+  readonly approvalStatus: "unapproved" | "matches" | "differs";
+}
+
+export interface WireVerifyGateResult {
+  readonly gate: string;
+  readonly definitionHash: string;
+  readonly passed: boolean;
+  readonly verifiedGreen: boolean;
+  readonly verificationReason?:
+    | "command_failed"
+    | "command_unavailable"
+    | "timed_out"
+    | "aborted"
+    | "workspace_snapshot_unavailable"
+    | "submodule_snapshot_unavailable"
+    | "workspace_mutated_during_gate"
+    | "isolated_export_unavailable"
+    | "isolated_export_mutated_during_gate";
+  readonly exitCode: number | null;
+  readonly durationMs: number;
+  readonly treeOid: string | null;
+  readonly submoduleOids: Readonly<
+    Record<
+      string,
+      {
+        readonly commitOid: string;
+        readonly treeOid: string;
+      }
+    >
+  >;
+  readonly commitOid: string | null;
+  readonly headSha: string | null;
+  readonly scopeId: string | null;
+  readonly runId: string;
+  readonly tailOutput: string;
+  readonly consecutiveFailures: number;
+  readonly maxConsecutiveFailures: number;
+}
+
+export interface WireVerifyGateDiffInput {
+  readonly threadId: string;
+  readonly treeOid: string;
+  readonly baseCommitOid?: string;
+}
+
+export interface WireVerifyGateDiffResult {
+  readonly diff: string;
+  readonly truncated: boolean;
+  readonly treeOid: string;
+  readonly headSha: string;
+  readonly changedFiles: ReadonlyArray<string>;
+}
+
 export interface WireOrchestrationProjectShell {
   readonly id: string;
   readonly title: string;
@@ -784,6 +853,7 @@ export interface WireOrchestrationProjectShell {
   readonly faviconPath?: string | null;
   readonly projectIcon?: WireProjectIcon | null;
   readonly fileDefaultInteractionMode?: WireProviderInteractionMode | null;
+  readonly proposedVerifyGates?: ReadonlyArray<WireProposedVerifyGate>;
   readonly repoTeamRosters?: ReadonlyArray<WireTeamRoster>;
   readonly scripts: ReadonlyArray<WireProjectScript>;
   readonly trackedFolders?: ReadonlyArray<WireProjectTrackedFolder>;
@@ -1627,6 +1697,7 @@ export interface WireOrchestrationV2Run {
   readonly status: WireOrchestrationV2RunStatus;
   readonly queuePosition?: number | null;
   readonly queueHeld?: boolean;
+  readonly drainHeld?: boolean;
   readonly explicitQueue?: true;
   readonly steerWhenReadyRunId?: string;
   readonly requestedAt: WireIsoDateTime;
@@ -2732,6 +2803,8 @@ export interface WireOrchestrationV2DynamicToolTurnItem extends WireOrchestratio
   readonly type: "dynamic_tool";
   readonly toolName: string | null;
   readonly viewedImagePath?: string;
+  readonly verifyGate?: WireVerifyGateResult;
+  readonly verificationApprovalAt?: WireIsoDateTime;
   readonly input: unknown;
   readonly output?: unknown;
   readonly outputOmitted?: boolean;
@@ -4139,6 +4212,7 @@ export interface WireBackgroundActivitySettings {
 }
 
 export interface WireProjectSettingsOverrides {
+  readonly verifyGates?: ReadonlyArray<WireApprovedVerifyGate>;
   readonly worktreeCleanup?: WireWorktreeCleanup;
   readonly defaultModelSelection?: WireModelSelection | null;
   readonly defaultRuntimeMode?: WireRuntimeMode;
@@ -4450,7 +4524,30 @@ export interface WireServerUpdateSettingsInput {
   readonly providerInstanceMutation?: WireProviderInstanceMutation;
 }
 
+export interface WireServerBuildInfo {
+  readonly commitSha: string;
+  readonly artifactId: string;
+  readonly stagedCommitSha?: string;
+  readonly stagedArtifactId?: string;
+  readonly serviceManaged: boolean;
+}
+
+export interface WireServerDrainState {
+  readonly draining: boolean;
+  readonly requestedAt: string | null;
+  readonly deadlineAt: string | null;
+  readonly stagedRelease: string | null;
+  readonly activeCount: number;
+  readonly blockers: ReadonlyArray<{
+    readonly threadId: string;
+    readonly kind: "active_run" | "background_command" | "pending_request" | "leased_start";
+  }>;
+  readonly reason: string | null;
+}
+
 export interface WireServerConfig {
+  readonly buildInfo?: WireServerBuildInfo;
+  readonly drainState?: WireServerDrainState;
   readonly environment: WireExecutionEnvironmentDescriptor;
   readonly auth: WireServerAuthDescriptor;
   readonly cwd: string;
@@ -5182,8 +5279,13 @@ export type WireEnvironmentHttpError =
 
 export interface WireEmptyObject {}
 
-/** All 35 mounted unary WS RPC endpoints. */
+/** All mounted unary WS RPC endpoints. */
 export interface WireWsUnaryRpcMap {
+  readonly "threads.verifyGateDiff": {
+    readonly payload: WireVerifyGateDiffInput;
+    readonly response: WireVerifyGateDiffResult;
+    readonly stream: false;
+  };
   readonly "server.refreshProviders": {
     readonly payload: WireServerRefreshProvidersInput;
     readonly response: WireServerProviderUpdatedPayload;
@@ -5354,6 +5456,16 @@ export interface WireWsUnaryRpcMap {
     readonly response: WireOrchestrationV2ThreadLaunchResult;
     readonly stream: false;
   };
+  readonly "system.requestDrainAndRestart": {
+    readonly payload: { readonly deadlineMs?: number; readonly stagedRelease?: string };
+    readonly response: WireServerDrainState;
+    readonly stream: false;
+  };
+  readonly "system.cancelDrain": {
+    readonly payload: {};
+    readonly response: WireServerDrainState;
+    readonly stream: false;
+  };
   readonly "claudeville.focus": {
     readonly payload: WireClaudeVilleFocusInput;
     readonly response: WireClaudeVilleFocusResult;
@@ -5415,7 +5527,7 @@ export interface WireWsStreamRpcMap {
   };
 }
 
-/** Complete 45-RPC WS surface map for `@hobotnica/cockpit`. */
+/** Complete WS surface map for `@hobotnica/cockpit`. */
 export interface WireWsRpcMap extends WireWsUnaryRpcMap, WireWsStreamRpcMap {}
 
 export type WireWsUnaryRpcTag = keyof WireWsUnaryRpcMap;

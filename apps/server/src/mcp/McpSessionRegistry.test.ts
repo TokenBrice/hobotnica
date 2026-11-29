@@ -2,13 +2,17 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
+import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -22,6 +26,60 @@ const fakeEnvironment = ServerEnvironment.ServerEnvironment.of({
   getEnvironmentId: Effect.succeed(environmentId),
   getDescriptor: Effect.die("unused"),
 });
+
+it.live("rehydrates exact scoped worker credentials and durable revocation tombstones", () =>
+  Effect.gen(function* () {
+    const store = yield* ServerSecretStore.ServerSecretStore;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { secretsDir } = yield* ServerConfig.ServerConfig;
+    const make = McpSessionRegistry.__testing
+      .make({ persistence: store, now: () => 1000 })
+      .pipe(
+        Effect.provideService(HttpServer.HttpServer, fakeHttpServer),
+        Effect.provideService(ServerEnvironment.ServerEnvironment, fakeEnvironment),
+      );
+    const before = yield* make;
+    const providerInstanceId = ProviderInstanceId.make("managed-codex");
+    const issue = (threadId: string, persistent: boolean) =>
+      before
+        .issue({
+          threadId: ThreadId.make(threadId),
+          providerInstanceId,
+          capabilities: new Set(["device"]),
+          subagent: true,
+          ...(persistent ? { workerRunId: RunId.make(`run:${threadId}`) } : {}),
+        })
+        .pipe(Effect.map(({ config }) => config.authorizationHeader.slice("Bearer ".length)));
+    const active = yield* issue("thread:active", true);
+    const revoked = yield* issue("thread:revoked", true);
+    const ephemeral = yield* issue("thread:ephemeral", false);
+    const expected = yield* before.resolve(active);
+    yield* before.revokeThread(ThreadId.make("thread:revoked"));
+
+    const after = yield* make;
+    expect(yield* after.resolve(active)).toEqual(expected);
+    expect(yield* after.resolve(revoked)).toBeUndefined();
+    expect(yield* after.resolve(ephemeral)).toBeUndefined();
+    expect((yield* after.resolve(active))?.thread.subagent).toBe(true);
+    expect((yield* after.resolve(active))?.thread.workerRunId).toBe("run:thread:active");
+    const file = path.join(secretsDir, "codex-worker-mcp-credentials-v1.bin");
+    expect((yield* fs.lstat(file)).mode & 0o777).toBe(0o600);
+    const stored = yield* fs.readFileString(file);
+    expect(stored).not.toContain(active);
+    expect(stored).not.toContain(revoked);
+    expect(JSON.parse(stored)).toMatchObject({
+      revoked: [expect.stringMatching(/^[a-f0-9]{64}$/u)],
+    });
+  }).pipe(
+    Effect.provide(
+      ServerSecretStore.layer.pipe(
+        Layer.provideMerge(ServerConfig.layerTest("/example", { prefix: "hb-worker-mcp-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
 
 // Without `now`, the registry reads the Effect Clock (TestClock in these tests).
 const makeRegistry = (now: (() => number) | undefined, httpServer = fakeHttpServer) =>

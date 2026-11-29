@@ -29,6 +29,71 @@ It is **not a sandbox**: it intentionally launches coding agents (Claude Code, C
 | ClaudeVille bridge peer (optional)                                       | Loopback-only HTTP + `0600` shared bearer token (`secrets/claudeville-bridge-token`)        | Exchange telemetry and trigger cockpit focus on loopback only. Upstream portrait reads (`/api/portrait*`) are loopback-only unauthenticated GETs and never carry the bridge token.                                                                                                                                                                                                              |
 | Untrusted rendered content (Markdown, HTML renders, SVGs, preview pages) | Rendered in cockpit                                                                         | Must never execute script in the cockpit origin, break out of its iframe sandbox (`allow-same-origin` is forbidden), or load remote `http(s)://` images from Markdown.                                                                                                                                                                                                                          |
 
+The `system.requestDrainAndRestart` and `system.cancelDrain` methods are available to
+authenticated local-owner `/ws` sessions (browser cookie or owner bearer token). MCP credentials,
+including delegated subagent credentials, cannot invoke them. A full-access process running as
+the local OS user can read `owner-token.bin` and authenticate as the owner. Local release update commands run
+from the OS CLI, and the restart path verifies both the service-managed environment flag and
+systemd's MainPID before submitting a restart.
+
+## Operator-approved verification gates
+
+`hobotnica.json` can propose verification commands. The local operator approves an exact definition
+through project settings. The server checks a SHA-256 digest on approval and again before execution.
+The digest covers the stored name, exact command, workspace-relative cwd, timeout, isolation flag,
+and consecutive-failure cap. Omitted values hash as their defaults (`.`, 60 seconds, in-place, and
+three failures). Gate execution reads only the saved approval. Changes to project or worktree
+`hobotnica.json` become new proposals and cannot change an approved command.
+
+`hobotnica_verify_gate` uses the MCP `writesEnvironment` boundary. It requires a live local thread
+running Full access in Default mode, with a Full access parent for a delegated child. Linked threads
+and lower runtime ceilings are refused. The approved cwd resolves inside the thread's real Git
+worktree. Gate processes run with a scrubbed environment and a private `0700` `TMPDIR` under
+`$HOBOTNICA_HOME/verify-tmp/`. Exported checkouts also live under the server home in `verify-runs/`.
+Both paths are checked for symlinks and kept outside `/tmp` and the calling worktree.
+
+A green result requires exit code zero and matching pre- and post-run Git snapshots, including
+untracked non-ignored files and the commit and dirty tree of each populated submodule. An isolated
+run also verifies the exported checkout. These are endpoint snapshots of Git-visible content.
+Ignored build output and edits reverted before the second snapshot are outside that comparison.
+The timeline stores the result and failure count. Only verified green resets the count automatically.
+After the cap, an operator can reapprove the gate with a fresh approval timestamp or use a fresh
+thread.
+
+Local owner sessions can inspect a bounded diff from a verified green tree recorded in that thread
+using `threads.verifyGateDiff`. The diff uses private Git scratch storage, leaves the original
+worktree and index alone, and disables external diff drivers and filters.
+
+## Codex provider worker pilot safeguards
+
+The Linux pilot is off by default. An exact `codex` entry in
+`HOBOTNICA_PROVIDER_WORKER_PILOT` enables a worker that owns the Codex adapter, app-server
+stdio, and managed token broker. Its instance-hashed systemd user scope runs in a separate
+slice and survives Hobotnica service restarts. Startup checks the persisted worker identity
+and authenticates a new controller lease before provider recovery. It rebuilds the consumers
+before replay and commits each cursor in the same SQLite transaction as its projection
+writes. A journal overflow fences the scope and interrupts the affected run. Startup also
+fences scopes for this state-directory hash when the pilot is off. Replacement requires
+evidence that the unit is inactive or gone and its cgroup is empty or removed.
+
+The control socket and managed token broker use owner-only sockets under
+`$XDG_RUNTIME_DIR/hobotnica/workers/`, with a 100-byte path limit. Socket cleanup rejects
+symlinks. Both control peers authenticate with HMAC challenges bound to the Hobotnica home,
+provider instance, and worker incarnation. The launch key is stored in `ServerSecretStore`.
+The worker consumes a separate `0600` launch file before opening the provider runtime, so
+the key stays out of the provider environment. The journal uses `0600` files and redacts
+sensitive fields, recognized token formats, and registered secret values before writing.
+These controls protect against other local users. The same UID remains within the trust
+boundary.
+
+The server rehydrates per-thread credential hashes, run bindings, capability scope, the
+subagent flag, and revocation tombstones from a `0600` secret-store file before accepting
+pilot MCP traffic. The worker keeps a loopback MCP proxy available across a server restart.
+The proxy can retry idempotent reads and idempotent tools confined to the local environment.
+The server checks those annotations again on retry. A write whose reply is lost returns
+`server restarted during tool call; outcome unknown`. The server records write claims before
+execution and denies matching write replays, including across restarts.
+
 ## In-scope vulnerabilities
 
 A real security finding crosses one of these boundaries:

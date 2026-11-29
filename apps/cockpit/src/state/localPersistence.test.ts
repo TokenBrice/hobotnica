@@ -4,12 +4,14 @@ import {
   DEFAULT_PERSISTED_UI_PREFS,
   PERSISTENCE_KEYS,
   readCockpitUiPrefs,
+  readPersistedBoardOperatorNotes,
   readPersistedDrafts,
   readPersistedNavigation,
   readPersistedScrollPositions,
   readPersistedUiPrefs,
   resolveCockpitUiPrefs,
   writeCockpitUiPrefs,
+  writePersistedBoardOperatorNotes,
   writePersistedDrafts,
   writePersistedNavigation,
   writePersistedScrollPositions,
@@ -272,5 +274,30 @@ describe("localPersistence", () => {
       showClaudeVillePortraits: true,
     });
     expect(resolveCockpitUiPrefs(null)).toEqual(DEFAULT_PERSISTED_UI_PREFS);
+  });
+
+  it("persists, validates, and LRU-prunes host-only board operator notes", () => {
+    const storage = makeMemoryStorage();
+    expect(
+      writePersistedBoardOperatorNotes(
+        { "thread-1::att-1": { note: "Prefer A", updatedAtMs: 1_000 } },
+        storage,
+      ),
+    ).toBe(true);
+    expect(readPersistedBoardOperatorNotes(storage)).toEqual({
+      "thread-1::att-1": { note: "Prefer A", updatedAtMs: 1_000 },
+    });
+
+    storage.data.set(
+      PERSISTENCE_KEYS.boardNotes,
+      JSON.stringify({
+        empty: { note: "", updatedAtMs: 10 },
+        malformed: { note: 123, updatedAtMs: 10 },
+        valid: { note: "Keep contrast", updatedAtMs: 25 },
+      }),
+    );
+    expect(readPersistedBoardOperatorNotes(storage)).toEqual({
+      valid: { note: "Keep contrast", updatedAtMs: 25 },
+    });
   });
 });

@@ -26,6 +26,7 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@hobotnica/contracts";
+import { getWorkerSession } from "../provider/worker/Client.ts";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -638,6 +639,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly attemptId: RunAttemptId;
   readonly providerTurnOrdinal: number;
   readonly nativeThreadHasTurns?: boolean;
+  readonly adoptedProviderTurn?: OrchestrationV2ProviderTurn | null;
   readonly resume?: boolean;
   readonly loadInheritedBackgroundTurnItems?: () => Effect.Effect<
     ReadonlyArray<InheritedBackgroundTurnItemRoute>,
@@ -669,6 +671,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
 }
 
 export interface RunExecutionServiceV2Shape {
+  readonly liveProviderWork: Effect.Effect<ReadonlyArray<ThreadId>>;
   readonly startRootRun: (
     input: RunExecutionServiceV2StartRootRunInput,
   ) => Effect.Effect<void, RunExecutionServiceV2Error>;
@@ -1055,8 +1058,23 @@ export const layer: Layer.Layer<
       },
     );
 
+    const liveProviderWork = new Map<
+      RunAttemptId,
+      {
+        readonly threadId: ThreadId;
+        readonly terminalSeen: Ref.Ref<boolean>;
+      }
+    >();
     return RunExecutionServiceV2.of({
+      liveProviderWork: Effect.sync(() => [
+        ...new Set(
+          Array.from(liveProviderWork.values()).flatMap(({ threadId, terminalSeen }) =>
+            Ref.getUnsafe(terminalSeen) ? [threadId] : [],
+          ),
+        ),
+      ]),
       startRootRun: Effect.fn("RunExecutionService.startRootRun")(function* (input) {
+        const worker = getWorkerSession(input.session);
         // Startup failure and stream shutdown can report the same attempt.
         const refreshAfterTurn = yield* Effect.cached(
           finalizationObserver.refreshAfterTurn(input.appThread.projectId).pipe(
@@ -1153,7 +1171,9 @@ export const layer: Layer.Layer<
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
-        const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(null);
+        const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(
+          input.adoptedProviderTurn ?? null,
+        );
         const routeIdentity: ProviderEventRouteIdentity = {
           threadId: input.run.threadId,
           runId: input.run.id,
@@ -1184,7 +1204,7 @@ export const layer: Layer.Layer<
           makeProviderEventRoutingState({
             identity: routeIdentity,
             inheritedBackgroundTurnItems,
-            providerTurnId: input.attempt.providerTurnId,
+            providerTurnId: input.adoptedProviderTurn?.id ?? input.attempt.providerTurnId,
             ...(input.relatedThreadIds === undefined
               ? {}
               : { relatedThreadIds: input.relatedThreadIds }),
@@ -1850,10 +1870,10 @@ export const layer: Layer.Layer<
             yield* Ref.set(latestRootProviderTurn, event.providerTurn);
           }
           let storedEventCount = 0;
-          const deliveredEvent = assistantStreaming.filter(
-            event,
-            DateTime.toEpochMillis(yield* DateTime.now),
-          );
+          const deliveredEvent =
+            worker === undefined
+              ? assistantStreaming.filter(event, DateTime.toEpochMillis(yield* DateTime.now))
+              : event;
           const startedRootTurn =
             event.type === "provider_turn.updated" &&
             event.providerTurn.runAttemptId === input.attempt.id &&
@@ -1946,6 +1966,23 @@ export const layer: Layer.Layer<
           yield* trackChildLifecycle(event, deliveredEvent !== null);
           yield* scheduleIdleFlush;
         });
+        const workerConsumer =
+          worker === undefined
+            ? undefined
+            : {
+                apply: (event: ProviderAdapter.ProviderAdapterV2Event) =>
+                  Effect.flatMap(routeEvent(event), ingestEvent).pipe(
+                    Effect.mapError(worker.transportError),
+                  ),
+                committed: Effect.gen(function* () {
+                  if (yield* Ref.get(rootTerminalSeen)) {
+                    yield* Queue.offer(idleFlushTicks, { type: "idle_flush" as const, at: 0 });
+                  }
+                }),
+              };
+        if (worker !== undefined && workerConsumer !== undefined)
+          worker.consumers.add(workerConsumer);
+        // The subscription outlives root completion while the adapter still owns background work.
         const providerEventFiber = yield* eventSink
           .consumeProviderEvents(
             eventSubscription.events.pipe(
@@ -2125,19 +2162,32 @@ export const layer: Layer.Layer<
                       : { restoredHandoffs: recoveredHandoffs }),
                     lostToolCalls,
                     completedAt,
-                    terminal: {
-                      ...makeFailedTerminalEvent(
-                        makeProviderFailure({
-                          cause: squashed,
-                          message:
-                            knownProviderFailureMessage(squashed) ??
-                            userFacingDatabaseErrorMessage(squashed),
-                          class: "unknown",
-                        }),
-                        latestItemOrdinal + 1,
-                      ),
-                      ...(droppedPrompt ? { promptDropped: true as const } : {}),
-                    },
+                    terminal:
+                      worker !== undefined && runtimeLost
+                        ? {
+                            type: "turn.terminal",
+                            driver: input.providerThread.driver,
+                            providerThreadId: providerThread.id,
+                            providerTurnId: routing.rootProviderTurnId ?? failedProviderTurnId,
+                            runOrdinal: input.run.ordinal,
+                            status: "interrupted",
+                            failure: null,
+                            reason: "The provider worker stopped before the turn completed.",
+                            threadDisposition: "reusable",
+                          }
+                        : {
+                            ...makeFailedTerminalEvent(
+                              makeProviderFailure({
+                                cause: squashed,
+                                message:
+                                  knownProviderFailureMessage(squashed) ??
+                                  userFacingDatabaseErrorMessage(squashed),
+                                class: "unknown",
+                              }),
+                              latestItemOrdinal + 1,
+                            ),
+                            ...(droppedPrompt ? { promptDropped: true as const } : {}),
+                          },
                     failureItemPersisted: false,
                     refreshAfterTurn,
                   }).pipe(
@@ -2179,6 +2229,26 @@ export const layer: Layer.Layer<
             ),
             Effect.ensuring(endPreviewActivity),
             Effect.ensuring(eventSubscription.close),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (worker !== undefined && workerConsumer !== undefined)
+                  worker.consumers.delete(workerConsumer);
+              }),
+            ),
+            (consume) =>
+              Effect.sync(() => {
+                liveProviderWork.set(input.attempt.id, {
+                  threadId: input.run.threadId,
+                  terminalSeen: rootTerminalSeen,
+                });
+              }).pipe(
+                Effect.andThen(consume),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    liveProviderWork.delete(input.attempt.id);
+                  }),
+                ),
+              ),
             Effect.forkDetach,
           );
 
@@ -2192,6 +2262,7 @@ export const layer: Layer.Layer<
           }),
         );
         yield* touchMcpCredential;
+        if (input.adoptedProviderTurn !== undefined) return;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,

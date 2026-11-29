@@ -11,7 +11,6 @@ import {
   PanelLeftOpen,
   PanelRight,
   Pencil,
-  WifiOff,
 } from "lucide-react";
 import {
   memo,
@@ -743,18 +742,6 @@ export const StreamHeader = memo(function StreamHeader({
           </div>
         </div>
       </header>
-
-      {connectionState !== "connected" ? (
-        <div
-          data-connection-banner="true"
-          className="flex shrink-0 items-center justify-center gap-2 border-b border-[var(--status-needs-you)]/30 bg-[var(--status-needs-you-surface)] px-4 py-1 text-xs text-[var(--status-needs-you)]"
-        >
-          <WifiOff className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">
-            Connection {connectionState}. Changes will resume automatically when reconnected.
-          </span>
-        </div>
-      ) : null}
     </>
   );
 });

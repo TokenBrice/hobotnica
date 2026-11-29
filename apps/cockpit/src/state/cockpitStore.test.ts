@@ -4414,3 +4414,177 @@ describe("cockpitStore", () => {
     }
   });
 });
+
+describe("cockpitStore drain, build and verification RPCs", () => {
+  const buildInfo = {
+    commitSha: "a".repeat(40),
+    artifactId: "artifact-a",
+    serviceManaged: true,
+  } as const;
+  const drainState = {
+    draining: true,
+    requestedAt: T0,
+    deadlineAt: null,
+    stagedRelease: "b".repeat(40),
+    activeCount: 1,
+    blockers: [{ threadId: "thread-1", kind: "active_run" as const }],
+    reason: null,
+  };
+
+  function makeConfig(overrides: Partial<WireServerConfig> = {}): WireServerConfig {
+    return {
+      environment: {
+        environmentId: "env-local",
+        label: "Local",
+        platform: { os: "linux", arch: "x64" },
+        serverVersion: "0.1.0",
+        capabilities: { repositoryIdentity: true },
+      },
+      auth: {
+        policy: "loopback-browser",
+        bootstrapMethods: ["one-time-token"],
+        sessionMethods: ["browser-session-cookie"],
+        sessionCookieName: "hobotnica_session_13873",
+      },
+      cwd: "/repo",
+      keybindingsConfigPath: "/repo/kb.json",
+      keybindings: [],
+      issues: [],
+      providers: [],
+      availableEditors: [],
+      observability: {
+        logsDirectoryPath: "/tmp",
+        localTracingEnabled: true,
+        otlpTracesEnabled: false,
+        otlpMetricsEnabled: false,
+        otlpLogsEnabled: false,
+      },
+      settings: {} as unknown as WireServerSettings,
+      ...overrides,
+    };
+  }
+
+  async function connectedStore(reloadPage = vi.fn()) {
+    const sockets: FakeWebSocket[] = [];
+    const storage = makeMemoryStorage();
+    const store = createCockpitStore({
+      storage,
+      reloadPage,
+      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+      fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws",
+          reconnectJitterRatio: 0,
+          webSocketFactory: () => {
+            const ws = new FakeWebSocket();
+            sockets.push(ws);
+            return ws;
+          },
+        }),
+    });
+    await store.getState().initialize();
+    const ws = sockets[0]!;
+    ws.open();
+    return { store, ws, storage, reloadPage };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("pins the first buildInfo as the loaded bundle identity", async () => {
+    const { store, ws } = await connectedStore();
+    const cfgReq = ws.findRequests("subscribeServerConfig")[0]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: cfgReq.id,
+      values: [{ version: 1, type: "snapshot", config: makeConfig({ buildInfo }) }],
+    });
+    expect(store.getState().bundleBuildInfo).toEqual(buildInfo);
+
+    const next = { ...buildInfo, commitSha: "c".repeat(40), artifactId: "artifact-c" };
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: cfgReq.id,
+      values: [{ version: 1, type: "snapshot", config: makeConfig({ buildInfo: next }) }],
+    });
+    expect(store.getState().serverConfig.config?.buildInfo).toEqual(next);
+    expect(store.getState().bundleBuildInfo).toEqual(buildInfo);
+  });
+
+  it("sends drain RPCs and applies the returned drain state", async () => {
+    const { store, ws } = await connectedStore();
+    const cfgReq = ws.findRequests("subscribeServerConfig")[0]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: cfgReq.id,
+      values: [{ version: 1, type: "snapshot", config: makeConfig({ buildInfo }) }],
+    });
+
+    const requested = store.getState().requestDrainAndRestart({ stagedRelease: "b".repeat(40) });
+    const drainReq = ws.findRequests("system.requestDrainAndRestart")[0]!;
+    expect(drainReq.payload).toEqual({ stagedRelease: "b".repeat(40) });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: drainReq.id,
+      exit: { _tag: "Success", value: drainState },
+    });
+    await expect(requested).resolves.toEqual(drainState);
+    expect(store.getState().serverConfig.config?.drainState).toEqual(drainState);
+
+    const cancelled = store.getState().cancelDrain();
+    const cancelReq = ws.findRequests("system.cancelDrain")[0]!;
+    expect(cancelReq.payload).toEqual({});
+    const idle = { ...drainState, draining: false, activeCount: 0, blockers: [] };
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: cancelReq.id,
+      exit: { _tag: "Success", value: idle },
+    });
+    await cancelled;
+    expect(store.getState().serverConfig.config?.drainState?.draining).toBe(false);
+  });
+
+  it("requests the read-only verification diff with the green tree and base commit", async () => {
+    const { store, ws } = await connectedStore();
+    const pending = store.getState().fetchVerifyGateDiff({
+      threadId: "thread-1",
+      treeOid: "d".repeat(40),
+      baseCommitOid: "e".repeat(40),
+    });
+    const req = ws.findRequests("threads.verifyGateDiff")[0]!;
+    expect(req.payload).toEqual({
+      threadId: "thread-1",
+      treeOid: "d".repeat(40),
+      baseCommitOid: "e".repeat(40),
+    });
+    const result = {
+      diff: "",
+      truncated: false,
+      treeOid: "d".repeat(40),
+      headSha: "f".repeat(40),
+      changedFiles: [],
+    };
+    ws.receiveJson({ _tag: "Exit", requestId: req.id, exit: { _tag: "Success", value: result } });
+    await expect(pending).resolves.toEqual(result);
+  });
+
+  it("flushes debounced composer drafts before reloading the UI", async () => {
+    const reloadPage = vi.fn();
+    const { store, storage } = await connectedStore(reloadPage);
+    store.getState().updateThreadDraft("thread-1", (current) => ({ ...current, text: "unsent" }));
+    expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toBeNull();
+
+    reloadPage.mockImplementation(() => {
+      expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toContain("unsent");
+    });
+    store.getState().reloadUi();
+    expect(reloadPage).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1,5 +1,9 @@
 import type { ProjectThreadAwarenessV2Input } from "@hobotnica/shared/agentAwareness";
-import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@hobotnica/contracts";
+import {
+  type VerifyGateResult,
+  applyOrchestrationV2ThreadVisit,
+  pendingGuestMessageCount,
+} from "@hobotnica/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Stream from "effect/Stream";
@@ -578,6 +582,17 @@ export interface ProjectionStoreV2Shape {
   readonly hasPendingDelegatedCompletion: (
     childThreadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly getVerificationFailures: (input: {
+    readonly threadId: ThreadId;
+    readonly gate: string;
+    readonly definitionHash: string;
+    readonly approvedAt: string;
+  }) => Effect.Effect<number, ProjectionStoreV2Error>;
+  readonly getVerifiedTree: (input: {
+    readonly threadId: ThreadId;
+    readonly treeOid: string;
+    readonly baseCommitOid?: string;
+  }) => Effect.Effect<VerifyGateResult | null, ProjectionStoreV2Error>;
   readonly getNextTurnItemOrdinal: (
     threadId: ThreadId,
   ) => Effect.Effect<number, ProjectionStoreV2Error>;
@@ -6219,6 +6234,41 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ? cause
         : new ProjectionStoreReadError({ threadId, cause });
 
+    const getVerificationFailures: ProjectionStoreV2Shape["getVerificationFailures"] = (input) =>
+      sql<{ readonly count: number }>`
+        SELECT json_extract(payload_json, '$.verifyGate.consecutiveFailures') AS count
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${input.threadId} AND type = 'dynamic_tool'
+          AND CASE WHEN json_valid(payload_json) THEN
+            json_extract(payload_json, '$.toolName') = 'hobotnica_verify_gate'
+            AND json_extract(payload_json, '$.verifyGate.gate') = ${input.gate}
+            AND json_extract(payload_json, '$.verifyGate.definitionHash') = ${input.definitionHash}
+            AND json_extract(payload_json, '$.verificationApprovalAt') = ${input.approvedAt}
+          END
+        ORDER BY ordinal DESC LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows[0]?.count ?? 0),
+        Effect.mapError(controlReadError(input.threadId)),
+      );
+
+    const getVerifiedTree: ProjectionStoreV2Shape["getVerifiedTree"] = (input) =>
+      sql<PayloadRow>`
+        SELECT payload_json FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${input.threadId} AND type = 'dynamic_tool'
+          AND CASE WHEN json_valid(payload_json) THEN
+            json_extract(payload_json, '$.toolName') = 'hobotnica_verify_gate'
+            AND json_extract(payload_json, '$.verifyGate.verifiedGreen') = 1
+            AND json_extract(payload_json, '$.verifyGate.treeOid') = ${input.treeOid}
+            ${input.baseCommitOid === undefined ? sql`` : sql`AND json_extract(payload_json, '$.verifyGate.commitOid') = ${input.baseCommitOid}`}
+          END
+        ORDER BY ordinal DESC, turn_item_id DESC
+        LIMIT 1
+      `.pipe(
+        Effect.flatMap(decodeRows(decodeTurnItemPayload, input.threadId)),
+        Effect.map(([item]) => (item?.type === "dynamic_tool" ? (item.verifyGate ?? null) : null)),
+        Effect.mapError(controlReadError(input.threadId)),
+      );
+
     const getPendingNativeUserInputs: ProjectionStoreV2Shape["getPendingNativeUserInputs"] = (
       threadId,
       providerTurnId,
@@ -6676,7 +6726,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           WHERE thread.thread_id = ${threadId} AND thread.archived_at IS NULL AND thread.deleted_at IS NULL
             AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId} AND status = 'queued'
-                AND json_extract(payload_json, '$.queueHeld') IS NOT 1)
+                AND (json_extract(payload_json, '$.queueHeld') IS NOT 1
+                  OR json_extract(payload_json, '$.drainHeld') IS 1))
             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId}
                 AND status IN ('preparing', 'starting', 'running', 'waiting'))`;
@@ -11071,6 +11122,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
+      getVerificationFailures: readOnReader(getVerificationFailures),
+      getVerifiedTree: readOnReader(getVerifiedTree),
       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
       getTurnItem: readOnReader(getTurnItem),
       getMessagesById: readOnReader(getMessagesById),

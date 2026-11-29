@@ -171,6 +171,8 @@ import {
 } from "@hobotnica/provider-core/server/subagentProjection";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import * as WorkerClient from "../../provider/worker/Client.ts";
+import { WorkerRegistry } from "../../provider/worker/Registry.ts";
 import { buildWorkspaceInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
@@ -2089,7 +2091,11 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   hooks: Pick<
     CodexAdapterV2Options,
     "onUsageLimits" | "resolveRuntime" | "compatibility" | "models"
-  > = {},
+  > & {
+    readonly resolveWorkerRuntime?: (
+      endpoint: string,
+    ) => NonNullable<CodexAdapterV2Options["resolveRuntime"]>;
+  } = {},
 ) {
   const clientFactory = yield* CodexAppServerClientFactory;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
@@ -2121,10 +2127,11 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     launchArgs: codexHomeLaunchArgs(yield* Path.Path, homeLayout, config.launchArgs),
   } satisfies CodexSettings;
 
-  return yield* makeCodexAdapterV2({
+  const mergedEnvironment = yield* mergeProviderInstanceEnvironment(environment, hostEnvironment);
+  const adapter = yield* makeCodexAdapterV2({
     instanceId,
     settings,
-    environment: yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
+    environment: mergedEnvironment,
     clientFactory,
     digest,
     fileSystem,
@@ -2133,6 +2140,41 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     continuationRequests,
     watchCommandStops: portDiscovery.watchAgentCommandStops,
     ...hooks,
+  });
+  const worker = Option.getOrUndefined(yield* Effect.serviceOption(WorkerRegistry));
+  if (worker?.enabled !== true) return adapter;
+  const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  return ProviderAdapter.ProviderAdapterV2.of({
+    ...adapter,
+    checksVersionAtHandshake: false,
+    openSession: Effect.fn("CodexAdapterV2.openWorkerSession")((input) =>
+      WorkerClient.open(
+        worker,
+        input,
+        (endpoint) => {
+          const resolve = hooks.resolveWorkerRuntime;
+          return resolve === undefined
+            ? Effect.succeed({ settings, environment: mergedEnvironment })
+            : resolve(endpoint).pipe(
+                Effect.map((runtime) => ({
+                  settings: runtime.config,
+                  environment: runtime.environment,
+                })),
+              );
+        },
+        mcpSessions,
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderAdapter.ProviderAdapterOpenSessionError({
+              driver: CODEX_PROVIDER,
+              providerSessionId: input.providerSessionId,
+              cause,
+            }),
+        ),
+        Effect.provideService(WorkerClient.WorkerRandom, worker.random),
+      ),
+    ),
   });
 });
 
@@ -2151,7 +2193,7 @@ export interface CodexAdapterV2Options {
   readonly digest: Digest.Digest["Service"];
   readonly fileSystem: FileSystem.FileSystem;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
-  readonly serverConfig: ServerConfig["Service"];
+  readonly serverConfig: Pick<ServerConfig["Service"], "attachmentsDir">;
   /** Omitting this leaves late completions projection-only. */
   readonly continuationRequests?: {
     readonly offer: (

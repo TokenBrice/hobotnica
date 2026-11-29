@@ -17,6 +17,7 @@ import { openCommand } from "./cli/open.ts";
 import { projectCommand } from "./cli/project.ts";
 import { threadCommand } from "./cli/thread.ts";
 import { runDefaultServerCommand, serveCommand, startCommand } from "./cli/server.ts";
+import { updateCommand } from "./cli/update.ts";
 import { claudeHistoryCommand } from "./cli/claudeHistory.ts";
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
@@ -42,6 +43,7 @@ export const makeCli = () =>
       threadCommand,
       claudeHistoryCommand,
       doctorCommand,
+      updateCommand,
     ]),
   );
 
