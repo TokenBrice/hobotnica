@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -23,14 +24,18 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import type * as Tracer from "effect/Tracer";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
@@ -1997,3 +2002,56 @@ it("validates the mutually exclusive wave inputs at the MCP schema boundary", ()
   );
   assert.throws(() => decode({ ...key, tasks: [{ task: "Review" }], maxAutoContinuations: 3 }));
 });
+
+it.effect(
+  "routes WaveCoordinator reads to the reader connection while a writer holds the database",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const filename = path.join(yield* fs.makeTempDirectoryScoped(), "wave-reader.sqlite");
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const waves = yield* WaveCoordinator.make;
+        const threadId = ThreadId.make("thread:wave-reader");
+
+        const held = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const writer = yield* sql
+          .withTransaction(
+            sql`SELECT 1`.pipe(
+              Effect.andThen(Deferred.succeed(held, undefined)),
+              Effect.andThen(Deferred.await(release)),
+            ),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(held);
+
+        const spans: Array<Tracer.Span> = [];
+        const observe: Statement.Transformer = (statement, _sql, _fiber, span) => {
+          const [query] = statement.compile();
+          if (/orchestration_v2_projection_wave/.test(query)) {
+            spans.push(span);
+          }
+          return Effect.succeed(statement);
+        };
+
+        yield* Effect.gen(function* () {
+          assert.isUndefined(yield* waves.find(threadId, { waveId: "wave:missing" }));
+          assert.deepEqual(yield* waves.active(threadId), []);
+          assert.isFalse(yield* waves.hasOutstanding(threadId));
+          assert.deepEqual(yield* waves.members("wave:missing"), []);
+          assert.isUndefined(yield* waves.seat("wave:missing", 0));
+        }).pipe(
+          Effect.provideService(Statement.CurrentTransformer, observe),
+          Effect.provideService(Statement.SpanPropagationEnabled, true),
+        );
+
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(writer);
+
+        assert.equal(spans.length, 5);
+        assert.isTrue(spans.every((span) => span.attributes.get("db.connection") === "reader"));
+      }).pipe(Effect.provide(SqlitePersistence.layerFromPath(filename)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

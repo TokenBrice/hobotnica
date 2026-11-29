@@ -5,6 +5,7 @@ import {
   type ServerBuildInfo,
   type ServerDrainState,
 } from "@hobotnica/contracts";
+import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -75,40 +76,47 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
   );
 
   const snapshot = Effect.fn("DrainService.snapshot")(function* () {
-    const row = yield* read;
-    const blockers: Array<ServerDrainState["blockers"][number]> = [];
+    const { row, dbBlockers } = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const row = yield* read;
+          if (row.draining !== 1) return { row, dbBlockers: [] };
+          const rows = yield* sql<{
+            readonly thread_id: string;
+            readonly kind: ServerDrainState["blockers"][number]["kind"];
+          }>`
+            SELECT thread_id, 'active_run' AS kind FROM orchestration_v2_projection_runs
+              WHERE status IN ('preparing', 'starting', 'running', 'waiting')
+            UNION
+            SELECT thread_id, 'active_run' AS kind FROM orchestration_v2_effect_outbox
+              WHERE effect_type = 'run.finalize' AND status IN ('pending', 'running')
+            UNION
+            SELECT thread_id, 'leased_start' AS kind FROM orchestration_v2_effect_outbox
+              WHERE effect_type IN ('provider-turn.start', 'provider-turn.restart',
+                'provider-runtime.continue', 'wave.member.launch', 'wave.member.prepare',
+                'provider-turn.steer', 'run.workspace.prepare')
+                AND status = 'running'
+            UNION
+            SELECT thread_id, 'pending_request' AS kind FROM orchestration_v2_projection_runtime_requests
+              WHERE status = 'pending'
+                AND json_extract(payload_json, '$.responseCapability.type') IS NOT 'message'
+            UNION
+            SELECT thread_id, 'pending_request' AS kind FROM orchestration_v2_effect_outbox
+              WHERE effect_type = 'runtime-request.respond' AND status IN ('pending', 'running')
+            UNION
+            SELECT thread_id, 'pending_request' AS kind FROM orchestration_v2_projection_turn_items
+              WHERE type = 'secret_request' AND status = 'waiting'
+                AND json_extract(payload_json, '$.secretStatus') = 'pending'
+            ORDER BY thread_id, kind
+          `;
+          return { row, dbBlockers: rows };
+        }),
+      )
+      .pipe(NodeSqliteClient.readOnly, mapError);
+    const blockers: Array<ServerDrainState["blockers"][number]> = dbBlockers.map(
+      ({ thread_id, kind }) => ({ threadId: ThreadId.make(thread_id), kind }),
+    );
     if (row.draining === 1) {
-      const rows = yield* sql<{
-        readonly thread_id: string;
-        readonly kind: ServerDrainState["blockers"][number]["kind"];
-      }>`
-        SELECT thread_id, 'active_run' AS kind FROM orchestration_v2_projection_runs
-          WHERE status IN ('preparing', 'starting', 'running', 'waiting')
-        UNION
-        SELECT thread_id, 'active_run' AS kind FROM orchestration_v2_effect_outbox
-          WHERE effect_type = 'run.finalize' AND status IN ('pending', 'running')
-        UNION
-        SELECT thread_id, 'leased_start' AS kind FROM orchestration_v2_effect_outbox
-          WHERE effect_type IN ('provider-turn.start', 'provider-turn.restart',
-            'provider-runtime.continue', 'wave.member.launch', 'wave.member.prepare',
-            'provider-turn.steer', 'run.workspace.prepare')
-            AND status = 'running'
-        UNION
-        SELECT thread_id, 'pending_request' AS kind FROM orchestration_v2_projection_runtime_requests
-          WHERE status = 'pending'
-            AND json_extract(payload_json, '$.responseCapability.type') IS NOT 'message'
-        UNION
-        SELECT thread_id, 'pending_request' AS kind FROM orchestration_v2_effect_outbox
-          WHERE effect_type = 'runtime-request.respond' AND status IN ('pending', 'running')
-        UNION
-        SELECT thread_id, 'pending_request' AS kind FROM orchestration_v2_projection_turn_items
-          WHERE type = 'secret_request' AND status = 'waiting'
-            AND json_extract(payload_json, '$.secretStatus') = 'pending'
-        ORDER BY thread_id, kind
-      `.pipe(mapError);
-      blockers.push(
-        ...rows.map(({ thread_id, kind }) => ({ threadId: ThreadId.make(thread_id), kind })),
-      );
       for (const threadId of yield* options.liveProviderWork) {
         blockers.push({ threadId, kind: "background_command" });
       }

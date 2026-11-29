@@ -1,4 +1,5 @@
 import { formatThreadLink } from "@hobotnica/shared/threadLinks";
+import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import {
   CommandId,
   isTerminalDelegatedTaskStatus,
@@ -235,13 +236,14 @@ export const make = Effect.gen(function* () {
           ? sql`wave_id = ${key.waveId}`
           : sql`client_request_id = ${key.clientRequestId}`
       }
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
     return row;
   });
-  const active = (threadId: ThreadId) => sql<WaveRow>`
+  const active = (threadId: ThreadId) =>
+    sql<WaveRow>`
     SELECT * FROM orchestration_v2_projection_waves
     WHERE thread_id = ${threadId} AND status = 'running'
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   const hasOutstanding = (threadId: ThreadId) =>
     sql<{ readonly outstanding: number }>`
     SELECT EXISTS (
@@ -257,16 +259,20 @@ export const make = Effect.gen(function* () {
         ELSE 0 END
       )
     ) AS outstanding
-  `.pipe(Effect.map(([row]) => row?.outstanding === 1));
-  const members = (waveId: string) => sql<MemberRow>`
+  `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.map(([row]) => row?.outstanding === 1),
+    );
+  const members = (waveId: string) =>
+    sql<MemberRow>`
     SELECT * FROM orchestration_v2_projection_wave_members
     WHERE wave_id = ${waveId} ORDER BY seat_index
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   const seat = Effect.fn("WaveCoordinator.seat")(function* (waveId: string, seatIndex: number) {
     const [row] = yield* sql<MemberRow>`
       SELECT * FROM orchestration_v2_projection_wave_members
       WHERE wave_id = ${waveId} AND seat_index = ${seatIndex}
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
     if (row?.status !== "scheduled" || row.resolved_brief === null) return undefined;
     const target = yield* decodeSeatTarget(row.resolved_target_json);
     return { seatId: row.seat_id, target: { ...target, brief: row.resolved_brief } };

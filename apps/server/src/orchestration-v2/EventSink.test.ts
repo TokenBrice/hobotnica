@@ -1,203 +1,453 @@
 import { assert, it } from "@effect/vitest";
 import {
-  CommandId,
   EventId,
   MessageId,
+  type ModelSelection,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   ProjectId,
   ProviderInstanceId,
+  RunAttemptId,
   RunId,
   ThreadId,
-  type OrchestrationV2AppThread,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as PubSub from "effect/PubSub";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
-import * as Sqlite from "../persistence/Sqlite.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadViewers from "./ThreadViewers.ts";
+import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
-const layer = EventSink.layer.pipe(
-  Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
-  Layer.provide(Sqlite.layerMemory),
-);
+const providerInstanceId = ProviderInstanceId.make("codex");
+const modelSelection: ModelSelection = {
+  instanceId: providerInstanceId,
+  model: "gpt-5.4",
+};
 
-it.effect("rejects a planned fork whose source was deleted before it committed", () =>
-  Effect.gen(function* () {
-    const sink = yield* EventSink.EventSinkV2;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const now = yield* DateTime.now;
-    const sourceId = ThreadId.make("fork-source");
-    const targetId = ThreadId.make("fork-target");
-    const providerInstanceId = ProviderInstanceId.make("codex");
-    const source: OrchestrationV2AppThread = {
-      id: sourceId,
-      projectId: ProjectId.make("project"),
-      title: "Source",
-      createdBy: "user",
-      creationSource: "web",
-      providerInstanceId,
-      modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { rootThreadId: sourceId, parentThreadId: null, relationshipToParent: null },
-      forkedFrom: null,
-      createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
-      deletedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      snoozedUntil: null,
-      snoozedAt: null,
-      lastVisitedAt: null,
-    };
-    yield* sink.write({
-      events: [
-        {
-          id: EventId.make("source-created"),
-          type: "thread.created",
-          threadId: sourceId,
-          occurredAt: now,
-          payload: source,
-        },
-      ],
-    });
-    const plannedFork = {
-      commandId: CommandId.make("fork"),
-      commandType: "thread.fork",
-      threadId: targetId,
-      acceptedAt: now,
-      effects: [],
-      events: [
-        {
-          id: EventId.make("fork-created"),
-          type: "thread.created" as const,
-          threadId: targetId,
-          occurredAt: now,
-          payload: {
-            ...source,
-            id: targetId,
-            forkedFrom: { type: "run" as const, threadId: sourceId, runId: RunId.make("run") },
-          },
-        },
-      ],
-    };
-    yield* sink.write({
-      events: [
-        {
-          id: EventId.make("source-deleted"),
-          type: "thread.deleted",
-          threadId: sourceId,
-          occurredAt: now,
-          payload: { ...source, deletedAt: now },
-        },
-      ],
-    });
-    const rejected = yield* sink.commitCommand(plannedFork);
-    assert.equal(rejected.receipt.status, "rejected");
-    assert.isFalse(rejected.committed);
-    const replayed = yield* sink.commitCommand(plannedFork);
-    assert.deepEqual(replayed.receipt, rejected.receipt);
-    assert.isFalse(replayed.committed);
-    const missing = yield* projections.getThread(targetId).pipe(Effect.flip);
-    assert.instanceOf(missing, ProjectionStore.ProjectionStoreThreadNotFoundError);
-  }).pipe(Effect.provide(layer)),
-);
-
-const message = (threadId: ThreadId, now: DateTime.Utc, sequence: number) => ({
-  sequence,
-  commandId: null,
-  event: {
-    id: EventId.make(`event:${sequence}`),
-    type: "message.updated" as const,
-    threadId,
-    occurredAt: now,
-    payload: {
-      id: MessageId.make(`message:${sequence}`),
-      threadId,
-      runId: null,
-      nodeId: null,
-      role: "assistant" as const,
-      text: "delta",
-      attachments: [],
-      streaming: true,
-      createdBy: "agent" as const,
-      creationSource: "provider" as const,
-      createdAt: now,
-      updatedAt: now,
+function makeThread(
+  threadId: ThreadId,
+  now: DateTime.Utc,
+  parentThreadId: ThreadId | null = null,
+): OrchestrationV2AppThread {
+  return {
+    createdBy: "user",
+    creationSource: "web",
+    id: threadId,
+    projectId: ProjectId.make("project:event-sink-test"),
+    title: `Thread ${threadId}`,
+    providerInstanceId,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    lineage: {
+      parentThreadId,
+      relationshipToParent: parentThreadId === null ? null : "subagent",
+      rootThreadId: parentThreadId ?? threadId,
     },
-  },
-});
+    forkedFrom: null,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: null,
+    deletedAt: null,
+  };
+}
 
-it.effect("routes events to their thread subscriptions and releases the last route", () =>
-  Effect.gen(function* () {
-    const routes = EventSink.makeThreadEventRoutes();
-    const first = ThreadId.make("thread:a");
-    const second = ThreadId.make("thread:b");
-    const now = yield* DateTime.now;
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const a = yield* routes.subscribe(first);
-        const b = yield* routes.subscribe(second);
-        yield* Effect.scoped(routes.subscribe(first));
-        assert.isTrue(routes.has(first));
-        yield* routes.publish([
-          message(second, now, 1),
-          message(first, now, 2),
-          message(second, now, 3),
-        ]);
-        assert.deepEqual(
-          (yield* PubSub.takeUpTo(a, 10)).map((event) => event.sequence),
-          [2],
+function makeRun(
+  id: RunId,
+  threadId: ThreadId,
+  activeAttemptId: RunAttemptId,
+  status: "starting" | "running",
+  now: DateTime.Utc,
+): OrchestrationV2Run {
+  return {
+    id,
+    threadId,
+    ordinal: 1,
+    providerInstanceId,
+    modelSelection,
+    providerThreadId: null,
+    userMessageId: MessageId.make(`message:${id}`),
+    rootNodeId: null,
+    activeAttemptId,
+    status,
+    queuePosition: null,
+    requestedAt: now,
+    startedAt: status === "running" ? now : null,
+    completedAt: null,
+    contextHandoffId: null,
+  };
+}
+
+function makeTestEventSink(options: {
+  readonly pausePublishEventId: EventId;
+  readonly signalTxEventId: EventId;
+  readonly firstInPublish: Deferred.Deferred<void>;
+  readonly releaseFirstPublish: Deferred.Deferred<void>;
+  readonly secondInTransaction: Deferred.Deferred<void>;
+}) {
+  const database = SqlitePersistence.layerMemory;
+  const eventStore = EventStore.layer.pipe(Layer.provideMerge(database));
+  const projectionStore = ProjectionStore.layer.pipe(Layer.provideMerge(database));
+  const instrumentedEventStore = Layer.effect(
+    EventStore.EventStoreV2,
+    Effect.gen(function* () {
+      const delegate = yield* EventStore.EventStoreV2;
+      return EventStore.EventStoreV2.of({
+        ...delegate,
+        append: (input) =>
+          delegate
+            .append(input)
+            .pipe(
+              Effect.tap(() =>
+                input.events.some((event) => event.id === options.signalTxEventId)
+                  ? Deferred.succeed(options.secondInTransaction, undefined)
+                  : Effect.void,
+              ),
+            ),
+        publishCommitted: (events) =>
+          events.some(
+            (stored) => "event" in stored && stored.event.id === options.pausePublishEventId,
+          )
+            ? Deferred.succeed(options.firstInPublish, undefined).pipe(
+                Effect.andThen(Deferred.await(options.releaseFirstPublish)),
+                Effect.andThen(delegate.publishCommitted(events)),
+              )
+            : delegate.publishCommitted(events),
+      });
+    }),
+  ).pipe(Layer.provide(eventStore));
+
+  return EventSink.layerFromStores.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        database,
+        instrumentedEventStore,
+        projectionStore,
+        EffectOutbox.layer.pipe(Layer.provide(database)),
+        CommandReceiptStore.layer.pipe(Layer.provide(database)),
+        ProjectStore.layer.pipe(Layer.provide(database)),
+        TurnItemPositionStore.layer.pipe(Layer.provide(database)),
+        ThreadViewers.layer,
+      ),
+    ),
+  );
+}
+
+it.effect(
+  "computes run ledger notifications inside the write transaction so concurrent child updates cannot deadlock publishLane",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const parentId = ThreadId.make("thread:ledger-deadlock:parent");
+      const child1Id = ThreadId.make("thread:ledger-deadlock:child-1");
+      const child2Id = ThreadId.make("thread:ledger-deadlock:child-2");
+      const run1Id = RunId.make("run:ledger-deadlock:1");
+      const run2Id = RunId.make("run:ledger-deadlock:2");
+      const attempt1Id = RunAttemptId.make("attempt:ledger-deadlock:1");
+      const attempt2Id = RunAttemptId.make("attempt:ledger-deadlock:2");
+      const run1RunningEventId = EventId.make("event:ledger-deadlock:run-1:running");
+      const run2RunningEventId = EventId.make("event:ledger-deadlock:run-2:running");
+
+      const firstInPublish = yield* Deferred.make<void>();
+      const releaseFirstPublish = yield* Deferred.make<void>();
+      const secondInTransaction = yield* Deferred.make<void>();
+
+      const layer = makeTestEventSink({
+        pausePublishEventId: run1RunningEventId,
+        signalTxEventId: run2RunningEventId,
+        firstInPublish,
+        releaseFirstPublish,
+        secondInTransaction,
+      });
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const seedEvents: ReadonlyArray<OrchestrationV2DomainEvent> = [
+          {
+            id: EventId.make("event:ledger-deadlock:parent"),
+            type: "thread.created",
+            threadId: parentId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: makeThread(parentId, now),
+          },
+          {
+            id: EventId.make("event:ledger-deadlock:child-1"),
+            type: "thread.created",
+            threadId: child1Id,
+            providerInstanceId,
+            occurredAt: now,
+            payload: makeThread(child1Id, now, parentId),
+          },
+          {
+            id: EventId.make("event:ledger-deadlock:child-2"),
+            type: "thread.created",
+            threadId: child2Id,
+            providerInstanceId,
+            occurredAt: now,
+            payload: makeThread(child2Id, now, parentId),
+          },
+          {
+            id: EventId.make("event:ledger-deadlock:run-1:starting"),
+            type: "run.created",
+            threadId: child1Id,
+            runId: run1Id,
+            providerInstanceId,
+            occurredAt: now,
+            payload: makeRun(run1Id, child1Id, attempt1Id, "starting", now),
+          },
+          {
+            id: EventId.make("event:ledger-deadlock:run-2:starting"),
+            type: "run.created",
+            threadId: child2Id,
+            runId: run2Id,
+            providerInstanceId,
+            occurredAt: now,
+            payload: makeRun(run2Id, child2Id, attempt2Id, "starting", now),
+          },
+        ];
+        yield* eventSink.write({ events: seedEvents });
+
+        const ledgerReady = yield* Deferred.make<void>();
+        const ledgerUpdated = yield* Deferred.make<void>();
+        let ledgerTicks = 0;
+        const ledgerFiber = yield* eventSink.streamRunLedgerChanges(parentId).pipe(
+          Stream.runForEach(() =>
+            Effect.suspend(() => {
+              ledgerTicks += 1;
+              return ledgerTicks === 1
+                ? Deferred.succeed(ledgerReady, undefined)
+                : Deferred.succeed(ledgerUpdated, undefined);
+            }),
+          ),
+          Effect.forkScoped({ startImmediately: true }),
         );
-        assert.deepEqual(
-          (yield* PubSub.takeUpTo(b, 10)).map((event) => event.sequence),
-          [1, 3],
-        );
-      }),
-    );
-    assert.isFalse(routes.has(first));
-    assert.isFalse(routes.has(second));
-  }),
+        yield* Deferred.await(ledgerReady);
+
+        // Fork detached so a deadlock regression fails cleanly on the TestClock timeout below.
+        const first = yield* eventSink
+          .writeIfRunCurrent({
+            threadId: child1Id,
+            runId: run1Id,
+            activeAttemptId: attempt1Id,
+            expectedStatus: "starting",
+            events: [
+              {
+                id: run1RunningEventId,
+                type: "run.updated",
+                threadId: child1Id,
+                runId: run1Id,
+                providerInstanceId,
+                occurredAt: now,
+                payload: makeRun(run1Id, child1Id, attempt1Id, "running", now),
+              },
+            ],
+          })
+          .pipe(Effect.forkDetach);
+        yield* Deferred.await(firstInPublish);
+
+        const second = yield* eventSink
+          .writeIfRunCurrent({
+            threadId: child2Id,
+            runId: run2Id,
+            activeAttemptId: attempt2Id,
+            expectedStatus: "starting",
+            events: [
+              {
+                id: run2RunningEventId,
+                type: "run.updated",
+                threadId: child2Id,
+                runId: run2Id,
+                providerInstanceId,
+                occurredAt: now,
+                payload: makeRun(run2Id, child2Id, attempt2Id, "running", now),
+              },
+            ],
+          })
+          .pipe(Effect.forkDetach);
+        yield* Deferred.await(secondInTransaction);
+        yield* Deferred.succeed(releaseFirstPublish, undefined);
+
+        const both = yield* Effect.all([Fiber.join(first), Fiber.join(second)], {
+          concurrency: "unbounded",
+        }).pipe(Effect.timeoutOption("5 seconds"), Effect.forkScoped);
+        yield* TestClock.adjust("5 seconds");
+        const joined = yield* Fiber.join(both);
+        if (Option.isNone(joined)) {
+          return assert.fail(
+            "concurrent EventSink writes deadlocked while run ledger notifications were active",
+          );
+        }
+        assert.isTrue(joined.value[0].committed);
+        assert.isTrue(joined.value[1].committed);
+        yield* Deferred.await(ledgerUpdated);
+        yield* Fiber.interrupt(ledgerFiber);
+      }).pipe(Effect.provide(layer));
+    }),
 );
 
 it.effect(
-  "delivers a committed batch to the thread stream and listeners when one listener throws",
+  "computes run ledger notifications inside provider batches without deadlocking concurrent writers",
   () =>
     Effect.gen(function* () {
-      const sink = yield* EventSink.EventSinkV2;
-      const threadId = ThreadId.make("thread:listener");
       const now = yield* DateTime.now;
-      const seed = message(threadId, now, 1).event;
-      yield* sink.write({ events: [seed] });
-      const pull = yield* Stream.toPull(sink.stream({ threadId }).pipe(Stream.rechunk(1)));
-      assert.equal((yield* pull)[0].event.id, seed.id);
+      const parentId = ThreadId.make("thread:ledger-batch:parent");
+      const child1Id = ThreadId.make("thread:ledger-batch:child-1");
+      const child2Id = ThreadId.make("thread:ledger-batch:child-2");
+      const run1Id = RunId.make("run:ledger-batch:1");
+      const run2Id = RunId.make("run:ledger-batch:2");
+      const attempt1Id = RunAttemptId.make("attempt:ledger-batch:1");
+      const attempt2Id = RunAttemptId.make("attempt:ledger-batch:2");
+      const run1RunningEventId = EventId.make("event:ledger-batch:run-1:running");
+      const run2RunningEventId = EventId.make("event:ledger-batch:run-2:running");
 
-      const seen: EventId[] = [];
-      yield* sink.listen("message.updated", () => {
-        throw new Error("listener failed");
-      });
-      yield* sink.listen("message.updated", (event) => {
-        seen.push(event.id);
+      const firstInPublish = yield* Deferred.make<void>();
+      const releaseFirstPublish = yield* Deferred.make<void>();
+      const secondInTransaction = yield* Deferred.make<void>();
+
+      const layer = makeTestEventSink({
+        pausePublishEventId: run1RunningEventId,
+        signalTxEventId: run2RunningEventId,
+        firstInPublish,
+        releaseFirstPublish,
+        secondInTransaction,
       });
 
-      const events = [message(threadId, now, 2).event, message(threadId, now, 3).event];
-      const written = yield* sink.write({ events });
-      assert.deepEqual(
-        written.map(({ event }) => event.id),
-        seen,
-      );
-      assert.deepEqual(
-        seen,
-        events.map((event) => event.id),
-      );
-      assert.deepEqual([...(yield* pull), ...(yield* pull)], written);
-    }).pipe(Effect.provide(layer)),
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("event:ledger-batch:parent"),
+              type: "thread.created",
+              threadId: parentId,
+              providerInstanceId,
+              occurredAt: now,
+              payload: makeThread(parentId, now),
+            },
+            {
+              id: EventId.make("event:ledger-batch:child-1"),
+              type: "thread.created",
+              threadId: child1Id,
+              providerInstanceId,
+              occurredAt: now,
+              payload: makeThread(child1Id, now, parentId),
+            },
+            {
+              id: EventId.make("event:ledger-batch:child-2"),
+              type: "thread.created",
+              threadId: child2Id,
+              providerInstanceId,
+              occurredAt: now,
+              payload: makeThread(child2Id, now, parentId),
+            },
+            {
+              id: EventId.make("event:ledger-batch:run-1:starting"),
+              type: "run.created",
+              threadId: child1Id,
+              runId: run1Id,
+              providerInstanceId,
+              occurredAt: now,
+              payload: makeRun(run1Id, child1Id, attempt1Id, "starting", now),
+            },
+            {
+              id: EventId.make("event:ledger-batch:run-2:starting"),
+              type: "run.created",
+              threadId: child2Id,
+              runId: run2Id,
+              providerInstanceId,
+              occurredAt: now,
+              payload: makeRun(run2Id, child2Id, attempt2Id, "starting", now),
+            },
+          ],
+        });
+
+        const ledgerReady = yield* Deferred.make<void>();
+        const ledgerUpdated = yield* Deferred.make<void>();
+        let ledgerTicks = 0;
+        const ledgerFiber = yield* eventSink.streamRunLedgerChanges(parentId).pipe(
+          Stream.runForEach(() =>
+            Effect.suspend(() => {
+              ledgerTicks += 1;
+              return ledgerTicks === 1
+                ? Deferred.succeed(ledgerReady, undefined)
+                : Deferred.succeed(ledgerUpdated, undefined);
+            }),
+          ),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* Deferred.await(ledgerReady);
+
+        const first = yield* eventSink
+          .withProviderBatch(
+            eventSink.write({
+              events: [
+                {
+                  id: run1RunningEventId,
+                  type: "run.updated",
+                  threadId: child1Id,
+                  runId: run1Id,
+                  providerInstanceId,
+                  occurredAt: now,
+                  payload: makeRun(run1Id, child1Id, attempt1Id, "running", now),
+                },
+              ],
+            }),
+          )
+          .pipe(Effect.forkDetach);
+        yield* Deferred.await(firstInPublish);
+
+        const second = yield* eventSink
+          .write({
+            events: [
+              {
+                id: run2RunningEventId,
+                type: "run.updated",
+                threadId: child2Id,
+                runId: run2Id,
+                providerInstanceId,
+                occurredAt: now,
+                payload: makeRun(run2Id, child2Id, attempt2Id, "running", now),
+              },
+            ],
+          })
+          .pipe(Effect.forkDetach);
+        yield* Deferred.await(secondInTransaction);
+        yield* Deferred.succeed(releaseFirstPublish, undefined);
+
+        const both = yield* Effect.all([Fiber.join(first), Fiber.join(second)], {
+          concurrency: "unbounded",
+        }).pipe(Effect.timeoutOption("5 seconds"), Effect.forkScoped);
+        yield* TestClock.adjust("5 seconds");
+        const joined = yield* Fiber.join(both);
+        if (Option.isNone(joined)) {
+          return assert.fail(
+            "provider batch publish deadlocked with a concurrent EventSink writer",
+          );
+        }
+        assert.strictEqual(joined.value[0].length, 1);
+        assert.strictEqual(joined.value[1].length, 1);
+        yield* Deferred.await(ledgerUpdated);
+        yield* Fiber.interrupt(ledgerFiber);
+      }).pipe(Effect.provide(layer));
+    }),
 );

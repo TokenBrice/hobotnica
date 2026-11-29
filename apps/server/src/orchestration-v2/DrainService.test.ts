@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -14,10 +15,14 @@ import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderA
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
+import type * as Tracer from "effect/Tracer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -341,4 +346,87 @@ it.effect("holds a fresh agent delegation until managed restart clears the drain
       drainHeld: false,
     });
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "routes DrainService.snapshot reads to the reader connection while a writer holds the database",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const filename = path.join(yield* fs.makeTempDirectoryScoped(), "drain-reader.sqlite");
+      const fileOutbox = EffectOutbox.layer.pipe(
+        Layer.provideMerge(SqlitePersistence.layerFromPath(filename)),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { service } = yield* DrainService.make({
+          liveProviderWork: Effect.succeed([]),
+          resumeQueuedRuns: Effect.void,
+          validateRelease: () => Effect.void,
+          restart: () => Effect.void,
+          buildInfo,
+        });
+
+        const held = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const writer = yield* sql
+          .withTransaction(
+            sql`SELECT 1`.pipe(
+              Effect.andThen(Deferred.succeed(held, undefined)),
+              Effect.andThen(Deferred.await(release)),
+            ),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(held);
+
+        const snapshotSpans: Array<Tracer.Span> = [];
+        const observe: Statement.Transformer = (statement, _sql, _fiber, span) => {
+          const [query] = statement.compile();
+          if (/server_drain_state|orchestration_v2_projection_runs/.test(query)) {
+            snapshotSpans.push(span);
+          }
+          return Effect.succeed(statement);
+        };
+        const connectionOf = (span: Tracer.Span) => {
+          const direct = span.attributes.get("db.connection");
+          if (direct !== undefined) return direct;
+          const parent = Option.getOrUndefined(span.parent);
+          return parent?._tag === "Span" ? parent.attributes.get("db.connection") : undefined;
+        };
+
+        const idleSnapshot = yield* service.snapshot.pipe(
+          Effect.provideService(Statement.CurrentTransformer, observe),
+          Effect.provideService(Statement.SpanPropagationEnabled, true),
+        );
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(writer);
+        assert.isFalse(idleSnapshot.draining);
+        assert.isAbove(snapshotSpans.length, 0);
+        assert.isTrue(snapshotSpans.every((span) => connectionOf(span) === "reader"));
+
+        yield* service.request({});
+        snapshotSpans.length = 0;
+        const heldDraining = yield* Deferred.make<void>();
+        const releaseDraining = yield* Deferred.make<void>();
+        const writerDuringDrain = yield* sql
+          .withTransaction(
+            sql`SELECT 1`.pipe(
+              Effect.andThen(Deferred.succeed(heldDraining, undefined)),
+              Effect.andThen(Deferred.await(releaseDraining)),
+            ),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(heldDraining);
+        const drainingSnapshot = yield* service.snapshot.pipe(
+          Effect.provideService(Statement.CurrentTransformer, observe),
+          Effect.provideService(Statement.SpanPropagationEnabled, true),
+        );
+        yield* Deferred.succeed(releaseDraining, undefined);
+        yield* Fiber.join(writerDuringDrain);
+        assert.isTrue(drainingSnapshot.draining);
+        assert.isAtLeast(snapshotSpans.length, 2);
+        assert.isTrue(snapshotSpans.every((span) => connectionOf(span) === "reader"));
+      }).pipe(Effect.provide(fileOutbox));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
