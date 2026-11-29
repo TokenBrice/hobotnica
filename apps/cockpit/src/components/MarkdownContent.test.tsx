@@ -127,6 +127,27 @@ describe("MarkdownContent XSS and link hardening", () => {
     expect(sanitizedCode).not.toContain("fixed");
   });
 
+  it("reuses sanitized segments on remount and still blocks remote images and event handlers", async () => {
+    const engine = await loadWordsMarkdown();
+    const renderHtml = vi.spyOn(engine, "renderHtml");
+    const markdown = [
+      "Cache sanitization check",
+      '<img src="/api/assets/cache/safe.png" onerror="window.__pwned=1">',
+      '<img src="https://evil.example/cache.png" onload="window.__pwned=1">',
+      "```ts\nconst cache = true;\n```",
+    ].join("\n\n");
+
+    for (const key of ["initial", "remount"]) {
+      act(() =>
+        root.render(<MarkdownContent key={key} markdown={markdown} projectRoot={`/${key}`} />),
+      );
+      expect(container.querySelector('img[src="/api/assets/cache/safe.png"]')).not.toBeNull();
+      expect(container.querySelector('img[src^="https:"], [onerror], [onload]')).toBeNull();
+      expect(container.textContent).toContain("Cache sanitization check");
+    }
+    expect(renderHtml).toHaveBeenCalledTimes(1);
+  });
+
   it("prevents SPA navigation on ignored query links while allowing in-page fragment anchors", async () => {
     const markdown = "[Query](?foo=1) and [Section](#overview)";
 

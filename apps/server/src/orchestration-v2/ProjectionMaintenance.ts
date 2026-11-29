@@ -124,12 +124,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       for (let cursor = afterSequence; cursor < throughSequence;) {
         const windowEnd = Math.min(cursor + REFERENCE_SCAN_WINDOW, throughSequence);
         const rows = yield* sql<{ readonly prompt_sequence: number }>`
-          SELECT json_extract(payload_json, '$.promptSequence') AS prompt_sequence
+          SELECT CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.promptSequence') END AS prompt_sequence
           FROM orchestration_events
           WHERE sequence > ${cursor}
             AND sequence <= ${windowEnd}
             AND event_type IN ('subagent.updated', 'turn-item.updated')
-            AND json_type(payload_json, '$.promptSequence') = 'integer'
+            AND CASE WHEN json_valid(payload_json)
+              THEN json_type(payload_json, '$.promptSequence') END = 'integer'
         `.pipe(NodeSqliteClient.readOnly);
         for (const row of rows) referenced.add(row.prompt_sequence);
         cursor = windowEnd;
@@ -146,7 +148,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       const referenced = yield* readPromptReferences(throughSequence, head, betweenPages);
       // Stream heads at or below the boundary are kept, so the anchors they borrow must stay too.
       const keptHeadReferences = yield* sql<{ readonly prompt_sequence: number }>`
-        SELECT json_extract(event.payload_json, '$.promptSequence') AS prompt_sequence
+        SELECT CASE WHEN json_valid(event.payload_json)
+          THEN json_extract(event.payload_json, '$.promptSequence') END AS prompt_sequence
         FROM (
           SELECT MAX(sequence) AS sequence FROM orchestration_events
           GROUP BY aggregate_kind, stream_id
@@ -154,7 +157,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         JOIN orchestration_events AS event ON event.sequence = heads.sequence
         WHERE heads.sequence <= ${throughSequence}
           AND event.event_type IN ('subagent.updated', 'turn-item.updated')
-          AND json_type(event.payload_json, '$.promptSequence') = 'integer'
+          AND CASE WHEN json_valid(event.payload_json)
+            THEN json_type(event.payload_json, '$.promptSequence') END = 'integer'
       `.pipe(NodeSqliteClient.readOnly);
       for (const row of keptHeadReferences) referenced.add(row.prompt_sequence);
       yield* betweenPages;
@@ -200,9 +204,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 SELECT
                   sequence,
                   CASE
-                    WHEN event_type IN ('subagent.updated', 'turn-item.updated')
-                      AND json_type(payload_json, '$.promptSequence') = 'integer'
-                    THEN json_extract(payload_json, '$.promptSequence')
+                    WHEN event_type IN ('subagent.updated', 'turn-item.updated') AND json_valid(payload_json)
+                    THEN CASE WHEN json_type(payload_json, '$.promptSequence') = 'integer'
+                      THEN json_extract(payload_json, '$.promptSequence') END
                   END AS prompt_sequence
                 FROM orchestration_events
                 WHERE sequence > ${referencesThrough}
@@ -237,31 +241,45 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       let referenced: Set<number> | undefined;
       let referencesThrough = head;
       while (cursor < head) {
-        const rows = yield* sql<{ readonly sequence: number }>`
-          SELECT candidate.sequence
-          FROM orchestration_events AS candidate
-          WHERE candidate.sequence > ${cursor}
-            AND candidate.sequence <= ${head}
-            AND candidate.application_event_version = 2
-            AND candidate.aggregate_kind = 'thread'
-            AND candidate.event_type IN ('message.updated', 'turn-item.updated')
-            AND json_extract(candidate.payload_json, '$.streaming') = 1
-            AND EXISTS (
+        const rows = yield* sql<{ readonly sequence: number; readonly superseded: number }>`
+          WITH candidates AS MATERIALIZED (
+            SELECT sequence, stream_id, event_type,
+              CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.id') END AS item_id
+            FROM orchestration_events INDEXED BY orchestration_events_streaming_sweep_idx
+            WHERE sequence > ${cursor}
+              AND sequence <= ${head}
+              AND application_event_version = 2
+              AND aggregate_kind = 'thread'
+              AND event_type IN ('message.updated', 'turn-item.updated')
+              AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.streaming') END = 1
+            ORDER BY sequence ASC
+            LIMIT ${PAGE_SIZE}
+          )
+          SELECT candidate.sequence,
+            EXISTS (
               SELECT 1
               FROM orchestration_events AS newer
               WHERE newer.application_event_version = 2
                 AND newer.aggregate_kind = 'thread'
+                AND newer.event_type IN ('message.updated', 'turn-item.updated')
                 AND newer.stream_id = candidate.stream_id
                 AND newer.sequence > candidate.sequence
                 AND newer.sequence <= ${head}
                 AND newer.event_type = candidate.event_type
-                AND json_extract(newer.payload_json, '$.id') = json_extract(candidate.payload_json, '$.id')
-            )
+                AND CASE WHEN json_valid(newer.payload_json)
+                  THEN json_extract(newer.payload_json, '$.id') END = candidate.item_id
+            ) AS superseded
+          FROM candidates AS candidate
           ORDER BY candidate.sequence ASC
-          LIMIT ${PAGE_SIZE}
         `.pipe(NodeSqliteClient.readOnly);
         if (rows.length === 0) break;
-        const candidates = rows.map((row) => row.sequence);
+        const candidates = rows.filter((row) => row.superseded === 1).map((row) => row.sequence);
+        cursor = rows.at(-1)!.sequence;
+        if (candidates.length === 0) {
+          yield* betweenPages;
+          if (rows.length < PAGE_SIZE) break;
+          continue;
+        }
         if (referenced === undefined) {
           referenced = yield* readPromptReferences(candidates[0]!, head, betweenPages);
           referencesThrough = head;
@@ -276,9 +294,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               SELECT
                 sequence,
                 CASE
-                  WHEN event_type IN ('subagent.updated', 'turn-item.updated')
-                    AND json_type(payload_json, '$.promptSequence') = 'integer'
-                  THEN json_extract(payload_json, '$.promptSequence')
+                  WHEN event_type IN ('subagent.updated', 'turn-item.updated') AND json_valid(payload_json)
+                  THEN CASE WHEN json_type(payload_json, '$.promptSequence') = 'integer'
+                    THEN json_extract(payload_json, '$.promptSequence') END
                 END AS prompt_sequence
               FROM orchestration_events
               WHERE sequence > ${referencesThrough}
@@ -296,7 +314,6 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         yield* Effect.yieldNow;
         yield* betweenPages;
         if (rows.length < PAGE_SIZE) break;
-        cursor = rows.at(-1)?.sequence ?? head;
       }
       return deleted;
     });

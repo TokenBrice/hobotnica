@@ -12,6 +12,7 @@ import {
 } from "react";
 
 import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
+import { createMarkdownSegmentCache } from "../markdown/markdownSegmentCache.ts";
 import { escapeHtmlText, getCachedMarkdownSanitizer } from "../markdown/sanitizeBridge.ts";
 import {
   getCachedWordsMarkdown,
@@ -35,6 +36,43 @@ const CODE_LINE_COUNT_THRESHOLD = 12;
 const CODE_FOLD_THRESHOLD = 40;
 const CODE_FOLD_PREVIEW_LINES = 28;
 const codeBlockTextRegistry = new WeakMap<Element, string>();
+const cacheMarkdownSegments = createMarkdownSegmentCache();
+let wordsPrefetchStarted = false;
+let cancelWordsPrefetch: (() => void) | undefined;
+let wordsPrefetchUsers = 0;
+
+export function scheduleWordsMarkdownPrefetch() {
+  if (wordsPrefetchStarted || getCachedWordsMarkdown() !== null) return;
+  wordsPrefetchUsers += 1;
+  if (cancelWordsPrefetch === undefined) {
+    const prefetch = () => {
+      wordsPrefetchStarted = true;
+      cancelWordsPrefetch = undefined;
+      if (getCachedWordsMarkdown() === null) {
+        void loadWordsMarkdown().catch(() => {
+          wordsPrefetchStarted = false;
+        });
+      }
+    };
+    if (
+      typeof window.requestIdleCallback === "function" &&
+      typeof window.cancelIdleCallback === "function"
+    ) {
+      const id = window.requestIdleCallback(prefetch);
+      cancelWordsPrefetch = () => window.cancelIdleCallback(id);
+    } else {
+      const id = window.setTimeout(prefetch, 0);
+      cancelWordsPrefetch = () => window.clearTimeout(id);
+    }
+  }
+  return () => {
+    wordsPrefetchUsers -= 1;
+    if (wordsPrefetchUsers === 0) {
+      cancelWordsPrefetch?.();
+      cancelWordsPrefetch = undefined;
+    }
+  };
+}
 
 export function getCodeBlockSourceText(element: Element | null): string | null {
   if (element === null) return null;
@@ -808,11 +846,6 @@ export const MarkdownContent = memo(function MarkdownContent({
   caretColorVar,
   className,
 }: MarkdownContentProps) {
-  const selectThread = useCockpitStore((state) => state.selectThread);
-  const openInEditor = useCockpitStore((state) => state.openInEditor);
-  const openExternal = useCockpitStore((state) => state.openExternal);
-  const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
-
   const [wordsEngine, setWordsEngine] = useState<WordsMarkdownEngine | null>(() =>
     getCachedWordsMarkdown(),
   );
@@ -833,19 +866,18 @@ export const MarkdownContent = memo(function MarkdownContent({
 
   const activeEngine = wordsEngine ?? getCachedWordsMarkdown();
 
-  const sanitizedHtml = useMemo(() => {
+  const segments = useMemo(() => {
     if (activeEngine === null) return null;
     try {
-      return sanitizeHtmlFailClosed(activeEngine.renderHtml(markdown));
+      const parse = () =>
+        splitSanitizedHtmlSegments(sanitizeHtmlFailClosed(activeEngine.renderHtml(markdown)));
+      if (getCachedMarkdownSanitizer() === null) return parse();
+      // Rendering and sanitization are page-wide. Project roots only resolve links on click.
+      return cacheMarkdownSegments(markdown, "words-default", Boolean(streaming), parse);
     } catch {
       return null;
     }
-  }, [activeEngine, markdown]);
-
-  const segments = useMemo(
-    () => (sanitizedHtml !== null ? splitSanitizedHtmlSegments(sanitizedHtml) : null),
-    [sanitizedHtml],
-  );
+  }, [activeEngine, markdown, streaming]);
 
   const rootClassName = ["cockpit-prose", compact ? "cockpit-prose-compact" : "", className ?? ""]
     .filter((token) => token.length > 0)
@@ -898,12 +930,13 @@ export const MarkdownContent = memo(function MarkdownContent({
     }
     event.preventDefault();
 
+    const { selectThread, openInEditor, openExternal, serverConfig } = useCockpitStore.getState();
     if (parsed.kind === "thread") {
       selectThread(parsed.threadId);
       return;
     }
     if (parsed.kind === "editor") {
-      const editor = resolvePreferredEditor(availableEditors);
+      const editor = resolvePreferredEditor(serverConfig.config?.availableEditors);
       void openInEditor({
         editor,
         cwd: parsed.path,

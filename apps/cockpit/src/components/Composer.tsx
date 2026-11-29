@@ -2,7 +2,6 @@ import type {
   WireChatAttachment,
   WireModelSelection,
   WireOrchestrationV2Run,
-  WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
   WireProviderInteractionMode,
@@ -23,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -34,6 +34,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import {
   parseBuiltinSlashCommand,
@@ -41,7 +42,7 @@ import {
   type ComposerSendIntent,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type PendingDraftUpload } from "../state/cockpitStore.ts";
-import { selectFleetAgentsForThread } from "../state/fleetReducer.ts";
+import { selectThreadFleet } from "../state/fleetReducer.ts";
 import type { ComposerDraft } from "../state/localPersistence.ts";
 import {
   applyUltrathinkOption,
@@ -112,7 +113,6 @@ interface PermissionsPillProps {
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [] };
 const EMPTY_PENDING_UPLOADS: ReadonlyArray<PendingDraftUpload> = [];
-const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const MAX_LOCAL_PREVIEW_CACHE = 64;
 
 const IS_MAC =
@@ -178,57 +178,74 @@ function hasStoreBlockingAttachments(draftKey: string): boolean {
   );
 }
 
-function resolveActiveRunActivity(
-  projection: WireOrchestrationV2ThreadProjection | null,
-  activeRun: WireOrchestrationV2Run | null,
+function resolveWaitingActivity(
   fleetSummary: FleetSummaryCounts,
   shellThread: WireOrchestrationV2ThreadShell | null,
 ): string {
-  if (activeRun?.status === "preparing") return "Preparing workspace...";
-  if (activeRun?.status === "waiting") {
-    const activeAgents = fleetSummary.running + fleetSummary.needsYou;
-    if (activeAgents > 0 || shellThread?.blockedOnThreadWait === true) {
-      const waitingCount = Math.max(activeAgents, shellThread?.activeSubagentCount ?? 0);
-      if (waitingCount > 0) {
-        const agentWord = waitingCount === 1 ? "agent" : "agents";
-        return `Waiting on ${waitingCount} ${agentWord} · ${fleetSummary.done} done`;
-      }
-      return fleetSummary.done > 0
-        ? `Waiting on agents · ${fleetSummary.done} done`
-        : "Waiting on agents...";
-    }
+  const activeAgents = fleetSummary.running + fleetSummary.needsYou;
+  if (activeAgents === 0 && shellThread?.blockedOnThreadWait !== true) {
     return "Waiting for input...";
   }
-  if (projection !== null) {
-    const rows = projection.visibleTurnItems;
-    for (let i = rows.length - 1; i >= 0; i -= 1) {
-      const item = rows[i]!.item;
-      if (activeRun !== null && item.runId !== activeRun.id) continue;
-      if (item.status === "running" || item.status === "pending" || item.status === "waiting") {
-        if (item.type === "reasoning") return "Thinking...";
-        if (item.type === "assistant_message") return "Responding...";
-        if (item.title && item.title.trim().length > 0) return item.title.trim();
-        switch (item.type) {
-          case "command_execution":
-            return "Running command...";
-          case "file_change":
-            return "Editing files...";
-          case "file_search":
-            return "Searching files...";
-          case "web_search":
-            return "Searching web...";
-          case "subagent":
-            return "Running subagent...";
-          case "dynamic_tool":
-            return "Running tool...";
-          default:
-            break;
-        }
+  const waitingCount = Math.max(activeAgents, shellThread?.activeSubagentCount ?? 0);
+  if (waitingCount > 0) {
+    const agentWord = waitingCount === 1 ? "agent" : "agents";
+    return `Waiting on ${waitingCount} ${agentWord} · ${fleetSummary.done} done`;
+  }
+  return fleetSummary.done > 0
+    ? `Waiting on agents · ${fleetSummary.done} done`
+    : "Waiting on agents...";
+}
+
+function resolveActiveRunActivity(
+  projection: WireOrchestrationV2ThreadProjection,
+  activeRun: WireOrchestrationV2Run | null,
+): string {
+  if (activeRun?.status === "preparing") return "Preparing workspace...";
+  if (activeRun?.status === "waiting") return "";
+  const rows = projection.visibleTurnItems;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const item = rows[i]!.item;
+    if (activeRun !== null && item.runId !== activeRun.id) continue;
+    if (item.status === "running" || item.status === "pending" || item.status === "waiting") {
+      if (item.type === "reasoning") return "Thinking...";
+      if (item.type === "assistant_message") return "Responding...";
+      if (item.title && item.title.trim().length > 0) return item.title.trim();
+      switch (item.type) {
+        case "command_execution":
+          return "Running command...";
+        case "file_change":
+          return "Editing files...";
+        case "file_search":
+          return "Searching files...";
+        case "web_search":
+          return "Searching web...";
+        case "subagent":
+          return "Running subagent...";
+        case "dynamic_tool":
+          return "Running tool...";
+        default:
+          break;
       }
     }
   }
   if (activeRun?.status === "starting") return "Starting...";
   return "Working...";
+}
+
+const EMPTY_RUN_ACTIVITY = { activeRun: null, label: "Working..." };
+const runActivityByProjection = new WeakMap<
+  WireOrchestrationV2ThreadProjection,
+  { readonly activeRun: WireOrchestrationV2Run | null; readonly label: string }
+>();
+
+function selectRunActivity(projection: WireOrchestrationV2ThreadProjection) {
+  let activity = runActivityByProjection.get(projection);
+  if (activity === undefined) {
+    const activeRun = selectActiveRun(projection);
+    activity = { activeRun, label: resolveActiveRunActivity(projection, activeRun) };
+    runActivityByProjection.set(projection, activity);
+  }
+  return activity;
 }
 
 function PermissionsPill({
@@ -368,7 +385,7 @@ function PermissionsPill({
   );
 }
 
-export function Composer({
+export const Composer = memo(function Composer({
   draftKey,
   threadId,
   providers,
@@ -393,18 +410,14 @@ export function Composer({
 }: ComposerProps) {
   const settings = useCockpitStore((state) => state.settings);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
-  const activeThreadProjection = useCockpitStore((state) =>
-    threadId !== null ? state.activeThread.projection : null,
-  );
   const shellThread = useCockpitStore((state) =>
     threadId !== null ? (state.shell.threadsById[threadId] ?? null) : null,
   );
-  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
-  const threadSubagentsEntries = useCockpitStore((state) =>
-    threadId !== null
-      ? (state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES)
-      : EMPTY_SUBAGENT_SUMMARIES,
-  );
+  const projectedThreadProjectId = useCockpitStore((state) => {
+    const thread = state.activeThread.projection?.thread;
+    return thread && thread.id === threadId ? thread.projectId : null;
+  });
+  const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const storedDraft = useCockpitStore((state) => state.draftsByThreadId[draftKey] ?? EMPTY_DRAFT);
   const pendingUploads = useCockpitStore(
     (state) => state.pendingUploadsByDraftKey[draftKey] ?? EMPTY_PENDING_UPLOADS,
@@ -453,33 +466,22 @@ export function Composer({
     [activeProvider],
   );
 
-  const threadProjection =
-    threadId !== null && activeThreadProjection?.thread.id === threadId
-      ? activeThreadProjection
-      : null;
-  const fleetAgents = useMemo(() => {
-    if (threadId === null) return [];
-    return selectFleetAgentsForThread({
-      threadId,
-      telemetryByKey: subagentTelemetryByKey,
-      summaries: threadSubagentsEntries,
-      projection: threadProjection,
-    });
-  }, [subagentTelemetryByKey, threadId, threadProjection, threadSubagentsEntries]);
   const fleetSummary = useMemo(
     () => summarizeFleet(fleetAgents, threadsById),
     [fleetAgents, threadsById],
   );
   const liveSubagentCount = fleetSummary.running + fleetSummary.needsYou;
 
-  const activeRun = useMemo(() => selectActiveRun(threadProjection), [threadProjection]);
-  const activeActivityLabel = useMemo(
-    () =>
-      hasActiveRun
-        ? resolveActiveRunActivity(threadProjection, activeRun, fleetSummary, shellThread)
-        : "",
-    [activeRun, fleetSummary, hasActiveRun, shellThread, threadProjection],
+  const { activeRun, label } = useCockpitStore(
+    useShallow((state) => {
+      const projection = state.activeThread.projection;
+      return hasActiveRun && projection !== null && projection.thread.id === threadId
+        ? selectRunActivity(projection)
+        : EMPTY_RUN_ACTIVITY;
+    }),
   );
+  const activeActivityLabel =
+    activeRun?.status === "waiting" ? resolveWaitingActivity(fleetSummary, shellThread) : label;
   const activeRunStartedAtMs = useMemo(() => {
     const raw = activeRun?.startedAt ?? activeRun?.requestedAt ?? null;
     if (raw === null) return null;
@@ -487,8 +489,7 @@ export function Composer({
     return Number.isFinite(parsed) ? parsed : null;
   }, [activeRun?.requestedAt, activeRun?.startedAt]);
 
-  const activeThreadProjectId =
-    threadProjection?.thread.projectId ?? shellThread?.projectId ?? null;
+  const activeThreadProjectId = projectedThreadProjectId ?? shellThread?.projectId ?? null;
   const defaultRuntimeMode = useMemo(
     () =>
       resolveEffectiveDefaultRuntimeMode({
@@ -1292,4 +1293,4 @@ export function Composer({
       </div>
     </div>
   );
-}
+});

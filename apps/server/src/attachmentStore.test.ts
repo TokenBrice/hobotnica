@@ -4,6 +4,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
+import { it as effectIt } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   chatAttachmentStableKey,
@@ -13,9 +19,11 @@ import {
   parseAttachmentUuid,
   planAttachmentClaim,
   parseThreadSegmentFromAttachmentId,
+  startPendingAttachmentSweep,
   sweepStalePendingAttachments,
   threadHtmlRenderAttachmentIds,
 } from "./attachmentStore.ts";
+import { ServerActivation } from "./serverActivation.ts";
 
 describe("attachmentStore", () => {
   it("derives stable attachment ids for idempotent message retries", () => {
@@ -123,34 +131,74 @@ describe("attachmentStore", () => {
     }
   });
 
-  it("removes expired pending and partial files without touching thread attachments", () => {
-    const attachmentsDir = NodeFS.mkdtempSync(
-      NodePath.join(NodeOS.tmpdir(), "t3code-attachment-sweep-"),
-    );
-    try {
-      const now = 1_800_000_000_000;
-      const oldTimeSeconds = (now - 2 * 24 * 60 * 60 * 1000) / 1000;
-      const uuid = "00000000-0000-4000-8000-000000000002";
-      const pendingPath = NodePath.join(attachmentsDir, `pending-${uuid}.png`);
-      const pendingFilePath = NodePath.join(attachmentsDir, `pending-${uuid}-pdf.pdf`);
-      const sidecarPath = `${pendingFilePath}.txt`;
-      const threadPath = NodePath.join(attachmentsDir, `thread-1-${uuid}.png`);
-      const partialPath = NodePath.join(attachmentsDir, `${uuid}.part`);
-      for (const filePath of [pendingPath, pendingFilePath, sidecarPath, threadPath, partialPath]) {
-        NodeFS.writeFileSync(filePath, Buffer.from("pixels"));
-        NodeFS.utimesSync(filePath, oldTimeSeconds, oldTimeSeconds);
-      }
+  effectIt.effect(
+    "removes expired pending and partial files without touching thread attachments",
+    () =>
+      Effect.gen(function* () {
+        const attachmentsDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "t3code-attachment-sweep-"),
+        );
+        try {
+          const now = 1_800_000_000_000;
+          const oldTimeSeconds = (now - 2 * 24 * 60 * 60 * 1000) / 1000;
+          const uuid = "00000000-0000-4000-8000-000000000002";
+          const pendingPath = NodePath.join(attachmentsDir, `pending-${uuid}.png`);
+          const pendingFilePath = NodePath.join(attachmentsDir, `pending-${uuid}-pdf.pdf`);
+          const sidecarPath = `${pendingFilePath}.txt`;
+          const threadPath = NodePath.join(attachmentsDir, `thread-1-${uuid}.png`);
+          const partialPath = NodePath.join(attachmentsDir, `${uuid}.part`);
+          for (const filePath of [
+            pendingPath,
+            pendingFilePath,
+            sidecarPath,
+            threadPath,
+            partialPath,
+          ]) {
+            NodeFS.writeFileSync(filePath, Buffer.from("pixels"));
+            NodeFS.utimesSync(filePath, oldTimeSeconds, oldTimeSeconds);
+          }
 
-      expect(sweepStalePendingAttachments({ attachmentsDir, nowMs: now })).toEqual({ deleted: 4 });
-      expect(NodeFS.existsSync(pendingPath)).toBe(false);
-      expect(NodeFS.existsSync(pendingFilePath)).toBe(false);
-      expect(NodeFS.existsSync(sidecarPath)).toBe(false);
-      expect(NodeFS.existsSync(partialPath)).toBe(false);
-      expect(NodeFS.existsSync(threadPath)).toBe(true);
-    } finally {
-      NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
-    }
-  });
+          expect(yield* sweepStalePendingAttachments({ attachmentsDir, nowMs: now })).toEqual({
+            deleted: 4,
+          });
+          expect(NodeFS.existsSync(pendingPath)).toBe(false);
+          expect(NodeFS.existsSync(pendingFilePath)).toBe(false);
+          expect(NodeFS.existsSync(sidecarPath)).toBe(false);
+          expect(NodeFS.existsSync(partialPath)).toBe(false);
+          expect(NodeFS.existsSync(threadPath)).toBe(true);
+        } finally {
+          NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  effectIt.effect("starts after activation and cancels future sweeps with the scope", () =>
+    Effect.gen(function* () {
+      const activated = yield* Deferred.make<void>();
+      const listed = yield* Deferred.make<void>();
+      let reads = 0;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* startPendingAttachmentSweep("/attachments");
+          expect(reads).toBe(0);
+          yield* Deferred.succeed(activated, undefined);
+          yield* Deferred.await(listed);
+        }).pipe(
+          Effect.provideService(ServerActivation, Deferred.await(activated)),
+          Effect.provide(
+            FileSystem.layerNoop({
+              readDirectory: () =>
+                Effect.sync(() => {
+                  reads += 1;
+                }).pipe(Effect.andThen(Deferred.succeed(listed, undefined)), Effect.as([])),
+            }),
+          ),
+        ),
+      );
+      yield* TestClock.adjust("30 minutes");
+      expect(reads).toBe(1);
+    }),
+  );
 });
 
 describe("threadHtmlRenderAttachmentIds", () => {

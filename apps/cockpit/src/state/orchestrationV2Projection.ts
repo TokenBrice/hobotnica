@@ -31,6 +31,26 @@ const arrayReplacements = new WeakMap<
   WeakMap<ReadonlyArray<unknown>, number>
 >();
 
+// Stable across unrelated replacements, including batches with no intervening selector reads.
+const cachedTurnItemTypes = ["subagent", "secret_request"] as const;
+const turnItemTypeKeys = {
+  subagent: new WeakMap<ReadonlyArray<unknown>, object>(),
+  secret_request: new WeakMap<ReadonlyArray<unknown>, object>(),
+};
+
+export function getProjectionTurnItemTypeKey(
+  items: ReadonlyArray<unknown>,
+  type: (typeof cachedTurnItemTypes)[number],
+): object {
+  const keys = turnItemTypeKeys[type];
+  let key = keys.get(items);
+  if (key === undefined) {
+    key = {};
+    keys.set(items, key);
+  }
+  return key;
+}
+
 export function getProjectionArrayReplacementIndex(
   previous: ReadonlyArray<unknown>,
   next: ReadonlyArray<unknown>,
@@ -42,6 +62,8 @@ function replaceProjectionArrayItem<T>(
   items: ReadonlyArray<T>,
   index: number,
   item: T,
+  previousType: OrchestrationV2TurnItem["type"],
+  nextType: OrchestrationV2TurnItem["type"],
 ): ReadonlyArray<T> {
   const next = items.slice();
   next[index] = item;
@@ -51,6 +73,11 @@ function replaceProjectionArrayItem<T>(
     arrayReplacements.set(items, replacements);
   }
   replacements.set(next, index);
+  for (const type of cachedTurnItemTypes) {
+    if (type !== previousType && type !== nextType) {
+      turnItemTypeKeys[type].set(next, getProjectionTurnItemTypeKey(items, type));
+    }
+  }
   return next;
 }
 
@@ -243,7 +270,13 @@ function upsertVisibleTurnItem(
   ) {
     if (previous.item === item) return rows;
     if (previous.item.ordinal === item.ordinal) {
-      return replaceProjectionArrayItem(rows, index, { ...next, position: previous.position });
+      return replaceProjectionArrayItem(
+        rows,
+        index,
+        { ...next, position: previous.position },
+        previous.item.type,
+        item.type,
+      );
     }
   }
   if (
@@ -454,8 +487,8 @@ export function applyOrchestrationV2ProjectionEvent(
       while (itemIndex >= 0 && projection.turnItems[itemIndex]!.id !== payload.id) {
         itemIndex -= 1;
       }
-      const deferredWork =
-        itemIndex === -1 ? undefined : projection.turnItems[itemIndex]?.deferredWork;
+      const previous = projection.turnItems[itemIndex];
+      const deferredWork = previous?.deferredWork;
       if (deferredWork !== undefined) payload = { ...payload, deferredWork };
       if (
         partialTimeline &&
@@ -465,13 +498,18 @@ export function applyOrchestrationV2ProjectionEvent(
         return projection;
       }
       const turnItems =
-        itemIndex === -1
+        previous === undefined
           ? [...projection.turnItems, payload]
-          : replaceProjectionArrayItem(projection.turnItems, itemIndex, payload);
+          : replaceProjectionArrayItem(
+              projection.turnItems,
+              itemIndex,
+              payload,
+              previous.type,
+              payload.type,
+            );
       const next = { ...base, turnItems };
       // Only interrupt requests can change another item's visibility. Streaming
       // text/tool updates must not recheck every row against every run.
-      const previous = itemIndex === -1 ? undefined : projection.turnItems[itemIndex];
       const visible =
         payload.type === "run_interrupt_request" || previous?.type === "run_interrupt_request"
           ? { ...next, visibleTurnItems: activeVisibleTurnItems(next) }

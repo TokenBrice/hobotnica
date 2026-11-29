@@ -24,6 +24,7 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
@@ -258,6 +259,11 @@ export interface EventSinkV2Shape {
     /** Bound RPC subscribers; internal workers must not drop their subscription under load. */
     readonly bounded?: boolean;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
+  /** Listeners enqueue work synchronously after commit, without a global event subscription. */
+  readonly listen: <Type extends OrchestrationV2DomainEvent["type"]>(
+    type: Type,
+    listener: (event: OrchestrationV2DomainEvent & { readonly type: Type }) => void,
+  ) => Effect.Effect<void, never, Scope.Scope>;
   readonly latestSequence: (input?: {
     readonly threadId?: ThreadId;
   }) => Effect.Effect<number, EventSinkV2Error>;
@@ -269,6 +275,42 @@ export interface EventSinkV2Shape {
 export class EventSinkV2 extends Context.Service<EventSinkV2, EventSinkV2Shape>()(
   "hobotnica/orchestration-v2/EventSink/EventSinkV2",
 ) {}
+
+export function makeThreadEventRoutes() {
+  const routes = new Map<
+    ThreadId,
+    { readonly pubsub: PubSub.PubSub<OrchestrationV2StoredEvent>; subscribers: number }
+  >();
+  const subscribe = (threadId: ThreadId) =>
+    Effect.acquireRelease(
+      Effect.gen(function* () {
+        const existing = routes.get(threadId);
+        if (existing !== undefined) {
+          existing.subscribers += 1;
+          return existing.pubsub;
+        }
+        const created = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
+        const route = routes.get(threadId) ?? { pubsub: created, subscribers: 0 };
+        route.subscribers += 1;
+        routes.set(threadId, route);
+        return route.pubsub;
+      }),
+      () =>
+        Effect.sync(() => {
+          const route = routes.get(threadId)!;
+          route.subscribers -= 1;
+          if (route.subscribers === 0) routes.delete(threadId);
+        }),
+    ).pipe(Effect.flatMap(PubSub.subscribe));
+  const publish = Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2StoredEvent>) {
+    if (routes.size === 0) return;
+    for (const stored of events) {
+      const route = routes.get(stored.event.threadId);
+      if (route !== undefined) yield* PubSub.publish(route.pubsub, stored);
+    }
+  });
+  return { subscribe, publish, has: (threadId: ThreadId) => routes.has(threadId) };
+}
 
 const layerBase: Layer.Layer<
   EventSinkV2,
@@ -293,6 +335,28 @@ const layerBase: Layer.Layer<
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
+    const threadRoutes = makeThreadEventRoutes();
+    const listeners = new Map<
+      OrchestrationV2DomainEvent["type"],
+      Set<(event: OrchestrationV2DomainEvent) => void>
+    >();
+    const listen: EventSinkV2Shape["listen"] = (type, listener) => {
+      const notify = (event: OrchestrationV2DomainEvent) =>
+        listener(event as Parameters<typeof listener>[0]);
+      return Effect.acquireRelease(
+        Effect.sync(() => {
+          const registered = listeners.get(type) ?? new Set();
+          registered.add(notify);
+          listeners.set(type, registered);
+          return registered;
+        }),
+        (registered) =>
+          Effect.sync(() => {
+            registered.delete(notify);
+            if (registered.size === 0) listeners.delete(type);
+          }),
+      ).pipe(Effect.asVoid);
+    };
     const liveEventsByType = new Map<
       OrchestrationV2DomainEvent["type"],
       PubSub.PubSub<OrchestrationV2StoredEvent>
@@ -306,6 +370,23 @@ const layerBase: Layer.Layer<
             pubsub,
             events.filter((stored) => stored.event.type === type),
           );
+        }
+        yield* threadRoutes.publish(events);
+        for (const { event } of events) {
+          for (const notify of listeners.get(event.type) ?? []) {
+            yield* Effect.try({
+              try: () => notify(event),
+              catch: (cause) => ({ cause }),
+            }).pipe(
+              Effect.catch(({ cause }) =>
+                Effect.logWarning("orchestration-v2.event-listener-failed", {
+                  eventType: event.type,
+                  eventId: event.id,
+                  cause,
+                }),
+              ),
+            );
+          }
         }
       });
     const runOutcomes = makeRunOutcomeRecorder((threadId) =>
@@ -1035,7 +1116,8 @@ const layerBase: Layer.Layer<
       return Stream.unwrap(
         Effect.gen(function* () {
           let pubsub = liveEvents;
-          if (input?.eventType !== undefined) {
+          const threadId = input?.threadId;
+          if (threadId === undefined && input?.eventType !== undefined) {
             const existing = liveEventsByType.get(input.eventType);
             if (existing !== undefined) {
               pubsub = existing;
@@ -1045,18 +1127,23 @@ const layerBase: Layer.Layer<
               liveEventsByType.set(input.eventType, pubsub);
             }
           }
+          const subscribe =
+            threadId === undefined ? PubSub.subscribe(pubsub) : threadRoutes.subscribe(threadId);
+          const latestSequence = eventStore.latestSequence(
+            threadId === undefined ? undefined : { threadId },
+          );
           if (input?.bounded === true) {
             return replayAndBufferProjectedLiveEvents({
-              subscribe: PubSub.subscribe(pubsub),
-              latestSequence: eventStore.latestSequence(),
+              subscribe,
+              latestSequence,
               afterSequence,
               filter: matches,
               replay,
               project: projectStoredEventForWire,
             });
           }
-          const subscription = yield* PubSub.subscribe(pubsub);
-          const highWater = yield* eventStore.latestSequence();
+          const subscription = yield* subscribe;
+          const highWater = yield* latestSequence;
           const live = Stream.fromSubscription(subscription).pipe(
             Stream.filter((stored) => stored.sequence > Math.max(highWater, afterSequence)),
             Stream.filter(matches),
@@ -1284,6 +1371,7 @@ const layerBase: Layer.Layer<
               new EventSinkWriteError({ commandId: input.commandId, eventCount: 0, cause }),
           ),
         ),
+      listen,
       stream: (input) =>
         stream(input).pipe(
           Stream.mapError(

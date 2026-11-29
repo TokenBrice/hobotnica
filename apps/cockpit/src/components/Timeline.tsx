@@ -6,7 +6,6 @@ import type {
   WireOrchestrationV2PlanStep,
   WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2Run,
-  WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2UserMessageTurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -27,12 +26,14 @@ import {
 import {
   Suspense,
   memo,
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 
 import {
@@ -49,7 +50,7 @@ import {
   groupFleetAgentsByWave,
   isCapabilitiesLookupToolItem,
   matchDelegationToolToWave,
-  selectFleetAgentsForThread,
+  selectThreadFleet,
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
@@ -57,7 +58,7 @@ import { summarizeFleet } from "../state/subagentFormat.ts";
 import { selectActiveRun, selectStickyTodoPlan } from "../state/threadSync.ts";
 import { CommandRow } from "./CommandRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
-import { MarkdownContent } from "./MarkdownContent.tsx";
+import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 
 const DelegationWaveCard = retryableLazy(() =>
@@ -69,6 +70,9 @@ const RunControlBar = retryableLazy(() =>
 );
 
 const FOLLOW_BOTTOM_EPSILON_PX = 4;
+const SHOW_EARLIER_THRESHOLD_PX = 4;
+const LIVE_ROW_LIMIT = 600;
+const ROW_BATCH_SIZE = 32;
 const JUMP_LATEST_THRESHOLD_PX = 160;
 const SCROLL_PERSIST_DEBOUNCE_MS = 250;
 const BASE_STREAM_SIDE_PADDING_PX = 16;
@@ -76,7 +80,6 @@ const USER_MESSAGE_COLLAPSE_CHAR_THRESHOLD = 600;
 const USER_MESSAGE_COLLAPSE_LINE_THRESHOLD = 9;
 const USER_MESSAGE_COLLAPSE_MAX_PX = 176;
 const USER_MESSAGE_LINE_HEIGHT_PX = 22;
-const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 
 export interface TimelineProps {
   readonly threadId: string;
@@ -842,7 +845,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
   threadId,
   rows,
   projectRoot,
-  planDeltaByKey,
+  planDeltaLabels,
   spacingClass,
   onJumpToPlan,
   onOpenImage,
@@ -851,7 +854,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
   readonly threadId: string;
   readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
   readonly projectRoot: string | null;
-  readonly planDeltaByKey: ReadonlyMap<string, string>;
+  readonly planDeltaLabels: ReadonlyArray<string | undefined>;
   readonly spacingClass: string;
   readonly onJumpToPlan: () => void;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
@@ -908,7 +911,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
 
       {expanded ? (
         <div className="mt-0.5 ml-[13px] space-y-0.5 border-l border-[var(--hairline-subtle)] pl-3">
-          {rows.map((row) => {
+          {rows.map((row, index) => {
             const owningThreadId = row.sourceThreadId || row.item.threadId || threadId;
             const rowKey = `${row.sourceThreadId}:${row.sourceItemId}`;
             return (
@@ -918,7 +921,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
                 sourceThreadId={row.sourceThreadId}
                 item={row.item}
                 projectRoot={projectRoot}
-                planDeltaLabel={planDeltaByKey.get(rowKey)}
+                planDeltaLabel={planDeltaLabels[index]}
                 onJumpToPlan={row.item.type === "todo_list" ? onJumpToPlan : undefined}
                 onOpenImage={onOpenImage}
                 onForwardedShortcut={onForwardedShortcut}
@@ -937,10 +940,12 @@ type RawDisplayEntry =
       readonly key: string;
       readonly row: WireOrchestrationV2ProjectedTurnItem;
       readonly isNarration: boolean;
+      readonly planDeltaLabel: string | undefined;
     }
   | {
       readonly kind: "wave";
       readonly key: string;
+      readonly row: WireOrchestrationV2ProjectedTurnItem;
       readonly wave: FleetWaveGroup;
       readonly deferredRows: Array<WireOrchestrationV2ProjectedTurnItem>;
       readonly foldedDelegationTools: Array<WireOrchestrationV2DynamicToolTurnItem>;
@@ -952,7 +957,88 @@ type TimelineDisplayEntry =
       readonly kind: "tool_group";
       readonly key: string;
       readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
+      readonly planDeltaLabels: ReadonlyArray<string | undefined>;
     };
+
+function sameItems<T>(previous: ReadonlyArray<T>, next: ReadonlyArray<T>): boolean {
+  return previous.length === next.length && previous.every((item, index) => item === next[index]);
+}
+
+function sameDisplayEntry(previous: TimelineDisplayEntry, next: TimelineDisplayEntry): boolean {
+  if (previous === next) return true;
+  if (previous.key !== next.key || previous.kind !== next.kind) return false;
+  switch (previous.kind) {
+    case "row":
+      return (
+        next.kind === "row" &&
+        previous.row === next.row &&
+        previous.isNarration === next.isNarration &&
+        previous.planDeltaLabel === next.planDeltaLabel
+      );
+    case "tool_group":
+      return (
+        next.kind === "tool_group" &&
+        previous.rows === next.rows &&
+        previous.planDeltaLabels === next.planDeltaLabels
+      );
+    case "wave":
+      return (
+        next.kind === "wave" &&
+        previous.wave === next.wave &&
+        sameItems(previous.deferredRows, next.deferredRows) &&
+        sameItems(previous.foldedDelegationTools, next.foldedDelegationTools)
+      );
+  }
+}
+
+function classifyNarration(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>) {
+  const narrationKeys = new Set<string>();
+  let nextWork = rows.length;
+  let nextRunIndex = rows.length;
+  let nextDifferentRun = rows.length;
+  let nextRunId: string | null = null;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const { item, sourceThreadId, sourceItemId } = rows[index]!;
+    if (item.type === "user_message") {
+      nextWork = nextRunIndex = nextDifferentRun = rows.length;
+      nextRunId = null;
+      continue;
+    }
+    if (item.type === "assistant_message") {
+      const runBoundary =
+        item.runId === null
+          ? rows.length
+          : item.runId === nextRunId
+            ? nextDifferentRun
+            : nextRunIndex;
+      if (
+        item.phase === "commentary" ||
+        (item.phase !== "final_answer" && nextWork < runBoundary)
+      ) {
+        narrationKeys.add(`${sourceThreadId}:${sourceItemId}`);
+      }
+    }
+    switch (item.type) {
+      case "command_execution":
+      case "file_change":
+      case "file_search":
+      case "web_search":
+      case "dynamic_tool":
+      case "subagent":
+      case "reasoning":
+      case "todo_list":
+      case "proposed_plan":
+        nextWork = index;
+        break;
+    }
+    if (item.runId !== null) {
+      if (item.runId !== nextRunId) nextDifferentRun = nextRunIndex;
+      nextRunId = item.runId;
+      nextRunIndex = index;
+    }
+  }
+  return narrationKeys;
+}
 
 function isGroupableCompletedToolRow(row: WireOrchestrationV2ProjectedTurnItem): boolean {
   const { item } = row;
@@ -997,7 +1083,31 @@ function resolveSpacingClass(
   return "mt-0.5";
 }
 
-export function Timeline({
+const TimelineRowBatch = memo(
+  function TimelineRowBatch({
+    entries,
+    firstSpacing,
+    renderEntry,
+  }: {
+    readonly entries: ReadonlyArray<TimelineDisplayEntry>;
+    readonly firstSpacing: string;
+    readonly renderEntry: (entry: TimelineDisplayEntry, spacingClass: string) => ReactNode;
+  }) {
+    return entries.map((entry, index) =>
+      renderEntry(
+        entry,
+        index === 0 ? firstSpacing : resolveSpacingClass(entry, entries[index - 1]),
+      ),
+    );
+  },
+  (previous, next) =>
+    previous.renderEntry === next.renderEntry &&
+    previous.firstSpacing === next.firstSpacing &&
+    previous.entries.length === next.entries.length &&
+    previous.entries.every((entry, index) => sameDisplayEntry(entry, next.entries[index]!)),
+);
+
+export const Timeline = memo(function Timeline({
   threadId,
   fleetVisible = false,
   rightColumnVisible,
@@ -1011,11 +1121,8 @@ export function Timeline({
     (state) => state.activeThread.loadingDeferredWorkCursors,
   );
   const activeThreadError = useCockpitStore((state) => state.activeThread.error);
-  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
-  const threadSubagentsEntries = useCockpitStore(
-    (state) => state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES,
-  );
+  const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
   const projectRoot = useCockpitStore((state) => {
     const proj = state.activeThread.projection;
@@ -1044,6 +1151,8 @@ export function Timeline({
     readonly previousFirstKey: string | null;
     settled: boolean;
   } | null>(null);
+  const lastHiddenCountRef = useRef(0);
+  const lastVisibleLimitRef = useRef(LIVE_ROW_LIMIT);
   const restoredForThreadRef = useRef<string | null>(null);
   const lastContentSignatureRef = useRef<string>("");
   const showJumpLatestRef = useRef(false);
@@ -1057,6 +1166,17 @@ export function Timeline({
 
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [hasNewActivity, setHasNewActivity] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(LIVE_ROW_LIMIT);
+  const [toolGroups] = useState(
+    () =>
+      new WeakMap<
+        WireOrchestrationV2ProjectedTurnItem,
+        Extract<TimelineDisplayEntry, { kind: "tool_group" }>
+      >(),
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prefetches the lazy Markdown renderer during browser idle time and cancels the schedule on unmount
+  useEffect(scheduleWordsMarkdownPrefetch, []);
 
   const syncScrollbarGutter = useCallback((el: HTMLDivElement) => {
     const gutter = Math.max(0, (el.offsetWidth - el.clientWidth) / 2);
@@ -1082,17 +1202,6 @@ export function Timeline({
     }
     return map;
   }, [projection?.runs]);
-
-  const fleetAgents = useMemo(
-    () =>
-      selectFleetAgentsForThread({
-        threadId,
-        telemetryByKey: subagentTelemetryByKey,
-        summaries: threadSubagentsEntries,
-        projection,
-      }),
-    [projection, subagentTelemetryByKey, threadId, threadSubagentsEntries],
-  );
 
   const fleetWaves = useMemo(
     () => groupFleetAgentsByWave(fleetAgents, "all", threadsById),
@@ -1135,42 +1244,7 @@ export function Timeline({
     return deltas;
   }, [visibleRows]);
 
-  const narrationKeys = useMemo(() => {
-    const result = new Set<string>();
-    for (let i = 0; i < visibleRows.length; i += 1) {
-      const row = visibleRows[i]!;
-      if (row.item.type !== "assistant_message") continue;
-      const key = `${row.sourceThreadId}:${row.sourceItemId}`;
-      if (row.item.phase === "commentary") {
-        result.add(key);
-        continue;
-      }
-      if (row.item.phase === "final_answer") {
-        continue;
-      }
-      const runId = row.item.runId;
-      for (let j = i + 1; j < visibleRows.length; j += 1) {
-        const later = visibleRows[j]!.item;
-        if (later.type === "user_message") break;
-        if (runId !== null && later.runId !== null && later.runId !== runId) break;
-        if (
-          later.type === "command_execution" ||
-          later.type === "file_change" ||
-          later.type === "file_search" ||
-          later.type === "web_search" ||
-          later.type === "dynamic_tool" ||
-          later.type === "subagent" ||
-          later.type === "reasoning" ||
-          later.type === "todo_list" ||
-          later.type === "proposed_plan"
-        ) {
-          result.add(key);
-          break;
-        }
-      }
-    }
-    return result;
-  }, [visibleRows]);
+  const narrationKeys = useMemo(() => classifyNarration(visibleRows), [visibleRows]);
 
   const displayEntries = useMemo<ReadonlyArray<TimelineDisplayEntry>>(() => {
     const rawEntries: RawDisplayEntry[] = [];
@@ -1196,6 +1270,7 @@ export function Timeline({
           const waveEntry: Extract<RawDisplayEntry, { kind: "wave" }> = {
             kind: "wave",
             key: `wave:${wave.waveId}:${row.sourceThreadId}:${row.sourceItemId}`,
+            row,
             wave,
             deferredRows: row.item.deferredWork !== undefined ? [row] : [],
             foldedDelegationTools: [],
@@ -1220,6 +1295,7 @@ export function Timeline({
           const waveEntry: Extract<RawDisplayEntry, { kind: "wave" }> = {
             kind: "wave",
             key: `wave:${matchedWave.waveId}:${row.sourceThreadId}:${row.sourceItemId}`,
+            row,
             wave: matchedWave,
             deferredRows: row.item.deferredWork !== undefined ? [row] : [],
             foldedDelegationTools: [row.item],
@@ -1236,6 +1312,7 @@ export function Timeline({
         key,
         row,
         isNarration: narrationKeys.has(key),
+        planDeltaLabel: planDeltaByKey.get(key),
       });
     }
 
@@ -1252,11 +1329,31 @@ export function Timeline({
         grouped.push(toolRun[0]!);
       } else {
         const first = toolRun[0]!;
-        grouped.push({
-          kind: "tool_group",
-          key: `tool-group:${first.row.sourceThreadId}:${first.row.sourceItemId}`,
-          rows: toolRun.map((entry) => entry.row),
-        });
+        const previous = toolGroups.get(first.row);
+        const sameLength = previous?.rows.length === toolRun.length;
+        const rows =
+          sameLength && toolRun.every(({ row }, index) => row === previous.rows[index])
+            ? previous.rows
+            : toolRun.map((entry) => entry.row);
+        const planDeltaLabels =
+          sameLength &&
+          toolRun.every(
+            ({ planDeltaLabel }, index) => planDeltaLabel === previous.planDeltaLabels[index],
+          )
+            ? previous.planDeltaLabels
+            : toolRun.map((entry) => entry.planDeltaLabel);
+        if (previous?.rows === rows && previous.planDeltaLabels === planDeltaLabels) {
+          grouped.push(previous);
+        } else {
+          const group = {
+            kind: "tool_group" as const,
+            key: `tool-group:${first.key}`,
+            rows,
+            planDeltaLabels,
+          };
+          toolGroups.set(first.row, group);
+          grouped.push(group);
+        }
       }
       toolRun = [];
     };
@@ -1272,7 +1369,15 @@ export function Timeline({
     flushToolRun();
 
     return grouped;
-  }, [delegationWaveLookups, narrationKeys, showRawDelegationTools, visibleRows, waveByTurnItemId]);
+  }, [
+    delegationWaveLookups,
+    narrationKeys,
+    planDeltaByKey,
+    showRawDelegationTools,
+    toolGroups,
+    visibleRows,
+    waveByTurnItemId,
+  ]);
 
   const firstRow = visibleRows[0];
   const lastRow = visibleRows.at(-1);
@@ -1310,6 +1415,8 @@ export function Timeline({
       }),
     [visibleRows],
   );
+
+  const hiddenCount = Math.max(0, displayEntries.length - visibleLimit);
 
   const flushPendingScrollPersist = useCallback(() => {
     if (persistTimerRef.current !== null) {
@@ -1353,6 +1460,8 @@ export function Timeline({
       restoredForThreadRef.current = threadId;
       pendingPrependAnchorRef.current = null;
       lastContentSignatureRef.current = contentSignature;
+      lastHiddenCountRef.current = hiddenCount;
+      lastVisibleLimitRef.current = visibleLimit;
       const initialPersisted = useCockpitStore.getState().scrollByThreadId[threadId] ?? null;
       if (initialPersisted && !initialPersisted.followBottom) {
         el.scrollTop = initialPersisted.scrollTop;
@@ -1387,10 +1496,19 @@ export function Timeline({
       return;
     }
 
+    const previousHiddenCount = lastHiddenCountRef.current;
+    lastHiddenCountRef.current = hiddenCount;
+    const windowExpanded = visibleLimit > lastVisibleLimitRef.current;
+    lastVisibleLimitRef.current = visibleLimit;
+
     const prependAnchor = pendingPrependAnchorRef.current;
     if (prependAnchor !== null) {
       const prepended = firstRowKey.length > 0 && firstRowKey !== prependAnchor.previousFirstKey;
       if (prepended) {
+        if (hiddenCount > 0) {
+          setVisibleLimit(displayEntries.length);
+          return;
+        }
         pendingPrependAnchorRef.current = null;
         lastContentSignatureRef.current = contentSignature;
         const nextHeight = el.scrollHeight;
@@ -1406,25 +1524,36 @@ export function Timeline({
       }
     }
 
-    if (lastContentSignatureRef.current === contentSignature) return;
+    const contentChanged = lastContentSignatureRef.current !== contentSignature;
+    if (!contentChanged && previousHiddenCount === hiddenCount && !windowExpanded) return;
     lastContentSignatureRef.current = contentSignature;
 
-    if (scrollStateRef.current.isFollowingBottom) {
+    if (windowExpanded && !scrollStateRef.current.isFollowingBottom) {
+      const { scrollTop, lastScrollHeight } = scrollStateRef.current;
+      el.scrollTop = scrollTop + Math.max(0, el.scrollHeight - lastScrollHeight);
+      scrollStateRef.current.scrollTop = el.scrollTop;
+      if (pendingPersistRef.current !== null) {
+        pendingPersistRef.current = { ...pendingPersistRef.current, scrollTop: el.scrollTop };
+      }
+    } else if (scrollStateRef.current.isFollowingBottom) {
       const bottomTop = Math.max(0, el.scrollHeight - el.clientHeight);
       el.scrollTop = bottomTop;
       scrollStateRef.current.scrollTop = bottomTop;
-    } else if (showJumpLatestRef.current && !hasNewActivityRef.current) {
+    } else if (contentChanged && showJumpLatestRef.current && !hasNewActivityRef.current) {
       hasNewActivityRef.current = true;
       setHasNewActivity(true);
     }
     scrollStateRef.current.lastScrollHeight = el.scrollHeight;
   }, [
     contentSignature,
+    displayEntries.length,
     firstRowKey,
     hasProjection,
+    hiddenCount,
     loadingOlderHistory,
     syncScrollbarGutter,
     threadId,
+    visibleLimit,
   ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-pins scroll bottom and keeps scrollbar gutter aligned without React re-renders
@@ -1452,6 +1581,16 @@ export function Timeline({
     };
   }, [syncScrollbarGutter]);
 
+  const handleShowEarlier = useCallback(() => {
+    const el = scrollerRef.current;
+    if (hiddenCount === 0 || el === null) return;
+    scrollStateRef.current.scrollTop = el.scrollTop;
+    scrollStateRef.current.lastScrollHeight = el.scrollHeight;
+    startTransition(() => {
+      setVisibleLimit((limit) => Math.max(limit, visibleLimit + LIVE_ROW_LIMIT));
+    });
+  }, [hiddenCount, visibleLimit]);
+
   const handleScroll = useCallback(() => {
     const el = scrollerRef.current;
     if (!el) return;
@@ -1459,6 +1598,9 @@ export function Timeline({
     const isFollowingBottom = distanceFromBottom <= FOLLOW_BOTTOM_EPSILON_PX;
     const shouldShowJumpLatest = distanceFromBottom > JUMP_LATEST_THRESHOLD_PX;
     const roundedScrollTop = Math.max(0, Math.round(el.scrollTop));
+    const reachedTop =
+      roundedScrollTop <= SHOW_EARLIER_THRESHOLD_PX &&
+      roundedScrollTop < scrollStateRef.current.scrollTop;
 
     scrollStateRef.current.scrollTop = roundedScrollTop;
     scrollStateRef.current.isFollowingBottom = isFollowingBottom;
@@ -1484,7 +1626,8 @@ export function Timeline({
     persistTimerRef.current = setTimeout(() => {
       flushPendingScrollPersist();
     }, SCROLL_PERSIST_DEBOUNCE_MS);
-  }, [flushPendingScrollPersist, threadId]);
+    if (reachedTop && !isFollowingBottom) handleShowEarlier();
+  }, [flushPendingScrollPersist, handleShowEarlier, threadId]);
 
   const handleJumpToLatest = useCallback(() => {
     const el = scrollerRef.current;
@@ -1579,6 +1722,147 @@ export function Timeline({
   const jumpButtonHasActivity = hasNewActivity;
   const effectiveRightColumnVisible = rightColumnVisible ?? fleetVisible;
 
+  const renderEntry = useCallback(
+    (entry: TimelineDisplayEntry, spacingClass: string) => {
+      if (entry.kind === "wave") {
+        return (
+          <div key={entry.key} className={`timeline-item space-y-1.5 ${spacingClass}`.trim()}>
+            <PanelErrorBoundary panelName="Delegation Wave" inline={true}>
+              <Suspense fallback={null}>
+                <DelegationWaveCard
+                  threadId={threadId}
+                  wave={entry.wave}
+                  fleetVisible={effectiveRightColumnVisible}
+                  foldedDelegationTools={entry.foldedDelegationTools}
+                />
+              </Suspense>
+            </PanelErrorBoundary>
+            {entry.deferredRows.map((deferredRow) => {
+              const deferred = deferredRow.item.deferredWork;
+              if (deferred === undefined) return null;
+              const loadingDeferred = loadingDeferredWorkCursors[deferred.cursor] === true;
+              return (
+                <DeferredWorkDivider
+                  key={`deferred:${deferredRow.sourceThreadId}:${deferredRow.sourceItemId}`}
+                  itemCount={deferred.itemCount}
+                  loading={loadingDeferred}
+                  onExpand={() =>
+                    handleExpandDeferredWork(deferred.cursor, deferredRow.sourceItemId)
+                  }
+                />
+              );
+            })}
+          </div>
+        );
+      }
+
+      if (entry.kind === "tool_group") {
+        const updatedAt = entry.rows.reduce(
+          (newest, { item }) => (item.updatedAt > newest ? item.updatedAt : newest),
+          "",
+        );
+        return (
+          <PanelErrorBoundary
+            key={entry.key}
+            panelName="Tool group"
+            inline={true}
+            resetKey={updatedAt}
+          >
+            <WorkLogGroupRow
+              threadId={threadId}
+              rows={entry.rows}
+              projectRoot={projectRoot}
+              planDeltaLabels={entry.planDeltaLabels}
+              spacingClass={spacingClass}
+              onJumpToPlan={handleJumpToPlan}
+              onOpenImage={onOpenImage}
+              onForwardedShortcut={onForwardedShortcut}
+            />
+          </PanelErrorBoundary>
+        );
+      }
+
+      const { row, isNarration } = entry;
+      const deferred = row.item.deferredWork;
+      const loadingDeferred =
+        deferred !== undefined && loadingDeferredWorkCursors[deferred.cursor] === true;
+      const workedDuration =
+        row.item.type === "assistant_message" && !isNarration
+          ? formatWorkedDuration(
+              row.item,
+              row.item.runId !== null ? (runsById.get(row.item.runId) ?? null) : null,
+            )
+          : null;
+
+      return (
+        <PanelErrorBoundary
+          key={entry.key}
+          panelName="Message"
+          inline={true}
+          resetKey={row.item.updatedAt}
+        >
+          <TimelineRow
+            threadId={threadId}
+            row={row}
+            projectRoot={projectRoot}
+            providerColorVar={providerColorVar}
+            showRawDelegationTools={showRawDelegationTools}
+            isNarration={isNarration}
+            workedDuration={workedDuration}
+            planDeltaLabel={entry.planDeltaLabel}
+            spacingClass={spacingClass}
+            loadingDeferred={loadingDeferred}
+            onJumpToPlan={handleJumpToPlan}
+            onExpandDeferredWork={handleExpandDeferredWork}
+            onOpenImage={onOpenImage}
+            onForwardedShortcut={onForwardedShortcut}
+          />
+        </PanelErrorBoundary>
+      );
+    },
+    [
+      effectiveRightColumnVisible,
+      handleExpandDeferredWork,
+      handleJumpToPlan,
+      loadingDeferredWorkCursors,
+      onForwardedShortcut,
+      onOpenImage,
+      projectRoot,
+      providerColorVar,
+      runsById,
+      showRawDelegationTools,
+      threadId,
+    ],
+  );
+
+  // Stable ordinal boundaries keep settled batches mounted when the live tail grows or history is prepended.
+  const batches = useMemo(() => {
+    const batches: Array<{ key: string; entries: TimelineDisplayEntry[]; firstSpacing: string }> =
+      [];
+    const occurrences = new Map<string, number>();
+    let currentBucket: string | undefined;
+    for (let index = hiddenCount; index < displayEntries.length; index += 1) {
+      const entry = displayEntries[index]!;
+      const row = entry.kind === "tool_group" ? entry.rows[0]! : entry.row;
+      const bucket = `${row.sourceThreadId}:${Math.floor(row.item.ordinal / ROW_BATCH_SIZE)}`;
+      if (bucket !== currentBucket) {
+        const occurrence = occurrences.get(bucket) ?? 0;
+        occurrences.set(bucket, occurrence + 1);
+        currentBucket = bucket;
+        batches.push({
+          key: `${bucket}:${occurrence}`,
+          entries: [],
+          firstSpacing: resolveSpacingClass(
+            entry,
+            index === hiddenCount ? undefined : displayEntries[index - 1],
+          ),
+        });
+      }
+      batches.at(-1)!.entries.push(entry);
+    }
+    return batches;
+  }, [displayEntries, hiddenCount]);
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {shouldMountRunControlBar ? (
@@ -1600,7 +1884,7 @@ export function Timeline({
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
       >
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--stream-measure)]">
-          {hasMoreHistory ? (
+          {hasMoreHistory && hiddenCount === 0 ? (
             <div className="flex justify-center pb-3">
               <button
                 type="button"
@@ -1610,6 +1894,19 @@ export function Timeline({
               >
                 <History className="h-3.5 w-3.5" />
                 {loadingOlderHistory ? "Loading earlier history..." : "Load earlier history"}
+              </button>
+            </div>
+          ) : null}
+
+          {hiddenCount > 0 ? (
+            <div className="flex justify-center pb-3">
+              <button
+                type="button"
+                onClick={handleShowEarlier}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              >
+                <History className="h-3.5 w-3.5" />
+                Show earlier {hiddenCount} {hiddenCount === 1 ? "item" : "items"}
               </button>
             </div>
           ) : null}
@@ -1627,109 +1924,14 @@ export function Timeline({
               No messages on this thread yet. Send a prompt below to start.
             </div>
           ) : (
-            displayEntries.map((entry, index) => {
-              const previousEntry = index > 0 ? displayEntries[index - 1] : undefined;
-              const spacingClass = resolveSpacingClass(entry, previousEntry);
-
-              if (entry.kind === "wave") {
-                return (
-                  <div
-                    key={entry.key}
-                    className={`timeline-item space-y-1.5 ${spacingClass}`.trim()}
-                  >
-                    <PanelErrorBoundary panelName="Delegation Wave" inline={true}>
-                      <Suspense fallback={null}>
-                        <DelegationWaveCard
-                          threadId={threadId}
-                          wave={entry.wave}
-                          fleetVisible={effectiveRightColumnVisible}
-                          foldedDelegationTools={entry.foldedDelegationTools}
-                        />
-                      </Suspense>
-                    </PanelErrorBoundary>
-                    {entry.deferredRows.map((deferredRow) => {
-                      const deferred = deferredRow.item.deferredWork;
-                      if (deferred === undefined) return null;
-                      const loadingDeferred = loadingDeferredWorkCursors[deferred.cursor] === true;
-                      return (
-                        <DeferredWorkDivider
-                          key={`deferred:${deferredRow.sourceThreadId}:${deferredRow.sourceItemId}`}
-                          itemCount={deferred.itemCount}
-                          loading={loadingDeferred}
-                          onExpand={() =>
-                            handleExpandDeferredWork(deferred.cursor, deferredRow.sourceItemId)
-                          }
-                        />
-                      );
-                    })}
-                  </div>
-                );
-              }
-
-              if (entry.kind === "tool_group") {
-                const updatedAt = entry.rows.reduce(
-                  (newest, { item }) => (item.updatedAt > newest ? item.updatedAt : newest),
-                  "",
-                );
-                return (
-                  <PanelErrorBoundary
-                    key={entry.key}
-                    panelName="Tool group"
-                    inline={true}
-                    resetKey={updatedAt}
-                  >
-                    <WorkLogGroupRow
-                      threadId={threadId}
-                      rows={entry.rows}
-                      projectRoot={projectRoot}
-                      planDeltaByKey={planDeltaByKey}
-                      spacingClass={spacingClass}
-                      onJumpToPlan={handleJumpToPlan}
-                      onOpenImage={onOpenImage}
-                      onForwardedShortcut={onForwardedShortcut}
-                    />
-                  </PanelErrorBoundary>
-                );
-              }
-
-              const { row, isNarration } = entry;
-              const deferred = row.item.deferredWork;
-              const loadingDeferred =
-                deferred !== undefined && loadingDeferredWorkCursors[deferred.cursor] === true;
-              const workedDuration =
-                row.item.type === "assistant_message" && !isNarration
-                  ? formatWorkedDuration(
-                      row.item,
-                      row.item.runId !== null ? (runsById.get(row.item.runId) ?? null) : null,
-                    )
-                  : null;
-
-              return (
-                <PanelErrorBoundary
-                  key={entry.key}
-                  panelName="Message"
-                  inline={true}
-                  resetKey={row.item.updatedAt}
-                >
-                  <TimelineRow
-                    threadId={threadId}
-                    row={row}
-                    projectRoot={projectRoot}
-                    providerColorVar={providerColorVar}
-                    showRawDelegationTools={showRawDelegationTools}
-                    isNarration={isNarration}
-                    workedDuration={workedDuration}
-                    planDeltaLabel={planDeltaByKey.get(entry.key)}
-                    spacingClass={spacingClass}
-                    loadingDeferred={loadingDeferred}
-                    onJumpToPlan={handleJumpToPlan}
-                    onExpandDeferredWork={handleExpandDeferredWork}
-                    onOpenImage={onOpenImage}
-                    onForwardedShortcut={onForwardedShortcut}
-                  />
-                </PanelErrorBoundary>
-              );
-            })
+            batches.map(({ key, entries, firstSpacing }) => (
+              <TimelineRowBatch
+                key={key}
+                entries={entries}
+                firstSpacing={firstSpacing}
+                renderEntry={renderEntry}
+              />
+            ))
           )}
 
           {deadAirStatus !== null ? (
@@ -1782,4 +1984,4 @@ export function Timeline({
       ) : null}
     </div>
   );
-}
+});

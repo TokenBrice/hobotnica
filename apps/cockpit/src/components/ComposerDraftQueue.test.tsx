@@ -1500,6 +1500,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         completedAt: null,
         contextHandoffId: null,
       };
+      const readActivityItemType = vi.fn(() => "command_execution" as const);
       const projection: WireOrchestrationV2ThreadProjection = {
         ...makeBaseProjection("thread-live"),
         runs: [runningRun],
@@ -1519,7 +1520,9 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
               nativeItemRef: null,
               parentItemId: null,
               ordinal: 1,
-              type: "command_execution",
+              get type() {
+                return readActivityItemType();
+              },
               status: "running",
               title: "Running unit tests",
               input: "vp test run",
@@ -1565,6 +1568,8 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
 
       // Above-composer status strip displays latest activity and circular red Stop CTA when draft is empty.
       expect(container.textContent).toContain("Running unit tests");
+      expect(readActivityItemType).toHaveBeenCalled();
+      readActivityItemType.mockClear();
       const stopBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Stop active run"]',
       );
@@ -1609,6 +1614,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         setNativeInputValue(textarea, "Follow up check");
       });
 
+      expect(readActivityItemType).not.toHaveBeenCalled();
       expect(container.textContent).toContain("7d 14%");
       const fullAccessPermBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Permissions: Full Access"]',

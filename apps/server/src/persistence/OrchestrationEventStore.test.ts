@@ -478,7 +478,27 @@ layer("OrchestrationEventStore", (it) => {
         };
 
         assert.lengthOf(appendedMsgChunks, 51);
-        yield* store.appendAgentEvents({ events: [finalMessageEvent, finalTurnItemEvent] });
+        const lookups: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+        yield* store.appendAgentEvents({ events: [finalMessageEvent, finalTurnItemEvent] }).pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            const compiled = statement.compile();
+            if (compiled[0].includes("SELECT DISTINCT CASE WHEN json_valid(payload_json)")) {
+              lookups.push(compiled);
+            }
+            return Effect.succeed(statement);
+          }),
+        );
+        assert.lengthOf(lookups, 2);
+        for (const [query, params] of lookups) {
+          const plan = yield* sql.unsafe<{ readonly detail: string }>(
+            `EXPLAIN QUERY PLAN ${query}`,
+            params,
+          );
+          assert.match(
+            plan.map((row) => row.detail).join("\n"),
+            /SEARCH orchestration_events USING (?:COVERING )?INDEX orchestration_events_prompt_references_idx/,
+          );
+        }
 
         const remaining = yield* sql<{ readonly event_id: string; readonly sequence: number }>`
           SELECT event_id, sequence FROM orchestration_events
@@ -516,7 +536,7 @@ layer("OrchestrationEventStore", (it) => {
   );
 
   it.effect(
-    "uses partial streaming-snapshot index (not a full thread scan) when finalizing a message after 5,000 non-streaming rows",
+    "seeks streaming snapshots when finalizing after 5,000 non-streaming rows and a malformed row",
     () =>
       Effect.gen(function* () {
         const store = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -542,6 +562,15 @@ layer("OrchestrationEventStore", (it) => {
                 )
               `;
             }
+            yield* sql`
+              INSERT INTO orchestration_events (
+                event_id, aggregate_kind, stream_id, stream_version, event_type,
+                occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+              ) VALUES (
+                'evt:idx-stream:broken', 'thread', ${threadId}, 5000, 'message.updated',
+                ${nowIso}, 'provider', '{broken', '{}', 2
+              )
+            `;
           }),
         );
 
@@ -571,59 +600,60 @@ layer("OrchestrationEventStore", (it) => {
         );
         yield* store.appendAgentEvents({ events: streamingEvents });
 
-        // Verify EXPLAIN QUERY PLAN uses the partial covering index idx_orchestration_events_streaming_snapshots!
-        const plan = yield* sql<{ readonly detail: string }>`
-          EXPLAIN QUERY PLAN
-          SELECT sequence
-          FROM orchestration_events INDEXED BY idx_orchestration_events_streaming_snapshots
-          WHERE application_event_version = 2
-            AND aggregate_kind = 'thread'
-            AND event_type IN ('message.updated', 'turn-item.updated')
-            AND json_extract(payload_json, '$.streaming') = 1
-            AND stream_id = ${threadId}
-            AND event_type = 'message.updated'
-            AND json_extract(payload_json, '$.id') = ${messageId}
-            AND sequence < 999999999
-          ORDER BY sequence ASC
-        `;
-        const planText = plan.map((row) => row.detail).join("\n");
-        assert.include(planText, "idx_orchestration_events_streaming_snapshots");
-        assert.notInclude(planText, "SCAN orchestration_events");
-
-        // Finalize message -> sweeps all 10 streaming rows while keeping all 5,000 prior non-streaming rows intact.
-        yield* store.appendAgentEvents({
-          events: [
-            {
-              id: EventId.make("evt:idx-stream:final"),
-              type: "message.updated",
-              threadId,
-              occurredAt: now,
-              payload: {
-                createdBy: "agent",
-                creationSource: "provider",
-                id: messageId,
+        const lookups: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+        yield* store
+          .appendAgentEvents({
+            events: [
+              {
+                id: EventId.make("evt:idx-stream:final"),
+                type: "message.updated",
                 threadId,
-                runId: null,
-                nodeId: null,
-                role: "assistant",
-                text: "Finalized after 5000 rows",
-                attachments: [],
-                streaming: false,
-                createdAt: now,
-                updatedAt: now,
+                occurredAt: now,
+                payload: {
+                  createdBy: "agent",
+                  creationSource: "provider",
+                  id: messageId,
+                  threadId,
+                  runId: null,
+                  nodeId: null,
+                  role: "assistant",
+                  text: "Finalized after 5000 rows",
+                  attachments: [],
+                  streaming: false,
+                  createdAt: now,
+                  updatedAt: now,
+                },
               },
-            },
-          ],
-        });
+            ],
+          })
+          .pipe(
+            Effect.provideService(Statement.CurrentTransformer, (statement) => {
+              const compiled = statement.compile();
+              if (compiled[0].includes("INDEXED BY orchestration_events_snapshot_revisions_idx")) {
+                lookups.push(compiled);
+              }
+              return Effect.succeed(statement);
+            }),
+          );
+        assert.lengthOf(lookups, 1);
+        const [query, params] = lookups[0]!;
+        const plan = yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${query}`,
+          params,
+        );
+        assert.match(
+          plan.map((row) => row.detail).join("\n"),
+          /SEARCH orchestration_events USING (?:COVERING )?INDEX orchestration_events_snapshot_revisions_idx \(stream_id=\? AND event_type=\? AND <expr>=\? AND sequence<\?\)/,
+        );
 
         const counts = yield* sql<{ readonly total: number; readonly streaming: number }>`
           SELECT
             COUNT(*) AS total,
-            SUM(CASE WHEN json_extract(payload_json, '$.streaming') = 1 THEN 1 ELSE 0 END) AS streaming
+            SUM(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.streaming') END) AS streaming
           FROM orchestration_events
           WHERE stream_id = ${threadId}
         `;
-        assert.equal(counts[0]?.total, 5_001);
+        assert.equal(counts[0]?.total, 5_002);
         assert.equal(counts[0]?.streaming, 0);
       }),
   );

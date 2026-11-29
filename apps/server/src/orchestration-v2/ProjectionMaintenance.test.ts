@@ -667,7 +667,7 @@ it.effect("an interrupted purge leaves a stream that still decodes", () =>
 );
 
 it.effect(
-  "sweeps straggler superseded streaming snapshots during maintenance while preserving promptSequence anchors",
+  "sweeps superseded streaming snapshots and preserves prompt anchors around malformed references",
   () =>
     Effect.gen(function* () {
       const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
@@ -680,18 +680,24 @@ it.effect(
       const anchoredPrompt = "Prompt borrowed from straggler anchor";
 
       let version = 0;
-      const insertRaw = (eventId: string, eventType: string, payload: unknown) =>
+      const insertRaw = (eventId: string, eventType: string, payload: object | string) =>
         sql<{ readonly sequence: number }>`
           INSERT INTO orchestration_events (
             event_id, aggregate_kind, stream_id, stream_version, event_type,
             occurred_at, actor_kind, payload_json, metadata_json, application_event_version
           ) VALUES (
             ${eventId}, 'thread', ${threadId}, ${version++}, ${eventType},
-            ${nowIso}, 'provider', ${JSON.stringify(payload)}, '{}', 2
+            ${nowIso}, 'provider', ${typeof payload === "string" ? payload : JSON.stringify(payload)}, '{}', 2
           ) RETURNING sequence
         `.pipe(Effect.map((rows) => rows[0]!.sequence));
 
       let anchorSequence = 0;
+      for (let i = 0; i < 50; i += 1) {
+        yield* insertRaw(`event:unsuperseded:${i}`, "message.updated", {
+          id: `message:unsuperseded:${i}`,
+          streaming: true,
+        });
+      }
       for (let i = 0; i < 10; i += 1) {
         const seq = yield* insertRaw(`event:straggler:${i}`, "message.updated", {
           createdBy: "agent",
@@ -732,7 +738,7 @@ it.effect(
         completedAt: null,
         updatedAt: nowIso,
       });
-      yield* insertRaw("event:straggler:final", "message.updated", {
+      const finalSequence = yield* insertRaw("event:straggler:final", "message.updated", {
         createdBy: "agent",
         creationSource: "provider",
         id: msgId,
@@ -746,17 +752,53 @@ it.effect(
         createdAt: nowIso,
         updatedAt: nowIso,
       });
+      yield* insertRaw("event:straggler:broken", "subagent.updated", "{broken");
 
-      const summary = yield* maintenance.pruneEventStore();
+      const lookups: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+      let appended = false;
+      const appendBroken = Effect.gen(function* () {
+        if (appended) return;
+        appended = true;
+        yield* insertRaw("event:straggler:appended-broken", "subagent.updated", "{broken").pipe(
+          Effect.orDie,
+        );
+      });
+      const summary = yield* maintenance.pruneEventStore(appendBroken).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          const compiled = statement.compile();
+          if (compiled[0].includes("WITH candidates AS MATERIALIZED")) lookups.push(compiled);
+          return Effect.succeed(statement);
+        }),
+      );
       assert.equal(summary.deletedEventCount, 9);
-      assert.deepEqual(yield* remainingEventIds(threadId), [
+      assert.lengthOf(lookups, 2);
+      for (const [query, params] of lookups) {
+        const plan = yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${query}`,
+          params,
+        );
+        const details = plan.map((row) => row.detail).join("\n");
+        assert.match(
+          details,
+          /SEARCH orchestration_events USING (?:COVERING )?INDEX orchestration_events_streaming_sweep_idx/,
+        );
+        assert.match(
+          details,
+          /SEARCH newer USING (?:COVERING )?INDEX orchestration_events_snapshot_revisions_idx/,
+        );
+      }
+      const retainedEventIds = yield* remainingEventIds(threadId);
+      assert.lengthOf(retainedEventIds, 55);
+      assert.deepEqual(retainedEventIds.slice(50), [
         "event:straggler:3",
         "event:straggler:borrower",
         "event:straggler:final",
+        "event:straggler:broken",
+        "event:straggler:appended-broken",
       ]);
 
       const subagents = yield* eventStore
-        .read({ threadId, eventType: "subagent.updated" })
+        .read({ threadId, eventType: "subagent.updated", throughSequence: finalSequence })
         .pipe(Stream.runCollect);
       assert.deepEqual(
         Array.from(subagents, (entry) =>

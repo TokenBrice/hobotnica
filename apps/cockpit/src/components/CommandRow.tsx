@@ -749,7 +749,6 @@ function formatResetAtHint(resetAt: string | null | undefined): string | null {
 }
 
 function ErrorRow({ item }: { readonly item: WireOrchestrationV2ErrorTurnItem }) {
-  const openExternal = useCockpitStore((state) => state.openExternal);
   const { copied, copy } = useCopyState();
   const resetHint = formatResetAtHint(item.failure.resetAt);
   const retryDelayHint =
@@ -803,7 +802,10 @@ function ErrorRow({ item }: { readonly item: WireOrchestrationV2ErrorTurnItem })
             <button
               type="button"
               onClick={() =>
-                void openExternal(item.failure.verificationUrl!).catch(() => undefined)
+                void useCockpitStore
+                  .getState()
+                  .openExternal(item.failure.verificationUrl!)
+                  .catch(() => undefined)
               }
               className="inline-flex cursor-pointer items-center gap-1 text-2xs text-[var(--ink-secondary)] underline hover:text-[var(--ink-primary)]"
             >
@@ -977,8 +979,6 @@ export const CommandRow = memo(function CommandRow({
   onOpenImage,
   onForwardedShortcut,
 }: CommandRowProps) {
-  const selectThread = useCockpitStore((state) => state.selectThread);
-  const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const targetThreadIdForLookup =
     item.type === "fork" || item.type === "thread_created" ? item.targetThreadId : null;
   const resolvedTargetThreadTitle = useCockpitStore((state) =>
@@ -1027,7 +1027,7 @@ export const CommandRow = memo(function CommandRow({
         <span className="shrink-0">{prefix}</span>
         <button
           type="button"
-          onClick={() => selectThread(item.targetThreadId)}
+          onClick={() => useCockpitStore.getState().selectThread(item.targetThreadId)}
           className="min-w-0 truncate cursor-pointer text-[var(--ink-secondary)] underline decoration-[var(--hairline-strong)] hover:text-[var(--ink-primary)] hover:decoration-[var(--ink-primary)]"
         >
           {displayTitle}
@@ -1147,7 +1147,7 @@ export const CommandRow = memo(function CommandRow({
     const running = item.status === "running" || item.status === "pending";
     const failed = item.status === "failed";
     const handleOpenInspector = () => {
-      inspectSubagent({
+      useCockpitStore.getState().inspectSubagent({
         key: item.childThreadId ?? item.subagentId,
         owningThreadId,
         subagentId: item.subagentId,
@@ -1183,7 +1183,7 @@ export const CommandRow = memo(function CommandRow({
           {item.childThreadId ? (
             <button
               type="button"
-              onClick={() => selectThread(item.childThreadId)}
+              onClick={() => useCockpitStore.getState().selectThread(item.childThreadId)}
               aria-label="Open subagent thread"
               className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
             >
@@ -1327,6 +1327,7 @@ export const CommandRow = memo(function CommandRow({
           <div className="mt-1 ml-[7px] max-h-80 overflow-x-hidden overflow-y-auto border-l border-[var(--hairline-strong)] pl-4 text-xs text-[var(--ink-secondary)]">
             <MarkdownContent
               markdown={item.text}
+              streaming={running}
               compact={true}
               projectRoot={projectRoot}
               onOpenImage={onOpenImage}

@@ -30,8 +30,11 @@ import {
   X,
 } from "lucide-react";
 import {
+  memo,
   Suspense,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -571,7 +574,7 @@ function RowDeleteConfirm({
   );
 }
 
-function ThreadCard({
+const ThreadCard = memo(function ThreadCard({
   summary,
   telemetrySummary,
   lastVisitedAt,
@@ -584,6 +587,7 @@ function ThreadCard({
   isDragging,
   isAnyDragging,
   dropIndicator,
+  section,
   onDragPointerDown,
   onSelect,
   onTogglePin,
@@ -604,13 +608,18 @@ function ThreadCard({
   readonly isDragging: boolean;
   readonly isAnyDragging: boolean;
   readonly dropIndicator: ThreadDropPlacement | null;
-  readonly onDragPointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  readonly section: ReorderableThreadSection;
+  readonly onDragPointerDown: (
+    event: ReactPointerEvent<HTMLDivElement>,
+    threadId: string,
+    section: ReorderableThreadSection,
+  ) => void;
   readonly onSelect: (threadId: string) => void;
-  readonly onTogglePin: (summary: FlatNavThreadSummary) => void;
-  readonly onToggleSettle: (summary: FlatNavThreadSummary) => void;
-  readonly onConfirmDeleteChange: (open: boolean) => void;
+  readonly onTogglePin: (threadId: string) => void;
+  readonly onToggleSettle: (threadId: string, settled: boolean) => void;
+  readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
   readonly onDelete: (threadId: string) => void;
-  readonly onRenameEnd: (nextTitle?: string) => void;
+  readonly onRenameEnd: (threadId: string, nextTitle?: string) => void;
 }) {
   const [actionsFocused, setActionsFocused] = useState(false);
   const { cancelDeleteButtonRef, deleteTriggerButtonRef, restoreDeleteFocusRef } =
@@ -721,7 +730,7 @@ function ThreadCard({
           <InlineTitleRenameForm
             initialTitle={thread.title}
             inputClassName="text-ui leading-[1.3]"
-            onEnd={onRenameEnd}
+            onEnd={(nextTitle) => onRenameEnd(thread.id, nextTitle)}
           />
         ) : (
           <span
@@ -811,7 +820,11 @@ function ThreadCard({
       data-thread-card={thread.id}
       data-thread-dragging={isDragging ? "true" : undefined}
       data-thread-drop-indicator={dropIndicator ?? undefined}
-      onPointerDown={onDragPointerDown}
+      onPointerDown={
+        isRenaming || confirmDelete
+          ? undefined
+          : (event) => onDragPointerDown(event, thread.id, section)
+      }
       className={`group relative rounded-[var(--radius-control)] transition-colors ${urgencyCardClass} ${
         isDragging ? "opacity-45" : ""
       }`}
@@ -851,12 +864,12 @@ function ThreadCard({
           isSelected={isSelected}
           cancelButtonRef={cancelDeleteButtonRef}
           onConfirm={() => {
-            onConfirmDeleteChange(false);
+            onConfirmDeleteChange(thread.id, false);
             onDelete(thread.id);
           }}
           onCancel={() => {
             restoreDeleteFocusRef.current = true;
-            onConfirmDeleteChange(false);
+            onConfirmDeleteChange(thread.id, false);
           }}
         />
       ) : isRenaming || isAnyDragging ? null : (
@@ -879,7 +892,7 @@ function ThreadCard({
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
-                onTogglePin(summary);
+                onTogglePin(thread.id);
               }}
               aria-label={isPinned ? "Unpin thread" : "Pin thread"}
               className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
@@ -890,7 +903,7 @@ function ThreadCard({
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
-                onToggleSettle(summary);
+                onToggleSettle(thread.id, summary.settled);
               }}
               aria-label={settled ? "Move thread to active" : "Settle thread"}
               className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
@@ -903,7 +916,7 @@ function ThreadCard({
               onClick={(event) => {
                 event.stopPropagation();
                 setActionsFocused(false);
-                onConfirmDeleteChange(true);
+                onConfirmDeleteChange(thread.id, true);
               }}
               aria-label="Delete thread"
               className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
@@ -915,7 +928,7 @@ function ThreadCard({
       )}
     </div>
   );
-}
+});
 
 function SettledThreadRow({
   summary,
@@ -939,10 +952,10 @@ function SettledThreadRow({
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
   readonly onSelect: (threadId: string) => void;
-  readonly onToggleSettle: (summary: FlatNavThreadSummary) => void;
-  readonly onConfirmDeleteChange: (open: boolean) => void;
+  readonly onToggleSettle: (threadId: string, settled: boolean) => void;
+  readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
   readonly onDelete: (threadId: string) => void;
-  readonly onRenameEnd: (nextTitle?: string) => void;
+  readonly onRenameEnd: (threadId: string, nextTitle?: string) => void;
 }) {
   const [actionsFocused, setActionsFocused] = useState(false);
   const { cancelDeleteButtonRef, deleteTriggerButtonRef, restoreDeleteFocusRef } =
@@ -990,7 +1003,7 @@ function SettledThreadRow({
           <InlineTitleRenameForm
             initialTitle={thread.title}
             inputClassName="text-xs"
-            onEnd={onRenameEnd}
+            onEnd={(nextTitle) => onRenameEnd(thread.id, nextTitle)}
           />
         </div>
       ) : (
@@ -1047,12 +1060,12 @@ function SettledThreadRow({
           isSelected={isSelected}
           cancelButtonRef={cancelDeleteButtonRef}
           onConfirm={() => {
-            onConfirmDeleteChange(false);
+            onConfirmDeleteChange(thread.id, false);
             onDelete(thread.id);
           }}
           onCancel={() => {
             restoreDeleteFocusRef.current = true;
-            onConfirmDeleteChange(false);
+            onConfirmDeleteChange(thread.id, false);
           }}
         />
       ) : isRenaming ? null : (
@@ -1075,7 +1088,7 @@ function SettledThreadRow({
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
-                onToggleSettle(summary);
+                onToggleSettle(thread.id, summary.settled);
               }}
               aria-label="Move thread to active"
               className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
@@ -1088,7 +1101,7 @@ function SettledThreadRow({
               onClick={(event) => {
                 event.stopPropagation();
                 setActionsFocused(false);
-                onConfirmDeleteChange(true);
+                onConfirmDeleteChange(thread.id, true);
               }}
               aria-label="Delete thread"
               className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
@@ -1102,7 +1115,7 @@ function SettledThreadRow({
   );
 }
 
-export function NavRail({
+export const NavRail = memo(function NavRail({
   searchInputRef,
   onStartDraft,
   isOverlay = false,
@@ -1112,9 +1125,10 @@ export function NavRail({
   const providers = useCockpitStore((state) => state.providers);
   const globalNeedsYouCount = useCockpitStore((state) => state.globalNeedsYouCount);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
-  const activeProjectionThread = useCockpitStore(
-    (state) => state.activeThread.projection?.thread ?? null,
-  );
+  const activeProjectionThread = useCockpitStore((state) => {
+    const thread = state.activeThread.projection?.thread;
+    return thread && isThreadSettled(thread) ? thread : null;
+  });
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const lastVisitedAtByThreadId = useCockpitStore((state) => state.lastVisitedAtByThreadId);
@@ -1332,10 +1346,13 @@ export function NavRail({
     return { ready, total, hasWarningOrError };
   }, [providers]);
 
-  const handleSelectThread = (threadId: string) => {
-    selectThread(threadId);
-    if (isOverlay) onCloseOverlay?.();
-  };
+  const handleSelectThread = useCallback(
+    (threadId: string) => {
+      selectThread(threadId);
+      if (isOverlay) onCloseOverlay?.();
+    },
+    [selectThread, isOverlay, onCloseOverlay],
+  );
 
   const handleStartDraftFromNav = (projectId?: string | null) => {
     onStartDraft(projectId);
@@ -1359,24 +1376,29 @@ export function NavRail({
     if (isOverlay) onCloseOverlay?.();
   };
 
-  const handleTogglePin = (summary: FlatNavThreadSummary) => {
-    const isPinned = summary.thread.pinnedAt != null;
-    if (isPinned) {
+  const handleTogglePin = useCallback(
+    (threadId: string) => {
+      const { threadsById } = useCockpitStore.getState().shell;
+      const thread = threadsById[threadId];
+      if (!thread) return;
+      if (thread.pinnedAt != null) {
+        void dispatchCommand({
+          type: "thread.unpin",
+          commandId: newClientId("cmd"),
+          threadId,
+        }).catch(() => undefined);
+        return;
+      }
+      const orderKey = topOfPinnedOrderKey(Object.values(threadsById));
       void dispatchCommand({
-        type: "thread.unpin",
+        type: "thread.pin",
         commandId: newClientId("cmd"),
-        threadId: summary.thread.id,
+        threadId,
+        ...(orderKey ? { orderKey } : {}),
       }).catch(() => undefined);
-      return;
-    }
-    const orderKey = topOfPinnedOrderKey(Object.values(shell.threadsById));
-    void dispatchCommand({
-      type: "thread.pin",
-      commandId: newClientId("cmd"),
-      threadId: summary.thread.id,
-      ...(orderKey ? { orderKey } : {}),
-    }).catch(() => undefined);
-  };
+    },
+    [dispatchCommand],
+  );
 
   const commitSectionReorder = (
     section: ReorderableThreadSection,
@@ -1462,7 +1484,6 @@ export function NavRail({
   ) => {
     if (event.button !== 0 || event.pointerType === "touch") return;
     if (query.trim().length > 0) return;
-    if (renamingThreadId === threadId || confirmDeleteThreadId === threadId) return;
     if (isNonDraggableTarget(event.target)) return;
 
     const visibleIds = (section === "pinned" ? flatThreads.pinned : flatThreads.active).map(
@@ -1669,48 +1690,72 @@ export function NavRail({
     win.addEventListener("keydown", onKeyDown, true);
     win.addEventListener("blur", onCancel);
   };
+  const dragPointerDownRef = useRef(handleCardDragPointerDown);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pointer events need the committed drag handler across card memoization
+  useLayoutEffect(() => {
+    dragPointerDownRef.current = handleCardDragPointerDown;
+  });
+  const onCardDragPointerDown = useCallback<typeof handleCardDragPointerDown>(
+    (event, threadId, section) => dragPointerDownRef.current(event, threadId, section),
+    [],
+  );
 
-  const handleToggleSettle = (summary: FlatNavThreadSummary) => {
-    void dispatchCommand(
-      summary.settled
-        ? {
-            type: "thread.unsettle",
-            commandId: newClientId("cmd"),
-            threadId: summary.thread.id,
-            reason: "user",
-          }
-        : {
-            type: "thread.settle",
-            commandId: newClientId("cmd"),
-            threadId: summary.thread.id,
-          },
-    ).catch(() => undefined);
-  };
+  const handleToggleSettle = useCallback(
+    (threadId: string, settled: boolean) => {
+      void dispatchCommand(
+        settled
+          ? {
+              type: "thread.unsettle",
+              commandId: newClientId("cmd"),
+              threadId,
+              reason: "user",
+            }
+          : {
+              type: "thread.settle",
+              commandId: newClientId("cmd"),
+              threadId,
+            },
+      ).catch(() => undefined);
+    },
+    [dispatchCommand],
+  );
 
-  const handleDeleteThread = (threadId: string) => {
-    void dispatchCommand({
-      type: "thread.delete",
-      commandId: newClientId("cmd"),
-      threadId,
-    })
-      .then(() => {
-        if (activeThreadId === threadId) {
-          selectThread(null);
-        }
+  const handleDeleteThread = useCallback(
+    (threadId: string) => {
+      void dispatchCommand({
+        type: "thread.delete",
+        commandId: newClientId("cmd"),
+        threadId,
       })
-      .catch(() => undefined);
-  };
+        .then(() => {
+          const state = useCockpitStore.getState();
+          if (state.activeThreadId === threadId) {
+            state.selectThread(null);
+          }
+        })
+        .catch(() => undefined);
+    },
+    [dispatchCommand],
+  );
 
-  const handleRenameEnd = (threadId: string, nextTitle?: string) => {
-    setRenamingThreadId(null);
-    if (!nextTitle) return;
-    void dispatchCommand({
-      type: "thread.metadata.update",
-      commandId: newClientId("cmd"),
-      threadId,
-      title: nextTitle,
-    }).catch(() => undefined);
-  };
+  const handleRenameEnd = useCallback(
+    (threadId: string, nextTitle?: string) => {
+      setRenamingThreadId(null);
+      if (!nextTitle) return;
+      void dispatchCommand({
+        type: "thread.metadata.update",
+        commandId: newClientId("cmd"),
+        threadId,
+        title: nextTitle,
+      }).catch(() => undefined);
+    },
+    [dispatchCommand],
+  );
+
+  const handleConfirmDeleteChange = useCallback((threadId: string, open: boolean) => {
+    if (open) setRenamingThreadId(null);
+    setConfirmDeleteThreadId(open ? threadId : null);
+  }, []);
 
   const handleNavContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     if (event.shiftKey || isNativeEditableContextTarget(event.target)) return;
@@ -2038,16 +2083,14 @@ export function NavRail({
         isDragging={isDragging}
         isAnyDragging={dragState !== null}
         dropIndicator={dropIndicator}
-        onDragPointerDown={(event) => handleCardDragPointerDown(event, summary.thread.id, section)}
+        section={section}
+        onDragPointerDown={onCardDragPointerDown}
         onSelect={handleSelectThread}
         onTogglePin={handleTogglePin}
         onToggleSettle={handleToggleSettle}
-        onConfirmDeleteChange={(open) => {
-          if (open) setRenamingThreadId(null);
-          setConfirmDeleteThreadId(open ? summary.thread.id : null);
-        }}
+        onConfirmDeleteChange={handleConfirmDeleteChange}
         onDelete={handleDeleteThread}
-        onRenameEnd={(nextTitle) => handleRenameEnd(summary.thread.id, nextTitle)}
+        onRenameEnd={handleRenameEnd}
       />
     );
   };
@@ -2347,12 +2390,9 @@ export function NavRail({
                   confirmDelete={confirmDeleteThreadId === summary.thread.id}
                   onSelect={handleSelectThread}
                   onToggleSettle={handleToggleSettle}
-                  onConfirmDeleteChange={(open) => {
-                    if (open) setRenamingThreadId(null);
-                    setConfirmDeleteThreadId(open ? summary.thread.id : null);
-                  }}
+                  onConfirmDeleteChange={handleConfirmDeleteChange}
                   onDelete={handleDeleteThread}
-                  onRenameEnd={(nextTitle) => handleRenameEnd(summary.thread.id, nextTitle)}
+                  onRenameEnd={handleRenameEnd}
                 />
               ))}
               {isSettledShelfOpen
@@ -2486,4 +2526,4 @@ export function NavRail({
   }
 
   return railContent;
-}
+});

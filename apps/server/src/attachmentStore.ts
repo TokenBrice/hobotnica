@@ -9,12 +9,18 @@ import {
   mcpAppFromToolItem,
   previewRecordingIdFromToolItem,
 } from "@hobotnica/shared/toolOutput";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 
 import {
   normalizeAttachmentRelativePath,
   resolveAttachmentRelativePath,
 } from "./attachmentPaths.ts";
 import { inferImageExtension, SAFE_IMAGE_FILE_EXTENSIONS } from "./imageMime.ts";
+import { forkParked } from "./serverActivation.ts";
 
 const ATTACHMENT_FILENAME_EXTENSIONS = [...SAFE_IMAGE_FILE_EXTENSIONS, ".bin"];
 export const ATTACHMENT_ID_THREAD_SEGMENT_MAX_CHARS = 80;
@@ -260,52 +266,70 @@ export function planAttachmentClaim(input: {
   };
 }
 
-export function sweepStalePendingAttachments(input: {
-  readonly attachmentsDir: string;
-  readonly nowMs: number;
-}): { readonly deleted: number } {
-  let entries: string[];
-  try {
-    entries = NodeFS.readdirSync(input.attachmentsDir);
-  } catch {
-    return { deleted: 0 };
-  }
+export const sweepStalePendingAttachments = Effect.fn("AttachmentStore.sweepStalePending")(
+  function* (input: { readonly attachmentsDir: string; readonly nowMs: number }) {
+    const fs = yield* FileSystem.FileSystem;
+    const entries = yield* fs.readDirectory(input.attachmentsDir).pipe(
+      Effect.uninterruptible,
+      Effect.orElseSucceed(() => []),
+    );
 
-  let deleted = 0;
-  for (const entry of entries) {
-    const isPartial = entry.endsWith(".part");
-    if (!isPartial) {
-      const attachmentId = parseAttachmentIdFromRelativePath(
-        entry.endsWith(".txt") && entry.slice(0, -4).includes(".") ? entry.slice(0, -4) : entry,
-      );
-      if (
-        !attachmentId ||
-        parseThreadSegmentFromAttachmentId(attachmentId) !== PENDING_ATTACHMENT_THREAD_SEGMENT
-      ) {
+    let deleted = 0;
+    for (const [index, entry] of entries.entries()) {
+      if (index % 256 === 0) yield* Effect.yieldNow;
+      const isPartial = entry.endsWith(".part");
+      if (!isPartial) {
+        const attachmentId = parseAttachmentIdFromRelativePath(
+          entry.endsWith(".txt") && entry.slice(0, -4).includes(".") ? entry.slice(0, -4) : entry,
+        );
+        if (
+          !attachmentId ||
+          parseThreadSegmentFromAttachmentId(attachmentId) !== PENDING_ATTACHMENT_THREAD_SEGMENT
+        ) {
+          continue;
+        }
+      }
+
+      const resolved = resolveAttachmentRelativePath({
+        attachmentsDir: input.attachmentsDir,
+        relativePath: entry,
+      });
+      if (!resolved) {
         continue;
       }
-    }
-
-    const resolved = resolveAttachmentRelativePath({
-      attachmentsDir: input.attachmentsDir,
-      relativePath: entry,
-    });
-    if (!resolved) {
-      continue;
-    }
-    try {
       const maxAgeMs = isPartial ? PARTIAL_UPLOAD_MAX_AGE_MS : PENDING_ATTACHMENT_MAX_AGE_MS;
-      if (input.nowMs - NodeFS.statSync(resolved).mtimeMs > maxAgeMs) {
-        NodeFS.unlinkSync(resolved);
-        deleted += 1;
-      }
-    } catch {
-      continue;
+      const removed = yield* Effect.gen(function* () {
+        const { mtime } = yield* fs.stat(resolved);
+        if (Option.isNone(mtime) || input.nowMs - mtime.value.getTime() <= maxAgeMs) return false;
+        yield* fs.remove(resolved);
+        return true;
+      }).pipe(
+        // Let an in-flight file operation finish before the server releases its directory.
+        Effect.uninterruptible,
+        Effect.orElseSucceed(() => false),
+      );
+      if (removed) deleted += 1;
     }
-  }
 
-  return { deleted };
-}
+    return { deleted };
+  },
+);
+
+export const startPendingAttachmentSweep = Effect.fn("AttachmentStore.startPendingSweep")(
+  function* (attachmentsDir: string) {
+    yield* forkParked(
+      Effect.gen(function* () {
+        const swept = yield* sweepStalePendingAttachments({
+          attachmentsDir,
+          nowMs: yield* Clock.currentTimeMillis,
+        });
+        if (swept.deleted > 0) {
+          yield* Effect.logInfo("Removed expired attachment uploads.", { deleted: swept.deleted });
+        }
+      }).pipe(Effect.repeat(Schedule.spaced("15 minutes")), Effect.asVoid),
+    );
+  },
+);
 
 function parseAttachmentIdFromRelativePath(relativePath: string): string | null {
   const normalized = normalizeAttachmentRelativePath(relativePath);

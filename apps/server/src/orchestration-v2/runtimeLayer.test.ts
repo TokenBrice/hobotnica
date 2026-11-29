@@ -47,7 +47,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -4074,8 +4073,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         ]);
         const detailReads = yield* Queue.unbounded<number>();
         const agentRead = yield* Deferred.make<void>();
-        // Each of the reactor's subscribers reads every event, as each event sink stream does.
-        const agentEvents = yield* PubSub.unbounded<OrchestrationV2DomainEvent>({ replay: 16 });
+        const sink = yield* EventSink.EventSinkV2;
         const host = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
@@ -4106,10 +4104,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             watchFingerprint: () => Effect.succeed({ status: "steady", remarks: "" }),
             invalidate: () => Effect.void,
             changes: () => Stream.never,
-          }),
-          Layer.succeed(Orchestrator.OrchestratorV2, {
-            ...orchestrator,
-            streamDomainEvents: Stream.fromPubSub(agentEvents),
           }),
           // Only the read at a command's end asks for one thread's watches.
           Layer.effect(
@@ -4163,11 +4157,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* Queue.take(detailReads);
 
         // While the agent merges #19, someone else closes #20.
-        yield* PubSub.publish(agentEvents, yield* command("running"));
+        yield* sink.write({ events: [yield* command("running")] });
         states.set(19, "merged");
         states.set(20, "closed");
         // The command's end reads the thread's watches in full, after that sweep.
-        yield* PubSub.publish(agentEvents, yield* command(ended));
+        yield* sink.write({ events: [yield* command(ended)] });
         yield* Deferred.await(agentRead);
         yield* TestClock.adjust("1 second");
         yield* Queue.take(detailReads);
@@ -5538,7 +5532,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         ];
         const detailReads = yield* Queue.unbounded<void>();
         const watchListings = yield* Queue.unbounded<void>();
-        const domainEvents = yield* PubSub.unbounded<OrchestrationV2DomainEvent>({ replay: 16 });
         const host = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
@@ -5570,12 +5563,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             invalidate: () => Effect.void,
             changes: () => Stream.never,
           }),
-          // Each subscriber reads every event, as each event sink stream does, and replay means one
-          // that subscribes late misses none.
-          Layer.mock(Orchestrator.OrchestratorV2)({
-            dispatch: orchestrator.dispatch,
-            streamDomainEvents: Stream.fromPubSub(domainEvents),
-          }),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThreadsWithPullRequests: (id) =>
               projections
@@ -5597,7 +5584,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* Queue.take(watchListings);
 
         const key = { host: "github.com", repository: "pingdotgg/t3code", number: 16 };
-        const started = yield* orchestrator.dispatch({
+        yield* orchestrator.dispatch({
           type: "thread.pull-request.watch",
           commandId: CommandId.make("pr-watch-start-read-start"),
           threadId,
@@ -5605,10 +5592,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           watching: true,
           link: { url: "https://github.com/pingdotgg/t3code/pull/16", source: "agent" },
         });
-        yield* PubSub.publishAll(
-          domainEvents,
-          started.storedEvents.map((stored) => stored.event),
-        );
         // The clock never moves, so no sweep can be the read that sees the checks running.
         yield* Queue.take(detailReads);
 

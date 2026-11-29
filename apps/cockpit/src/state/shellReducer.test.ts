@@ -13,6 +13,7 @@ import {
   isThreadSettled,
   olderSettledScopeKey,
   resolveThreadCardStatus,
+  indexChildNeedsYouCounts,
   selectChildPendingOperatorActionsForRoot,
   selectChildPendingRuntimeRequestsForRoot,
   selectFlatNavThreads,
@@ -1426,6 +1427,18 @@ describe("shellReducer", () => {
         archivedThreads: [],
       },
     });
+
+    const counts = indexChildNeedsYouCounts(state.threadsById);
+    expect(counts.get("root-1")).toBe(3);
+    expect(counts.size).toBe(1);
+    const removed = applyShellStreamItem(state, {
+      kind: "thread.removed",
+      threadId: "sub-w3",
+      location: "active",
+      sequence: 96,
+    });
+    expect(indexChildNeedsYouCounts(removed.threadsById).get("root-1")).toBe(1);
+    expect(indexChildNeedsYouCounts(state.threadsById)).toBe(counts);
 
     // W3 pendingOperatorActions exposes approval + secret, ignores parent-only, and falls back for legacy child.
     expect(selectChildPendingOperatorActionsForRoot(state, "root-1")).toEqual([

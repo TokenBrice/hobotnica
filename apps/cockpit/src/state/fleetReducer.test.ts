@@ -7,7 +7,7 @@ import type {
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildCouncilCompareDigest,
@@ -30,6 +30,7 @@ import {
   selectFleetAgentsForThread,
 } from "./fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "./fleetWaveLabel.ts";
+import { applyThreadStreamItem, createInitialActiveThreadState } from "./threadSync.ts";
 import {
   detectWorkingSetCollisions,
   formatCompactModelEffort,
@@ -162,6 +163,65 @@ function makeProjection(
 }
 
 describe("fleetReducer", () => {
+  it("derives one fleet per input version and reuses unchanged agents across updates", () => {
+    const workingSet: WireSubagentTelemetryEntry["workingSet"] = [];
+    const readWorkingSet = vi.fn(() => workingSet);
+    const child = makeTelemetry({ key: "child", subagentId: "child", owningThreadId: "root" });
+    const sibling = makeTelemetry({
+      key: "sibling",
+      subagentId: "sibling",
+      owningThreadId: "root",
+    });
+    const other = makeTelemetry({
+      key: "other",
+      subagentId: "other",
+      owningThreadId: "other-root",
+    });
+    const telemetryByKey = {
+      child: {
+        ...child,
+        get workingSet() {
+          return readWorkingSet();
+        },
+      },
+      sibling,
+      other,
+    };
+    const input = {
+      threadId: "root",
+      telemetryByKey,
+      summaries: [],
+      projection: makeProjection("root", [], []),
+    };
+    const fleet = selectFleetAgentsForThread(input);
+    for (let caller = 0; caller < 7; caller += 1) {
+      expect(selectFleetAgentsForThread({ ...input, summaries: [] })).toBe(fleet);
+    }
+    expect(readWorkingSet).toHaveBeenCalledTimes(1);
+
+    const unrelatedUpdate = {
+      ...telemetryByKey,
+      other: { ...other, latestSnippet: "New snippet" },
+    };
+    expect(selectFleetAgentsForThread({ ...input, telemetryByKey: unrelatedUpdate })).toBe(fleet);
+    expect(readWorkingSet).toHaveBeenCalledTimes(1);
+
+    const relevantUpdate = {
+      ...unrelatedUpdate,
+      sibling: { ...sibling, phase: "completed" as const },
+    };
+    const updated = selectFleetAgentsForThread({ ...input, telemetryByKey: relevantUpdate });
+    expect(updated).not.toBe(fleet);
+    expect(updated.find((agent) => agent.key === "child")).toBe(
+      fleet.find((agent) => agent.key === "child"),
+    );
+    expect(updated.find((agent) => agent.key === "sibling")?.phase).toBe("completed");
+    expect(selectFleetAgentsForThread({ ...input, telemetryByKey: relevantUpdate })).toBe(updated);
+    expect(selectFleetAgentsForThread(input)).toBe(fleet);
+    expect(selectFleetAgentsForThread({ ...input, telemetryByKey: relevantUpdate })).toBe(updated);
+    expect(readWorkingSet).toHaveBeenCalledTimes(2);
+  });
+
   it("merges live telemetry, durable summaries, and projection subagents/turnItems without dropping provider_native children", () => {
     const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
       // Root thread entry must be ignored.
@@ -379,6 +439,37 @@ describe("fleetReducer", () => {
     expect(activeWaves[0]!.waveNumber).toBe(2);
     expect(activeWaves[0]!.totalCount).toBe(2);
     expect(activeWaves[0]!.activeCount).toBe(2);
+
+    const item = projection.turnItems.find((item) => item.type === "subagent")!;
+    const input = {
+      threadId: item.threadId,
+      telemetryByKey: {},
+      summaries: [],
+      projection: { ...projection, subagents: [] },
+    };
+    expect(selectFleetAgentsForThread(input)[0]?.fullResult).toBe(item.result);
+    const updated = applyThreadStreamItem(
+      {
+        ...createInitialActiveThreadState(),
+        threadId: item.threadId,
+        projection: input.projection,
+      },
+      item.threadId,
+      {
+        kind: "event",
+        sequence: 1,
+        event: {
+          type: "turn-item.updated",
+          id: "updated-subagent-result",
+          threadId: item.threadId,
+          occurredAt: T0,
+          payload: { ...item, result: "Updated review" },
+        },
+      },
+    );
+    expect(
+      selectFleetAgentsForThread({ ...input, projection: updated.projection })[0]?.fullResult,
+    ).toBe("Updated review");
   });
 
   it("selects up to 8 active child provider color vars ordered by startedAtMs", () => {

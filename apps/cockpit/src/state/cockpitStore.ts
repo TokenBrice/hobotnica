@@ -17,8 +17,10 @@ import type {
   WireOrchestrationV2GetTurnItemResult,
   WireOrchestrationV2NativeChildWork,
   WireOrchestrationV2OlderSettledCursor,
+  WireOrchestrationV2RawThreadStreamItem,
   WireOrchestrationV2SearchThreadsInput,
   WireOrchestrationV2SearchThreadsResult,
+  WireOrchestrationV2ShellStreamItem,
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadLaunchInput,
   WireOrchestrationV2ThreadLaunchResult,
@@ -55,6 +57,7 @@ import type {
   WireWorktreeSetupSnapshot,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { create } from "zustand";
+import { shallow } from "zustand/shallow";
 
 import {
   CockpitHttpError,
@@ -108,6 +111,7 @@ import {
   applyShellStreamItem,
   createInitialShellState,
   formatCockpitDocumentTitle,
+  indexChildNeedsYouCounts,
   selectGlobalNeedsYouCount,
   selectOlderSettledCursorForScope,
   type NavTab,
@@ -448,7 +452,7 @@ function isSupportedImageMimeType(mimeType: string): mimeType is WireSupportedIm
 }
 
 function defaultSetDocumentTitle(title: string): void {
-  if (typeof globalThis.document !== "undefined") {
+  if (globalThis.document && globalThis.document.title !== title) {
     globalThis.document.title = title;
   }
 }
@@ -526,6 +530,9 @@ function extractRunIdFromWaveId(waveId: string | null | undefined): string | nul
   if (marker <= 0) return null;
   return waveId.slice(0, marker);
 }
+
+const MAX_THREAD_SUBAGENT_CACHES = 64;
+const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 
 function mergeSubagentSummaryPages(
   existing: ReadonlyArray<WireOrchestrationV2SubagentSummary>,
@@ -713,7 +720,16 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   let nativeWorkRequestId = 0;
   let inspectedChildGenerationCounter = 0;
   let pendingFocus: { readonly threadId: string; readonly subagentId: string } | null = null;
-  const threadSubagentsRequestGen = new Map<string, number>();
+  const threadSubagentsRequests = new Map<string, symbol>();
+  const evictThreadSubagents = (
+    cache: CockpitStoreState["threadSubagentsByThreadId"],
+    threadId: string,
+  ) => {
+    threadSubagentsRequests.delete(threadId);
+    if (!Object.hasOwn(cache, threadId)) return cache;
+    const { [threadId]: _removed, ...remaining } = cache;
+    return remaining;
+  };
   let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
   let draftPersistDirty = false;
   let highlightWaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -964,7 +980,67 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
     });
 
+    // Cursor-only frames update these resume points without publishing new UI snapshots.
+    const threadCursors = new Map<
+      "active" | "inspected",
+      Pick<ActiveThreadState, "threadId" | "snapshotGeneration" | "lastSequence"> & {
+        sequence: number;
+      }
+    >();
+    let shellCursor: { base: ShellState["cursor"]; sequence: number } | null = null;
+
+    const readThreadCursor = (stream: "active" | "inspected", state: ActiveThreadState) => {
+      const cursor = threadCursors.get(stream);
+      return cursor?.threadId === state.threadId &&
+        cursor.snapshotGeneration === state.snapshotGeneration &&
+        cursor.lastSequence === state.lastSequence
+        ? cursor.sequence
+        : state.lastSequence;
+    };
+
+    const foldThreadFrames = (
+      stream: "active" | "inspected",
+      current: ActiveThreadState,
+      threadId: string,
+      frames: ReadonlyArray<WireOrchestrationV2RawThreadStreamItem>,
+    ) => {
+      if (current.threadId !== threadId) return current;
+      const cursor = readThreadCursor(stream, current);
+      let next = cursor === current.lastSequence ? current : { ...current, lastSequence: cursor };
+      for (const frame of frames) {
+        const applied = applyThreadStreamItem(next, threadId, frame);
+        next =
+          stream === "inspected" && applied.snapshotGeneration !== next.snapshotGeneration
+            ? {
+                ...applied,
+                snapshotGeneration: allocateInspectedChildGeneration(applied.snapshotGeneration),
+              }
+            : applied;
+      }
+      if (next === current) return current;
+      if (
+        next.projection === current.projection &&
+        shallow(current, { ...next, lastSequence: current.lastSequence })
+      ) {
+        if (next.lastSequence !== null && next.lastSequence !== current.lastSequence) {
+          threadCursors.set(stream, {
+            threadId: current.threadId,
+            snapshotGeneration: current.snapshotGeneration,
+            lastSequence: current.lastSequence,
+            sequence: next.lastSequence,
+          });
+        }
+        return current;
+      }
+      threadCursors.delete(stream);
+      return next;
+    };
+
+    const readShellCursor = (shell: ShellState) =>
+      shellCursor?.base === shell.cursor ? shellCursor.sequence : shell.cursor;
+
     const syncShellDerived = (shell: ShellState) => {
+      indexChildNeedsYouCounts(shell.threadsById);
       const globalNeedsYouCount = selectGlobalNeedsYouCount(shell);
       setDocumentTitle(formatCockpitDocumentTitle(globalNeedsYouCount));
       return { shell, globalNeedsYouCount };
@@ -1458,11 +1534,42 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (client === null || client.connectionState !== "connected") return;
 
       const currentActive = get().activeThread;
+      const cursor = readThreadCursor("active", currentActive);
       const canResume =
         allowResume &&
         currentActive.threadId === threadId &&
         currentActive.projection !== null &&
-        currentActive.lastSequence !== null;
+        cursor !== null;
+
+      const applyFrames = (frames: ReadonlyArray<WireOrchestrationV2RawThreadStreamItem>) => {
+        threadRetryAttempt = 0;
+        set((state) => {
+          const activeThread = foldThreadFrames("active", state.activeThread, threadId, frames);
+          const threadSubagentsByThreadId =
+            activeThread.projection?.thread.deletedAt != null
+              ? evictThreadSubagents(state.threadSubagentsByThreadId, threadId)
+              : state.threadSubagentsByThreadId;
+          const fleetOpenByThreadId =
+            activeThread.projection !== null && activeThread.projection.subagents.length > 0
+              ? applyAutoOpenFleet(state.fleetOpenByThreadId, [threadId])
+              : state.fleetOpenByThreadId;
+          const lastError = frames.some(
+            (frame) => frame.kind === "snapshot" || frame.kind === "synchronized",
+          )
+            ? null
+            : state.lastError;
+          if (
+            activeThread === state.activeThread &&
+            threadSubagentsByThreadId === state.threadSubagentsByThreadId &&
+            fleetOpenByThreadId === state.fleetOpenByThreadId &&
+            lastError === state.lastError
+          ) {
+            return state;
+          }
+          return { activeThread, fleetOpenByThreadId, lastError, threadSubagentsByThreadId };
+        });
+        reconcilePendingFocus();
+      };
 
       const handle = client.subscribe(
         "orchestration.subscribeThread",
@@ -1471,29 +1578,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           requestCompletionMarker: true,
           acceptBoundedSnapshot: true,
           acceptDeferredWork: true,
-          ...(canResume ? { afterSequence: currentActive.lastSequence! } : {}),
+          ...(canResume ? { afterSequence: cursor } : {}),
         },
         {
-          onValue: (frame) => {
-            threadRetryAttempt = 0;
-            set((state) => {
-              const nextActive = applyThreadStreamItem(state.activeThread, threadId, frame);
-              const fleetOpenByThreadId =
-                nextActive.projection !== null && nextActive.projection.subagents.length > 0
-                  ? applyAutoOpenFleet(state.fleetOpenByThreadId, [threadId])
-                  : state.fleetOpenByThreadId;
-              return {
-                activeThread: nextActive,
-                ...(fleetOpenByThreadId !== state.fleetOpenByThreadId
-                  ? { fleetOpenByThreadId }
-                  : {}),
-                ...(frame.kind === "snapshot" || frame.kind === "synchronized"
-                  ? { lastError: null }
-                  : {}),
-              };
-            });
-            reconcilePendingFocus();
-          },
+          onValue: (frame) => applyFrames([frame]),
+          onChunkBatch: applyFrames,
           onEnd: () => {
             if (threadSub !== handle) return;
             threadSub = null;
@@ -1561,11 +1650,32 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (client === null || client.connectionState !== "connected") return;
 
       const currentChild = get().inspectedChild.activeThread;
+      const cursor = readThreadCursor("inspected", currentChild);
       const canResume =
         allowResume &&
         currentChild.threadId === childThreadId &&
         currentChild.projection !== null &&
-        currentChild.lastSequence !== null;
+        cursor !== null;
+
+      const applyFrames = (frames: ReadonlyArray<WireOrchestrationV2RawThreadStreamItem>) => {
+        inspectedChildRetryAttempt = 0;
+        set((state) => {
+          if (state.inspectedChild.target?.childThreadId !== childThreadId) return state;
+          const current = state.inspectedChild.activeThread;
+          const activeThread = foldThreadFrames("inspected", current, childThreadId, frames);
+          const threadSubagentsByThreadId =
+            activeThread.projection?.thread.deletedAt != null
+              ? evictThreadSubagents(state.threadSubagentsByThreadId, childThreadId)
+              : state.threadSubagentsByThreadId;
+          return activeThread === current &&
+            threadSubagentsByThreadId === state.threadSubagentsByThreadId
+            ? state
+            : {
+                inspectedChild: { ...state.inspectedChild, activeThread },
+                threadSubagentsByThreadId,
+              };
+        });
+      };
 
       const handle = client.subscribe(
         "orchestration.subscribeThread",
@@ -1574,37 +1684,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           requestCompletionMarker: true,
           acceptBoundedSnapshot: true,
           acceptDeferredWork: true,
-          ...(canResume ? { afterSequence: currentChild.lastSequence! } : {}),
+          ...(canResume ? { afterSequence: cursor } : {}),
         },
         {
-          onValue: (frame) => {
-            inspectedChildRetryAttempt = 0;
-            set((state) => {
-              if (state.inspectedChild.target?.childThreadId !== childThreadId) {
-                return state;
-              }
-              const rawNext = applyThreadStreamItem(
-                state.inspectedChild.activeThread,
-                childThreadId,
-                frame,
-              );
-              const nextActiveThread =
-                rawNext.snapshotGeneration !== state.inspectedChild.activeThread.snapshotGeneration
-                  ? {
-                      ...rawNext,
-                      snapshotGeneration: allocateInspectedChildGeneration(
-                        rawNext.snapshotGeneration,
-                      ),
-                    }
-                  : rawNext;
-              return {
-                inspectedChild: {
-                  ...state.inspectedChild,
-                  activeThread: nextActiveThread,
-                },
-              };
-            });
-          },
+          onValue: (frame) => applyFrames([frame]),
+          onChunkBatch: applyFrames,
           onEnd: () => {
             if (inspectedChildSub !== handle) return;
             inspectedChildSub = null;
@@ -1658,6 +1742,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         if (!("resumable" in response)) {
           knownProjectIdentitiesSequence =
             response.projectIdentities != null ? response.snapshotSequence : null;
+          shellCursor = null;
           set((state) => syncShellDerived(applyShellHttpSnapshot(state.shell, response)));
         }
         if (rpcClient !== null && rpcClient.connectionState === "connected") {
@@ -1691,27 +1776,20 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (client === null || client.connectionState !== "connected") return;
       shellSub?.unsubscribe();
       const { shell } = get();
+      const cursor = readShellCursor(shell);
       const canSendKnownProjectIdentities =
-        shell.cursor !== null &&
+        cursor !== null &&
         shell.projectIdentities !== null &&
-        knownProjectIdentitiesSequence !== null &&
-        shell.cursor === knownProjectIdentitiesSequence;
-      const handle = client.subscribe(
-        "orchestration.subscribeShell",
-        {
-          requestCompletionMarker: true,
-          omitIdleSubagents: true,
-          omitOlderSettled: true,
-          ...(shell.cursor !== null
-            ? { afterSequence: shell.cursor, httpSnapshotFallback: true as const }
-            : {}),
-          ...(canSendKnownProjectIdentities
-            ? { knownProjectIdentities: shell.projectIdentities! }
-            : {}),
-        },
-        {
-          onValue: (item) => {
-            shellRetryAttempt = 0;
+        cursor === knownProjectIdentitiesSequence;
+
+      const applyFrames = (frames: ReadonlyArray<WireOrchestrationV2ShellStreamItem>) => {
+        shellRetryAttempt = 0;
+        set((state) => {
+          const current = state.shell;
+          const cursor = readShellCursor(current);
+          let shell = cursor === current.cursor ? current : { ...current, cursor };
+          let threadSubagents = state.threadSubagentsByThreadId;
+          for (const item of frames) {
             if (
               item.kind === "project.updated" ||
               item.kind === "project.removed" ||
@@ -1719,11 +1797,53 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ) {
               knownProjectIdentitiesSequence = null;
             }
-            set((state) => syncShellDerived(applyShellStreamItem(state.shell, item)));
-            if (item.kind === "snapshot-required") {
-              void resyncShellViaHttpAndResubscribe();
+            shell = applyShellStreamItem(shell, item);
+            const removedId =
+              item.kind === "thread.removed" &&
+              item.threadId !== state.activeThreadId &&
+              item.threadId !== state.inspectedChild.target?.owningThreadId &&
+              item.threadId !== state.inspectedChild.target?.childThreadId
+                ? item.threadId
+                : item.kind === "thread.updated" && item.thread.deletedAt !== null
+                  ? item.thread.id
+                  : null;
+            if (removedId !== null) {
+              threadSubagents = evictThreadSubagents(threadSubagents, removedId);
             }
-          },
+          }
+          if (shell === current || shallow(current, { ...shell, cursor: current.cursor })) {
+            shellCursor =
+              shell.cursor === null || shell.cursor === current.cursor
+                ? null
+                : { base: current.cursor, sequence: shell.cursor };
+            return threadSubagents === state.threadSubagentsByThreadId
+              ? state
+              : { threadSubagentsByThreadId: threadSubagents };
+          }
+          shellCursor = null;
+          return { ...syncShellDerived(shell), threadSubagentsByThreadId: threadSubagents };
+        });
+        if (frames.some((item) => item.kind === "snapshot-required")) {
+          void resyncShellViaHttpAndResubscribe();
+        }
+      };
+
+      const handle = client.subscribe(
+        "orchestration.subscribeShell",
+        {
+          requestCompletionMarker: true,
+          omitIdleSubagents: true,
+          omitOlderSettled: true,
+          ...(cursor !== null
+            ? { afterSequence: cursor, httpSnapshotFallback: true as const }
+            : {}),
+          ...(canSendKnownProjectIdentities
+            ? { knownProjectIdentities: shell.projectIdentities! }
+            : {}),
+        },
+        {
+          onValue: (item) => applyFrames([item]),
+          onChunkBatch: applyFrames,
           onEnd: () => {
             if (shellSub !== handle) return;
             shellSub = null;
@@ -2275,7 +2395,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         nativeWorkRequestId += 1;
         pendingFocus = null;
         clearHighlightWaveTimer();
-        threadSubagentsRequestGen.clear();
+        threadCursors.clear();
+        shellCursor = null;
+        threadSubagentsRequests.clear();
         providerAuthWriteSeq.clear();
         pendingFavoritesByKey.clear();
         pendingFavoriteChains.clear();
@@ -2638,22 +2760,35 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         }
         const cursor = reset ? undefined : (existing?.nextCursor ?? undefined);
         const epoch = storeEpoch;
-        const reqGen = (threadSubagentsRequestGen.get(threadId) ?? 0) + 1;
-        threadSubagentsRequestGen.set(threadId, reqGen);
+        const request = Symbol();
+        threadSubagentsRequests.set(threadId, request);
 
         set((state) => {
-          const current = state.threadSubagentsByThreadId[threadId];
-          return {
-            threadSubagentsByThreadId: {
-              ...state.threadSubagentsByThreadId,
-              [threadId]: {
-                entries: current?.entries ?? [],
-                nextCursor: current?.nextCursor ?? null,
-                loading: true,
-                loaded: current?.loaded ?? false,
-              },
+          const { [threadId]: current, ...remaining } = state.threadSubagentsByThreadId;
+          const cache = {
+            ...remaining,
+            [threadId]: {
+              entries: current?.entries ?? EMPTY_SUBAGENT_SUMMARIES,
+              nextCursor: current?.nextCursor ?? null,
+              loading: true,
+              loaded: current?.loaded ?? false,
             },
           };
+          const ids = Object.keys(cache);
+          if (ids.length > MAX_THREAD_SUBAGENT_CACHES) {
+            const evictId = ids.find(
+              (id) =>
+                id !== threadId &&
+                id !== state.activeThreadId &&
+                id !== state.inspectedChild.target?.owningThreadId &&
+                id !== state.inspectedChild.target?.childThreadId,
+            );
+            if (evictId !== undefined) {
+              delete cache[evictId];
+              threadSubagentsRequests.delete(evictId);
+            }
+          }
+          return { threadSubagentsByThreadId: cache };
         });
 
         try {
@@ -2662,14 +2797,18 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ...(cursor === undefined ? {} : { cursor }),
             ...(options?.limit === undefined ? {} : { limit: options.limit }),
           });
-          if (epoch !== storeEpoch || threadSubagentsRequestGen.get(threadId) !== reqGen) {
+          if (epoch !== storeEpoch || threadSubagentsRequests.get(threadId) !== request) {
             return;
           }
+          threadSubagentsRequests.delete(threadId);
           set((state) => {
             const current = state.threadSubagentsByThreadId[threadId];
             const entries = reset
               ? result.entries
-              : mergeSubagentSummaryPages(current?.entries ?? [], result.entries);
+              : mergeSubagentSummaryPages(
+                  current?.entries ?? EMPTY_SUBAGENT_SUMMARIES,
+                  result.entries,
+                );
             const fleetOpenByThreadId =
               entries.length > 0
                 ? applyAutoOpenFleet(state.fleetOpenByThreadId, [threadId])
@@ -2689,16 +2828,17 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           });
           reconcilePendingFocus();
         } catch (error) {
-          if (epoch !== storeEpoch || threadSubagentsRequestGen.get(threadId) !== reqGen) {
+          if (epoch !== storeEpoch || threadSubagentsRequests.get(threadId) !== request) {
             return;
           }
+          threadSubagentsRequests.delete(threadId);
           set((state) => {
             const current = state.threadSubagentsByThreadId[threadId];
             return {
               threadSubagentsByThreadId: {
                 ...state.threadSubagentsByThreadId,
                 [threadId]: {
-                  entries: current?.entries ?? [],
+                  entries: current?.entries ?? EMPTY_SUBAGENT_SUMMARIES,
                   nextCursor: current?.nextCursor ?? null,
                   loading: false,
                   loaded: current?.loaded ?? false,
@@ -3435,7 +3575,20 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       dispatchCommand: async (command) => {
         const client = requireConnectedClient();
-        return await client.dispatchCommandWithRetry(command);
+        const epoch = storeEpoch;
+        const result = await client.dispatchCommandWithRetry(command);
+        if (command.type === "thread.delete" && !command.onlyIfUnused && epoch === storeEpoch) {
+          set((state) => {
+            const threadSubagentsByThreadId = evictThreadSubagents(
+              state.threadSubagentsByThreadId,
+              command.threadId,
+            );
+            return threadSubagentsByThreadId === state.threadSubagentsByThreadId
+              ? state
+              : { threadSubagentsByThreadId };
+          });
+        }
+        return result;
       },
 
       launchThread: async (input) => {
@@ -4044,7 +4197,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         nativeWorkRequestId += 1;
         pendingFocus = null;
         clearHighlightWaveTimer();
-        threadSubagentsRequestGen.clear();
+        threadCursors.clear();
+        shellCursor = null;
+        threadSubagentsRequests.clear();
         providerAuthWriteSeq.clear();
         pendingFavoritesByKey.clear();
         pendingFavoriteChains.clear();

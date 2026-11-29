@@ -623,6 +623,29 @@ describe("GoldenSchema", () => {
             ('item:golden:6', ${threadId}, ${runNotifId}, 'node:golden-idx:1', 6, 'assistant_message', 'completed', ${nowIso}, ${itemAssistant2})
         `;
 
+        const makeMessagePayload = (id: MessageId, runId: RunId, text: string) =>
+          JSON.stringify({
+            id,
+            threadId,
+            runId,
+            nodeId: NodeId.make("node:golden-idx:1"),
+            role: "user",
+            text,
+            attachments: [],
+            streaming: false,
+            createdBy: "user",
+            creationSource: "web",
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json
+          ) VALUES
+            (${msg1Id}, ${threadId}, ${runCompletedId}, 'node:golden-idx:1', 'user', 0, ${nowIso}, ${nowIso}, ${makeMessagePayload(msg1Id, runCompletedId, "First prompt for golden index verification")}),
+            (${msg2Id}, ${threadId}, ${runNotifId}, 'node:golden-idx:1', 'user', 0, ${nowIso}, ${nowIso}, ${makeMessagePayload(msg2Id, runNotifId, "Second prompt after compaction")})
+        `;
+
         // 1. OrchestrationEventStore INDEXED BY queries (including streaming snapshot sweep).
         yield* appEvents.appendAgentEvents({
           events: [
@@ -694,6 +717,7 @@ describe("GoldenSchema", () => {
             omitSettledSubagents: true,
           },
         );
+        yield* projectionStore.getThreadRecords(threadId, ["messages"]);
         yield* projectionStore.getTurnStartContext(threadId, runCompletedId);
         yield* projectionStore.getRuntimeRecoveryProjection(threadId);
         yield* projectionStore.getShellSnapshot();

@@ -31,7 +31,7 @@ import {
   type OrchestrationV2SubscribeThreadInput,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2ShellStreamItem,
-  type ThreadId,
+  ThreadId,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import * as Config from "effect/Config";
@@ -382,6 +382,18 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           const ssq = yield* subscribe(second, { shell: true, ...fromSnapshot });
           for (const queue of [tq, sq, ttq, ssq])
             assert.equal(yield* synchronized(queue), "replay");
+          // Keep 15 different thread routes open while applying the same single-turn budget.
+          // Archived threads stay outside the shell scenarios.
+          const secondaryThreads = yield* sink.write({
+            events: Array.from({ length: 14 }, (_, index) => {
+              const event = threadCreated(provider, ThreadId.make(`transfer-scale-${index}`));
+              return { ...event, payload: { ...event.payload, archivedAt: event.occurredAt } };
+            }),
+          });
+          const idleSubscriptions = yield* Effect.forEach(secondaryThreads, (stored) =>
+            subscribe(thread, { thread: stored.event.threadId, afterSequence: stored.sequence }),
+          );
+          for (const queue of idleSubscriptions) assert.equal(yield* synchronized(queue), "replay");
           const threadBefore = thread.recorder.totals();
           const shellBefore = shell.recorder.totals();
           const secondBefore = second.recorder.totals();
@@ -410,6 +422,7 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           assert.equal(liveAnswer.length, 1);
           assert.equal(liveAnswer[0]!.textOmitted, true);
           for (const queue of [sq, ssq]) yield* collectUntil(queue, shellTerminal);
+          for (const queue of idleSubscriptions) assert.equal(yield* Queue.size(queue), 0);
           const measuredTurnWebSocket = difference(thread.recorder.totals(), threadBefore);
           const measuredTurnShellWebSocket = difference(shell.recorder.totals(), shellBefore);
           const measuredTurnSecondClientWebSocket = difference(

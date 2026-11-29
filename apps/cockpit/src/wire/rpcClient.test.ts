@@ -172,6 +172,45 @@ describe("rpcClient", () => {
     client.close();
   });
 
+  it("delivers a multi-item chunk to the batch handler and queues single items behind it", async () => {
+    const ws = new FakeWebSocket("ws://127.0.0.1:13873/ws");
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws",
+      webSocketFactory: () => ws,
+    });
+    client.connect();
+    ws.open();
+
+    let finishBatch!: () => void;
+    const onValue = vi.fn();
+    const onChunkBatch = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishBatch = resolve;
+        }),
+    );
+    const { requestId } = client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      { onValue, onChunkBatch },
+    );
+    const values = [{ kind: "snapshot-required" }, { kind: "synchronized" }];
+    ws.receiveJson({ _tag: "Chunk", requestId, values });
+    ws.receiveJson({ _tag: "Chunk", requestId, values: [values[1]] });
+
+    expect(onChunkBatch).toHaveBeenCalledExactlyOnceWith(values);
+    expect(onValue).not.toHaveBeenCalled();
+    expect(ws.sentFrames.filter((frame) => frame._tag === "Ack")).toHaveLength(0);
+
+    finishBatch();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onValue).toHaveBeenCalledExactlyOnceWith(values[1]);
+    expect(ws.sentFrames.filter((frame) => frame._tag === "Ack")).toHaveLength(2);
+    client.close();
+  });
+
   it("decodes Exit Success and Exit Failure (Fail, Die, Interrupt) and socket-level Defect frames", async () => {
     const sockets: FakeWebSocket[] = [];
     const defects: CockpitRpcError[] = [];

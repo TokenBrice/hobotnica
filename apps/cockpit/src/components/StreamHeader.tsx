@@ -1,4 +1,3 @@
-import type { WireOrchestrationV2SubagentSummary } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
   Archive,
@@ -20,6 +19,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import {
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -36,8 +36,10 @@ import {
   resolvePreferredEditor,
   selectNextNeedsYouThreadId,
 } from "../state/cockpitHelpers.ts";
+import { useShallow } from "zustand/react/shallow";
+
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { resolveCompareCandidateKeys, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
+import { resolveCompareCandidateKeys, selectThreadFleet } from "../state/fleetReducer.ts";
 import { isThreadSettled, selectGlobalNeedsYouCount } from "../state/shellReducer.ts";
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
 import {
@@ -59,7 +61,6 @@ const ContextBreakdownPopover = retryableLazy(() =>
   })),
 );
 
-const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const EMPTY_STRINGS: ReadonlyArray<string> = [];
 
 export interface StreamHeaderProps {
@@ -103,7 +104,7 @@ function formatContextBreakdownTitle(usage: ThreadContextWindowUsage): string {
   return parts.join(" | ");
 }
 
-export function StreamHeader({
+export const StreamHeader = memo(function StreamHeader({
   fleetVisible,
   inspectorVisible,
   showNavToggle = false,
@@ -112,24 +113,29 @@ export function StreamHeader({
 }: StreamHeaderProps = {}) {
   const connectionState = useCockpitStore((state) => state.connectionState);
   const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
-  const shell = useCockpitStore((state) => state.shell);
+  const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const shellThread = useCockpitStore((state) =>
     state.activeThreadId ? (state.shell.threadsById[state.activeThreadId] ?? null) : null,
   );
-  const projection = useCockpitStore((state) => state.activeThread.projection);
-  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
-  const threadSubagentsEntries = useCockpitStore((state) =>
-    state.activeThreadId
-      ? (state.threadSubagentsByThreadId[state.activeThreadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES)
-      : EMPTY_SUBAGENT_SUMMARIES,
+  const projectedThread = useCockpitStore((state) => state.activeThread.projection?.thread ?? null);
+  const thread = projectedThread ?? shellThread;
+  const project = useCockpitStore((state) =>
+    thread ? (state.shell.projectsById[thread.projectId] ?? null) : null,
   );
+  const activeRun = useCockpitStore((state) => selectActiveRun(state.activeThread.projection));
+  const contextUsage = useCockpitStore(
+    useShallow((state) => selectContextWindowUsage(state.activeThread.projection)),
+  );
+  const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, state.activeThreadId));
   const pinnedCompareKeys = useCockpitStore((state) =>
     state.activeThreadId
       ? (state.pinnedCompareKeysByThreadId[state.activeThreadId] ?? EMPTY_STRINGS)
       : EMPTY_STRINGS,
   );
-  const fleetOpenByThreadId = useCockpitStore((state) => state.fleetOpenByThreadId);
+  const fleetOpen = useCockpitStore((state) =>
+    state.activeThreadId === null ? undefined : state.fleetOpenByThreadId[state.activeThreadId],
+  );
   const inspectedChildTarget = useCockpitStore((state) => state.inspectedChild.target);
   const compareOpen = useCockpitStore((state) => state.compareOpen);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
@@ -204,19 +210,9 @@ export function StreamHeader({
     };
   }, [closeMenu, menuOpen]);
 
-  const fleetAgents = useMemo(() => {
-    if (!activeThreadId) return [];
-    return selectFleetAgentsForThread({
-      threadId: activeThreadId,
-      telemetryByKey: subagentTelemetryByKey,
-      summaries: threadSubagentsEntries,
-      projection,
-    });
-  }, [activeThreadId, projection, subagentTelemetryByKey, threadSubagentsEntries]);
-
   const fleetSummary = useMemo(
-    () => summarizeFleet(fleetAgents, shell.threadsById),
-    [fleetAgents, shell.threadsById],
+    () => summarizeFleet(fleetAgents, threadsById),
+    [fleetAgents, threadsById],
   );
 
   const compareCandidateKeys = useMemo(
@@ -224,14 +220,13 @@ export function StreamHeader({
     [fleetAgents, pinnedCompareKeys],
   );
 
-  const globalNeedsYouCount = useMemo(() => selectGlobalNeedsYouCount(shell), [shell]);
+  const globalNeedsYouCount = useMemo(
+    () => selectGlobalNeedsYouCount({ threadsById }),
+    [threadsById],
+  );
 
-  const thread = projection?.thread ?? shellThread;
   if (!activeThreadId || !thread) return null;
 
-  const project = shell.projectsById[thread.projectId] ?? null;
-  const activeRun = selectActiveRun(projection);
-  const contextUsage = selectContextWindowUsage(projection);
   const settled = isThreadSettled(thread);
   const isPinned = (thread.pinnedAt ?? shellThread?.pinnedAt) != null;
   const stopRequested =
@@ -244,12 +239,7 @@ export function StreamHeader({
   const effectiveInspectorVisible = inspectorVisible ?? inspectedChildTarget !== null;
 
   const effectiveFleetVisible =
-    fleetVisible ??
-    resolveEffectiveFleetOpen(
-      readViewportWidth(),
-      totalAgentCount,
-      fleetOpenByThreadId[activeThreadId],
-    );
+    fleetVisible ?? resolveEffectiveFleetOpen(readViewportWidth(), totalAgentCount, fleetOpen);
 
   const handleToggleFleet = () => {
     if (!effectiveFleetVisible && effectiveInspectorVisible) {
@@ -261,7 +251,7 @@ export function StreamHeader({
   };
 
   const handleJumpNeedsYou = () => {
-    const nextId = selectNextNeedsYouThreadId(shell, activeThreadId);
+    const nextId = selectNextNeedsYouThreadId(useCockpitStore.getState().shell, activeThreadId);
     if (nextId !== null && nextId !== activeThreadId) {
       selectThread(nextId);
     }
@@ -878,4 +868,4 @@ export function StreamHeader({
       ) : null}
     </>
   );
-}
+});

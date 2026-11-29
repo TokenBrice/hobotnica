@@ -326,6 +326,176 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
+  it("caps cached subagents without evicting the active thread or either side of the inspector", async () => {
+    const socket = new FakeWebSocket();
+    const store = createCockpitStore({
+      storage: makeMemoryStorage(),
+      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws",
+          webSocketFactory: () => socket,
+        }),
+    });
+    await store.getState().initialize();
+    socket.open();
+    store.getState().selectThread("active");
+    store.getState().inspectSubagent({
+      key: "child",
+      owningThreadId: "owner",
+      subagentId: "sub",
+      childThreadId: "inspected",
+      origin: "app_owned",
+    });
+    const requests = [
+      "owner",
+      "inspected",
+      ...Array.from({ length: 64 }, (_, i) => `thread-${i}`),
+    ].map((id) => store.getState().loadThreadSubagents(id));
+
+    const cache = store.getState().threadSubagentsByThreadId;
+    expect(Object.keys(cache)).toHaveLength(64);
+    expect(cache).toHaveProperty("active");
+    expect(cache).toHaveProperty("owner");
+    expect(cache).toHaveProperty("inspected");
+    expect(cache).not.toHaveProperty("thread-0");
+
+    const shellRequest = socket.findRequests("orchestration.subscribeShell")[0]!;
+    socket.receiveJson({
+      _tag: "Chunk",
+      requestId: shellRequest.id,
+      values: [{ kind: "thread.removed", threadId: "thread-63", location: "active", sequence: 1 }],
+    });
+    for (const { id } of socket.findRequests("orchestration.getThreadSubagents")) {
+      socket.receiveJson({
+        _tag: "Exit",
+        requestId: id,
+        exit: { _tag: "Success", value: { entries: [], nextCursor: null } },
+      });
+    }
+    await Promise.all(requests);
+    expect(store.getState().threadSubagentsByThreadId).not.toHaveProperty("thread-0");
+    expect(store.getState().threadSubagentsByThreadId).not.toHaveProperty("thread-63");
+    expect(store.getState().threadSubagentsByThreadId.active?.loaded).toBe(true);
+    expect(store.getState().threadSubagentsByThreadId.owner?.loaded).toBe(true);
+    expect(store.getState().threadSubagentsByThreadId.inspected?.loaded).toBe(true);
+    store.getState().reset();
+  });
+
+  it("keeps Fleet history and in-flight pagination when an open thread leaves the shell", async () => {
+    const socket = new FakeWebSocket();
+    const store = createCockpitStore({
+      storage: makeMemoryStorage(),
+      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws",
+          webSocketFactory: () => socket,
+        }),
+    });
+    await store.getState().initialize();
+    socket.open();
+    store.getState().selectThread("active");
+    store.getState().inspectSubagent({
+      key: "child",
+      owningThreadId: "owner",
+      subagentId: "sub",
+      childThreadId: "inspected",
+      origin: "app_owned",
+    });
+    const firstPages = ["owner", "inspected"].map((id) => store.getState().loadThreadSubagents(id));
+    const respond = (id: string, nextCursor: string) => {
+      socket.receiveJson({
+        _tag: "Exit",
+        requestId: id,
+        exit: { _tag: "Success", value: { entries: [], nextCursor } },
+      });
+    };
+    for (const { id } of socket.findRequests("orchestration.getThreadSubagents")) {
+      respond(id, "page-2");
+    }
+    await Promise.all(firstPages);
+
+    const threadIds = ["active", "owner", "inspected"];
+    const nextPages = threadIds.map((id) => store.getState().loadThreadSubagents(id));
+    const before = store.getState().threadSubagentsByThreadId;
+    const shellRequest = socket.findRequests("orchestration.subscribeShell")[0]!;
+    socket.receiveJson({
+      _tag: "Chunk",
+      requestId: shellRequest.id,
+      values: threadIds.map((threadId, index) => ({
+        kind: "thread.removed",
+        threadId,
+        location: "active",
+        sequence: index + 1,
+      })),
+    });
+    expect(store.getState().threadSubagentsByThreadId).toBe(before);
+    const pageRequests = socket.findRequests("orchestration.getThreadSubagents").slice(3);
+    expect(pageRequests.map(({ payload }) => payload.cursor)).toEqual([
+      "page-2",
+      "page-2",
+      "page-2",
+    ]);
+    for (const { id } of pageRequests) respond(id, "page-3");
+    await Promise.all(nextPages);
+    for (const threadId of threadIds) {
+      expect(store.getState().threadSubagentsByThreadId[threadId]?.nextCursor).toBe("page-3");
+    }
+
+    const activeThreadRequest = socket.findRequests("orchestration.subscribeThread")[0]!;
+    const projection = makeProjection("active");
+    socket.receiveJson({
+      _tag: "Chunk",
+      requestId: activeThreadRequest.id,
+      values: [
+        { kind: "snapshot", snapshotSequence: 4, projection },
+        {
+          kind: "event",
+          sequence: 5,
+          event: {
+            type: "thread.deleted",
+            id: "delete-active",
+            threadId: "active",
+            occurredAt: T0,
+            payload: { ...projection.thread, deletedAt: T0 },
+          },
+        },
+      ],
+    });
+    expect(store.getState().threadSubagentsByThreadId).not.toHaveProperty("active");
+
+    const deleteOwner = store.getState().dispatchCommand({
+      type: "thread.delete",
+      commandId: "delete-owner",
+      threadId: "owner",
+    });
+    socket.receiveJson({
+      _tag: "Exit",
+      requestId: socket.findRequests("orchestration.dispatchCommand")[0]!.id,
+      exit: { _tag: "Success", value: { sequence: 6 } },
+    });
+    await deleteOwner;
+    expect(store.getState().threadSubagentsByThreadId).not.toHaveProperty("owner");
+
+    socket.receiveJson({
+      _tag: "Chunk",
+      requestId: shellRequest.id,
+      values: [
+        {
+          kind: "thread.updated",
+          thread: makeThreadShell("inspected", { deletedAt: T0 }),
+          location: "active",
+          sequence: 4,
+        },
+      ],
+    });
+    expect(store.getState().threadSubagentsByThreadId).not.toHaveProperty("inspected");
+    store.getState().reset();
+  });
+
   it("resumes loaded thread projections after domain errors and socket defects", async () => {
     const sockets: FakeWebSocket[] = [];
     const storage = makeMemoryStorage();
@@ -356,8 +526,39 @@ describe("cockpitStore", () => {
       childThreadId: "child-a",
       origin: "app_owned",
     });
+    const listener = vi.fn();
+    const unsubscribe = store.subscribe(listener);
+    const shellRequest = socket.findRequests("orchestration.subscribeShell")[0]!;
+    socket.receiveJson({
+      _tag: "Chunk",
+      requestId: shellRequest.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 10,
+            projects: [],
+            threads: [],
+            archivedThreads: [],
+          },
+        },
+        { kind: "synchronized" },
+      ],
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getState().shell.synchronized).toBe(true);
+    listener.mockClear();
+    socket.receiveJson({
+      _tag: "Chunk",
+      requestId: shellRequest.id,
+      values: [{ kind: "project.removed", projectId: "missing", sequence: 13 }],
+    });
+    expect(listener).not.toHaveBeenCalled();
+
     const subscriptions = socket.findRequests("orchestration.subscribeThread");
     for (const { id, payload } of subscriptions) {
+      listener.mockClear();
       socket.receiveJson({
         _tag: "Chunk",
         requestId: id,
@@ -367,8 +568,20 @@ describe("cockpitStore", () => {
             snapshotSequence: 10,
             projection: makeProjection(String(payload.threadId), []),
           },
+          { kind: "synchronized" },
         ],
       });
+      expect(listener).toHaveBeenCalledTimes(1);
+      listener.mockClear();
+      socket.receiveJson({
+        _tag: "Chunk",
+        requestId: id,
+        values: [
+          { kind: "unknown-event", sequence: 11 },
+          { kind: "unknown-event", sequence: 12 },
+        ],
+      });
+      expect(listener).not.toHaveBeenCalled();
       socket.receiveJson({
         _tag: "Exit",
         requestId: id,
@@ -386,6 +599,8 @@ describe("cockpitStore", () => {
         },
       });
     }
+
+    unsubscribe();
 
     function expectLoadedThreads() {
       expect(store.getState().activeThread).toMatchObject({
@@ -406,8 +621,8 @@ describe("cockpitStore", () => {
         .slice(2)
         .map((req) => req.payload),
     ).toEqual([
-      expect.objectContaining({ threadId: "thread-1", afterSequence: 10 }),
-      expect.objectContaining({ threadId: "child-a", afterSequence: 10 }),
+      expect.objectContaining({ threadId: "thread-1", afterSequence: 12 }),
+      expect.objectContaining({ threadId: "child-a", afterSequence: 12 }),
     ]);
 
     socket.receiveJson({ _tag: "Defect", defect: { message: "Protocol error" } });
@@ -415,10 +630,13 @@ describe("cockpitStore", () => {
     await vi.advanceTimersByTimeAsync(250);
     const reconnected = sockets[1]!;
     reconnected.open();
+    expect(reconnected.findRequests("orchestration.subscribeShell")[0]?.payload.afterSequence).toBe(
+      13,
+    );
     const resumed = reconnected.findRequests("orchestration.subscribeThread");
     expect(resumed.map((req) => req.payload)).toEqual([
-      expect.objectContaining({ threadId: "thread-1", afterSequence: 10 }),
-      expect.objectContaining({ threadId: "child-a", afterSequence: 10 }),
+      expect.objectContaining({ threadId: "thread-1", afterSequence: 12 }),
+      expect.objectContaining({ threadId: "child-a", afterSequence: 12 }),
     ]);
 
     reconnected.receiveJson({

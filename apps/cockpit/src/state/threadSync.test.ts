@@ -9,6 +9,7 @@ import {
   applyFetchedTurnItem,
   applyThreadStreamItem,
   createInitialActiveThreadState,
+  hasPendingOperatorActions,
   mergeDeferredWorkPage,
   mergeOlderHistoryPage,
   selectActiveRun,
@@ -579,6 +580,37 @@ describe("threadSync", () => {
 
     const pendingActions = selectPendingOperatorActions(projection);
     expect(pendingActions.map((action) => action.kind)).toEqual(["approval", "question", "secret"]);
+    expect(hasPendingOperatorActions(projection)).toBe(true);
+    const secretOnly = { ...projection, runtimeRequests: [] };
+    expect(hasPendingOperatorActions(secretOnly)).toBe(true);
+    const secret = secretOnly.turnItems.find((item) => item.type === "secret_request")!;
+    const answered = applyThreadStreamItem(
+      { ...createInitialActiveThreadState(), threadId: "thread-1", projection: secretOnly },
+      "thread-1",
+      {
+        kind: "event",
+        sequence: 1,
+        event: {
+          type: "turn-item.updated",
+          id: "secret-answered",
+          threadId: "thread-1",
+          occurredAt: T1,
+          payload: { ...secret, secretStatus: "saved", status: "completed" },
+        },
+      },
+    );
+    expect(hasPendingOperatorActions(answered.projection)).toBe(false);
+    expect(
+      hasPendingOperatorActions({
+        ...projection,
+        thread: {
+          ...projection.thread,
+          lineage: { ...projection.thread.lineage, relationshipToParent: "subagent" },
+        },
+        runtimeRequests: projection.runtimeRequests.filter(({ kind }) => kind === "user_input"),
+        turnItems: [],
+      }),
+    ).toBe(false);
 
     const usage = selectContextWindowUsage(projection);
     expect(usage).toEqual({

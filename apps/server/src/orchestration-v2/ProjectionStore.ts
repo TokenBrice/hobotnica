@@ -9978,8 +9978,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           SELECT payload_json
           FROM orchestration_v2_projection_threads
           WHERE deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND thread_id = ${threadId}`}
-            ${options?.includeArchived === true ? sql`` : sql`AND json_extract(payload_json, '$.archivedAt') IS NULL`}
-            AND json_array_length(payload_json, '$.pullRequests') > 0
+            ${options?.includeArchived === true ? sql`` : sql`AND ${displayJsonField("payload_json", "$.archivedAt")} IS NULL`}
+            AND CASE WHEN json_valid(payload_json)
+              THEN json_array_length(payload_json, '$.pullRequests') END > 0
           ORDER BY updated_at ASC, thread_id ASC
         `;
           return yield* Effect.forEach(rows, (row) =>
@@ -10785,8 +10786,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       const belowCursor =
         before.threadId === undefined
           ? sql`older.settled_at < ${before.settledAt}`
-          : sql`(older.settled_at < ${before.settledAt}
-              OR (older.settled_at = ${before.settledAt} AND older.thread_id > ${before.threadId}))`;
+          : sql`older.settled_at <= ${before.settledAt}
+              AND (older.settled_at < ${before.settledAt} OR older.thread_id > ${before.threadId})`;
       const pageRows =
         limit === 0
           ? []

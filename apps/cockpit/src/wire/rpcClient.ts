@@ -100,6 +100,7 @@ export interface WebSocketLike {
 
 export interface RpcStreamHandlers<TValue> {
   readonly onValue: (value: TValue) => void | Promise<void>;
+  readonly onChunkBatch?: (values: ReadonlyArray<TValue>) => void | Promise<void>;
   readonly onEnd?: () => void;
   readonly onError?: (error: CockpitRpcError) => void;
 }
@@ -1036,26 +1037,28 @@ export class CockpitRpcClient {
 
     const deliverChunk = (): Promise<void> | void => {
       if (subscription.aborted) return;
+      const { handlers } = subscription;
       let asyncTail: Promise<void> | null = null;
-      for (let index = 0; index < values.length; index += 1) {
-        const value = values[index];
-        if (asyncTail !== null) {
-          asyncTail = asyncTail.then(() => {
-            if (subscription.aborted) return;
-            return subscription.handlers.onValue(value);
-          });
-          continue;
+      try {
+        if (handlers.onChunkBatch !== undefined && values.length > 1) {
+          const result = handlers.onChunkBatch(values);
+          if (isThenable(result)) asyncTail = Promise.resolve(result);
+        } else {
+          for (const value of values) {
+            if (asyncTail !== null) {
+              asyncTail = asyncTail.then(() => {
+                if (subscription.aborted) return;
+                return handlers.onValue(value);
+              });
+              continue;
+            }
+            const result = handlers.onValue(value);
+            if (isThenable(result)) asyncTail = Promise.resolve(result);
+          }
         }
-        let result: void | Promise<void>;
-        try {
-          result = subscription.handlers.onValue(value);
-        } catch (error: unknown) {
-          this.failSubscription(subscription, error, true);
-          return;
-        }
-        if (isThenable(result)) {
-          asyncTail = Promise.resolve(result);
-        }
+      } catch (error: unknown) {
+        this.failSubscription(subscription, error, true);
+        return;
       }
       if (asyncTail === null) {
         sendAck();

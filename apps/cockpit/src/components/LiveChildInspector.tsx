@@ -3,7 +3,6 @@ import type {
   WireOrchestrationV2NativeChildStep,
   WireOrchestrationV2PlanStep,
   WireOrchestrationV2ProjectedTurnItem,
-  WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2TurnItem,
   WireSubagentTokenUsage,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -55,7 +54,7 @@ import {
   type LightboxImage,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { selectFleetAgentsForThread, type FleetAgentEntry } from "../state/fleetReducer.ts";
+import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import {
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
@@ -101,7 +100,6 @@ type InspectorDisplayEntry =
       readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
     };
 
-const EMPTY_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const EMPTY_STRINGS: ReadonlyArray<string> = [];
 const CV_FEEDBACK_DURATION_MS = 2_400;
 const BRIEF_COLLAPSE_CHAR_THRESHOLD = 300;
@@ -356,6 +354,17 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const copyRequestRef = useRef(0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases clipboard feedback timer and invalidates pending writes on unmount
+  useEffect(
+    () => () => {
+      copyRequestRef.current += 1;
+      clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
 
   if (!markdown || markdown.trim().length === 0) {
     return (
@@ -366,9 +375,12 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
   }
 
   const handleCopy = () => {
+    const request = ++copyRequestRef.current;
     void globalThis.navigator?.clipboard?.writeText(markdown).then(() => {
+      if (request !== copyRequestRef.current) return;
+      clearTimeout(copyTimerRef.current);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
     });
   };
 
@@ -435,9 +447,13 @@ function LiveChildInspectorBody({
   readonly pendingSiblingFocusRef: RefObject<boolean>;
 }) {
   const inspectedChild = useCockpitStore((state) => state.inspectedChild);
-  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
-  const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
-  const activeThread = useCockpitStore((state) => state.activeThread);
+  const siblingEntries = useCockpitStore((state) =>
+    selectThreadFleet(state, state.inspectedChild.target?.owningThreadId ?? null),
+  );
+  const owningThread = useCockpitStore((state) => {
+    const thread = state.activeThread.projection?.thread;
+    return thread?.id === state.inspectedChild.target?.owningThreadId ? (thread ?? null) : null;
+  });
   const shell = useCockpitStore((state) => state.shell);
   const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
   const halfTileMode = useCockpitStore((state) => state.halfTileMode);
@@ -538,26 +554,6 @@ function LiveChildInspectorBody({
       globalThis.document?.removeEventListener("keydown", handleKeyDown);
     };
   }, [moreMenuOpen]);
-
-  const owningThreadId = target?.owningThreadId ?? null;
-  const owningProjection =
-    owningThreadId !== null && activeThread.threadId === owningThreadId
-      ? activeThread.projection
-      : null;
-  const owningSummaries =
-    owningThreadId !== null
-      ? (threadSubagentsByThreadId[owningThreadId]?.entries ?? EMPTY_SUMMARIES)
-      : EMPTY_SUMMARIES;
-
-  const siblingEntries = useMemo<ReadonlyArray<FleetAgentEntry>>(() => {
-    if (owningThreadId === null) return [];
-    return selectFleetAgentsForThread({
-      threadId: owningThreadId,
-      telemetryByKey: subagentTelemetryByKey,
-      summaries: owningSummaries,
-      projection: owningProjection,
-    });
-  }, [owningProjection, owningSummaries, owningThreadId, subagentTelemetryByKey]);
 
   const currentSiblingIndex = useMemo(() => {
     if (target === null) return -1;
@@ -709,10 +705,8 @@ function LiveChildInspectorBody({
     (childProjection
       ? (shell.projectsById[childProjection.thread.projectId]?.workspaceRoot ?? null)
       : null) ??
-    owningProjection?.thread.worktreePath ??
-    (owningProjection
-      ? (shell.projectsById[owningProjection.thread.projectId]?.workspaceRoot ?? null)
-      : null);
+    owningThread?.worktreePath ??
+    (owningThread ? (shell.projectsById[owningThread.projectId]?.workspaceRoot ?? null) : null);
 
   const provider =
     matchedEntry?.providerDriver ||
@@ -929,7 +923,8 @@ function LiveChildInspectorBody({
     const waveId = matchedEntry?.waveId ?? "";
     const marker = waveId.indexOf(":wave-");
     if (marker > 0) return waveId.slice(0, marker);
-    if (owningProjection !== null) {
+    const owningProjection = useCockpitStore.getState().activeThread.projection;
+    if (owningProjection?.thread.id === target.owningThreadId) {
       return selectActiveRun(owningProjection)?.id ?? owningProjection.runs.at(-1)?.id ?? null;
     }
     const owningShell = shell.threadsById[target.owningThreadId];
@@ -1734,6 +1729,7 @@ function LiveChildInspectorBody({
                                 </div>
                                 <MarkdownContent
                                   markdown={row.item.text}
+                                  streaming={Boolean(row.item.streaming)}
                                   projectRoot={projectRoot}
                                   onOpenImage={handleOpenImage}
                                 />

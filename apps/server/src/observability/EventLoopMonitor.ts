@@ -3,13 +3,14 @@ import * as NodeOS from "node:os";
 import * as NodePerfHooks from "node:perf_hooks";
 
 import type { ServerEventLoopStall } from "@hobotnica/contracts";
-import { RotatingFileSink, RotatingFileSinkError } from "@hobotnica/shared/logging";
+import { makeAsyncRotatingFileSink } from "@hobotnica/shared/logging";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -23,6 +24,7 @@ const RESOLUTION_MS = 1000;
 const STALL_THRESHOLD_MS = 2000;
 const SAMPLE_INTERVAL = "30 seconds";
 const STALL_LOG_MAX_BYTES = 256 * 1024;
+const STALL_LOG_PENDING_LINES = 16;
 // Long enough that users felt it. Shorter stalls stay in the log only.
 const NOTICEABLE_STALL_MS = 5000;
 // Clients show what they get, so an old stall must not explain a new drop.
@@ -136,7 +138,7 @@ export interface StallLogOptions {
   readonly maxBytes: number;
 }
 
-const layerWith = (
+export const layerWith = (
   makeSampler: Effect.Effect<Effect.Effect<EventLoopReadings>, never, Scope.Scope>,
   stallLog: StallLogOptions,
 ) =>
@@ -150,27 +152,37 @@ const layerWith = (
       const latestNoticeableStall = yield* Ref.make<
         { readonly stall: ServerEventLoopStall; readonly detectedAtMs: number } | undefined
       >(undefined);
-      const stallSink = yield* Effect.try({
-        try: () =>
-          new RotatingFileSink({
-            filePath: stallLog.filePath,
-            maxBytes: stallLog.maxBytes,
-            maxFiles: 1,
-            throwOnError: true,
-          }),
-        catch: (cause) =>
-          new RotatingFileSinkError({
-            operation: "initialize",
-            filePath: stallLog.filePath,
-            cause,
-          }),
-      }).pipe(
+      const stallSink = yield* makeAsyncRotatingFileSink({ ...stallLog, maxFiles: 1 }).pipe(
         Effect.catch(() =>
           Effect.logWarning("event loop stall log unavailable", {
             filePath: stallLog.filePath,
           }).pipe(Effect.as(undefined)),
         ),
       );
+      const lines = yield* Queue.sliding<string>(STALL_LOG_PENDING_LINES);
+      let droppedCount = 0;
+      const logWriteFailure = Effect.logWarning("event loop stall log write failed", {
+        filePath: stallLog.filePath,
+      });
+      if (stallSink !== undefined) {
+        yield* Queue.take(lines).pipe(
+          Effect.flatMap((line) =>
+            Effect.gen(function* () {
+              if (droppedCount > 0) {
+                const dropped = droppedCount;
+                droppedCount = 0;
+                yield* Effect.logWarning("event loop stall log dropped lines", {
+                  filePath: stallLog.filePath,
+                  droppedCount: dropped,
+                });
+              }
+              yield* stallSink.write(`${line}\n`).pipe(Effect.catch(() => logWriteFailure));
+            }),
+          ),
+          Effect.forever,
+          Effect.forkScoped,
+        );
+      }
       const tick = Effect.gen(function* () {
         const readings = yield* sample;
         yield* recordGauges(readings);
@@ -207,22 +219,13 @@ const layerWith = (
         );
         if (stallSink !== undefined) {
           yield* encodeStallLine({ time: detectedAt, ...attributes }).pipe(
-            Effect.flatMap((line) =>
-              Effect.try({
-                try: () => stallSink.write(`${line}\n`),
-                catch: (cause) =>
-                  new RotatingFileSinkError({
-                    operation: "write",
-                    filePath: stallLog.filePath,
-                    cause,
-                  }),
+            Effect.tap((line) =>
+              Effect.sync(() => {
+                if (Queue.isFullUnsafe(lines)) droppedCount += 1;
+                Queue.offerUnsafe(lines, line);
               }),
             ),
-            Effect.catch(() =>
-              Effect.logWarning("event loop stall log write failed", {
-                filePath: stallLog.filePath,
-              }),
-            ),
+            Effect.catch(() => logWriteFailure),
           );
         }
       }).pipe(sampling.withPermits(1));

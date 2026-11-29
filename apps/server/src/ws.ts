@@ -598,7 +598,8 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       "orchestration_v2.thread_id": input.threadId,
     });
 
-    const eventStreamFrom = (afterSequence: number) =>
+    // Passing the thread id selects its live route in the event sink.
+    const threadEventsFrom = (afterSequence: number) =>
       threadManagement
         .streamStoredEventsFrom({
           threadId: input.threadId,
@@ -699,7 +700,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     );
 
     const liveWithSnapshotRecovery = (afterSequence: number) =>
-      eventStreamFrom(afterSequence).pipe(
+      threadEventsFrom(afterSequence).pipe(
         Stream.catch((cause) => {
           const decodeError = findErrorCause(cause, isPersistenceDecodeError);
           if (decodeError === undefined) {

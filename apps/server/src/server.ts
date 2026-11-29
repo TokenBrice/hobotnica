@@ -138,6 +138,7 @@ import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
 import * as NetService from "@hobotnica/shared/Net";
 import * as ServerActivation from "./serverActivation.ts";
+import { startPendingAttachmentSweep } from "./attachmentStore.ts";
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
 const HTTP_ROUTER_CONFIG = {
@@ -453,6 +454,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(
     Layer.provide(PullRequestWatchReactor.layer),
+    Layer.provide(RuntimeLayer.layerEventSink),
     Layer.provide(layerPullRequestService),
     Layer.provide(ProjectionStoreV2.layer),
   ),
@@ -652,6 +654,7 @@ const layerMakeServer = Layer.unwrap(
       layerHttpListening,
       layerRuntimeState,
       HeapSnapshot.layer,
+      Layer.effectDiscard(startPendingAttachmentSweep(config.attachmentsDir)),
     );
 
     return layerServerApplication.pipe(

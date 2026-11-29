@@ -10,6 +10,7 @@ import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import * as wordsBridge from "../markdown/wordsBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { DEFAULT_COCKPIT_UI_PREFS } from "../state/localPersistence.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
@@ -67,12 +68,7 @@ function makeProjection(
   };
 }
 
-function makeUserRow(
-  threadId: string,
-  id: string,
-  ordinal: number,
-  text: string,
-): WireOrchestrationV2ProjectedTurnItem {
+function makeUserRow(threadId: string, id: string, ordinal: number, text: string) {
   return {
     position: ordinal,
     visibility: "local",
@@ -101,7 +97,27 @@ function makeUserRow(
       text,
       attachments: [],
     },
-  };
+  } satisfies WireOrchestrationV2ProjectedTurnItem;
+}
+
+function makeAssistantRow(
+  threadId: string,
+  id: string,
+  ordinal: number,
+  item: Partial<WireOrchestrationV2AssistantMessageTurnItem> = {},
+) {
+  const row = makeUserRow(threadId, id, ordinal, id);
+  return {
+    ...row,
+    item: {
+      ...row.item,
+      type: "assistant_message" as const,
+      messageId: `msg-${id}`,
+      text: id,
+      streaming: false,
+      ...item,
+    },
+  } satisfies WireOrchestrationV2ProjectedTurnItem;
 }
 
 describe("Timeline scroll discipline, memoization, and fork sourceThreadId routing", () => {
@@ -125,6 +141,204 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     container.remove();
     useCockpitStore.getState().reset();
     vi.restoreAllMocks();
+  });
+
+  it("cancels an unused idle Markdown prefetch and retries a failed load on remount", async () => {
+    const requestIdle = vi.fn<(callback: IdleRequestCallback) => number>(() => 1);
+    const cancelIdle = vi.fn();
+    const loadWords = vi
+      .spyOn(wordsBridge, "loadWordsMarkdown")
+      .mockRejectedValueOnce(new Error("Chunk unavailable"));
+    vi.stubGlobal("requestIdleCallback", requestIdle);
+    vi.stubGlobal("cancelIdleCallback", cancelIdle);
+    const timeline = <Timeline threadId="thread-prefetch" onOpenImage={vi.fn()} />;
+    try {
+      act(() => root.render(timeline));
+      expect(requestIdle).toHaveBeenCalledTimes(1);
+      expect(loadWords).not.toHaveBeenCalled();
+      act(() => root.render(null));
+      expect(cancelIdle).toHaveBeenCalledWith(1);
+
+      act(() => root.render(timeline));
+      const [prefetch] = requestIdle.mock.calls[1]!;
+      await act(async () => {
+        prefetch({ didTimeout: false, timeRemaining: () => 1 });
+        expect(loadWords).toHaveBeenCalledTimes(1);
+        await expect(loadWords.mock.results[0]!.value).rejects.toThrow("Chunk unavailable");
+      });
+      expect(wordsBridge.getCachedWordsMarkdown()).toBeNull();
+
+      act(() => root.render(null));
+      act(() => root.render(timeline));
+      expect(requestIdle).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        requestIdle.mock.calls[2]![0]({ didTimeout: false, timeRemaining: () => 1 });
+        expect(loadWords).toHaveBeenCalledTimes(2);
+        await loadWords.mock.results[1]!.value;
+      });
+      expect(wordsBridge.getCachedWordsMarkdown()).not.toBeNull();
+      act(() => root.render(null));
+      act(() => root.render(timeline));
+      expect(requestIdle).toHaveBeenCalledTimes(3);
+      expect(cancelIdle).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("preserves explicit narration and infers legacy narration across null runs only until a user or other run", () => {
+    const threadId = "thread-narration-boundaries";
+    const assistant = (
+      id: string,
+      ordinal: number,
+      runId: string | null,
+      phase?: WireOrchestrationV2AssistantMessageTurnItem["phase"],
+    ) =>
+      makeAssistantRow(threadId, id, ordinal, { runId, ...(phase === undefined ? {} : { phase }) });
+    const work = (ordinal: number, runId: string | null) => {
+      const row = assistant(`work-${ordinal}`, ordinal, runId);
+      return { ...row, item: { ...row.item, type: "reasoning" as const } };
+    };
+    const rows = [
+      assistant("different-run-boundary", 0, "run-1"),
+      assistant("null-run-infers-across-runs", 1, null),
+      assistant("same-run-after-null", 2, "run-2"),
+      assistant("explicit-final", 3, null, "final_answer"),
+      work(4, "run-2"),
+      assistant("same-run-before-boundary", 5, "run-2"),
+      assistant("different-work-run", 6, "run-2"),
+      work(7, "run-3"),
+      assistant("null-work-run", 8, "run-3"),
+      work(9, null),
+      assistant("user-boundary", 10, null),
+      makeUserRow(threadId, "user", 11, "New prompt"),
+      work(12, "run-3"),
+      assistant("explicit-commentary", 13, null, "commentary"),
+      assistant("no-later-work", 14, "run-3"),
+    ];
+    useCockpitStore.setState((state) => ({
+      activeThread: { ...state.activeThread, projection: makeProjection(threadId, rows) },
+    }));
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+
+    expect(
+      Array.from(container.querySelectorAll('[data-assistant-narration="true"]'), (row) =>
+        row.getAttribute("data-message-item-id"),
+      ),
+    ).toEqual([
+      "null-run-infers-across-runs",
+      "same-run-after-null",
+      "null-work-run",
+      "explicit-commentary",
+    ]);
+  });
+
+  it("reconciles the live batch without building settled row elements again", () => {
+    const threadId = "thread-settled-prefix";
+    const settled = makeUserRow(threadId, "settled", 0, "Historical prompt");
+    const readSettledUpdatedAt = vi.fn(() => T0);
+    Object.defineProperty(settled.item, "updatedAt", { get: readSettledUpdatedAt });
+    const live = makeAssistantRow(threadId, "live", 64, { streaming: true });
+    const projection = makeProjection(threadId, [settled, live]);
+    const update = (rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>) => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: {
+            ...projection,
+            visibleTurnItems: rows,
+            turnItems: rows.map((row) => row.item),
+          },
+        },
+      }));
+    };
+    update([settled, live]);
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    expect(readSettledUpdatedAt).toHaveBeenCalled();
+    readSettledUpdatedAt.mockClear();
+
+    act(() => update([settled, { ...live, item: { ...live.item, text: "New streaming token" } }]));
+    expect(container.textContent).toContain("New streaming token");
+    expect(readSettledUpdatedAt).not.toHaveBeenCalled();
+  });
+
+  it("reveals a large live timeline in chunks and keeps those rows mounted at the bottom", () => {
+    const threadId = "thread-live-cap";
+    const rows = [
+      ...Array.from({ length: 1299 }, (_, index) =>
+        makeUserRow(threadId, `user-${index}`, index, `Prompt ${index}`),
+      ),
+      makeAssistantRow(threadId, "live", 1299, { streaming: true }),
+    ];
+    useCockpitStore.setState((state) => ({
+      activeThread: {
+        ...state.activeThread,
+        hasMoreHistory: true,
+        projection: makeProjection(threadId, rows),
+      },
+    }));
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+
+    const renderedRows = () => container.querySelectorAll("[data-message-item-id]").length;
+    const button = (label: string) =>
+      Array.from(container.querySelectorAll("button")).find(
+        (element) => element.textContent === label,
+      );
+    expect(renderedRows()).toBe(600);
+    expect(button("Show earlier 700 items")).toBeDefined();
+    expect(container.querySelector('[data-message-item-id="user-0"]')).toBeNull();
+    expect(container.querySelector('[data-message-item-id="live"]')).not.toBeNull();
+
+    const scroller = container.querySelector<HTMLDivElement>(".overflow-y-auto")!;
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => renderedRows() * 2,
+    });
+    Object.defineProperty(scroller, "clientHeight", { value: 200 });
+    const scrollTo = (top: number) => {
+      act(() => {
+        scroller.scrollTop = top;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+    };
+    scrollTo(500);
+    expect(renderedRows()).toBe(600);
+    expect(scroller.scrollTop).toBe(500);
+
+    scrollTo(16);
+    act(() => button("Show earlier 700 items")!.click());
+    expect(renderedRows()).toBe(1200);
+    expect(scroller.scrollTop).toBe(1216);
+    expect(button("Show earlier 100 items")).toBeDefined();
+
+    const revealedRow = container.querySelector('[data-message-item-id="user-100"]');
+    expect(revealedRow).not.toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Jump to latest"]')!.click());
+    expect(renderedRows()).toBe(1200);
+    expect(scroller.scrollTop).toBe(2200);
+
+    scrollTo(0);
+    expect(renderedRows()).toBe(rows.length);
+    expect(scroller.scrollTop).toBe(200);
+    expect(container.querySelector('[data-message-item-id="user-100"]')).toBe(revealedRow);
+    expect(button("Load earlier history")).toBeDefined();
+    expect(useCockpitStore.getState().activeThread.projection?.visibleTurnItems).toBe(rows);
+  });
+
+  it("offers to show one earlier item in a 601-row timeline", () => {
+    const threadId = "thread-live-one-hidden";
+    const rows = [
+      ...Array.from({ length: 600 }, (_, index) =>
+        makeUserRow(threadId, `user-${index}`, index, "Prompt"),
+      ),
+      makeAssistantRow(threadId, "live", 600, { streaming: true }),
+    ];
+    useCockpitStore.setState((state) => ({
+      activeThread: { ...state.activeThread, projection: makeProjection(threadId, rows) },
+    }));
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    expect(
+      Array.from(container.querySelectorAll("button"), (button) => button.textContent),
+    ).toContain("Show earlier 1 item");
   });
 
   it("never snaps back on small upward scrolls (10px, 20px, 30px, 45px) and causes 0 extra Timeline renders on scroll", () => {
@@ -848,12 +1062,16 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       ),
     };
 
+    const projection = makeProjection(threadId, rows);
+    const modelSelection = projection.thread.modelSelection;
+    const readModelSelection = vi.fn(() => modelSelection);
+    Object.defineProperty(projection.thread, "modelSelection", { get: readModelSelection });
     useCockpitStore.setState({
       activeThreadId: threadId,
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
-        projection: makeProjection(threadId, rows),
+        projection,
       },
       subagentTelemetryByKey,
       uiPrefs: { ...DEFAULT_COCKPIT_UI_PREFS, showRawDelegationTools: false },
@@ -865,6 +1083,25 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       await Promise.resolve();
       await Promise.resolve();
     });
+
+    expect(readModelSelection).toHaveBeenCalled();
+    readModelSelection.mockClear();
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          ...subagentTelemetryByKey,
+          unrelated: {
+            ...subagentTelemetryByKey["child-claude-1"]!,
+            key: "unrelated",
+            subagentId: "unrelated",
+            childThreadId: "unrelated",
+            owningThreadId: "background-thread",
+            parentThreadId: "background-thread",
+          },
+        },
+      });
+    });
+    expect(readModelSelection).not.toHaveBeenCalled();
 
     // 1 DelegationWaveCard anchor with 6 agents and Tool details (4).
     const anchors = container.querySelectorAll('[data-wave-card-mode="anchor"]');
@@ -1770,10 +2007,9 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
 
   it("preserves scroll anchor inside useLayoutEffect after loadOlderHistory commits prepended rows", async () => {
     const threadId = "thread-prepend-anchor";
-    const initialRows = [
-      makeUserRow(threadId, "u-10", 10, "Message 10"),
-      makeUserRow(threadId, "u-11", 11, "Message 11"),
-    ];
+    const initialRows = Array.from({ length: 600 }, (_, index) =>
+      makeUserRow(threadId, `u-${index + 10}`, index + 10, `Message ${index + 10}`),
+    );
 
     let currentScrollHeight = 1000;
     let currentScrollTop = 120;
@@ -1838,6 +2074,8 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     });
 
     expect(loadOlderHistory).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-message-item-id="u-8"]')).not.toBeNull();
+    expect(container.querySelectorAll("[data-message-item-id]")).toHaveLength(602);
     expect(currentScrollTop).toBe(120 + (1550 - 1000));
   });
 

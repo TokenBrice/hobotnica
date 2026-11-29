@@ -104,6 +104,52 @@ describe("runMigrations", () => {
   );
 
   it.effect(
+    "updates only indexes when upgrading migration 002 with malformed projection data and a relative settled date",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 2 });
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json
+          ) VALUES
+            ('broken', 'project', 'Broken', 'codex', 'full-access', 'default',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '{broken'),
+            ('relative-date', 'project', 'Relative date', 'codex', 'full-access', 'default',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+              '{"settledOverride":"settled","settledAt":"now"}')
+        `;
+        const schema = sql<{
+          readonly name: string;
+          readonly type: string;
+          readonly rootpage: number;
+          readonly sql: string | null;
+        }>`
+          SELECT name, type, rootpage, sql FROM sqlite_schema ORDER BY name
+        `;
+        const before = yield* schema;
+        assert.deepEqual(yield* runMigrations(), [[3, "PerformanceHotQueryIndexes"]]);
+        const after = yield* schema;
+        const originalNames = new Set(before.map((row) => row.name));
+        assert.deepEqual(
+          after.filter((row) => originalNames.has(row.name)),
+          before.filter((row) => row.name !== "idx_orchestration_events_streaming_snapshots"),
+        );
+        const added = after.filter((row) => !originalNames.has(row.name));
+        assert.lengthOf(added, 5);
+        assert.isTrue(added.every((row) => row.type === "index"));
+        assert.deepEqual(
+          yield* sql`SELECT payload_json FROM orchestration_v2_projection_threads ORDER BY thread_id`,
+          [
+            { payload_json: "{broken" },
+            { payload_json: '{"settledOverride":"settled","settledAt":"now"}' },
+          ],
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
     "fails hard on divergent migration history such as unknown or stock T3 migrations",
     () =>
       Effect.gen(function* () {

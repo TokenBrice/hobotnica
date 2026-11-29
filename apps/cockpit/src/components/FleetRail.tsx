@@ -1,7 +1,5 @@
 import type {
   WireClaudeVilleFocusStatus,
-  WireOrchestrationV2SubagentSummary,
-  WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
   WireSubagentTokenUsage,
@@ -30,6 +28,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import {
   formatCompactTokens,
@@ -41,7 +40,7 @@ import {
   countFleetAttentionAgents,
   groupFleetAgentsByWave,
   resolveCompareCandidateKeys,
-  selectFleetAgentsForThread,
+  selectThreadFleet,
   type FleetAgentEntry,
   type FleetFilterMode,
   type FleetWaveGroup,
@@ -70,8 +69,8 @@ export interface FleetRailProps {
   readonly railRef?: RefObject<HTMLElement | null> | undefined;
 }
 
-const EMPTY_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const EMPTY_STRINGS: ReadonlyArray<string> = [];
+const EMPTY_RECORD: Readonly<Record<string, string | null>> = {};
 const EMPTY_COLLISIONS: ReadonlyArray<WorkingSetCollision> = [];
 const CV_FEEDBACK_DURATION_MS = 2_400;
 
@@ -83,19 +82,13 @@ interface WaveStopFailureBanner {
 
 function resolveSubagentRunId(
   agent: FleetAgentEntry,
-  projection: WireOrchestrationV2ThreadProjection | null,
+  projectedRunId: string | null,
   shellThread: WireOrchestrationV2ThreadShell | null,
 ): string | null {
   if (agent.runId) return agent.runId;
   const marker = agent.waveId.indexOf(":wave-");
   if (marker > 0) return agent.waveId.slice(0, marker);
-  if (projection !== null && projection.thread.id === agent.owningThreadId) {
-    const activeRun = selectActiveRun(projection);
-    if (activeRun !== null) return activeRun.id;
-    const latestRun = projection.runs.at(-1);
-    if (latestRun !== undefined) return latestRun.id;
-  }
-  return shellThread?.activeRunId ?? shellThread?.latestRunId ?? null;
+  return projectedRunId ?? shellThread?.activeRunId ?? shellThread?.latestRunId ?? null;
 }
 
 function resolveAgentCwd(
@@ -826,12 +819,38 @@ const FleetAgentRow = memo(function FleetAgentRow({
 });
 
 export function FleetRail({ threadId, railRef }: FleetRailProps) {
-  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const allAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
+  const agentCwds = useCockpitStore(
+    useShallow((state) =>
+      allAgents.length === 0
+        ? EMPTY_RECORD
+        : Object.fromEntries(
+            allAgents.map((agent) => [
+              agent.key,
+              resolveAgentCwd(agent, state.subagentTelemetryByKey, state.shell.threadsById),
+            ]),
+          ),
+    ),
+  );
   const subagentsCache = useCockpitStore(
     (state) => state.threadSubagentsByThreadId[threadId] ?? null,
   );
-  const projection = useCockpitStore((state) =>
-    state.activeThread.threadId === threadId ? state.activeThread.projection : null,
+  const projectedThread = useCockpitStore((state) =>
+    state.activeThread.threadId === threadId
+      ? (state.activeThread.projection?.thread ?? null)
+      : null,
+  );
+  const projectedRunId = useCockpitStore((state) => {
+    const projection =
+      state.activeThread.threadId === threadId ? state.activeThread.projection : null;
+    return selectActiveRun(projection)?.id ?? projection?.runs.at(-1)?.id ?? null;
+  });
+  const contextUsage = useCockpitStore(
+    useShallow((state) =>
+      selectContextWindowUsage(
+        state.activeThread.threadId === threadId ? state.activeThread.projection : null,
+      ),
+    ),
   );
   const shellThreadsById = useCockpitStore((state) => state.shell.threadsById);
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
@@ -870,17 +889,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
 
   const waveHeaderRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const filterTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  const allAgents = useMemo(
-    () =>
-      selectFleetAgentsForThread({
-        threadId,
-        telemetryByKey: subagentTelemetryByKey,
-        summaries: subagentsCache?.entries ?? EMPTY_SUMMARIES,
-        projection,
-      }),
-    [projection, subagentTelemetryByKey, subagentsCache?.entries, threadId],
-  );
 
   const fleetSummary = useMemo(
     () => summarizeFleet(allAgents, shellThreadsById),
@@ -970,11 +978,10 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     [allAgents, pinnedKeys],
   );
 
-  const thread = projection?.thread ?? shellThread;
+  const thread = projectedThread ?? shellThread;
   const project = thread ? (projectsById[thread.projectId] ?? null) : null;
   const cwd = thread?.worktreePath ?? project?.workspaceRoot ?? null;
   const canOpenEditor = cwd !== null && (!availableEditors || availableEditors.length > 0);
-  const contextUsage = selectContextWindowUsage(projection);
   const activeProviderInstanceId =
     thread?.modelSelection.instanceId ?? thread?.providerInstanceId ?? null;
   const activeProvider = useMemo(
@@ -1499,11 +1506,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                         agent.childThreadId !== null
                           ? (shellThreadsById[agent.childThreadId] ?? null)
                           : null;
-                      const agentCwd = resolveAgentCwd(
-                        agent,
-                        subagentTelemetryByKey,
-                        shellThreadsById,
-                      );
+                      const agentCwd = agentCwds[agent.key];
                       const hasSeparateWorktree = Boolean(agentCwd && cwd && agentCwd !== cwd);
                       return (
                         <FleetAgentRow
@@ -1515,7 +1518,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                           collisions={collisionsByAgentKey.get(agent.key) ?? EMPTY_COLLISIONS}
                           isInspected={inspectedKey === agent.key}
                           isPinned={pinnedSet.has(agent.key)}
-                          resolvedRunId={resolveSubagentRunId(agent, projection, shellThread)}
+                          resolvedRunId={resolveSubagentRunId(agent, projectedRunId, shellThread)}
                           pendingRequestId={resolveFirstOperatorPendingRequestId(
                             agent,
                             shellThreadsById,

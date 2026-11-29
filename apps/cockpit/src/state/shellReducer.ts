@@ -565,6 +565,26 @@ export function selectChildPendingRuntimeRequestsForRoot(
   });
 }
 
+const childNeedsYouCounts = new WeakMap<ShellState["threadsById"], ReadonlyMap<string, number>>();
+
+export function indexChildNeedsYouCounts(threadsById: ShellState["threadsById"]) {
+  const cached = childNeedsYouCounts.get(threadsById);
+  if (cached !== undefined) return cached;
+  const counts = new Map<string, number>();
+  for (const thread of Object.values(threadsById)) {
+    if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
+    if (thread.lineage.relationshipToParent !== "subagent") continue;
+    const root = thread.lineage.rootThreadId;
+    if (root === null) continue;
+    const count = Array.isArray(thread.pendingOperatorActions)
+      ? thread.pendingOperatorActions.length
+      : Number(!isRuntimeRequestExcludedByAudience(thread));
+    if (count > 0) counts.set(root, (counts.get(root) ?? 0) + count);
+  }
+  childNeedsYouCounts.set(threadsById, counts);
+  return counts;
+}
+
 export function selectChildPendingOperatorActionsForRoot(
   state: ShellState,
   rootThreadId: string,
@@ -613,7 +633,7 @@ export function selectChildPendingOperatorActionsForRoot(
   });
 }
 
-export function selectGlobalNeedsYouCount(state: ShellState): number {
+export function selectGlobalNeedsYouCount(state: Pick<ShellState, "threadsById">): number {
   let total = 0;
   for (const thread of Object.values(state.threadsById)) {
     if (thread.deletedAt !== null || thread.archivedAt !== null) continue;

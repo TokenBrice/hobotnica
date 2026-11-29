@@ -3378,7 +3378,8 @@ it.effect("SQL list older settled threads below a cursor", () =>
       projectIds?: ReadonlyArray<ProjectId>,
     ) => store.listOlderSettledThreads({ before, projectIds, limit });
     const before = { settledAt: DateTime.formatIso(at(10)) };
-    const first = yield* list(before, 2);
+    const { statements, tracer } = traceSqlStatements();
+    const first = yield* list(before, 2).pipe(Effect.withTracer(tracer));
     assert.deepEqual(first, {
       threadIds: [id("a"), id("b")],
       counts: [],
@@ -3400,8 +3401,20 @@ it.effect("SQL list older settled threads below a cursor", () =>
       ],
     );
     // The cursor is the last row: the tie on day 4 continues by id.
-    const next = yield* list(first.nextCursor!, 10);
+    const next = yield* list(first.nextCursor!, 10).pipe(Effect.withTracer(tracer));
     assert.deepEqual(next.threadIds, [id("c"), id("d"), id("snoozed")]);
+    const pageQueries = statements.filter((statement) =>
+      statement.includes("ORDER BY older.settled_at"),
+    );
+    assert.lengthOf(pageQueries, 2);
+    for (const query of pageQueries) {
+      const plan = (yield* queryPlan(query)).join("\n");
+      assert.match(
+        plan,
+        /SEARCH t USING (?:COVERING )?INDEX orchestration_v2_projection_threads_settled_history_idx/,
+      );
+      assert.notInclude(plan, "TEMP B-TREE");
+    }
     assert.isNull(next.nextCursor);
     assert.deepEqual(yield* list(before, 25, []), { threadIds: [], counts: [], nextCursor: null });
     yield* assertShellIndexCoversShells();
@@ -3411,10 +3424,75 @@ it.effect("SQL list older settled threads below a cursor", () =>
       counts: [{ projectId: ProjectId.make("project:b"), count: 1 }],
       nextCursor: null,
     });
+    yield* sql`UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, '$.settledOverride', 'settled', '$.settledAt', '0000-invalid')
+      WHERE thread_id = ${id("unsettled")}`;
+    assert.deepEqual((yield* list(before, 20)).threadIds, [
+      id("a"),
+      id("b"),
+      id("c"),
+      id("d"),
+      id("snoozed"),
+    ]);
     yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{broken'
       WHERE thread_id = ${id("unsettled")}`;
     assert.deepEqual(yield* list(before, 2), first);
     assert.deepEqual(yield* store.listActiveSubagentThreadIds(), [id("child")]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("uses the sparse PR link and delegated completion recovery indexes", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const linked = yield* addRolledBackRecoveryCandidate("indexed-watch");
+    const broken = yield* addRolledBackRecoveryCandidate("broken-watch");
+    const at = "2026-01-01T00:00:00.000Z";
+    const link = {
+      host: "github.com",
+      repository: "owner/repo",
+      number: 1,
+      url: "https://github.com/owner/repo/pull/1",
+      source: "agent",
+      linkedAt: at,
+      snapshot: null,
+      stack: null,
+    } satisfies ThreadPullRequestLink;
+    yield* sql`UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, '$.pullRequests', json(${JSON.stringify([link])}))
+      WHERE thread_id = ${linked}`;
+    yield* sql`UPDATE orchestration_v2_projection_runs
+      SET payload_json = json_set(payload_json, '$.delegatedCompletion.delivery', json('{}'))
+      WHERE thread_id = ${linked}`;
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{broken' WHERE thread_id = ${broken}`;
+    yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{broken' WHERE thread_id = ${broken}`;
+    const { statements, tracer } = traceSqlStatements();
+    const threads = yield* store.getThreadsWithPullRequests().pipe(Effect.withTracer(tracer));
+    assert.deepEqual(
+      threads.map((thread) => [thread.id, thread.pullRequests]),
+      [[linked, [link]]],
+    );
+    assert.deepEqual(
+      yield* store.getRecoveryThreadIds("delegated-completions").pipe(Effect.withTracer(tracer)),
+      [linked],
+    );
+    const prPlan = (yield* queryPlan(
+      statements.find((query) =>
+        query.includes("json_array_length(payload_json, '$.pullRequests')"),
+      ),
+    )).join("\n");
+    assert.match(
+      prPlan,
+      /SEARCH orchestration_v2_projection_threads USING (?:COVERING )?INDEX orchestration_v2_projection_threads_pr_poll_idx/,
+    );
+    assert.notInclude(prPlan, "TEMP B-TREE");
+    const recoveryPlan = (yield* queryPlan(
+      statements.find((query) => query.includes("$.delegatedCompletion.delivery")),
+    )).join("\n");
+    assert.match(
+      recoveryPlan,
+      /SCAN orchestration_v2_projection_runs USING (?:COVERING )?INDEX orchestration_v2_projection_runs_delegated_delivery_idx\b/,
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

@@ -1,6 +1,5 @@
 import type {
   WireModelSelection,
-  WireOrchestrationV2SubagentSummary,
   WireProviderInteractionMode,
   WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -9,7 +8,6 @@ import {
   Suspense,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -27,9 +25,9 @@ import {
 export { PanelErrorBoundary, type PanelErrorBoundaryProps };
 import { resolveCompareCandidateKeys } from "./state/fleetReducer.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts";
-import { selectChildPendingOperatorActionsForRoot } from "./state/shellReducer.ts";
+import { indexChildNeedsYouCounts } from "./state/shellReducer.ts";
 import { summarizeFleet } from "./state/subagentFormat.ts";
-import { selectPendingOperatorActions, selectStickyTodoPlan } from "./state/threadSync.ts";
+import { hasPendingOperatorActions, selectStickyTodoPlan } from "./state/threadSync.ts";
 
 const loadStreamColumn = () =>
   import("./components/StreamColumn.tsx").then((mod) => ({ default: mod.StreamColumn }));
@@ -79,7 +77,7 @@ import {
   openContextMenu,
   useContextMenuState,
 } from "./state/contextMenu.ts";
-import { selectFleetAgentsForThread, type FleetAgentEntry } from "./state/fleetReducer.ts";
+import { selectThreadFleet, type FleetAgentEntry } from "./state/fleetReducer.ts";
 import { selectActiveRun } from "./state/threadSync.ts";
 import {
   HALF_TILE_BREAKPOINT_PX,
@@ -90,8 +88,6 @@ import {
   resolveEffectiveFleetOpen,
   resolveSpatialGridPreset,
 } from "./state/workspaceLayout.ts";
-
-const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 
 interface LightboxState {
   readonly images: ReadonlyArray<LightboxImage>;
@@ -126,18 +122,31 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
 
 function CockpitWorkspace() {
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
-  const activeThread = useCockpitStore((state) => state.activeThread);
-  const providers = useCockpitStore((state) => state.providers);
-  const shell = useCockpitStore((state) => state.shell);
-  const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
-  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
-  const threadSubagentsEntries = useCockpitStore((state) =>
-    state.activeThreadId
-      ? (state.threadSubagentsByThreadId[state.activeThreadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES)
-      : EMPTY_SUBAGENT_SUMMARIES,
+  const shellThread = useCockpitStore((state) =>
+    state.activeThreadId ? (state.shell.threadsById[state.activeThreadId] ?? null) : null,
   );
-  const inspectedChild = useCockpitStore((state) => state.inspectedChild);
-  const fleetOpenByThreadId = useCockpitStore((state) => state.fleetOpenByThreadId);
+  const projectedThread = useCockpitStore((state) => state.activeThread.projection?.thread ?? null);
+  const thread = projectedThread ?? shellThread;
+  const unavailable = useCockpitStore((state) => state.activeThread.unavailable);
+  const threadError = useCockpitStore((state) => state.activeThread.error);
+  const synchronized = useCockpitStore((state) => state.activeThread.synchronized);
+  const activeRunId = useCockpitStore(
+    (state) => selectActiveRun(state.activeThread.projection)?.id ?? null,
+  );
+  const providers = useCockpitStore((state) => state.providers);
+  const cwd = useCockpitStore((state) =>
+    thread
+      ? (thread.worktreePath ?? state.shell.projectsById[thread.projectId]?.workspaceRoot ?? null)
+      : null,
+  );
+  const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
+  const fleetCount = useCockpitStore(
+    (state) => selectThreadFleet(state, state.activeThreadId).length,
+  );
+  const inspectedChildTarget = useCockpitStore((state) => state.inspectedChild.target);
+  const fleetOpen = useCockpitStore((state) =>
+    state.activeThreadId === null ? undefined : state.fleetOpenByThreadId[state.activeThreadId],
+  );
   const compareOpen = useCockpitStore((state) => state.compareOpen);
   const halfTileMode = useCockpitStore((state) => state.halfTileMode);
   const navOverlayOpen = useCockpitStore((state) => state.navOverlayOpen);
@@ -230,55 +239,31 @@ function CockpitWorkspace() {
     };
   }, []);
 
-  const projection = activeThread.projection;
-  const shellThread = activeThreadId ? (shell.threadsById[activeThreadId] ?? null) : null;
-  const thread = projection?.thread ?? shellThread;
-  const reconnectingThread =
-    projection === null && !activeThread.unavailable && activeThread.error !== null;
-  const activeRun = selectActiveRun(projection);
-  const project = thread ? (shell.projectsById[thread.projectId] ?? null) : null;
-  const cwd = thread?.worktreePath ?? project?.workspaceRoot ?? null;
-
-  const fleetAgents = useMemo(() => {
-    if (!activeThreadId) return [];
-    return selectFleetAgentsForThread({
-      threadId: activeThreadId,
-      telemetryByKey: subagentTelemetryByKey,
-      summaries: threadSubagentsEntries,
-      projection,
-    });
-  }, [activeThreadId, projection, subagentTelemetryByKey, threadSubagentsEntries]);
-
+  const reconnectingThread = projectedThread === null && !unavailable && threadError !== null;
   const hasActiveThread = Boolean(activeThreadId && thread);
-  const hasBlockingModalOpen = settingsModalOpen || addProjectModalOpen || commandPaletteOpen;
-  const hasNeedsYou = Boolean(
-    activeThreadId &&
-    (selectPendingOperatorActions(projection).length > 0 ||
-      selectChildPendingOperatorActionsForRoot(shell, activeThreadId).length > 0),
+  const hasNeedsYou = useCockpitStore(
+    (state) =>
+      state.activeThreadId !== null &&
+      (indexChildNeedsYouCounts(state.shell.threadsById).has(state.activeThreadId) ||
+        hasPendingOperatorActions(state.activeThread.projection)),
   );
-  const projectionMatchesActiveThread =
-    activeThreadId !== null && projection?.thread.id === activeThreadId;
+  const hasBlockingModalOpen = settingsModalOpen || addProjectModalOpen || commandPaletteOpen;
   const hasPendingInUnloadedActiveThread = Boolean(
     activeThreadId &&
-    !projectionMatchesActiveThread &&
-    (!activeThread.synchronized ||
+    projectedThread?.id !== activeThreadId &&
+    (!synchronized ||
       shellThread?.pendingRuntimeRequest != null ||
       (shellThread?.pendingOperatorActionCount ?? 0) > 0),
   );
   const fleetVisible = Boolean(
-    activeThreadId &&
-    resolveEffectiveFleetOpen(
-      viewportWidth,
-      fleetAgents.length,
-      fleetOpenByThreadId[activeThreadId],
-    ),
+    activeThreadId && resolveEffectiveFleetOpen(viewportWidth, fleetCount, fleetOpen),
   );
 
   const layout = resolveSpatialGridPreset({
     viewportWidth,
     hasActiveThread,
     fleetVisible,
-    hasInspectedChild: inspectedChild.target !== null,
+    hasInspectedChild: inspectedChildTarget !== null,
     compareOpen,
     halfTileMode,
     navOverlayOpen,
@@ -384,12 +369,7 @@ function CockpitWorkspace() {
         const currentThreadId = currentState.activeThreadId;
         const resolveCurrentAgents = () => {
           if (!currentThreadId) return [];
-          return selectFleetAgentsForThread({
-            threadId: currentThreadId,
-            telemetryByKey: currentState.subagentTelemetryByKey,
-            summaries: currentState.threadSubagentsByThreadId[currentThreadId]?.entries ?? [],
-            projection: currentState.activeThread.projection,
-          });
+          return selectThreadFleet(currentState, currentThreadId);
         };
 
         if (matchesLetterShortcut(shortcut, "m", "KeyM")) {
@@ -720,12 +700,7 @@ function CockpitWorkspace() {
         const viewportWidthNow = readViewportWidth();
         if (viewportWidthNow <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX && currentState.activeThreadId) {
           const currentThreadId = currentState.activeThreadId;
-          const currentAgents = selectFleetAgentsForThread({
-            threadId: currentThreadId,
-            telemetryByKey: currentState.subagentTelemetryByKey,
-            summaries: currentState.threadSubagentsByThreadId[currentThreadId]?.entries ?? [],
-            projection: currentState.activeThread.projection,
-          });
+          const currentAgents = selectThreadFleet(currentState, currentThreadId);
           if (
             resolveEffectiveFleetOpen(
               viewportWidthNow,
@@ -780,12 +755,48 @@ function CockpitWorkspace() {
     [activeThreadId, focusComposerAfterRender, setCompareOpen, updateThreadDraft],
   );
 
-  const handleActiveThreadSubmit = async (payload: ComposerSubmitPayload) => {
-    if (!activeThreadId) return;
-    const messageId = newClientId("msg");
-    const commandId = newClientId("cmd");
+  const handleActiveThreadSubmit = useCallback(
+    async (payload: ComposerSubmitPayload) => {
+      if (!activeThreadId) return;
+      const messageId = newClientId("msg");
+      const commandId = newClientId("cmd");
 
-    if (payload.intent === "steer" && activeRun) {
+      if (payload.intent === "steer" && activeRunId !== null) {
+        await dispatchCommand({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId,
+          threadId: activeThreadId,
+          messageId,
+          text: payload.text,
+          attachments: payload.attachments,
+          ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
+          ...(payload.freshContext ? { freshContext: true } : {}),
+          deliveryIntent: "steer",
+          dispatchMode: { type: "steer_active", targetRunId: activeRunId },
+        });
+        return;
+      }
+
+      if (payload.intent === "queue" && activeRunId !== null) {
+        await dispatchCommand({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId,
+          threadId: activeThreadId,
+          messageId,
+          text: payload.text,
+          attachments: payload.attachments,
+          ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
+          ...(payload.freshContext ? { freshContext: true } : {}),
+          explicitQueue: true,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        return;
+      }
+
       await dispatchCommand({
         type: "message.dispatch",
         createdBy: "user",
@@ -797,75 +808,51 @@ function CockpitWorkspace() {
         attachments: payload.attachments,
         ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
         ...(payload.freshContext ? { freshContext: true } : {}),
-        deliveryIntent: "steer",
-        dispatchMode: { type: "steer_active", targetRunId: activeRun.id },
+        dispatchMode: { type: "start_immediately" },
       });
-      return;
-    }
+    },
+    [activeRunId, activeThreadId, dispatchCommand],
+  );
 
-    if (payload.intent === "queue" && activeRun) {
-      await dispatchCommand({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId,
+  const handleModelSelectionChange = useCallback(
+    (next: WireModelSelection) => {
+      if (!activeThreadId || !thread) return;
+      const switchingProvider = next.instanceId !== thread.modelSelection.instanceId;
+      void dispatchCommand({
+        type: switchingProvider ? "provider.switch" : "thread.model-selection.set",
+        commandId: newClientId("cmd"),
         threadId: activeThreadId,
-        messageId,
-        text: payload.text,
-        attachments: payload.attachments,
-        ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
-        ...(payload.freshContext ? { freshContext: true } : {}),
-        explicitQueue: true,
-        dispatchMode: { type: "queue_after_active" },
-      });
-      return;
-    }
+        modelSelection: next,
+      }).catch(() => undefined);
+    },
+    [activeThreadId, dispatchCommand, thread],
+  );
 
-    await dispatchCommand({
-      type: "message.dispatch",
-      createdBy: "user",
-      creationSource: "web",
-      commandId,
-      threadId: activeThreadId,
-      messageId,
-      text: payload.text,
-      attachments: payload.attachments,
-      ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
-      ...(payload.freshContext ? { freshContext: true } : {}),
-      dispatchMode: { type: "start_immediately" },
-    });
-  };
+  const handleInteractionModeChange = useCallback(
+    (mode: WireProviderInteractionMode) => {
+      if (!activeThreadId) return;
+      void dispatchCommand({
+        type: "thread.interaction-mode.set",
+        commandId: newClientId("cmd"),
+        threadId: activeThreadId,
+        interactionMode: mode,
+      }).catch(() => undefined);
+    },
+    [activeThreadId, dispatchCommand],
+  );
 
-  const handleModelSelectionChange = (next: WireModelSelection) => {
-    if (!activeThreadId || !thread) return;
-    const switchingProvider = next.instanceId !== thread.modelSelection.instanceId;
-    void dispatchCommand({
-      type: switchingProvider ? "provider.switch" : "thread.model-selection.set",
-      commandId: newClientId("cmd"),
-      threadId: activeThreadId,
-      modelSelection: next,
-    }).catch(() => undefined);
-  };
-
-  const handleInteractionModeChange = (mode: WireProviderInteractionMode) => {
-    if (!activeThreadId) return;
-    void dispatchCommand({
-      type: "thread.interaction-mode.set",
-      commandId: newClientId("cmd"),
-      threadId: activeThreadId,
-      interactionMode: mode,
-    }).catch(() => undefined);
-  };
-
-  const handleRuntimeModeChange = (mode: WireRuntimeMode) => {
-    if (!activeThreadId) return;
-    void dispatchCommand({
-      type: "thread.runtime-mode.set",
-      commandId: newClientId("cmd"),
-      threadId: activeThreadId,
-      runtimeMode: mode,
-    }).catch(() => undefined);
-  };
+  const handleRuntimeModeChange = useCallback(
+    (mode: WireRuntimeMode) => {
+      if (!activeThreadId) return;
+      void dispatchCommand({
+        type: "thread.runtime-mode.set",
+        commandId: newClientId("cmd"),
+        threadId: activeThreadId,
+        runtimeMode: mode,
+      }).catch(() => undefined);
+    },
+    [activeThreadId, dispatchCommand],
+  );
 
   const handleOpenNav = useCallback(() => {
     if (
@@ -879,17 +866,17 @@ function CockpitWorkspace() {
     setNavOverlayOpen(true);
   }, [setNavOverlayOpen, setSidebarCollapsed]);
 
-  const handleStopActiveRun = () => {
-    if (!activeThreadId || !activeRun) return;
+  const handleStopActiveRun = useCallback(() => {
+    if (!activeThreadId || activeRunId === null) return;
     void dispatchCommand({
       type: "run.interrupt",
       commandId: newClientId("cmd"),
       threadId: activeThreadId,
-      runId: activeRun.id,
+      runId: activeRunId,
     }).catch(() => undefined);
-  };
+  }, [activeRunId, activeThreadId, dispatchCommand]);
 
-  const handleForkThread = () => {
+  const handleForkThread = useCallback(() => {
     if (!activeThreadId) return;
     const targetThreadId = newClientId("thread");
     void dispatchCommand({
@@ -903,16 +890,18 @@ function CockpitWorkspace() {
     })
       .then(() => selectThread(targetThreadId))
       .catch(() => undefined);
-  };
+  }, [activeThreadId, dispatchCommand, selectThread]);
 
-  const handleSettleThread = () => {
+  const handleSettleThread = useCallback(() => {
     if (!activeThreadId) return;
     void dispatchCommand({
       type: "thread.settle",
       commandId: newClientId("cmd"),
       threadId: activeThreadId,
     }).catch(() => undefined);
-  };
+  }, [activeThreadId, dispatchCommand]);
+
+  const handleCloseNav = useCallback(() => setNavOverlayOpen(false), [setNavOverlayOpen]);
 
   const handleWorkspaceContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.shiftKey || isNativeEditableContextTarget(event.target)) {
@@ -998,10 +987,7 @@ function CockpitWorkspace() {
 
         {layout.showStream ? (
           <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
-            {activeThreadId !== null &&
-            thread !== null &&
-            !activeThread.unavailable &&
-            !reconnectingThread ? (
+            {activeThreadId !== null && thread !== null && !unavailable && !reconnectingThread ? (
               <PanelErrorBoundary panelName="Stream" placement="main" resetKey={activeThreadId}>
                 <Suspense
                   fallback={
@@ -1010,7 +996,6 @@ function CockpitWorkspace() {
                 >
                   <StreamColumn
                     threadId={activeThreadId}
-                    projection={projection}
                     errorBanner={errorBanner}
                     hasNeedsYou={hasNeedsYou}
                     fleetVisible={layout.showFleet}
@@ -1031,7 +1016,7 @@ function CockpitWorkspace() {
                       interactionMode: thread.interactionMode,
                       runtimeMode: thread.runtimeMode,
                       cwd,
-                      hasActiveRun: activeRun !== null,
+                      hasActiveRun: activeRunId !== null,
                       textareaRef: composerTextareaRef,
                       modelPickerOpenNonce,
                       onChangeModelSelection: handleModelSelectionChange,
@@ -1065,18 +1050,15 @@ function CockpitWorkspace() {
                   </header>
                 ) : null}
                 <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto scrollbar-gutter-both p-4">
-                  {activeThread.unavailable || reconnectingThread ? (
+                  {unavailable || reconnectingThread ? (
                     <section className="w-full max-w-lg space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-4">
-                      <div
-                        role={activeThread.unavailable ? "alert" : "status"}
-                        className="space-y-1"
-                      >
+                      <div role={unavailable ? "alert" : "status"} className="space-y-1">
                         <h1 className="text-sm font-semibold">
-                          {activeThread.unavailable ? "Thread unavailable" : "Reconnecting..."}
+                          {unavailable ? "Thread unavailable" : "Reconnecting..."}
                         </h1>
-                        {activeThread.unavailable ? (
+                        {unavailable ? (
                           <p className="text-xs break-words text-[var(--ink-secondary)]">
-                            {activeThread.error}
+                            {threadError}
                           </p>
                         ) : null}
                       </div>
@@ -1088,7 +1070,7 @@ function CockpitWorkspace() {
                         >
                           Retry
                         </button>
-                        {activeThread.unavailable ? (
+                        {unavailable ? (
                           <button
                             type="button"
                             onClick={() => selectThread(null)}
@@ -1180,7 +1162,7 @@ function CockpitWorkspace() {
               searchInputRef={navSearchRef}
               onStartDraft={handleStartDraft}
               isOverlay={true}
-              onCloseOverlay={() => setNavOverlayOpen(false)}
+              onCloseOverlay={handleCloseNav}
             />
           </PanelErrorBoundary>
         </div>

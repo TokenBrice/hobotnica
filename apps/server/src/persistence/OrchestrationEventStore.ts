@@ -466,28 +466,30 @@ const makeEventStore = Effect.gen(function* () {
   }) {
     const candidates = yield* sql<{ readonly sequence: number }>`
       SELECT sequence
-      FROM orchestration_events INDEXED BY idx_orchestration_events_streaming_snapshots
+      FROM orchestration_events INDEXED BY orchestration_events_snapshot_revisions_idx
       WHERE application_event_version = 2
         AND aggregate_kind = 'thread'
         AND event_type IN ('message.updated', 'turn-item.updated')
-        AND json_extract(payload_json, '$.streaming') = 1
+        AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.streaming') END = 1
         AND stream_id = ${input.threadId}
         AND event_type = ${input.eventType}
-        AND json_extract(payload_json, '$.id') = ${input.itemId}
+        AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.id') END = ${input.itemId}
         AND sequence < ${input.finalSequence}
       ORDER BY sequence ASC
     `;
     if (candidates.length === 0) return;
     const minSequence = candidates[0]!.sequence;
     const referencedRows = yield* sql<{ readonly prompt_sequence: number }>`
-      SELECT DISTINCT json_extract(payload_json, '$.promptSequence') AS prompt_sequence
-      FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+      SELECT DISTINCT CASE WHEN json_valid(payload_json)
+        THEN json_extract(payload_json, '$.promptSequence') END AS prompt_sequence
+      FROM orchestration_events INDEXED BY orchestration_events_prompt_references_idx
       WHERE application_event_version = 2
         AND aggregate_kind = 'thread'
         AND stream_id = ${input.threadId}
         AND sequence > ${minSequence}
         AND event_type IN ('subagent.updated', 'turn-item.updated')
-        AND json_type(payload_json, '$.promptSequence') = 'integer'
+        AND CASE WHEN json_valid(payload_json)
+          THEN json_type(payload_json, '$.promptSequence') END = 'integer'
     `;
     const referenced = new Set(referencedRows.map((row) => row.prompt_sequence));
     const deletable = candidates

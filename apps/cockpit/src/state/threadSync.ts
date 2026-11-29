@@ -17,6 +17,7 @@ import type {
 import { restoreSnapshotBodies } from "./dedupedBodies.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
+  getProjectionTurnItemTypeKey,
   type ApplyOrchestrationV2ProjectionEventOptions,
 } from "./orchestrationV2Projection.ts";
 
@@ -879,6 +880,43 @@ export function selectStickyTodoPlan(
   };
 }
 
+const pendingOperatorActionsByProjection = new WeakMap<
+  WireOrchestrationV2ThreadProjection,
+  boolean
+>();
+const pendingSecretsByItems = new WeakMap<object, boolean>();
+
+function isPendingSecretRequest(
+  item: WireOrchestrationV2TurnItem,
+): item is WireOrchestrationV2SecretRequestTurnItem {
+  return (
+    item.type === "secret_request" && item.secretStatus === "pending" && item.status === "waiting"
+  );
+}
+
+export function hasPendingOperatorActions(
+  projection: WireOrchestrationV2ThreadProjection | null,
+): boolean {
+  if (projection === null) return false;
+  const cached = pendingOperatorActionsByProjection.get(projection);
+  if (cached !== undefined) return cached;
+  const isSubagentThread = projection.thread.lineage.relationshipToParent === "subagent";
+  for (const request of projection.runtimeRequests) {
+    if (request.status === "pending" && (request.kind !== "user_input" || !isSubagentThread)) {
+      pendingOperatorActionsByProjection.set(projection, true);
+      return true;
+    }
+  }
+  const key = getProjectionTurnItemTypeKey(projection.turnItems, "secret_request");
+  let pending = pendingSecretsByItems.get(key);
+  if (pending === undefined) {
+    pending = projection.turnItems.some(isPendingSecretRequest);
+    pendingSecretsByItems.set(key, pending);
+  }
+  pendingOperatorActionsByProjection.set(projection, pending);
+  return pending;
+}
+
 export function selectPendingOperatorActions(
   projection: WireOrchestrationV2ThreadProjection | null,
 ): ReadonlyArray<ThreadPendingOperatorAction> {
@@ -922,11 +960,7 @@ export function selectPendingOperatorActions(
   }
 
   for (const item of projection.turnItems) {
-    if (
-      item.type === "secret_request" &&
-      item.secretStatus === "pending" &&
-      item.status === "waiting"
-    ) {
+    if (isPendingSecretRequest(item)) {
       actions.push({
         kind: "secret",
         id: `secret:${item.id}`,

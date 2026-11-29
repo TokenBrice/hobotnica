@@ -1,0 +1,53 @@
+import type { MarkdownSegment } from "../components/MarkdownContent.tsx";
+
+const MAX_ENTRIES = 256;
+const MAX_BYTES = 4 * 1024 * 1024;
+
+function segmentBytes(segments: ReadonlyArray<MarkdownSegment>): number {
+  let bytes = 0;
+  for (const segment of segments) {
+    bytes += 64 + 2 * segment.key.length;
+    if (segment.kind === "html") bytes += 2 * segment.html.length;
+    if (segment.kind === "code") bytes += 2 * (segment.code.length + segment.language.length);
+    if (segment.kind === "container") bytes += segmentBytes(segment.children);
+  }
+  return bytes;
+}
+
+export function createMarkdownSegmentCache() {
+  const entries = new Map<
+    string,
+    { readonly segments: ReadonlyArray<MarkdownSegment>; readonly bytes: number }
+  >();
+  let totalBytes = 0;
+
+  return (
+    text: string,
+    optionsKey: string,
+    streaming: boolean,
+    parse: () => ReadonlyArray<MarkdownSegment>,
+  ): ReadonlyArray<MarkdownSegment> => {
+    if (streaming) return parse();
+
+    const key = `${optionsKey.length}:${optionsKey}${text}`;
+    const hit = entries.get(key);
+    if (hit !== undefined) {
+      entries.delete(key);
+      entries.set(key, hit);
+      return hit.segments;
+    }
+
+    const segments = parse();
+    const bytes = 64 + 2 * key.length + segmentBytes(segments);
+    if (bytes > MAX_BYTES) return segments;
+
+    entries.set(key, { segments, bytes });
+    totalBytes += bytes;
+    while (entries.size > MAX_ENTRIES || totalBytes > MAX_BYTES) {
+      const [oldestKey, oldest] = entries.entries().next().value!;
+      entries.delete(oldestKey);
+      totalBytes -= oldest.bytes;
+    }
+    return segments;
+  };
+}

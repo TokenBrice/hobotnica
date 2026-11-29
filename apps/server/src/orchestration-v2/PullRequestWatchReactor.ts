@@ -2,6 +2,7 @@ import {
   CommandId,
   isOrchestrationV2WorkActive,
   MessageId,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
   type PullRequestActivity,
   type PullRequestComment,
@@ -31,6 +32,7 @@ import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -43,6 +45,7 @@ import {
 } from "@hobotnica/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
@@ -242,9 +245,37 @@ export class PullRequestWatchReactor extends Context.Service<
   }
 >()("hobotnica/orchestration-v2/PullRequestWatchReactor") {}
 
+export const subscribeWatchBaselines = Effect.fn("PullRequestWatchReactor.subscribeWatchBaselines")(
+  function* (
+    sink: EventSink.EventSinkV2["Service"],
+    hasBaseline: (
+      threadId: ThreadId,
+      link: ThreadPullRequestLink,
+      watch: ThreadPullRequestWatch,
+    ) => boolean,
+  ) {
+    const queue = yield* Queue.unbounded<string>();
+    const pending = new Set<string>();
+    yield* sink.listen("thread.pull-request-synced", (event) => {
+      for (const link of visibleThreadPullRequests(event.payload.pullRequests ?? [])) {
+        if (link.watch === undefined || hasBaseline(event.threadId, link, link.watch)) continue;
+        const key = threadPullRequestKeyOf(link);
+        if (pending.has(key)) continue;
+        pending.add(key);
+        Queue.offerUnsafe(queue, key);
+      }
+    });
+    return {
+      take: Queue.take(queue).pipe(Effect.tap((key) => Effect.sync(() => pending.delete(key)))),
+      size: Queue.size(queue),
+    };
+  },
+);
+
 /** @public */
 export const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const random = yield* SecureRandom.SecureRandom;
@@ -917,25 +948,36 @@ export const make = Effect.gen(function* () {
     // Reading a thread's watches as its agent's merge or close ends lets them end at once.
     const agentReads = yield* FiberMap.make<string>();
     const finished = new Set<string>();
+    const commandEvents = yield* Queue.unbounded<
+      OrchestrationV2DomainEvent & { readonly type: "run.updated" | "turn-item.updated" }
+    >();
+    yield* sink.listen("run.updated", (event) => {
+      if (isTerminalRunStatus(event.payload.status)) Queue.offerUnsafe(commandEvents, event);
+    });
+    yield* sink.listen("turn-item.updated", (event) => {
+      const item = event.payload;
+      if (
+        item.type === "command_execution" &&
+        !finished.has(item.id) &&
+        isChangeRequestCloseCommand(item.input)
+      ) {
+        Queue.offerUnsafe(commandEvents, event);
+      }
+    });
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) => {
+      Stream.runForEach(Stream.fromQueue(commandEvents), (event) => {
         if (event.type === "run.updated") {
           // A run can stop before its command reports that it ended.
           const commands = agentEnds.get(event.threadId);
-          if (commands === undefined || !isTerminalRunStatus(event.payload.status)) {
+          if (commands === undefined) {
             return Effect.void;
           }
           for (const id of commands.keys()) if (!finished.has(id)) commands.delete(id);
           if (commands.size === 0) agentEnds.delete(event.threadId);
           return Effect.void;
         }
-        if (event.type !== "turn-item.updated") return Effect.void;
         const item = event.payload;
-        if (
-          item.type !== "command_execution" ||
-          finished.has(item.id) ||
-          !isChangeRequestCloseCommand(item.input)
-        ) {
+        if (item.type !== "command_execution" || finished.has(item.id)) {
           return Effect.void;
         }
         const commands = agentEnds.get(event.threadId) ?? new Map();
@@ -982,16 +1024,15 @@ export const make = Effect.gen(function* () {
     });
     // A watch's first read is its baseline, so it reads now: CI that finishes before the next
     // sweep would otherwise be taken as old news and never wake the thread.
+    const baselines = yield* subscribeWatchBaselines(sink, (threadId, link, watch) =>
+      lives.has(lifeKeyOf(threadId, link, watch)),
+    );
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) => {
-        if (event.type !== "thread.pull-request-synced") return Effect.void;
-        const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
-          link.watch === undefined || lives.has(lifeKeyOf(event.threadId, link, link.watch))
-            ? []
-            : [threadPullRequestKeyOf(link)],
-        );
-        return Effect.forEach(new Set(unread), readOnChange, { discard: true });
-      }).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
+      baselines.take.pipe(
+        Effect.flatMap(readOnChange),
+        Effect.forever,
+        Effect.catchCause(logFailure("pull request watch event stream failed", {})),
+      ),
     );
     yield* forkParked(
       sweep.pipe(

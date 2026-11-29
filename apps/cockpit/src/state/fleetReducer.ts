@@ -15,7 +15,11 @@ import type {
   WireSubagentWorkingSetEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { shallow } from "zustand/shallow";
+
 import { extractHtmlRenderMeta, extractSentMessage } from "./cockpitHelpers.ts";
+import type { CockpitStoreState } from "./cockpitStore.ts";
+import { getProjectionTurnItemTypeKey } from "./orchestrationV2Projection.ts";
 import { resolveProviderVisualMeta } from "./providerOptions.ts";
 
 export type FleetFilterMode = "active" | "all" | "failed" | "attention";
@@ -214,10 +218,47 @@ interface MergeBucket {
   turnItem: WireOrchestrationV2SubagentTurnItem | null;
 }
 
-function collectSubagentTurnItems(
-  projection: WireOrchestrationV2ThreadProjection | null,
-): ReadonlyArray<WireOrchestrationV2SubagentTurnItem> {
-  if (projection === null) return [];
+const EMPTY_FLEET_INPUT: readonly never[] = [];
+const EMPTY_FLEET_AGENTS: ReadonlyArray<FleetAgentEntry> = [];
+type TelemetryByKey = Readonly<Record<string, WireSubagentTelemetryEntry>>;
+
+const telemetryIndex = new WeakMap<TelemetryByKey, Map<string, WireSubagentTelemetryEntry[]>>();
+const projectionTurnItems = new WeakMap<
+  object,
+  WeakMap<object, ReadonlyArray<WireOrchestrationV2SubagentTurnItem>>
+>();
+
+function selectThreadTelemetry(telemetryByKey: TelemetryByKey, threadId: string) {
+  let index = telemetryIndex.get(telemetryByKey);
+  if (index === undefined) {
+    index = new Map();
+    telemetryIndex.set(telemetryByKey, index);
+    for (const entry of Object.values(telemetryByKey)) {
+      if (entry.origin === "root") continue;
+      const owners = [entry.owningThreadId];
+      if (entry.parentThreadId !== null && entry.parentThreadId !== entry.owningThreadId) {
+        owners.push(entry.parentThreadId);
+      }
+      for (const owner of owners) {
+        const entries = index.get(owner);
+        if (entries === undefined) index.set(owner, [entry]);
+        else entries.push(entry);
+      }
+    }
+  }
+  return index.get(threadId) ?? EMPTY_FLEET_INPUT;
+}
+
+function collectSubagentTurnItems(projection: WireOrchestrationV2ThreadProjection) {
+  const turnItemsKey = getProjectionTurnItemTypeKey(projection.turnItems, "subagent");
+  const visibleItemsKey = getProjectionTurnItemTypeKey(projection.visibleTurnItems, "subagent");
+  let byVisibleItems = projectionTurnItems.get(turnItemsKey);
+  if (byVisibleItems === undefined) {
+    byVisibleItems = new WeakMap();
+    projectionTurnItems.set(turnItemsKey, byVisibleItems);
+  }
+  const cached = byVisibleItems.get(visibleItemsKey);
+  if (cached !== undefined) return cached;
   const byId = new Map<string, WireOrchestrationV2SubagentTurnItem>();
   for (const item of projection.turnItems) {
     if (item.type === "subagent") {
@@ -236,16 +277,133 @@ function collectSubagentTurnItems(
       }
     }
   }
-  return [...byId.values()];
+  const items = [...byId.values()];
+  byVisibleItems.set(visibleItemsKey, items);
+  return items;
+}
+
+interface FleetInputs {
+  readonly telemetry: ReadonlyArray<WireSubagentTelemetryEntry>;
+  readonly summaries: ReadonlyArray<WireOrchestrationV2SubagentSummary>;
+  readonly subagents: ReadonlyArray<WireOrchestrationV2Subagent>;
+  readonly turnItems: ReadonlyArray<WireOrchestrationV2SubagentTurnItem>;
+}
+
+const MAX_FLEET_CACHE_THREADS = 64;
+const fleetByThread = new Map<
+  string,
+  FleetInputs & { readonly agents: ReadonlyArray<FleetAgentEntry> }
+>();
+type FleetBySummaries = WeakMap<FleetInputs["summaries"], ReadonlyArray<FleetAgentEntry>>;
+const fleetByVersion = new WeakMap<
+  TelemetryByKey,
+  {
+    projected: WeakMap<WireOrchestrationV2ThreadProjection, FleetBySummaries>;
+    unprojected: Map<string, FleetBySummaries>;
+  }
+>();
+
+function fleetCacheFor(
+  telemetryByKey: TelemetryByKey,
+  projection: WireOrchestrationV2ThreadProjection | null,
+  threadId: string,
+) {
+  let version = fleetByVersion.get(telemetryByKey);
+  if (version === undefined) {
+    version = { projected: new WeakMap(), unprojected: new Map() };
+    fleetByVersion.set(telemetryByKey, version);
+  }
+  if (projection !== null) {
+    const cached = version.projected.get(projection);
+    if (cached !== undefined) return cached;
+    const cache: FleetBySummaries = new WeakMap();
+    version.projected.set(projection, cache);
+    return cache;
+  }
+  const cached = version.unprojected.get(threadId);
+  if (cached !== undefined) return cached;
+  const cache: FleetBySummaries = new WeakMap();
+  version.unprojected.set(threadId, cache);
+  if (version.unprojected.size > MAX_FLEET_CACHE_THREADS) {
+    version.unprojected.delete(version.unprojected.keys().next().value!);
+  }
+  return cache;
 }
 
 export function selectFleetAgentsForThread(input: {
   readonly threadId: string;
-  readonly telemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>;
+  readonly telemetryByKey: TelemetryByKey;
   readonly summaries: ReadonlyArray<WireOrchestrationV2SubagentSummary>;
   readonly projection: WireOrchestrationV2ThreadProjection | null;
 }): ReadonlyArray<FleetAgentEntry> {
-  const { threadId, telemetryByKey, summaries, projection } = input;
+  const { threadId, telemetryByKey } = input;
+  const summaries = input.summaries.length === 0 ? EMPTY_FLEET_INPUT : input.summaries;
+  const projection = input.projection?.thread.id === threadId ? input.projection : null;
+  const cache = fleetCacheFor(telemetryByKey, projection, threadId);
+  const cached = cache.get(summaries);
+  if (cached !== undefined) return cached;
+
+  const telemetry = selectThreadTelemetry(telemetryByKey, threadId);
+  const subagents = projection?.subagents ?? EMPTY_FLEET_INPUT;
+  const turnItems = projection === null ? EMPTY_FLEET_INPUT : collectSubagentTurnItems(projection);
+  const previous = fleetByThread.get(threadId);
+  let agents: ReadonlyArray<FleetAgentEntry>;
+  if (
+    previous !== undefined &&
+    previous.summaries === summaries &&
+    previous.subagents === subagents &&
+    shallow(previous.telemetry, telemetry) &&
+    shallow(previous.turnItems, turnItems)
+  ) {
+    agents = previous.agents;
+  } else {
+    const previousByKey = new Map(previous?.agents.map((agent) => [agent.key, agent]));
+    const next = deriveFleetAgents(threadId, { telemetry, summaries, subagents, turnItems }).map(
+      (agent) => {
+        const existing = previousByKey.get(agent.key);
+        if (existing === undefined) return agent;
+        const nextAgent = shallow(existing.operatorPendingActions, agent.operatorPendingActions)
+          ? { ...agent, operatorPendingActions: existing.operatorPendingActions }
+          : agent;
+        return shallow(existing, nextAgent) ? existing : nextAgent;
+      },
+    );
+    agents =
+      next.length === 0
+        ? EMPTY_FLEET_AGENTS
+        : shallow(previous?.agents, next)
+          ? previous!.agents
+          : next;
+  }
+  fleetByThread.delete(threadId);
+  fleetByThread.set(threadId, { telemetry, summaries, subagents, turnItems, agents });
+  if (fleetByThread.size > MAX_FLEET_CACHE_THREADS)
+    fleetByThread.delete(fleetByThread.keys().next().value!);
+  cache.set(summaries, agents);
+  return agents;
+}
+
+export function selectThreadFleet(
+  state: Pick<
+    CockpitStoreState,
+    "activeThread" | "subagentTelemetryByKey" | "threadSubagentsByThreadId"
+  >,
+  threadId: string | null,
+): ReadonlyArray<FleetAgentEntry> {
+  return threadId === null
+    ? EMPTY_FLEET_AGENTS
+    : selectFleetAgentsForThread({
+        threadId,
+        telemetryByKey: state.subagentTelemetryByKey,
+        summaries: state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_FLEET_INPUT,
+        projection: state.activeThread.projection,
+      });
+}
+
+function deriveFleetAgents(
+  threadId: string,
+  { telemetry, summaries, subagents, turnItems }: FleetInputs,
+): ReadonlyArray<FleetAgentEntry> {
   const buckets: MergeBucket[] = [];
   const byChildThreadId = new Map<string, MergeBucket>();
   const bySubagentId = new Map<string, MergeBucket>();
@@ -329,21 +487,17 @@ export function selectFleetAgentsForThread(input: {
     }
   }
 
-  if (projection !== null && projection.thread.id === threadId) {
-    for (const subagent of projection.subagents) {
-      if (subagent.threadId !== threadId) continue;
-      const bucket = getOrCreateBucket(subagent.id, subagent.childThreadId);
-      bucket.projectionSubagent = subagent;
-    }
-    for (const turnItem of collectSubagentTurnItems(projection)) {
-      const bucket = getOrCreateBucket(turnItem.subagentId, turnItem.childThreadId);
-      bucket.turnItem = turnItem;
-    }
+  for (const subagent of subagents) {
+    if (subagent.threadId !== threadId) continue;
+    const bucket = getOrCreateBucket(subagent.id, subagent.childThreadId);
+    bucket.projectionSubagent = subagent;
+  }
+  for (const turnItem of turnItems) {
+    const bucket = getOrCreateBucket(turnItem.subagentId, turnItem.childThreadId);
+    bucket.turnItem = turnItem;
   }
 
-  for (const entry of Object.values(telemetryByKey)) {
-    if (entry.origin === "root") continue;
-    if (entry.owningThreadId !== threadId && entry.parentThreadId !== threadId) continue;
+  for (const entry of telemetry) {
     const bucket = getOrCreateBucket(entry.subagentId, entry.childThreadId);
     if (
       bucket.telemetry === null ||
@@ -499,8 +653,8 @@ export function selectFleetAgentsForThread(input: {
     const effort =
       explicitEffort !== null ? explicitEffort.toLowerCase() : extractEffort(proj, model, rawTitle);
 
-    const workingSet = telemetry?.workingSet ?? [];
-    const pendingActions = telemetry?.pendingActions ?? [];
+    const workingSet = telemetry?.workingSet ?? EMPTY_FLEET_INPUT;
+    const pendingActions = telemetry?.pendingActions ?? EMPTY_FLEET_INPUT;
     const operatorPendingActions = pendingActions.filter((action) => action.audience !== "parent");
     const pendingActionCount = Math.max(pendingActions.length, summary?.pendingActionCount ?? 0);
     const hasFreshOrParentOnlyTelemetry =
