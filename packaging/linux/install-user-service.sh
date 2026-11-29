@@ -415,6 +415,7 @@ EXTRA_PATH="$(collect_extra_path)"
 TARGET_SERVICE="${XDG_CONFIG_DIR%/}/systemd/user/hobotnica.service"
 TARGET_DESKTOP="${XDG_DATA_DIR%/}/applications/hobotnica.desktop"
 TARGET_ICON="${XDG_DATA_DIR%/}/icons/hicolor/scalable/apps/hobotnica.svg"
+TARGET_CLI_BIN="${HOME}/.local/bin/hobotnica"
 TARGET_OPEN_BIN="${HOME}/.local/bin/hobotnica-open"
 TARGET_DESKTOP_BIN="${HOME}/.local/bin/hobotnica-desktop"
 reject_t3_path "TARGET_SERVICE" "$TARGET_SERVICE"
@@ -422,6 +423,7 @@ reject_t3_path "TARGET_DESKTOP" "$TARGET_DESKTOP"
 reject_t3_path "TARGET_ICON" "$TARGET_ICON"
 reject_t3_path "SERVICE_BACKUP" "${TARGET_SERVICE}.bak"
 reject_t3_path "DESKTOP_BACKUP" "${TARGET_DESKTOP}.bak"
+reject_t3_path "TARGET_CLI_BIN" "$TARGET_CLI_BIN"
 reject_t3_path "TARGET_OPEN_BIN" "$TARGET_OPEN_BIN"
 reject_t3_path "TARGET_DESKTOP_BIN" "$TARGET_DESKTOP_BIN"
 
@@ -447,6 +449,7 @@ fi
 
 SERVICE_TEMPLATE="$(<"${SCRIPT_DIR}/hobotnica.service")"
 DESKTOP_TEMPLATE="$(<"${SCRIPT_DIR}/hobotnica.desktop")"
+CLI_TEMPLATE="$(<"${SCRIPT_DIR}/hobotnica.sh")"
 OPEN_TEMPLATE="$(<"${SCRIPT_DIR}/hobotnica-open.sh")"
 
 DEFAULT_HOBOTNICA_HOME="${HOME%/}/.local/share/hobotnica"
@@ -495,6 +498,11 @@ SH_HOBOTNICA_BIN="$(escape_sh_single_quoted "$HOBOTNICA_BIN")"
 SH_HOBOTNICA_HOME="$(escape_sh_single_quoted "$RESOLVED_HOBOTNICA_HOME")"
 SH_DESKTOP_BIN="$(escape_sh_single_quoted "$OPEN_DESKTOP_BIN")"
 
+RENDERED_CLI="$CLI_TEMPLATE"
+RENDERED_CLI="${RENDERED_CLI//"@HOBOTNICA_HOME@"/$SH_HOBOTNICA_HOME}"
+RENDERED_CLI="${RENDERED_CLI//"@NODE_BIN@"/$SH_NODE_BIN}"
+RENDERED_CLI="${RENDERED_CLI//"@HOBOTNICA_BIN@"/$SH_HOBOTNICA_BIN}"
+
 RENDERED_OPEN="$OPEN_TEMPLATE"
 RENDERED_OPEN="${RENDERED_OPEN//"@HOBOTNICA_HOME@"/$SH_HOBOTNICA_HOME}"
 RENDERED_OPEN="${RENDERED_OPEN//"@NODE_BIN@"/$SH_NODE_BIN}"
@@ -507,6 +515,7 @@ if ((DRY_RUN == 1)); then
   printf 'Target service:  %s\n' "$TARGET_SERVICE"
   printf 'Target desktop:  %s\n' "$TARGET_DESKTOP"
   printf 'Target icon:     %s\n' "$TARGET_ICON"
+  printf 'Target CLI:      %s\n' "$TARGET_CLI_BIN"
   printf 'Target launcher: %s\n' "$TARGET_OPEN_BIN"
   if ((HAS_DESKTOP_BIN == 1)); then
     printf 'Target shell:    %s (from %s)\n\n' "$TARGET_DESKTOP_BIN" "$HOBOTNICA_DESKTOP_BIN"
@@ -568,6 +577,7 @@ install_config() {
 install_config "$TARGET_SERVICE" "$RENDERED_SERVICE"
 install_config "$TARGET_DESKTOP" "$RENDERED_DESKTOP"
 install_atomic "$TARGET_ICON" 0644 "$ICON_PATH"
+install_atomic "$TARGET_CLI_BIN" 0755 <(printf '%s\n' "$RENDERED_CLI")
 install_atomic "$TARGET_OPEN_BIN" 0755 <(printf '%s\n' "$RENDERED_OPEN")
 
 if ((HAS_DESKTOP_BIN == 1)); then
@@ -580,6 +590,7 @@ printf 'Installed:\n'
 printf '  %s\n' "$TARGET_SERVICE"
 printf '  %s\n' "$TARGET_DESKTOP"
 printf '  %s\n' "$TARGET_ICON"
+printf '  %s\n' "$TARGET_CLI_BIN"
 printf '  %s\n' "$TARGET_OPEN_BIN"
 if ((HAS_DESKTOP_BIN == 1)); then
   printf '  %s\n\n' "$TARGET_DESKTOP_BIN"

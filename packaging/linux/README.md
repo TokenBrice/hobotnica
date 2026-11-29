@@ -30,6 +30,7 @@ This installs:
 - `~/.config/systemd/user/hobotnica.service`
 - `~/.local/share/applications/hobotnica.desktop`
 - `~/.local/share/icons/hicolor/scalable/apps/hobotnica.svg`
+- `~/.local/bin/hobotnica`
 - `~/.local/bin/hobotnica-open`
 - `~/.local/bin/hobotnica-desktop` (when `apps/desktop/target/release/hobotnica-desktop` is built)
 

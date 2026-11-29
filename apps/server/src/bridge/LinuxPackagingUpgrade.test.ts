@@ -106,6 +106,7 @@ if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodeP
       NodePath.join(home, ".local/bin/hobotnica-open"),
       "utf8",
     );
+    const stagedCli = NodeFS.readFileSync(NodePath.join(home, ".local/bin/hobotnica"), "utf8");
     expect(stagedUnit).toContain(`WorkingDirectory=${releaseRoot}/current`);
     expect(stagedUnit).toContain(
       `ExecStart="${realNodePath}" "${releaseRoot}/current/dist/bin.mjs"`,
@@ -113,6 +114,8 @@ if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodeP
     expect(stagedLauncher).toContain(
       `_default_hobotnica_bin='${releaseRoot}/current/dist/bin.mjs'`,
     );
+    expect(stagedCli).toContain(`_default_hobotnica_bin='${releaseRoot}/current/dist/bin.mjs'`);
+    expect(stagedCli).toContain(`_default_node_bin='${realNodePath}'`);
     expect(stagedUnit).toContain("update check-handoff");
     expect(stagedUnit).toContain("update recover-handoff");
 

@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../../../..");
 const PACKAGING_DIR = NodePath.join(REPO_ROOT, "packaging", "linux");
 const INSTALL_SCRIPT = NodePath.join(PACKAGING_DIR, "install-user-service.sh");
+const CLI_SCRIPT = NodePath.join(PACKAGING_DIR, "hobotnica.sh");
 const OPEN_SCRIPT = NodePath.join(PACKAGING_DIR, "hobotnica-open.sh");
 const SERVICE_TEMPLATE = NodePath.join(PACKAGING_DIR, "hobotnica.service");
 const DESKTOP_TEMPLATE = NodePath.join(PACKAGING_DIR, "hobotnica.desktop");
@@ -40,6 +41,7 @@ describe("Linux production cutover packaging", () => {
   it("passes bash -n syntax validation and ships required executable scripts and templates", () => {
     for (const file of [
       INSTALL_SCRIPT,
+      CLI_SCRIPT,
       OPEN_SCRIPT,
       SERVICE_TEMPLATE,
       DESKTOP_TEMPLATE,
@@ -67,7 +69,7 @@ describe("Linux production cutover packaging", () => {
       "systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY",
     );
 
-    for (const script of [OPEN_SCRIPT, INSTALL_SCRIPT]) {
+    for (const script of [CLI_SCRIPT, OPEN_SCRIPT, INSTALL_SCRIPT]) {
       const mode = NodeFS.statSync(script).mode;
       expect(mode & 0o111, `expected ${script} to be executable`).toBeGreaterThan(0);
 
@@ -691,6 +693,13 @@ describe("Linux production cutover packaging", () => {
           });
           expect(openAttempt.status).not.toBe(0);
           expect(openAttempt.stderr).toMatch(/refusing HOBOTNICA_HOME/i);
+
+          const cliAttempt = runScript(CLI_SCRIPT, ["update", "stage"], {
+            ...sharedEnv,
+            HOBOTNICA_HOME: forbiddenHome,
+          });
+          expect(cliAttempt.status).not.toBe(0);
+          expect(cliAttempt.stderr).toMatch(/refusing HOBOTNICA_HOME/i);
         }
 
         const forbiddenDesktopBinAttempt = runScript(INSTALL_SCRIPT, ["--dry-run"], {
@@ -720,6 +729,56 @@ describe("Linux production cutover packaging", () => {
         });
         expect(customPortChrome.status, customPortChrome.stderr).toBe(0);
         expect(customPortChrome.stdout).toContain("StartupWMClass=chrome-127.0.0.1__-Hobotnica");
+        expect(customPortChrome.stdout).toContain(
+          `Target CLI:      ${NodePath.join(tempHome, ".local/bin/hobotnica")}`,
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "installs ~/.local/bin/hobotnica wrapper forwarding arguments and HOBOTNICA_HOME safely",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-cli-wrap-" });
+        const tempHome = NodePath.join(tempRoot, "user home");
+        const customHome = NodePath.join(tempRoot, "custom home", "hobotnica");
+        const mockBin = NodePath.join(tempRoot, "mock bin.mjs");
+        NodeFS.mkdirSync(tempHome, { recursive: true });
+        NodeFS.mkdirSync(customHome, { recursive: true });
+        NodeFS.writeFileSync(
+          mockBin,
+          "console.log(JSON.stringify({ home: process.env.HOBOTNICA_HOME, args: process.argv.slice(2) }));\n",
+          "utf8",
+        );
+
+        const hostEnv = yield* HostProcess.Environment;
+        const installResult = runScript(INSTALL_SCRIPT, ["--no-enable"], {
+          HOME: tempHome,
+          PATH: hostEnv.PATH ?? "/usr/bin:/bin",
+          HOBOTNICA_HOME: customHome,
+          HOBOTNICA_BIN: mockBin,
+          HOBOTNICA_DESKTOP_BIN: NodePath.join(tempRoot, "missing-desktop"),
+        });
+        expect(installResult.status, installResult.stderr).toBe(0);
+
+        const installedCli = NodePath.join(tempHome, ".local", "bin", "hobotnica");
+        expect(NodeFS.existsSync(installedCli)).toBe(true);
+        expect(NodeFS.statSync(installedCli).mode & 0o111).toBeGreaterThan(0);
+
+        const runCli = NodeChildProcess.spawnSync(
+          installedCli,
+          ["update", "stage", "--from", "HEAD"],
+          {
+            env: { HOME: tempHome, PATH: "/usr/bin:/bin" },
+            encoding: "utf8",
+          },
+        );
+        expect(runCli.status, runCli.stderr).toBe(0);
+        expect(JSON.parse(runCli.stdout.trim())).toEqual({
+          home: customHome,
+          args: ["update", "stage", "--from", "HEAD"],
+        });
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
