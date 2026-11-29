@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
+### Added
+
+- **Durable wave barriers and keyword team rosters (`delegate_wave`, migration `004_Waves`):** Run multi-seat parallel agent waves with persisted barriers (`all_settled`, `first_failure_or_all`, `each`), save reusable team rosters in Settings or directly from a wave card, trigger rosters by keyword or `@` menu in the Composer, and copy or insert full-round Council Compare digests.
+- **Workspace guardrails, resumable turn caps, and run ledger (migration `005_RunLedger`):** Keep the header project/branch chip visible with checkout-drift alerts, add a per-project and global Plan default with a compact Composer Plan toggle, warn when delegated seats share a busy checkout, speed up worktree setup with checkout-local offline installs, surface per-instance provider model refresh diagnostics, pause delegated tasks on provider turn caps (`task_resume` and Continue controls in Needs You, Fleet Rail, Live Child Inspector, and Council Compare), and track accounting token/duration rollups per thread and wave.
+- **Document-bound interactive decision boards and Visual Round Compare:** Support declarative `[data-hbt-choice]` controls and `window.hobotnicaBoard` inside `html_render` frames over a private `MessageChannel`, with clickjack-safe draft insertion/submission, unified Escape arbitration, and a lazy side-by-side `VisualRoundCompare` layout preset.
+- **Self-contained local releases, graceful fleet drain (migration `006_DrainState`), and seamless desktop reload:** Stage immutable detached-worktree builds with `hobotnica update stage|activate|rollback`, pre-migration SQLite backups with automatic and offline rollback, admission- and outbox-fenced drain with an app-level `Disconnected > Draining > New build ready` banner, draft-preserving lazy-chunk reload handoff, and HTTP readiness plus atomic binary replacement in `hobotnica-desktop`. Also install `~/.local/bin/hobotnica` in `packaging/linux/install-user-service.sh`.
+- **Operator-consented verification gates (`hobotnica_verify_gate`):** Run SHA-256 hash-pinned project verification commands in-place (or in isolated `$HOBOTNICA_HOME/verify-runs` exports) with private `$HOBOTNICA_HOME/verify-tmp` isolation, pre/post workspace and nested dirty-submodule fingerprinting, timeline badges, and read-only diff inspection since the last verified green snapshot.
+- **Opt-in out-of-process Codex worker pilot (`HOBOTNICA_PROVIDER_WORKER_PILOT=codex`, default off):** Persist instance-hashed systemd worker scopes, private Unix socket HMAC authentication, bounded redacted event journals, persisted scoped MCP credentials with revocation tombstones, and consumer-first replay across restarts.
+- **Personal Linux workstation integrations (all opt-in):** Focus-aware Wayland/Hyprland notifications (`notify-send`) and per-instance Waybar status files, WCAG AA-validated live Caelestia Material 3 theme sync with pre-mount Cockpit apply and desktop startup canvas color (`theme-bg`), bidirectional Hobotnica/GitHobotnica handoff (repo-only launch, loopback TCP HMAC v2 passive follow, and bearer-authenticated draft insertion), and additive ClaudeVille `v1` telemetry (`teamName`, `lastTurnActivityAtMs`, flicker-free mood portraits, and passive `mode: "follow"`).
+
+### Changed
+
+- Reclaimed static MCP and prompt context budget (bringing `mcpToolListJsonBytes` down to `44,761 B` even after adding `delegate_wave`, `task_resume`, and `hobotnica_verify_gate`) and trimmed dead project script fields (`previewUrl`, `autoOpenPreview`).
+- Exposed account-gated Claude models (such as Mythos) and reported `fastMode` capabilities in provider catalogs.
+
+### Fixed
+
+- Resolved an `EventSink` `publishLane` / SQLite writer AB-BA deadlock under concurrent wave writes with live run-ledger subscriptions, and routed `DrainService.snapshot` and `WaveCoordinator` read queries through `NodeSqliteClient.readOnly`.
+- Fixed Fleet Rail wave-header text overlap with hover/focus controls and tightened `FoundationPersistence` shutdown transaction coverage.
+
+### Security
+
+- Hardened `html_render` sandboxes with first-port-wins `MessageChannel` binding, unexpected-navigation state revocation, sibling-frame message rejection, CSS `url(` blocking, rate-gating, and a 500 ms post-change clickjack guard.
+- Enforced strict operator consent and `writesEnvironment` caller gates on `hobotnica_verify_gate`, bearer-only cookie-rejecting auth with a 64 KiB cap on `POST /api/integrations/githobotnica/draft`, `O_NOFOLLOW`/UID/size checks on Caelestia theme and Wayland runtime paths, and owner-only WebSocket auth on fleet drain controls.
+
 ## [0.1.3] - 2026-11-29
 
 ### Added
@@ -84,7 +111,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/TokenBrice/hobotnica/compare/v0.1.3...v0.2.0
+[0.1.3]: https://github.com/TokenBrice/hobotnica/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/TokenBrice/hobotnica/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/TokenBrice/hobotnica/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/TokenBrice/hobotnica/releases/tag/v0.1.0
