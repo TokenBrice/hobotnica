@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - plain local servers stand in for LAN services.
+// @effect-diagnostics nodeBuiltinImport:off -- Uses local socket fixtures and watches the fake browser's readiness file.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
@@ -14,14 +14,16 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 import * as NodeDgram from "node:dgram";
+import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "./HtmlRender.ts";
-import { HtmlRenderBrowserError } from "./headlessChrome.ts";
+import { captureHtmlScreenshot, HtmlRenderBrowserError } from "./headlessChrome.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 
@@ -56,6 +58,52 @@ const layerHtmlRender = (
 const layerTest = layerHtmlRender();
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+const writeFakeBrowser = Effect.fn("HtmlRender.test.writeFakeBrowser")(function* (
+  executable: string,
+  exitRecord: string,
+  stallRecord?: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const node = yield* HostProcess.ExecutablePath;
+  yield* fileSystem.writeFileString(
+    executable,
+    `#!${node}
+const fs = require("node:fs");
+const stallRecord = ${JSON.stringify(stallRecord ?? null)};
+process.on("SIGTERM", () => {});
+const quit = () => { fs.writeFileSync(${JSON.stringify(exitRecord)}, "asked to close"); process.exit(0); };
+const reply = (message) => fs.writeSync(4, JSON.stringify(message) + "\\0");
+const results = {
+  "Target.createBrowserContext": { browserContextId: "context" },
+  "Target.createTarget": { targetId: "page" },
+  "Target.attachToTarget": { sessionId: "session" },
+  "Runtime.evaluate": { result: { value: 100 } },
+  "Page.captureScreenshot": { data: "iVBORw0KGgo=" },
+};
+let buffered = "";
+fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
+  const messages = (buffered + chunk).split("\\0");
+  buffered = messages.pop();
+  for (const { id, method, sessionId } of messages.map((raw) => JSON.parse(raw))) {
+    if (method === "Browser.close") quit();
+    if (method === "Runtime.evaluate" && stallRecord) {
+      fs.writeFileSync(stallRecord, "evaluating");
+      continue;
+    }
+    reply({ id, sessionId, result: results[method] ?? {} });
+    if (method === "Page.navigate") {
+      const value = "x" + "\u{1F600}".repeat(300);
+      const params = { type: "log", args: [{ type: "string", value }] };
+      reply({ sessionId, method: "Runtime.consoleAPICalled", params });
+      reply({ sessionId, method: "Page.loadEventFired", params: {} });
+    }
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+});
 
 describe("HtmlRender", () => {
   it.effect("inlines local images by absolute path and leaves URLs and relative paths alone", () =>
@@ -518,38 +566,7 @@ describe("HtmlRender", () => {
           });
           const executable = path.join(directory, "chrome-headless-shell");
           const exitRecord = path.join(directory, "exited");
-          yield* fileSystem.writeFileString(
-            executable,
-            `#!${process.execPath}
-const fs = require("node:fs");
-process.on("SIGTERM", () => {});
-const quit = () => { fs.writeFileSync(${JSON.stringify(exitRecord)}, "asked to close"); process.exit(0); };
-const reply = (message) => fs.writeSync(4, JSON.stringify(message) + "\\0");
-const results = {
-  "Target.createBrowserContext": { browserContextId: "context" },
-  "Target.createTarget": { targetId: "page" },
-  "Target.attachToTarget": { sessionId: "session" },
-  "Runtime.evaluate": { result: { value: 100 } },
-  "Page.captureScreenshot": { data: "iVBORw0KGgo=" },
-};
-let buffered = "";
-fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
-  const messages = (buffered + chunk).split("\\0");
-  buffered = messages.pop();
-  for (const { id, method, sessionId } of messages.map((raw) => JSON.parse(raw))) {
-    if (method === "Browser.close") quit();
-    reply({ id, sessionId, result: results[method] ?? {} });
-    if (method === "Page.navigate") {
-      const value = "x" + "\u{1F600}".repeat(300);
-      const params = { type: "log", args: [{ type: "string", value }] };
-      reply({ sessionId, method: "Runtime.consoleAPICalled", params });
-      reply({ sessionId, method: "Page.loadEventFired", params: {} });
-    }
-  }
-});
-`,
-            { mode: 0o755 },
-          );
+          yield* writeFakeBrowser(executable, exitRecord);
 
           const preview = yield* HtmlRender.HtmlRender.use((htmlRender) =>
             htmlRender.preview({ html: "<p>x</p>" }),
@@ -561,6 +578,45 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
           const exitedBy = yield* fileSystem.readFileString(exitRecord).pipe(Effect.option);
           expect(Option.getOrElse(exitedBy, () => "killed by a signal")).toBe("asked to close");
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      );
+
+      it.effect("reports a typed timeout when the browser never settles", () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const directory = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "hobotnica-fake-browser-",
+          });
+          const executable = path.join(directory, "chrome-headless-shell");
+          const stallRecord = path.join(directory, "evaluating");
+          yield* writeFakeBrowser(executable, path.join(directory, "exited"), stallRecord);
+
+          const rendering = yield* captureHtmlScreenshot({
+            executable,
+            noSandbox: false,
+            html: "<p>x</p>",
+            width: 800,
+            urlFragment: "",
+            appearance: "light",
+          }).pipe(Effect.flip, Effect.forkScoped);
+
+          yield* Effect.callback<void>((resume) => {
+            const ready = () => {
+              watcher.close();
+              resume(Effect.void);
+            };
+            const watcher = NodeFS.watch(directory, (_event, name) => {
+              if (name === "evaluating") ready();
+            });
+            if (NodeFS.existsSync(stallRecord)) ready();
+            return Effect.sync(() => watcher.close());
+          });
+          yield* TestClock.adjust("5 seconds");
+
+          const error = yield* Fiber.join(rendering);
+          expect(error).toBeInstanceOf(HtmlRenderBrowserError);
+          expect(error.reason).toBe("the page did not settle");
+        }).pipe(Effect.provide(NodeServices.layer)),
       );
 
       it.live("names this server's home in the browser setup command", () =>
@@ -708,9 +764,9 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
       const address = server.address();
       const origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
       const stun = `stun:127.0.0.1:${udp.address().port}`;
-      yield* Effect.gen(function* () {
+      const preview = yield* Effect.gen(function* () {
         const htmlRender = yield* HtmlRender.HtmlRender;
-        yield* htmlRender.preview({
+        return yield* htmlRender.preview({
           html: [
             `<img src="${origin}/x.png"><iframe src="${origin}/"></iframe>`,
             `<script type="speculationrules">{"prefetch":[{"source":"list","urls":["${origin}/prefetch"]}]}</script>`,
@@ -722,6 +778,10 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
           ].join(""),
         });
       }).pipe(Effect.provide(layerHtmlRender(executable)));
+      expect(preview.consoleMessages).toContainEqual({
+        level: "error",
+        text: expect.stringMatching(/403 .*\/navigate$/),
+      });
       expect(requests).toEqual([]);
       expect(datagrams).toEqual([]);
     }),

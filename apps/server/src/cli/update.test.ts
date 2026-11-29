@@ -52,11 +52,18 @@ it.live("installs independent runtime packages and boots after removing the sour
     const fs = yield* FileSystem.FileSystem;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-stage-test-" });
-    const source = NodePath.join(home, "workspace", "apps", "server");
+    const workspace = NodePath.join(home, "workspace");
+    const source = NodePath.join(workspace, "apps", "server");
     const releases = NodePath.join(home, "releases");
-    const rootModules = NodePath.join(home, "workspace", "node_modules");
+    const rootModules = NodePath.join(workspace, "node_modules");
+    const metadataCache = NodePath.join(home, "pnpm-metadata");
     yield* fs.makeDirectory(releases);
+    yield* fs.makeDirectory(metadataCache);
     yield* fs.makeDirectory(rootModules, { recursive: true });
+    yield* fs.copyFile(
+      NodePath.resolve(import.meta.dirname, "../../../../pnpm-lock.yaml"),
+      NodePath.join(workspace, "pnpm-lock.yaml"),
+    );
     yield* fs.copyFile(
       NodePath.resolve(import.meta.dirname, "../../../../node_modules/.modules.yaml"),
       NodePath.join(rootModules, ".modules.yaml"),
@@ -91,11 +98,16 @@ server.listen(0, "127.0.0.1", () => {
       NodePath.join(source, "package.json"),
       '{"dependencies":{"playwright-core":"1.65.1","undici":"catalog:"}}',
     );
-    yield* stageArtifact(releases, source, metadata(newSha, 6));
-    yield* fs.remove(NodePath.join(home, "workspace"), { recursive: true });
+    const env = yield* HostProcess.Environment;
+    yield* stageArtifact(releases, source, metadata(newSha, 6)).pipe(
+      Effect.provideService(HostProcess.Environment, {
+        ...env,
+        pnpm_config_cache_dir: metadataCache,
+      }),
+    );
+    yield* fs.remove(workspace, { recursive: true });
     const node = yield* HostProcess.ExecutablePath;
     const staged = NodePath.join(releases, newSha);
-    const env = yield* HostProcess.Environment;
     const output = yield* spawner.string(
       ChildProcess.make(node, [NodePath.join(staged, "dist/bin.mjs")], {
         cwd: staged,
@@ -345,6 +357,10 @@ it.live(
       yield* fs.makeDirectory(migrations, { recursive: true });
       yield* fs.makeDirectory(NodePath.join(home, "userdata"), { recursive: true });
       yield* fs.writeFileString(NodePath.join(app, "package.json"), '{"dependencies":{}}');
+      yield* fs.writeFileString(
+        NodePath.join(repo, "pnpm-lock.yaml"),
+        "lockfileVersion: '9.0'\n\nimporters:\n  apps/server: {}\n",
+      );
       yield* git("init", "-q");
       yield* git("config", "user.name", "Release test");
       yield* git("config", "user.email", "release-test@example.test");
@@ -398,7 +414,7 @@ it.live(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, intercepted),
           Effect.forkChild({ startImmediately: true }),
         );
-        yield* Deferred.await(buildEntered);
+        yield* Effect.raceFirst(Deferred.await(buildEntered), Fiber.join(staging));
         const baseline = `baseline-${target}-unstamped`;
         const current = NodePath.join(releases, "current");
         assert.equal(NodeFS.readlinkSync(current), baseline);

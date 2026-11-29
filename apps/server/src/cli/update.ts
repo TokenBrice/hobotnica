@@ -12,6 +12,7 @@ import {
   assertNotStockT3HomeSync,
 } from "@hobotnica/shared/devHome";
 import { selectCliRuntimeExternalDependencies } from "../../../../scripts/lib/cli-external-packages.ts";
+import { deriveRuntimeLockfile } from "../../../../scripts/lib/stage-runtime-deps.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
@@ -342,6 +343,7 @@ export const stageArtifact = Effect.fn("ReleaseUpdate.stageArtifact")(function* 
   }
   const fs = yield* FileSystem.FileSystem;
   const temporary = yield* fs.makeTempDirectoryScoped({ directory: dir, prefix: ".stage-" });
+  const workspace = NodePath.resolve(source, "../..");
   yield* io(() => {
     const sourceDist = NodePath.join(source, "dist");
     NodeFS.cpSync(sourceDist, NodePath.join(temporary, "dist"), {
@@ -384,6 +386,17 @@ export const stageArtifact = Effect.fn("ReleaseUpdate.stageArtifact")(function* 
       }) + "\n",
     );
     NodeFS.writeFileSync(
+      NodePath.join(temporary, "pnpm-lock.yaml"),
+      deriveRuntimeLockfile(
+        NodeFS.readFileSync(
+          assertNotStockT3HomeSync(NodePath.join(workspace, "pnpm-lock.yaml")),
+          "utf8",
+        ),
+        "apps/server",
+        dependencies,
+      ),
+    );
+    NodeFS.writeFileSync(
       NodePath.join(temporary, "release.json"),
       JSON.stringify(metadata) + "\n",
       {
@@ -395,12 +408,7 @@ export const stageArtifact = Effect.fn("ReleaseUpdate.stageArtifact")(function* 
       JSON.stringify(metadata) + "\n",
     );
   });
-  const store = yield* io(() => storeOptions(NodePath.resolve(source, "../..")));
-  yield* run(
-    "vp",
-    ["i", "--lockfile-only", "--offline", "--", "--yes", "--ignore-workspace", ...store],
-    temporary,
-  );
+  const store = yield* io(() => storeOptions(workspace));
   yield* run(
     "vp",
     [
@@ -410,6 +418,8 @@ export const stageArtifact = Effect.fn("ReleaseUpdate.stageArtifact")(function* 
       "--",
       "--yes",
       "--ignore-workspace",
+      // The lockfile is derived from the already-installed checkout; registry policy checks need metadata.
+      "--trust-lockfile",
       ...store,
       "--package-import-method",
       "copy",

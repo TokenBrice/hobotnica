@@ -47,8 +47,9 @@ const MAX_CONSOLE_TEXT_CHARS = 500;
 const VIEWPORT_HEIGHT = 800;
 const MAX_CAPTURE_HEIGHT = 4_000;
 const CAPTURE_TIMEOUT = "20 seconds";
+const COMMAND_TIMEOUT = "5 seconds";
 // Chrome blocks file access; images arrive inlined. Browser-only .localhost permits secure contexts and HTTP resources.
-// publicProxy blocks local networks; pinning the main frame and forbidding popups keeps captures on the page.
+// publicProxy blocks local networks; intercepting main-frame navigations and forbidding popups keeps captures isolated.
 const PAGE_ORIGIN = "http://hobotnica-page.localhost";
 const PAGE_URL = `${PAGE_ORIGIN}/page.html`;
 const PAGE_NAME = "page.html";
@@ -306,7 +307,32 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       if (url === PAGE_URL && body !== undefined) {
         return yield* fulfillPage(sessionId, paused.requestId, body);
       }
-      // Subframes may show other sites covered by Local Network Access; the main frame stays on Hobotnica's page.
+      if (
+        paused.resourceType === "Document" &&
+        paused.frameId === page.mainFrameId &&
+        url !== PAGE_URL
+      ) {
+        return yield* post(
+          "Fetch.fulfillRequest",
+          {
+            requestId: paused.requestId,
+            responseCode: 403,
+            responseHeaders: [
+              { name: "Content-Type", value: "text/html; charset=utf-8" },
+              {
+                name: "Content-Security-Policy",
+                // CDP still needs to run the paint probe in the opaque-origin document.
+                value: "default-src 'none'; img-src data:; sandbox allow-scripts",
+              },
+            ],
+            body: Buffer.from(
+              '<!doctype html><link rel="icon" href="data:,"><p>Navigation blocked by Hobotnica.</p>',
+            ).toString("base64"),
+          },
+          sessionId,
+        );
+      }
+      // Subframes may show other sites covered by Local Network Access.
       const otherSiteFrame =
         paused.resourceType === "Document" &&
         paused.frameId !== page.mainFrameId &&
@@ -399,14 +425,20 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     params: Record<string, unknown>,
     result: Schema.Decoder<A>,
     sessionId?: string,
+    timeoutReason = `${method} did not reply`,
   ) {
     if (disconnected) return yield* disconnected;
     const id = ++nextId;
     const reply = yield* Deferred.make<unknown, BrowserFailure>();
-    pending.set(id, { method, reply });
     const message = encodeCdpCommand({ id, method, params, ...(sessionId ? { sessionId } : {}) });
-    yield* Queue.offer(outgoing, new TextEncoder().encode(`${message}\0`));
-    return yield* Deferred.await(reply).pipe(
+    pending.set(id, { method, reply });
+    return yield* Queue.offer(outgoing, textEncoder.encode(`${message}\0`)).pipe(
+      Effect.andThen(Deferred.await(reply)),
+      Effect.timeoutOrElse({
+        duration: COMMAND_TIMEOUT,
+        orElse: () => Effect.fail(new HtmlRenderBrowserError({ reason: timeoutReason })),
+      }),
+      Effect.ensuring(Effect.sync(() => pending.delete(id))),
       Effect.flatMap(Schema.decodeUnknownEffect(result)),
       Effect.mapError((error) =>
         error._tag === "HtmlRenderBrowserError"
@@ -466,7 +498,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       Ignored,
       sessionId,
     );
-    // Intercept Hobotnica's page and all document navigations to keep the main frame on it.
+    // Intercept Hobotnica's page and all main-frame document navigations.
     yield* send(
       "Fetch.enable",
       {
@@ -504,6 +536,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
         { expression: SETTLE_EXPRESSION, awaitPromise: true },
         Ignored,
         sessionId,
+        "the page did not settle",
       );
       const measured = yield* send(
         "Runtime.evaluate",

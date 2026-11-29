@@ -9,9 +9,6 @@ import { describe, expect, it } from "vite-plus/test";
 const offline = "i --frozen-lockfile --offline --prefer-offline -- --yes";
 const standard = "i --frozen-lockfile -- --yes";
 const contractLink = "packages/provider-acp/node_modules/@hobotnica/contracts";
-const { packageManager } = JSON.parse(
-  NodeFS.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-);
 
 function write(path: string, content: string, mode?: number) {
   NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
@@ -21,13 +18,14 @@ function write(path: string, content: string, mode?: number) {
 function fixture(root: string) {
   const parent = NodePath.join(root, "parent");
   const worktree = NodePath.join(root, "worktree");
+  const env = { ...process.env, pnpm_config_cache_dir: NodePath.join(root, "pnpm-metadata") };
+  NodeFS.mkdirSync(env.pnpm_config_cache_dir);
   for (const checkout of [parent, worktree]) {
     write(
       NodePath.join(checkout, "package.json"),
       JSON.stringify({
         private: true,
         type: "module",
-        packageManager,
         dependencies: { "fixture-dependency": "file:../fixture-dependency.tgz" },
       }),
     );
@@ -57,6 +55,7 @@ function fixture(root: string) {
   });
   NodeChildProcess.execFileSync("vp", ["i", "--no-frozen-lockfile", "--offline", "--", "--yes"], {
     cwd: parent,
+    env,
     stdio: ["ignore", "pipe", "pipe"],
   });
   const lockfile = NodePath.join(worktree, "pnpm-lock.yaml");
@@ -116,7 +115,7 @@ process.exitCode = result.status ?? 1;
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
         env: {
-          ...process.env,
+          ...env,
           HOBOTNICA_PROJECT_ROOT: parent,
           PATH: [NodePath.join(root, "bin"), process.env.PATH].join(NodePath.delimiter),
           FIXTURE_ORIGINAL_PATH: process.env.PATH,

@@ -12,6 +12,8 @@ export type HobotnicaMcpToolSummaryAction =
   | "delegate"
   | "task-status"
   | "task-cancel"
+  | "task-resume"
+  | "verify-gate"
   | "thread-create"
   | "thread-list"
   | "thread-read"
@@ -178,11 +180,14 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "capabilities",
   ),
   delegate_task: tool(["Delegate", "Delegating", "Delegated", "a child task"], "delegate"),
+  delegate_wave: tool(["Delegate", "Delegating", "Delegated", "a wave of tasks"], "delegate"),
   task_status: tool(["Get", "Getting", "Got", "delegated task status"], "task-status"),
   task_cancel: tool(
     ["Cancel", "Canceling", "Requested cancellation of", "a delegated task"],
     "task-cancel",
   ),
+  task_resume: tool(["Resume", "Resuming", "Resumed", "a delegated task"], "task-resume"),
+  hobotnica_verify_gate: tool(["Verify", "Verifying", "Verified", "a gate"], "verify-gate"),
   request_secret: tool(["Ask for", "Asking for", "Asked for", "a secret"], "secret-request"),
   create_threads: tool(["Create", "Creating", "Created", "Hobotnica threads"], "thread-create"),
   hobotnica_thread_list: tool(["List", "Listing", "Listed", "Hobotnica threads"], "thread-list"),

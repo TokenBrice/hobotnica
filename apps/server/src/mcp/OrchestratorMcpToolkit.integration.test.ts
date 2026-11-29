@@ -252,7 +252,11 @@ describe("orchestrator MCP toolkit", () => {
         Layer.provide(layerProviderRegistry),
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
-          Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
+          Layer.mock(ProjectService.ProjectService)({
+            workspaceScanDirectory: Effect.succeed,
+            getById: () => Effect.succeedNone,
+            snapshot: Effect.succeed({ projects: [], updatedAt: "2026-06-17T00:00:00.000Z" }),
+          }),
         ),
         Layer.provideMerge(
           SecretRequests.layer.pipe(

@@ -70,7 +70,10 @@ describe("hobotnicaMcpToolPresentation", () => {
       expect(resolveHobotnicaMcpToolId(`mcp__hobotnica__${tool}`), `claude ${tool}`).toBe(tool);
       expect(resolveHobotnicaMcpToolId(`mcp_hobotnica_${tool}`), `antigravity ${tool}`).toBe(tool);
       expect(resolveHobotnicaMcpToolId(`hobotnica.${tool}`), `codex ${tool}`).toBe(tool);
-      expect(resolveHobotnicaMcpToolPresentation(tool)?.logo).toBe("hobotnica");
+      expect(resolveHobotnicaMcpToolPresentation(tool), tool).toMatchObject({
+        displayName: expect.stringMatching(/\S/),
+        logo: "hobotnica",
+      });
     }
   });
 
