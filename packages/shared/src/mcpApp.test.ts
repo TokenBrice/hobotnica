@@ -1,8 +1,9 @@
 import * as NodeVM from "node:vm";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   injectMcpAppCsp,
+  injectMcpAppDocumentBootstrap,
   injectMcpAppThemeBootstrap,
   injectMcpAppCookieBootstrap,
   MCP_APP_COLOR_SCHEME_PARAM,
@@ -47,6 +48,56 @@ describe("injectMcpAppCsp", () => {
     );
     expect(injected.indexOf("connect-src 'none'")).toBeLessThan(injected.indexOf("<script>"));
     expect(injectMcpAppCsp("<p>hi</p>", undefined).startsWith("<!doctype html><meta")).toBe(true);
+  });
+});
+
+describe("injectMcpAppDocumentBootstrap", () => {
+  it("only passes host notifications from the parent to a legacy listener", () => {
+    const legacy = `<script>window.addEventListener("message", (event) => {
+      if (event.data?.method === "ui/notifications/host-context-changed") {
+        window.theme = event.data.params.theme;
+      }
+    });</script>`;
+    const html = injectMcpAppDocumentBootstrap(injectMcpAppCsp(legacy, undefined));
+    const parent = { postMessage: vi.fn() };
+    const window = Object.assign(new EventTarget(), { parent, theme: "dark" });
+    const addEventListener = vi.spyOn(window, "addEventListener");
+    for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+      NodeVM.runInNewContext(script!, {
+        window,
+        MessageChannel: class {
+          port1 = {};
+          port2 = {};
+        },
+      });
+    }
+    const receive = vi.fn();
+    window.addEventListener("message", receive);
+    const sibling = {};
+    const send = (source: object, method: string, jsonrpc = "2.0") =>
+      window.dispatchEvent(
+        Object.assign(new Event("message"), {
+          source,
+          data: { jsonrpc, method, params: { theme: "light" } },
+        }),
+      );
+    const themeChanged = "ui/notifications/host-context-changed";
+    const hostMethods = [
+      themeChanged,
+      "hobotnica/notifications/shortcuts",
+      "t3/notifications/shortcuts",
+    ];
+    for (const method of hostMethods) send(sibling, method);
+    expect(window.theme).toBe("dark");
+    expect(receive).not.toHaveBeenCalled();
+    expect(addEventListener).toHaveBeenNthCalledWith(1, "message", expect.any(Function), true);
+
+    for (const method of hostMethods) send(parent, method);
+    expect(window.theme).toBe("light");
+    expect(receive).toHaveBeenCalledTimes(hostMethods.length);
+    send(sibling, "app/event");
+    send(sibling, "t3/notifications/shortcuts", "1.0");
+    expect(receive).toHaveBeenCalledTimes(hostMethods.length + 2);
   });
 });
 
@@ -98,11 +149,14 @@ describe("injectMcpAppThemeBootstrap", () => {
     ])
       send(data);
     expect(style.colorScheme).toBe("dark");
-    send({
+    const themeChanged = {
       jsonrpc: "2.0",
       method: "ui/notifications/host-context-changed",
       params: { theme: "light" },
-    });
+    };
+    send(themeChanged, {});
+    expect(style.colorScheme).toBe("dark");
+    send(themeChanged);
     expect(style.colorScheme).toBe("light");
     send(initialized);
     expect(style.colorScheme).toBe("dark");

@@ -60,6 +60,12 @@ A real security finding crosses one of these boundaries:
 - **Desktop shell (`apps/desktop`):** [`apps/desktop/src/main.rs`](apps/desktop/src/main.rs), [`apps/desktop/src/config.rs`](apps/desktop/src/config.rs), [`apps/desktop/tauri.conf.json`](apps/desktop/tauri.conf.json), [`apps/desktop/capabilities/default.json`](apps/desktop/capabilities/default.json)
 - **Stock `~/.t3` isolation:** [`packages/shared/src/devHome.ts`](packages/shared/src/devHome.ts), [`apps/server/src/config.ts`](apps/server/src/config.ts), [`apps/desktop/src/config.rs`](apps/desktop/src/config.rs), [`packaging/linux/install-user-service.sh`](packaging/linux/install-user-service.sh), [`packaging/linux/hobotnica-open.sh`](packaging/linux/hobotnica-open.sh)
 
+## Interactive HTML boards
+
+- Inline and A/B compare frames use the same opaque-origin `allow-scripts allow-forms` sandbox. The frame bootstraps accept host messages only when `e.source === window.parent`, keeping sibling frames from changing each other's theme or selections. HTML render theme values reject CSS `url(` functions, including case and spacing variants. They also reject CSS escapes and comments.
+- The Cockpit binds a `MessageChannel` port to the initial document for each host-initiated load and checks that the document is alive. Unexpected navigation revokes the port and resets live board readiness and selection. Restores send only item IDs and states over the document-bound bridge.
+- Board labels and notes are untrusted render-authored text. The Cockpit disables feedback actions for 500 ms after selection changes and requires an explicit host button click against the displayed selection. Feedback quotes fence render-authored text and label its provenance. Operator notes remain outside that quote.
+
 ## Auditing and proving findings
 
 - State the precondition and actor first (for example, unauthenticated loopback caller vs. delegated subagent vs. untrusted Markdown).

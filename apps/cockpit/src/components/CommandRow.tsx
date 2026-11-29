@@ -1083,6 +1083,7 @@ export const CommandRow = memo(function CommandRow({
             <Suspense fallback={null}>
               <HtmlRenderFrame
                 meta={htmlMeta}
+                producingThreadId={owningThreadId}
                 onOpenImage={onOpenImage}
                 onForwardedShortcut={onForwardedShortcut}
                 onInspectToolCall={

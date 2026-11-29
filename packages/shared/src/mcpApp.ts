@@ -258,9 +258,23 @@ export const MCP_APP_DOCUMENT_MESSAGE = "t3-mcp-app-document";
  * Binds the host bridge to this document rather than to the frame's window, which outlives it.
  * The document's first script hands the host a private port: the host answers only over it, and
  * acts on a message only once this document confirms it is alive.
+ * It also filters host notifications before legacy scripts can receive them.
  */
 export function injectMcpAppDocumentBootstrap(html: string): string {
-  const bootstrap = `<script>(function(){var host=window.parent,port=new MessageChannel(),own=port.port1;own.onmessage=function(event){var data=event.data;if(!data)return;if("alive" in data)own.postMessage({alive:data.alive});else window.dispatchEvent(new MessageEvent("message",{data:data.message,origin:data.origin,source:host}));};host.postMessage({t3:${JSON.stringify(MCP_APP_DOCUMENT_MESSAGE)}},"*",[port.port2]);})();</script>`;
+  const bootstrap = `<script>(function(){
+var host=window.parent,port=new MessageChannel(),own=port.port1;
+window.addEventListener("message",function(event){
+  if(event.source===host)return;
+  var data=event.data,method=data&&data.method;
+  if(data&&data.jsonrpc==="2.0"&&typeof method==="string"&&(
+    method==="ui/notifications/host-context-changed"||
+    method.startsWith("hobotnica/notifications/")||
+    method.startsWith("t3/notifications/")
+  ))event.stopImmediatePropagation();
+},true);
+own.onmessage=function(event){var data=event.data;if(!data)return;if("alive" in data)own.postMessage({alive:data.alive});else window.dispatchEvent(new MessageEvent("message",{data:data.message,origin:data.origin,source:host}));};
+host.postMessage({t3:${JSON.stringify(MCP_APP_DOCUMENT_MESSAGE)}},"*",[port.port2]);
+})();</script>`;
   // Preserve captured CSP ahead of executable code, including this bootstrap.
   const prefix =
     /^(?:\uFEFF?\s*<!doctype[^>]*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?/i.exec(

@@ -223,18 +223,16 @@ export function htmlRenderTheme(
 }
 
 export const HTML_RENDER_THEME_GUIDE = [
-  "Use :root theme vars in place of fixed colors.",
-  "--background, --foreground, --muted, --card, --popover, --secondary, --border, --ring, --primary, --accent, --destructive, --warning, --success, --info, --code-background",
-  "(most have -foreground, and accent/destructive/warning have -surface),",
-  "--chart-1 to --chart-6, --radius, --font-sans, --font-mono.",
-  "Base CSS sets background, text, and font.",
+  ":root theme vars replace fixed colors. Prefix names with --.",
+  "background, foreground, muted, card, popover, secondary, border, ring, primary, accent, destructive, warning, success, info, code-background, chart-1 to chart-6, radius, font-sans, font-mono.",
+  "Most add -foreground. Accent/destructive/warning add -surface. Base CSS sets background/text/font.",
 ].join(" ");
 
 export const HTML_RENDER_LAYOUT_GUIDE = [
-  `Fluid reply width (${HTML_RENDER_COLUMN_WIDTH}px desktop, ~360px mobile) and overridable 8px gutter for rings/shadows.`,
-  "Keep html/body/outer wrapper transparent over other background rules. Omit outer card, border, banner title, and side padding.",
-  "Inner boxes use 16px padding and var(--radius). Give charts fixed px heights and let the page fit content.",
-  "Avoid viewport-height units anywhere. Omit height:100% on html/body.",
+  `Fluid width (${HTML_RENDER_COLUMN_WIDTH}px desktop, ~360px mobile). Overridable 8px gutter for rings/shadows.`,
+  "Force transparent html/body/outer wrapper. No outer card/border/banner title/side padding.",
+  "Inner boxes: 16px padding, var(--radius). Fixed px chart heights. Fit content.",
+  "No viewport-height units or html/body height:100%.",
 ].join(" ");
 
 const HOST_CONTEXT_CHANGED_METHOD = "ui/notifications/host-context-changed";
@@ -244,6 +242,10 @@ const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
 const SHORTCUTS_METHOD = "hobotnica/notifications/shortcuts";
 const KEY_DOWN_METHOD = "hobotnica/notifications/keydown";
 const OPEN_IMAGE_METHOD = "hobotnica/notifications/open-image";
+const BOARD_METHOD_PREFIX = "hobotnica/notifications/board-";
+export const BOARD_READY_METHOD = `${BOARD_METHOD_PREFIX}ready`;
+export const BOARD_SELECTION_CHANGED_METHOD = `${BOARD_METHOD_PREFIX}selection-changed`;
+export const BOARD_SET_SELECTION_METHOD = `${BOARD_METHOD_PREFIX}set-selection`;
 
 const legacyBridgeMethod = (method: string) => method.replace(/^hobotnica\//, "t3/");
 const isBridgeMethod = (method: unknown, canonical: string) =>
@@ -402,7 +404,10 @@ const BASE_CSS =
   "html::-webkit-scrollbar{display:none}body{margin:0}code,kbd,pre,samp{font-family:var(--font-mono)}" +
   // Focus outlines paint inside the element, so the frame edge never clips them.
   ":where(:focus-visible){outline:2px solid var(--ring)}:focus-visible{outline-width:2px!important;outline-offset:-2px!important}" +
-  ":where(img:not(a[href] img,button img)){cursor:zoom-in}";
+  ":where(img:not(a[href] img,button img,[data-hbt-choice] img)){cursor:zoom-in}" +
+  "[data-hbt-choice]{user-select:none;cursor:pointer}" +
+  '[data-hbt-choice][data-hbt-state="pick"]{box-shadow:inset 0 0 0 2px var(--success)}' +
+  '[data-hbt-choice][data-hbt-state="reject"]{box-shadow:inset 0 0 0 2px var(--destructive);opacity:0.55}';
 
 function rootRule(theme: HtmlRenderTheme): string {
   const declarations = Object.entries(theme.variables)
@@ -417,9 +422,51 @@ function rootRule(theme: HtmlRenderTheme): string {
 // scroll-padding, clamped offsets), and stops there. A fixed target or ancestor leaves the viewport alone.
 const CONTAINED_SCROLL_INTO_VIEW = `Element.prototype.scrollIntoView=function(v){var o=v!==null&&(typeof v==="object"||typeof v==="function")?v:{block:v===undefined||v===null||v?"start":"end"},B=o.block||"start",I=o.inline||"nearest",H=o.behavior||"auto",m=function(z){return parseFloat(z)||0;},g=getComputedStyle(this),r=this.getBoundingClientRect(),t=r.top-m(g.scrollMarginTop),b=r.bottom+m(g.scrollMarginBottom),l=r.left-m(g.scrollMarginLeft),R=r.right+m(g.scrollMarginRight),x=0,y=0,e=this,f=g.position==="fixed",d=function(a,z,lo,hi,k){var L=z-a>hi-lo;return k==="start"?a-lo:k==="end"?z-hi:k==="center"?(a+z-lo-hi)/2:a<lo&&z>hi?0:a<lo?L?z-hi:a-lo:z>hi?L?a-lo:z-hi:0;},w=function(top,left,c,s,go){var p=function(n){return m(s["scrollPadding"+n]);},n=s.direction==="rtl"?c.clientWidth-c.scrollWidth:0,dy=d(t-y,b-y,top+p("Top"),top+c.clientHeight-p("Bottom"),B),dx=d(l-x,R-x,left+p("Left"),left+c.clientWidth-p("Right"),I);dy=Math.max(-c.scrollTop,Math.min(c.scrollHeight-c.clientHeight-c.scrollTop,dy));dx=Math.max(n-c.scrollLeft,Math.min(n+c.scrollWidth-c.clientWidth-c.scrollLeft,dx));if(dx||dy)go({left:dx,top:dy,behavior:H});x+=dx;y+=dy;},u=document.scrollingElement||document.documentElement;while(!f){e=e.parentElement||(e.getRootNode&&e.getRootNode().host);if(!e)break;if(e===u||e===document.documentElement)continue;var h=getComputedStyle(document.documentElement),s=getComputedStyle(e),c=e.getBoundingClientRect();if(e===document.body&&h.overflowX+h.overflowY==="visiblevisible")continue;if(/auto|scroll|hidden/.test(s.overflowX+s.overflowY))w(c.top+e.clientTop,c.left+e.clientLeft,e,s,e.scrollBy.bind(e));f=s.position==="fixed";}if(!f)w(0,0,u,getComputedStyle(u),window.scrollBy.bind(window));};`;
 
+const UNSAFE_THEME_VALUE = /[\\;{}<>![\]]|\/\*|url\s*\(/i;
+const SAFE_THEME_VALUE =
+  /^(?:[^"'()]|"[^"\r\n\f]*"|'[^'\r\n\f]*')+$|^(?:rgba?|hsla?)\((?:[\d.,%+\s/-]|deg|grad|rad|turn)+\)$/i;
+
+const HOST_BRIDGE_SCRIPT = [
+  "const doc=document,win=window;",
+  "const on=(type,handler,capture)=>doc.addEventListener(type,handler,capture);",
+  'const post=(method,params={})=>{if(win.parent!==win)win.parent.postMessage({jsonrpc:"2.0",method,params},"*");};',
+  'const onHost=receive=>window.addEventListener("message",e=>{const d=e.data;',
+  'if(e.source===window.parent&&d?.jsonrpc==="2.0")receive(d.method,d.params);});',
+].join("");
+
+const BOARD_BOOTSTRAP = [
+  "let items=[],ready,frame;",
+  `const attr="data-hbt-choice",choice="["+attr+"]",pressed="aria-pressed",prefix=${JSON.stringify(BOARD_METHOD_PREFIX)};`,
+  'const defaults={role:"button",tabindex:0,[pressed]:false};',
+  'function start(){if(!ready)post(prefix+"ready");ready=1}',
+  "const get=()=>({items:items.map(i=>({label:i.id,...i}))});",
+  "function set({items:next}){items=next.slice(0,64);start();",
+  'frame??=requestAnimationFrame(()=>{frame=null;post(prefix+"selection-changed",get())})}',
+  "win.hobotnicaBoard={setSelection:set,getSelection:get};",
+  "function sync(reset){for(const el of doc.querySelectorAll(choice)){start();",
+  "for(const k in defaults)if(!el.hasAttribute(k))el.setAttribute(k,defaults[k]);",
+  "const data=el.dataset,id=data.hbtChoice,item=items.find(i=>i.id===id),state=item?.state;",
+  'if(item)item.label??=(data.hbtLabel||el.getAttribute("aria-label")||el.textContent.trim()||id).slice(0,120);',
+  "if(state||reset){if(state)data.hbtState=state;else delete data.hbtState;",
+  'el.setAttribute(pressed,state==="reject"?"mixed":state==="pick"?"true":"false")}}}',
+  'const init=()=>sync();init();on("DOMContentLoaded",init);',
+  "new MutationObserver(init).observe(doc,{subtree:true,childList:true,attributeFilter:[attr]});",
+  'function toggle(e){if(e.defaultPrevented||e.button>0||e.key&&![" ","Enter"].includes(e.key))return;',
+  'const el=e.composedPath().find(t=>t.matches?.(choice+",a[href],button,input,select,textarea,label,summary,[contenteditable]"));',
+  "const data=el?.dataset,id=data?.hbtChoice;if(!id)return;",
+  "e.preventDefault();if(e.repeat)return;",
+  "items=items.filter(i=>i.id!==id);",
+  'if(data.hbtState!=="reject")items.push({id,state:e.shiftKey||data.hbtState==="pick"?"reject":"pick"});',
+  "set({items});sync(true)}",
+  'on("click",toggle);on("keydown",toggle);',
+  'onHost((method,p)=>{if(method!==prefix+"set-selection"||!Array.isArray(p?.items))return;',
+  "const restored=p.items.slice(0,64);items=restored.map(i=>({...i}));sync(true);",
+  'win.dispatchEvent(new CustomEvent("hobotnica:board-sync",{detail:{items:restored}}))});',
+].join("");
+
 // Apply overridable theme CSS before paint and strip the fragment before routing; framed navigation uses the client.
 // Forward shortcuts after page handlers; text fields retain their keys. An old host only reads t3 notifications.
-const BOOTSTRAP_SCRIPT = `(function(){var s=document.getElementById("${THEME_FRAGMENT_KEY}")||document.getElementById("${LEGACY_THEME_FRAGMENT_KEY}"),n=0,H=location.hash,P=/[#&](?:${CONTAIN_SCROLL_FRAGMENT_KEY}|t3-contain-scroll)(?:&|$)/.test(H),m=/[#&]${THEME_FRAGMENT_KEY}=([^&]*)/.exec(H),L=!m&&/[#&]${LEGACY_THEME_FRAGMENT_KEY}=([^&]*)/.exec(H);if(!s)return;var b=${JSON.stringify(BASE_CSS)};function a(t){if(!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}"+b;}try{var T=m||L;if(T){a(JSON.parse(decodeURIComponent(T[1])));history.replaceState(history.state,"",location.pathname+location.search);}}catch(e){}window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(HOST_CONTEXT_CHANGED_METHOD)}&&p&&p.styles)a({appearance:p.theme,variables:p.styles.variables});});document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);}catch(x){return;}if(!/^https?:$/.test(u.protocol)||u.href.split("#")[0]===location.href.split("#")[0])return;if(window.parent!==window){e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"hobotnica-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href,metaKey:e.metaKey,ctrlKey:e.ctrlKey}},"*");}else{l.setAttribute("target","_blank");l.setAttribute("rel","noopener");}},true);document.addEventListener("click",function(e){var t=e.composedPath()[0],l=t&&t.closest?t.closest("label,a[href],button,input,select,textarea"):null,c=l&&l.tagName==="LABEL"?l.control:null;if(e.isTrusted&&c&&document.activeElement!==c)c.focus({preventScroll:true});},true);if(window.parent!==window){if(P){${CONTAINED_SCROLL_INTO_VIEW}}var h,o,z=function(){var r=document.documentElement,v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(SIZE_CHANGED_METHOD)},params:{height:v}},"*");};if(window.ResizeObserver){o=new ResizeObserver(z);o.observe(document.documentElement);}document.addEventListener("DOMContentLoaded",function(){if(o&&document.body)o.observe(document.body);z();});window.addEventListener("load",z);window.addEventListener("click",function(e){var t=e.composedPath()[0],u;if(!e.isTrusted||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!t||t.tagName!=="IMG"||t.closest("a[href],button"))return;u=t.currentSrc||t.src;if(u)setTimeout(function(){var g=[],i=-1;if(e.defaultPrevented)return;Array.prototype.forEach.call(document.images,function(m){var v=m.currentSrc||m.src;if(!v||m.closest("a[href],button"))return;if(m===t)i=g.length;g.push({src:v,name:m.alt||m.title||""});});window.parent.postMessage({jsonrpc:"2.0",method:L?${JSON.stringify(legacyBridgeMethod(OPEN_IMAGE_METHOD))}:${JSON.stringify(OPEN_IMAGE_METHOD)},params:{src:u,name:t.alt||t.title||"",images:g,index:i}},"*");});});var K=[],B=[],C=${JSON.stringify(EVENT_CODE_SHORTCUT_KEYS)};window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(e.source===window.parent&&d&&d.jsonrpc==="2.0"&&(d.method===${JSON.stringify(SHORTCUTS_METHOD)}||d.method===${JSON.stringify(legacyBridgeMethod(SHORTCUTS_METHOD))})&&p&&Array.isArray(p.shortcuts)&&Array.isArray(p.blocked)){if(!m)L=d.method!==${JSON.stringify(SHORTCUTS_METHOD)};K=p.shortcuts;B=p.blocked;}});window.addEventListener("keydown",function(e){var t=e.composedPath()[0],c=e.code||"",l=e.key.toLowerCase(),x=/^[a-z]$/.test(l)?[l]:[l,/^Key[A-Z]$/.test(c)?c.slice(3).toLowerCase():"",l==="+"&&!e.shiftKey&&!e.altKey&&!/^Digit/.test(c)?"":C.hasOwnProperty(c)?C[c]:""],f,m=function(s){return s&&s.metaKey===e.metaKey&&s.ctrlKey===e.ctrlKey&&s.shiftKey===e.shiftKey&&s.altKey===e.altKey&&x.indexOf(s.key)>-1;};if(!e.isTrusted||e.isComposing||e.getModifierState("AltGraph")&&!/^[a-z0-9]$/i.test(e.key)||t&&(t.isContentEditable||/^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName))||!K.some(m)||B.some(m))return;f=function(v){window.removeEventListener("keydown",f);if(v!==e||e.defaultPrevented)return;e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",method:L?${JSON.stringify(legacyBridgeMethod(KEY_DOWN_METHOD))}:${JSON.stringify(KEY_DOWN_METHOD)},params:{key:e.key,code:e.code,metaKey:e.metaKey,ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey,repeat:e.repeat}},"*");};window.addEventListener("keydown",f);setTimeout(function(){window.removeEventListener("keydown",f);});},true);}})();`;
+const BOOTSTRAP_SCRIPT = `(function(){var s=document.getElementById("${THEME_FRAGMENT_KEY}")||document.getElementById("${LEGACY_THEME_FRAGMENT_KEY}"),n=0,H=location.hash,P=/[#&](?:${CONTAIN_SCROLL_FRAGMENT_KEY}|t3-contain-scroll)(?:&|$)/.test(H),m=/[#&]${THEME_FRAGMENT_KEY}=([^&]*)/.exec(H),L=!m&&/[#&]${LEGACY_THEME_FRAGMENT_KEY}=([^&]*)/.exec(H);if(!s)return;${HOST_BRIDGE_SCRIPT}var b=${JSON.stringify(BASE_CSS)};function a(t){if(!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){var v=t.variables[k];if(/^--[a-z0-9-]+$/.test(k)&&typeof v==="string"&&!(${UNSAFE_THEME_VALUE}).test(v)&&(${SAFE_THEME_VALUE}).test(v.trim()))c+=k+":"+v+";";}s.textContent=c+"}"+b;}try{var T=m||L;if(T){a(JSON.parse(decodeURIComponent(T[1])));history.replaceState(history.state,"",location.pathname+location.search);}}catch(e){}onHost(function(method,p){if(method===${JSON.stringify(HOST_CONTEXT_CHANGED_METHOD)}&&p&&p.styles)a({appearance:p.theme,variables:p.styles.variables});});on("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);}catch(x){return;}if(!/^https?:$/.test(u.protocol)||u.href.split("#")[0]===location.href.split("#")[0])return;if(window.parent!==window){e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"hobotnica-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href,metaKey:e.metaKey,ctrlKey:e.ctrlKey}},"*");}else{l.setAttribute("target","_blank");l.setAttribute("rel","noopener");}},true);on("click",function(e){var t=e.composedPath()[0],l=t&&t.closest?t.closest("label,a[href],button,input,select,textarea"):null,c=l&&l.tagName==="LABEL"?l.control:null;if(e.isTrusted&&c&&document.activeElement!==c)c.focus({preventScroll:true});},true);if(window.parent!==window){if(P){${CONTAINED_SCROLL_INTO_VIEW}}var h,o,z=function(){var r=document.documentElement,v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;post(${JSON.stringify(SIZE_CHANGED_METHOD)},{height:v});};if(window.ResizeObserver){o=new ResizeObserver(z);o.observe(document.documentElement);}on("DOMContentLoaded",function(){if(o&&document.body)o.observe(document.body);z();});window.addEventListener("load",z);window.addEventListener("click",function(e){var t=e.composedPath()[0],u;if(!e.isTrusted||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!t||t.tagName!=="IMG"||t.closest("a[href],button,[data-hbt-choice]"))return;u=t.currentSrc||t.src;if(u)setTimeout(function(){var g=[],i=-1;if(e.defaultPrevented)return;Array.prototype.forEach.call(document.images,function(m){var v=m.currentSrc||m.src;if(!v||m.closest("a[href],button,[data-hbt-choice]"))return;if(m===t)i=g.length;g.push({src:v,name:m.alt||m.title||""});});post(L?${JSON.stringify(legacyBridgeMethod(OPEN_IMAGE_METHOD))}:${JSON.stringify(OPEN_IMAGE_METHOD)},{src:u,name:t.alt||t.title||"",images:g,index:i});});});var K=[],B=[],C=${JSON.stringify(EVENT_CODE_SHORTCUT_KEYS)};onHost(function(method,p){if((method===${JSON.stringify(SHORTCUTS_METHOD)}||method===${JSON.stringify(legacyBridgeMethod(SHORTCUTS_METHOD))})&&p&&Array.isArray(p.shortcuts)&&Array.isArray(p.blocked)){if(!m)L=method!==${JSON.stringify(SHORTCUTS_METHOD)};K=p.shortcuts;B=p.blocked;}});window.addEventListener("keydown",function(e){var t=e.composedPath()[0],c=e.code||"",l=e.key.toLowerCase(),x=/^[a-z]$/.test(l)?[l]:[l,/^Key[A-Z]$/.test(c)?c.slice(3).toLowerCase():"",l==="+"&&!e.shiftKey&&!e.altKey&&!/^Digit/.test(c)?"":C.hasOwnProperty(c)?C[c]:""],f,m=function(s){return s&&s.metaKey===e.metaKey&&s.ctrlKey===e.ctrlKey&&s.shiftKey===e.shiftKey&&s.altKey===e.altKey&&x.indexOf(s.key)>-1;};if(!e.isTrusted||e.isComposing||e.getModifierState("AltGraph")&&!/^[a-z0-9]$/i.test(e.key)||t&&(t.isContentEditable||/^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName))||!K.some(m)||B.some(m))return;f=function(v){window.removeEventListener("keydown",f);if(v!==e||e.defaultPrevented)return;e.preventDefault();post(L?${JSON.stringify(legacyBridgeMethod(KEY_DOWN_METHOD))}:${JSON.stringify(KEY_DOWN_METHOD)},{key:e.key,code:e.code,metaKey:e.metaKey,ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey,repeat:e.repeat});};window.addEventListener("keydown",f);setTimeout(function(){window.removeEventListener("keydown",f);});},true);}${BOARD_BOOTSTRAP}})();`;
 
 // The tag patterns below stop at the next `<` outside a quoted value, so matching stays linear in
 // the length of the document.

@@ -11,6 +11,26 @@ Ask an agent for a visual (for example, "show this breakdown as a chart" or "moc
 - **Local images**: Local images referenced by absolute path are embedded when published so renders stay intact even if the original files move or are deleted.
 - **Keyboard shortcuts**: Cockpit shortcuts (such as `Alt+M` and `Ctrl+K`) forward cleanly out of the rendered frame.
 
+## Interactive decision and variant boards
+
+Add `data-hbt-choice="<id>"` to each option and give each option a stable, unique ID. Set
+`data-hbt-label` to choose the feedback label. Without it, the board uses the option's
+`aria-label`, trimmed text, or ID in that order.
+
+Click, Enter, or Space cycles an option from neutral to picked to rejected and back to neutral.
+Shift+click toggles rejection directly. Links and form controls nested in a choice keep their
+normal behavior.
+
+Custom boards can call `window.hobotnicaBoard.setSelection({ items })` with up to 64 items.
+Each item has an `id`, `label`, `state` (`pick`, `reject`, `like`, or `note`), and optional
+`note`. Keep IDs within 64 characters, labels within 120, and notes within 240.
+`window.hobotnicaBoard.getSelection()` returns the current `{ items }`. Listen for
+`hobotnica:board-sync` on `window` to apply a restored selection. Its `detail.items` contain
+only IDs and states.
+
+The Cockpit displays the selection for review. A person must click **Insert into draft** or
+**Send feedback** in the Cockpit before the selection is used in a conversation.
+
 ## Linux headless preview browser setup
 
 Before publishing an HTML render, agents verify the output using `html_preview`, which launches a local headless Chromium/Chrome binary (`HOBOTNICA_BROWSER_EXECUTABLE`, or system `chromium` / `google-chrome`).

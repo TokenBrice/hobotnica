@@ -54,6 +54,10 @@ import {
   type ForwardedShortcutEvent,
   type LightboxImage,
 } from "../state/cockpitHelpers.ts";
+import {
+  BoardFeedbackRoutingContext,
+  buildChildSteerBoardRouting,
+} from "../state/boardFeedbackRouting.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import {
@@ -420,23 +424,43 @@ export function LiveChildInspector({
 }: LiveChildInspectorProps) {
   const target = useCockpitStore((state) => state.inspectedChild.target);
   const pendingSiblingFocusRef = useRef(false);
+  const boardRoutingKey = target?.key ?? null;
+  const boardRoutingSubagentId = target?.subagentId ?? null;
+  const boardRoutingChildThreadId = target?.childThreadId ?? null;
+  const boardRoutingOrigin = target?.origin ?? null;
+  const boardRouting = useMemo(
+    () =>
+      buildChildSteerBoardRouting(
+        boardRoutingKey === null || boardRoutingSubagentId === null || boardRoutingOrigin === null
+          ? null
+          : {
+              key: boardRoutingKey,
+              subagentId: boardRoutingSubagentId,
+              childThreadId: boardRoutingChildThreadId,
+              origin: boardRoutingOrigin,
+            },
+      ),
+    [boardRoutingChildThreadId, boardRoutingKey, boardRoutingOrigin, boardRoutingSubagentId],
+  );
 
   if (target === null) {
     return null;
   }
 
   return (
-    <LiveChildInspectorBody
-      key={target.subagentId}
-      inspectorRef={inspectorRef}
-      pendingSiblingFocusRef={pendingSiblingFocusRef}
-      showNavToggle={showNavToggle}
-      onOpenNav={onOpenNav}
-      onBack={onBack}
-      backLabel={backLabel}
-      onOpenImage={onOpenImage}
-      onForwardedShortcut={onForwardedShortcut}
-    />
+    <BoardFeedbackRoutingContext.Provider value={boardRouting}>
+      <LiveChildInspectorBody
+        key={target.subagentId}
+        inspectorRef={inspectorRef}
+        pendingSiblingFocusRef={pendingSiblingFocusRef}
+        showNavToggle={showNavToggle}
+        onOpenNav={onOpenNav}
+        onBack={onBack}
+        backLabel={backLabel}
+        onOpenImage={onOpenImage}
+        onForwardedShortcut={onForwardedShortcut}
+      />
+    </BoardFeedbackRoutingContext.Provider>
   );
 }
 

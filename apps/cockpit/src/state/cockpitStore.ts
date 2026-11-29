@@ -77,20 +77,25 @@ import {
   type RpcSubscriptionHandle,
 } from "../wire/rpcClient.ts";
 import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
-import { newClientId } from "./cockpitHelpers.ts";
+import { newClientId, type HtmlRenderMetadata, type LightboxImage } from "./cockpitHelpers.ts";
+import type { BoardSelectionItem } from "./htmlRenderBridge.ts";
 import { ManagedRpcStream } from "./managedRpcStream.ts";
 import {
   DEFAULT_PERSISTED_UI_PREFS,
+  pruneBoardSelectionsLru,
+  readPersistedBoardSelections,
   readPersistedDrafts,
   readPersistedNavigation,
   readPersistedScrollPositions,
   readPersistedUiPrefs,
   resolveCockpitUiPrefs,
   writeCockpitUiPrefs,
+  writePersistedBoardSelections,
   writePersistedDrafts,
   writePersistedNavigation,
   writePersistedScrollPositions,
   writePersistedUiPrefs,
+  type BoardSelectionEntry,
   type CockpitStreamWidth,
   type CockpitUiPrefs,
   type ComposerDraft,
@@ -186,6 +191,22 @@ export interface PendingDraftUpload {
   readonly file: File;
 }
 
+export type PinnedVisualRef =
+  | {
+      readonly kind: "html";
+      readonly producingThreadId: string;
+      readonly meta: HtmlRenderMetadata;
+    }
+  | { readonly kind: "image"; readonly image: LightboxImage };
+
+const MAX_PINNED_VISUAL_REFS = 2;
+
+export function visualRefKey(ref: PinnedVisualRef): string {
+  return ref.kind === "html"
+    ? `html:${ref.producingThreadId}::${ref.meta.attachmentId}`
+    : `image:${ref.image.src}`;
+}
+
 export interface InspectedChildTarget {
   readonly key: string;
   readonly owningThreadId: string;
@@ -259,6 +280,10 @@ export interface CockpitStoreState {
   readonly pinnedCompareKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly compareSeatKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly compareOpen: boolean;
+  /** Keyed by `${producingThreadId}::${attachmentId}`; persisted so selections survive reloads. */
+  readonly boardSelectionsByKey: Readonly<Record<string, BoardSelectionEntry>>;
+  readonly pinnedVisualRefsByThreadId: Readonly<Record<string, ReadonlyArray<PinnedVisualRef>>>;
+  readonly visualCompareOpen: boolean;
   readonly runControlBarExpandedByThreadId: Readonly<Record<string, boolean>>;
   readonly dismissedCompletedPlanKeyByThreadId: Readonly<Record<string, string>>;
   readonly waveExpandedOverrideByKey: Readonly<Record<string, boolean>>;
@@ -317,6 +342,12 @@ export interface CockpitStoreState {
   readonly setPinnedCompareKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
   readonly setCompareOpen: (open: boolean) => void;
   readonly openCompareWithKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
+  readonly setBoardSelection: (key: string, items: ReadonlyArray<BoardSelectionItem>) => void;
+  readonly pinVisualReference: (threadId: string, ref: PinnedVisualRef) => void;
+  readonly unpinVisualReference: (threadId: string, refKey: string) => void;
+  readonly swapVisualReferences: (threadId: string) => void;
+  readonly openVisualCompare: () => void;
+  readonly closeVisualCompare: () => void;
   readonly toggleRunControlBar: (threadId: string) => void;
   readonly setRunControlBarExpanded: (threadId: string, expanded: boolean) => void;
   readonly dismissCompletedPlan: (threadId: string, planId: string) => void;
@@ -1973,6 +2004,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         set((state) => ({
           compareOpen: false,
           compareSeatKeysByThreadId: {},
+          visualCompareOpen: false,
           navOverlayOpen: false,
           ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
         }));
@@ -1985,6 +2017,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         },
         compareOpen: false,
         compareSeatKeysByThreadId: {},
+        visualCompareOpen: false,
         navOverlayOpen: false,
       }));
       const { target, resolved } = resolveFocusTarget(
@@ -2097,6 +2130,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       pinnedCompareKeysByThreadId: {},
       compareSeatKeysByThreadId: {},
       compareOpen: false,
+      boardSelectionsByKey: readPersistedBoardSelections(storage),
+      pinnedVisualRefsByThreadId: {},
+      visualCompareOpen: false,
       runControlBarExpandedByThreadId: {},
       dismissedCompletedPlanKeyByThreadId: {},
       waveExpandedOverrideByKey: {},
@@ -2209,6 +2245,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             pinnedCompareKeysByThreadId: {},
             compareSeatKeysByThreadId: {},
             compareOpen: false,
+            pinnedVisualRefsByThreadId: {},
+            visualCompareOpen: false,
             runControlBarExpandedByThreadId: {},
             dismissedCompletedPlanKeyByThreadId: {},
             waveExpandedOverrideByKey: {},
@@ -2284,6 +2322,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                   inspectedChild: createClearedInspectedChildState(),
                   compareOpen: false,
                   compareSeatKeysByThreadId: {},
+                  visualCompareOpen: false,
                   highlightedWaveId: null,
                   consumedFocusNeedsYouNonce: Math.max(
                     state.consumedFocusNeedsYouNonce,
@@ -2611,6 +2650,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       inspectSubagent: (target) => {
+        if (target !== null && get().visualCompareOpen) set({ visualCompareOpen: false });
         inspectSubagentInternal(target, true);
       },
 
@@ -2885,12 +2925,13 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       toggleFleetRail: (threadId) => {
-        set((state) => ({
-          fleetOpenByThreadId: {
-            ...state.fleetOpenByThreadId,
-            [threadId]: !(state.fleetOpenByThreadId[threadId] ?? false),
-          },
-        }));
+        set((state) => {
+          const open = !(state.fleetOpenByThreadId[threadId] ?? false);
+          return {
+            fleetOpenByThreadId: { ...state.fleetOpenByThreadId, [threadId]: open },
+            ...(open ? { visualCompareOpen: false } : {}),
+          };
+        });
       },
 
       setFleetRailOpen: (threadId, open) => {
@@ -2899,6 +2940,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ...state.fleetOpenByThreadId,
             [threadId]: open,
           },
+          ...(open ? { visualCompareOpen: false } : {}),
         }));
       },
 
@@ -2943,6 +2985,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         set({
           compareOpen: open,
           compareSeatKeysByThreadId: {},
+          ...(open ? { visualCompareOpen: false } : {}),
         });
       },
 
@@ -2953,7 +2996,69 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             [threadId]: Array.from(new Set(keys)),
           },
           compareOpen: true,
+          visualCompareOpen: false,
         }));
+      },
+
+      setBoardSelection: (key, items) => {
+        // A cleared board keeps an explicit [] entry so reload replays the clear over page defaults.
+        if (items.length === 0 && !(key in get().boardSelectionsByKey)) return;
+        set((state) => {
+          const rest = Object.fromEntries(
+            Object.entries(state.boardSelectionsByKey).filter(([existing]) => existing !== key),
+          );
+          return {
+            boardSelectionsByKey: pruneBoardSelectionsLru({
+              ...rest,
+              [key]: { items, updatedAtMs: Date.now() },
+            }),
+          };
+        });
+        writePersistedBoardSelections(get().boardSelectionsByKey, storage);
+      },
+
+      pinVisualReference: (threadId, ref) => {
+        set((state) => {
+          const refKey = visualRefKey(ref);
+          const current = (state.pinnedVisualRefsByThreadId[threadId] ?? []).filter(
+            (existing) => visualRefKey(existing) !== refKey,
+          );
+          return {
+            pinnedVisualRefsByThreadId: {
+              ...state.pinnedVisualRefsByThreadId,
+              [threadId]: [...current, ref].slice(-MAX_PINNED_VISUAL_REFS),
+            },
+          };
+        });
+      },
+
+      unpinVisualReference: (threadId, refKey) => {
+        set((state) => {
+          const next = (state.pinnedVisualRefsByThreadId[threadId] ?? []).filter(
+            (existing) => visualRefKey(existing) !== refKey,
+          );
+          return {
+            pinnedVisualRefsByThreadId: { ...state.pinnedVisualRefsByThreadId, [threadId]: next },
+            ...(next.length === 0 ? { visualCompareOpen: false } : {}),
+          };
+        });
+      },
+
+      swapVisualReferences: (threadId) => {
+        set((state) => ({
+          pinnedVisualRefsByThreadId: {
+            ...state.pinnedVisualRefsByThreadId,
+            [threadId]: (state.pinnedVisualRefsByThreadId[threadId] ?? []).toReversed(),
+          },
+        }));
+      },
+
+      openVisualCompare: () => {
+        set({ visualCompareOpen: true, compareOpen: false, compareSeatKeysByThreadId: {} });
+      },
+
+      closeVisualCompare: () => {
+        set({ visualCompareOpen: false });
       },
 
       toggleRunControlBar: (threadId) => {
@@ -3153,6 +3258,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             },
             compareOpen: false,
             compareSeatKeysByThreadId: {},
+            visualCompareOpen: false,
             navOverlayOpen: false,
             ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
             ...(dismissRightOverlay && state.activeThreadId !== null
@@ -4043,6 +4149,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           pinnedCompareKeysByThreadId: {},
           compareSeatKeysByThreadId: {},
           compareOpen: false,
+          boardSelectionsByKey: {},
+          pinnedVisualRefsByThreadId: {},
+          visualCompareOpen: false,
           runControlBarExpandedByThreadId: {},
           dismissedCompletedPlanKeyByThreadId: {},
           waveExpandedOverrideByKey: {},

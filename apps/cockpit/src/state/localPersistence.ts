@@ -6,6 +6,7 @@ import type {
   WireThreadEnvMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import type { BoardSelectionItem } from "./htmlRenderBridge.ts";
 import type { ScrollAnchor } from "./useFollowBottom.ts";
 
 export interface StorageLike {
@@ -72,6 +73,7 @@ export const PERSISTENCE_KEYS = {
   drafts: "hobotnica.cockpit.v1.drafts",
   scrollPositions: "hobotnica.cockpit.v1.scroll",
   prefs: "hobotnica.cockpit.v1.prefs",
+  boards: "hobotnica.cockpit.v1.boards",
 } as const;
 
 const MAX_PERSISTED_THREADS = 100;
@@ -251,6 +253,75 @@ export function writePersistedScrollPositions(
     resolveStorage(storage),
     PERSISTENCE_KEYS.scrollPositions,
     pruneMapSize(positions, MAX_PERSISTED_THREADS),
+  );
+}
+
+export interface BoardSelectionEntry {
+  readonly items: ReadonlyArray<BoardSelectionItem>;
+  readonly updatedAtMs: number;
+}
+
+function isPersistedBoardItem(value: unknown): value is BoardSelectionItem {
+  if (typeof value !== "object" || value === null) return false;
+  const item = value as Readonly<Record<string, unknown>>;
+  return (
+    typeof item.id === "string" &&
+    item.id.length > 0 &&
+    item.id.length <= 64 &&
+    (item.state === "pick" ||
+      item.state === "reject" ||
+      item.state === "like" ||
+      item.state === "note") &&
+    (item.label === undefined || (typeof item.label === "string" && item.label.length <= 120)) &&
+    (item.note === undefined || (typeof item.note === "string" && item.note.length <= 240))
+  );
+}
+
+export function readPersistedBoardSelections(
+  storage?: StorageLike | null,
+): Readonly<Record<string, BoardSelectionEntry>> {
+  const parsed = safeReadJson(resolveStorage(storage), PERSISTENCE_KEYS.boards);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+  const result: Record<string, BoardSelectionEntry> = {};
+  for (const [key, candidate] of Object.entries(parsed as Readonly<Record<string, unknown>>)) {
+    const entry = candidate as Partial<BoardSelectionEntry> | null;
+    if (
+      entry !== null &&
+      Array.isArray(entry.items) &&
+      entry.items.length <= 64 &&
+      entry.items.every(isPersistedBoardItem)
+    ) {
+      result[key] = {
+        items: entry.items,
+        updatedAtMs: typeof entry.updatedAtMs === "number" ? entry.updatedAtMs : 0,
+      };
+    }
+  }
+  return pruneBoardSelectionsLru(result);
+}
+
+export function pruneBoardSelectionsLru(
+  boards: Readonly<Record<string, BoardSelectionEntry>>,
+): Record<string, BoardSelectionEntry> {
+  const entries = Object.entries(boards);
+  if (entries.length <= MAX_PERSISTED_THREADS) return { ...boards };
+  return Object.fromEntries(
+    entries
+      .map((entry, index) => ({ entry, index }))
+      .toSorted((a, b) => a.entry[1].updatedAtMs - b.entry[1].updatedAtMs || a.index - b.index)
+      .slice(-MAX_PERSISTED_THREADS)
+      .map(({ entry }) => entry),
+  );
+}
+
+export function writePersistedBoardSelections(
+  boards: Readonly<Record<string, BoardSelectionEntry>>,
+  storage?: StorageLike | null,
+): boolean {
+  return safeWriteJson(
+    resolveStorage(storage),
+    PERSISTENCE_KEYS.boards,
+    pruneBoardSelectionsLru(boards),
   );
 }
 

@@ -268,12 +268,12 @@ describe("HtmlRender", () => {
       };
       yield* mcpSessions.set(session);
 
-      const reference = yield* htmlRender.publish({
-        threadId,
-        html: `<p>Quarterly revenue</p>${" ".repeat(8_000)}`,
+      const page = {
+        html: `<p data-hbt-choice="revenue">Quarterly revenue</p>${" ".repeat(8_000)}`,
         title: "  Revenue  ",
         height: 9_000,
-      });
+      };
+      const reference = yield* htmlRender.publish({ threadId, ...page });
 
       expect(reference).toEqual({
         attachmentId: expect.any(String),
@@ -287,14 +287,12 @@ describe("HtmlRender", () => {
       expect(stored?.endsWith(".html")).toBe(true);
       const html = yield* fileSystem.readFileString(stored ?? "");
       expect(html).toContain('<style id="hobotnica-theme">');
-      expect(html).toContain("<p>Quarterly revenue</p>");
+      expect(html).toContain('<p data-hbt-choice="revenue">Quarterly revenue</p>');
+      const boardAt = html.indexOf("hobotnicaBoard=");
+      expect(boardAt).toBeGreaterThan(0);
+      expect(boardAt).toBeLessThan(html.indexOf('<p data-hbt-choice="revenue">'));
       // Antigravity reports the call without its result, so the thread's
       // provider session keeps the page for one call with these arguments.
-      const page = {
-        html: `<p>Quarterly revenue</p>${" ".repeat(8_000)}`,
-        title: "  Revenue  ",
-        height: 9_000,
-      };
       expect(
         yield* mcpSessions.takeHtmlRender(threadId, {
           ...page,

@@ -1,13 +1,22 @@
+import * as NodeURL from "node:url";
 import * as NodeVM from "node:vm";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  BOARD_READY_METHOD,
+  BOARD_SELECTION_CHANGED_METHOD,
+  BOARD_SET_SELECTION_METHOD,
   FILE_PREVIEW_SCROLL_SCRIPT,
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   filePreviewRestoreScrollMessage,
   htmlRenderFileName,
   htmlRenderShortcutsMessage,
   htmlRenderThemeFragment,
+  htmlRenderThemeMessage,
   injectHtmlRenderBootstrap,
   isFilePreviewScrollRestored,
   readFilePreviewScroll,
@@ -15,9 +24,71 @@ import {
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
 } from "./htmlRender.ts";
+import { MCP_APP_DOCUMENT_MESSAGE } from "./mcpApp.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
 const reference = { attachmentId: "thread-abc-123.html", title: "Chart", height: 420 };
+
+function makeChoice(id: string, textContent = "", attributes: Record<string, string> = {}) {
+  return {
+    dataset: { hbtChoice: id, hbtLabel: attributes["data-hbt-label"], hbtState: undefined },
+    textContent,
+    attributes,
+    hasAttribute: (key: string) => Object.hasOwn(attributes, key),
+    getAttribute: (key: string) => attributes[key] ?? null,
+    setAttribute: (key: string, value: unknown) => {
+      attributes[key] = String(value);
+    },
+    matches: (selector: string) => selector.includes("[data-hbt-choice]"),
+  };
+}
+
+function runBoard(choices: ReturnType<typeof makeChoice>[] = []) {
+  type Listener = (event: unknown) => void;
+  const listeners = new Map<string, Listener>();
+  const on = (type: string, listener: Listener) => listeners.set(type, listener);
+  const postMessage =
+    vi.fn<(message: { method: string; params: unknown }, origin: string) => void>();
+  const parent = { postMessage };
+  const dispatchEvent = vi.fn();
+  const window: {
+    parent: typeof parent;
+    addEventListener: typeof on;
+    dispatchEvent: typeof dispatchEvent;
+    hobotnicaBoard?: { setSelection: (payload: unknown) => void; getSelection: () => unknown };
+  } = { parent, addEventListener: on, dispatchEvent };
+  const frames: (() => void)[] = [];
+  const html = injectHtmlRenderBootstrap("<p>Board</p>");
+  let mutated = () => {};
+  NodeVM.runInNewContext(html.slice(html.indexOf("<script>") + 8, html.indexOf("</script>")), {
+    document: { addEventListener: on, getElementById: () => ({}), querySelectorAll: () => choices },
+    location: { hash: "" },
+    window,
+    requestAnimationFrame: (fn: () => void) => frames.push(fn),
+    CustomEvent: function (type: string, init: { detail: unknown }) {
+      return { type, detail: init.detail };
+    },
+    MutationObserver: class {
+      constructor(callback: () => void) {
+        mutated = callback;
+      }
+      observe() {}
+    },
+  });
+  return {
+    postMessage,
+    frames,
+    dispatchEvent,
+    board: window.hobotnicaBoard!,
+    mutated,
+    emit: (type: string, event: unknown) => listeners.get(type)?.(event),
+    replay: (items: unknown, source: object = parent) =>
+      listeners.get("message")?.({
+        source,
+        data: { jsonrpc: "2.0", method: BOARD_SET_SELECTION_METHOD, params: { items } },
+      }),
+  };
+}
 
 describe("htmlRenderFileName", () => {
   it("never ends on half of an emoji at the length limit", () => {
@@ -38,6 +109,25 @@ describe("injectHtmlRenderBootstrap", () => {
     expect(themeAt).toBeLessThan(injected.indexOf(":root{--background:red}"));
     expect(injected).toContain('<meta charset="utf-8">');
     expect(injected).toContain('name="viewport"');
+    expect(injected.match(/window\.addEventListener\("message"/g)).toHaveLength(1);
+    expect(injected).toContain("e.source===window.parent");
+    const css = /<style id="hobotnica-theme">([^<]+)<\/style>/.exec(injected)?.[1];
+    expect(css).not.toMatch(/@keyframes|infinite|backdrop-filter/i);
+    expect(css?.match(/[^{}]+\{[^{}]*user-select:none[^{}]*\}/g)).toEqual([
+      "[data-hbt-choice]{user-select:none;cursor:pointer}",
+    ]);
+    expect(css).toContain(":where(:focus-visible){outline:2px solid var(--ring)}");
+    expect(css).toContain(
+      '[data-hbt-choice][data-hbt-state="pick"]{box-shadow:inset 0 0 0 2px var(--success)}',
+    );
+    expect(css).toContain(
+      '[data-hbt-choice][data-hbt-state="reject"]{box-shadow:inset 0 0 0 2px var(--destructive);opacity:0.55}',
+    );
+    expect(css).toContain(
+      ":where(img:not(a[href] img,button img,[data-hbt-choice] img)){cursor:zoom-in}",
+    );
+    for (const image of ["t", "m"])
+      expect(injected).toContain(image + '.closest("a[href],button,[data-hbt-choice]")');
   });
 
   it.each([
@@ -62,11 +152,15 @@ describe("injectHtmlRenderBootstrap", () => {
       document: {
         getElementById: (id: string) => (id === input.styleId ? style : null),
         addEventListener: vi.fn(),
+        querySelectorAll: () => [],
       },
       window: { parent, addEventListener, removeEventListener: vi.fn() },
       location: { hash, pathname: "/chart.html", search: "" },
       history,
       Element,
+      MutationObserver: class {
+        observe() {}
+      },
       setTimeout: vi.fn(),
     });
     expect(style.textContent).toContain(":root{color-scheme:light;--background:#fff;}");
@@ -76,12 +170,37 @@ describe("injectHtmlRenderBootstrap", () => {
     const shortcut = { key: "k", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false };
     const message = htmlRenderShortcutsMessage([shortcut], []);
     expect(message.method).toBe("hobotnica/notifications/shortcuts");
-    for (const [type, listener] of addEventListener.mock.calls) {
-      if (type === "message")
-        listener({
-          source: parent,
-          data: { ...message, method: `${input.shortcuts}/notifications/shortcuts` },
-        });
+    const receive = (data: unknown, source = parent) => {
+      for (const [type, listener] of addEventListener.mock.calls) {
+        if (type === "message") listener({ data, source });
+      }
+    };
+    const fonts = '"Hobotnica Sans", system-ui, sans-serif';
+    const themeChanged = htmlRenderThemeMessage({
+      appearance: "dark",
+      variables: {
+        "--font-sans": fonts,
+        "--font-mono": "'SF Mono', monospace",
+        "--background": "#a0b1c2",
+        "--foreground": "rgb(1, 2, 3)",
+        "--accent": "rgba(1, 2, 3, 0.5)",
+        "--info": "hsl(240deg 30% 50%)",
+        "--radius": "0.5rem",
+        "--border-width": "1px",
+        "--url": "url(https://invalid.test/a)",
+        "--escaped-url": String.raw`u\72l(https://invalid.test/a)`,
+        "--comment-url": "u/**/rl(https://invalid.test/a)",
+        "--spaced-url": "URL \t(https://invalid.test/a)",
+        "--image-set-url": 'image-set("https://invalid.test/a")',
+      },
+    });
+    const initialStyle = style.textContent;
+    receive(themeChanged, { postMessage: vi.fn() });
+    expect(style.textContent).toBe(initialStyle);
+    receive(themeChanged);
+    for (const [name, value] of Object.entries(themeChanged.params.styles.variables)) {
+      if (name.endsWith("url")) expect(style.textContent).not.toContain(name + ":");
+      else expect(style.textContent).toContain(name + ":" + value + ";");
     }
     const event = {
       ...shortcut,
@@ -91,9 +210,17 @@ describe("injectHtmlRenderBootstrap", () => {
       getModifierState: () => false,
       preventDefault: vi.fn(),
     };
-    for (const [type, listener] of addEventListener.mock.calls) {
-      if (type === "keydown") listener(event);
-    }
+    const press = () => {
+      for (const [type, listener] of addEventListener.mock.calls) {
+        if (type === "keydown") listener(event);
+      }
+    };
+    const shortcutSettings = { ...message, method: `${input.shortcuts}/notifications/shortcuts` };
+    receive(shortcutSettings, { postMessage: vi.fn() });
+    press();
+    expect(parent.postMessage).not.toHaveBeenCalled();
+    receive(shortcutSettings);
+    press();
     expect(parent.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         method: `${input.fragment}/notifications/keydown`,
@@ -179,6 +306,122 @@ describe("injectHtmlRenderBootstrap", () => {
       injected.indexOf("<html><head>"),
     );
     expect(injected).toContain('<meta name="viewport" content="width=device-width');
+  });
+});
+
+describe("HTML render boards", () => {
+  it("uses only the canonical JSON-RPC methods and activates lazily for custom boards", () => {
+    expect(BOARD_READY_METHOD).toBe("hobotnica/notifications/board-ready");
+    expect(BOARD_SELECTION_CHANGED_METHOD).toBe("hobotnica/notifications/board-selection-changed");
+    expect(BOARD_SET_SELECTION_METHOD).toBe("hobotnica/notifications/board-set-selection");
+    const { board, emit, frames, mutated, postMessage } = runBoard();
+    mutated();
+    emit("DOMContentLoaded", {});
+    expect(postMessage).not.toHaveBeenCalled();
+
+    board.setSelection({ items: [] });
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith(
+      { jsonrpc: "2.0", method: BOARD_READY_METHOD, params: {} },
+      "*",
+    );
+    const items = Array.from({ length: 70 }, (_, index) => ({
+      id: String(index),
+      label: "Variant",
+      state: "note",
+      note: "Adjust contrast",
+    }));
+    board.setSelection({ items });
+    expect(frames).toHaveLength(1);
+    frames.shift()?.();
+    const selection = { items: items.slice(0, 64) };
+    expect(board.getSelection()).toEqual(selection);
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { jsonrpc: "2.0", method: BOARD_SELECTION_CHANGED_METHOD, params: selection },
+      "*",
+    );
+    expect(postMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("cycles declarative choices, preserves author attributes, and replays parent state", () => {
+    const variant = makeChoice("variant", "  Original  ", {
+      "data-hbt-label": "Alt",
+      tabindex: "2",
+    });
+    const choices: (typeof variant)[] = [];
+    const { board, dispatchEvent, emit, frames, mutated, postMessage, replay } = runBoard(choices);
+    choices.push(variant);
+    mutated();
+    emit("DOMContentLoaded", {});
+    expect(postMessage.mock.calls.map(([message]) => message.method)).toEqual([BOARD_READY_METHOD]);
+    expect(variant.attributes).toMatchObject({
+      role: "button",
+      tabindex: "2",
+      "aria-pressed": "false",
+    });
+
+    const gesture = (type: string, overrides: Record<string, unknown> = {}) =>
+      emit(type, {
+        type,
+        composedPath: () => [variant],
+        button: 0,
+        preventDefault: vi.fn(),
+        ...overrides,
+      });
+    for (const control of ["input", "summary", "[contenteditable]"]) {
+      const nested = { matches: (selector: string) => selector.split(",").includes(control) };
+      const composedPath = () => [nested, variant];
+      const preventDefault = vi.fn();
+      gesture("click", { composedPath, preventDefault });
+      gesture("keydown", { key: " ", composedPath, preventDefault });
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(variant.dataset.hbtState).toBeUndefined();
+    }
+    expect(frames).toHaveLength(0);
+
+    gesture("click");
+    expect(variant.dataset.hbtState).toBe("pick");
+    expect(variant.attributes["aria-pressed"]).toBe("true");
+    expect(board.getSelection()).toEqual({
+      items: [{ id: "variant", label: "Alt", state: "pick" }],
+    });
+    gesture("keydown", { key: "Enter" });
+    expect(variant.dataset.hbtState).toBe("reject");
+    expect(variant.attributes["aria-pressed"]).toBe("mixed");
+    gesture("keydown", { key: " " });
+    expect(variant.dataset.hbtState).toBeUndefined();
+    gesture("click", { shiftKey: true });
+    expect(variant.dataset.hbtState).toBe("reject");
+    gesture("click", { shiftKey: true });
+    expect(variant.dataset.hbtState).toBeUndefined();
+    frames.shift()?.();
+
+    const items = [
+      { id: "variant", state: "pick" },
+      { id: "later", state: "reject" },
+    ];
+    replay(items, {});
+    expect(dispatchEvent).not.toHaveBeenCalled();
+    expect(variant.dataset.hbtState).toBeUndefined();
+    replay(items);
+    expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith({
+      type: "hobotnica:board-sync",
+      detail: { items },
+    });
+    expect(variant.dataset.hbtState).toBe("pick");
+    const later = makeChoice("later", "  Later choice  ");
+    choices.push(later);
+    mutated();
+    expect(later.dataset.hbtState).toBe("reject");
+    expect(frames).toHaveLength(0);
+    expect(board.getSelection()).toEqual({
+      items: [
+        { id: "variant", state: "pick", label: "Alt" },
+        { id: "later", state: "reject", label: "Later choice" },
+      ],
+    });
+    replay([]);
+    expect(variant.dataset.hbtState).toBeUndefined();
+    expect(variant.attributes["aria-pressed"]).toBe("false");
   });
 });
 
@@ -346,4 +589,30 @@ describe("htmlRenderFromToolItem", () => {
       expect(htmlRenderFromToolItem({ toolName, output })).toEqual(reference);
     }
   });
+});
+
+describe("cockpit htmlRenderBridge method parity", () => {
+  it("pins board and document-port protocol strings against apps/cockpit", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const repoRoot = path.resolve(
+        path.dirname(NodeURL.fileURLToPath(import.meta.url)),
+        "../../..",
+      );
+      const bridgeSource = yield* fs.readFileString(
+        path.join(repoRoot, "apps/cockpit/src/state/htmlRenderBridge.ts"),
+      );
+      const frameSource = yield* fs.readFileString(
+        path.join(repoRoot, "apps/cockpit/src/components/HtmlRenderFrame.tsx"),
+      );
+      for (const method of [
+        BOARD_READY_METHOD,
+        BOARD_SELECTION_CHANGED_METHOD,
+        BOARD_SET_SELECTION_METHOD,
+      ]) {
+        expect(bridgeSource).toContain(`= ${JSON.stringify(method)}`);
+      }
+      expect(frameSource + bridgeSource).toContain(`= ${JSON.stringify(MCP_APP_DOCUMENT_MESSAGE)}`);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.runPromise));
 });

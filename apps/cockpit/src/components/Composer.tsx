@@ -47,6 +47,11 @@ import {
   resolveComposerSendIntent,
   type ComposerSendIntent,
 } from "../state/cockpitHelpers.ts";
+import {
+  beginDraftSubmission,
+  endDraftSubmission,
+  hasBlockingDraftUploads,
+} from "../state/boardFeedbackRouting.ts";
 import { useCockpitStore, type PendingDraftUpload } from "../state/cockpitStore.ts";
 import { selectThreadFleet } from "../state/fleetReducer.ts";
 import type { ComposerDraft } from "../state/localPersistence.ts";
@@ -185,16 +190,6 @@ function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${Math.round(bytes)} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function hasStoreBlockingAttachments(draftKey: string): boolean {
-  return (
-    useCockpitStore
-      .getState()
-      .pendingUploadsByDraftKey[draftKey]?.some(
-        (entry) => entry.status === "uploading" || entry.status === "failed",
-      ) ?? false
-  );
 }
 
 function resolveWaitingActivity(
@@ -834,12 +829,7 @@ export const Composer = memo(function Composer({
   };
 
   const triggerSubmit = async (intent: ComposerSendIntent) => {
-    if (
-      submitting ||
-      !canSubmit ||
-      hasBlockingAttachments ||
-      hasStoreBlockingAttachments(draftKey)
-    ) {
+    if (submitting || !canSubmit || hasBlockingAttachments || hasBlockingDraftUploads(draftKey)) {
       return;
     }
     const submittedText = storedDraft.text;
@@ -853,6 +843,7 @@ export const Composer = memo(function Composer({
       if (executeBuiltinSlash(builtin.command, "")) return;
     }
 
+    if (!beginDraftSubmission(draftKey)) return;
     setSubmitting(true);
     setComposerError(null);
     try {
@@ -895,6 +886,7 @@ export const Composer = memo(function Composer({
     } catch (error) {
       setComposerError(error instanceof Error ? error.message : String(error));
     } finally {
+      endDraftSubmission(draftKey);
       setSubmitting(false);
     }
   };
@@ -942,7 +934,7 @@ export const Composer = memo(function Composer({
 
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (hasBlockingAttachments || hasStoreBlockingAttachments(draftKey)) return;
+      if (hasBlockingAttachments || hasBlockingDraftUploads(draftKey)) return;
       const intent = resolveComposerSendIntent({
         hasActiveRun,
         ctrlOrMeta: event.ctrlKey || event.metaKey,

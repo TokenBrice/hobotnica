@@ -712,6 +712,49 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     expect(container.querySelector('button[aria-label*="half-tile split"]')).toBeNull();
   });
 
+  it("offers a Visual compare reopen chip only while pins exist and the studio is closed", () => {
+    setWindowWidth(900);
+    const threadId = "thread-visual-1";
+    useCockpitStore.setState({
+      connectionState: "connected",
+      activeThreadId: threadId,
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-1": makeProject() },
+        threadsById: { [threadId]: makeThreadShell(threadId) },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeProjection(threadId),
+      },
+      subagentTelemetryByKey: {},
+    });
+    const chip = () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label^="Reopen visual compare"]');
+
+    act(() => {
+      root.render(<StreamHeader isHalfTile={false} fleetVisible={false} />);
+    });
+    expect(chip()).toBeNull();
+
+    act(() => {
+      useCockpitStore.getState().pinVisualReference(threadId, {
+        kind: "html",
+        producingThreadId: threadId,
+        meta: { attachmentId: "att-1", title: "Round 1", height: 300 },
+      });
+    });
+    expect(chip()?.getAttribute("aria-label")).toBe("Reopen visual compare (1 pinned)");
+    expect(chip()?.textContent).toBe("Visual compare (1)");
+
+    act(() => {
+      chip()!.click();
+    });
+    expect(useCockpitStore.getState().visualCompareOpen).toBe(true);
+    expect(chip()).toBeNull();
+  });
+
   it("App syncs streamWidth onto documentElement, handles Ctrl+B sidebar collapse, auto-hides empty Fleet rail, and renders <=980px right panels as slide-over overlays", async () => {
     await import("./FleetRail.tsx");
     const initialize = vi.fn().mockResolvedValue({ authenticated: true });

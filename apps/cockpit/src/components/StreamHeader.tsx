@@ -142,6 +142,13 @@ export const StreamHeader = memo(function StreamHeader({
   );
   const inspectedChildTarget = useCockpitStore((state) => state.inspectedChild.target);
   const compareOpen = useCockpitStore((state) => state.compareOpen);
+  const visualCompareOpen = useCockpitStore((state) => state.visualCompareOpen);
+  const pinnedVisualCount = useCockpitStore((state) =>
+    state.activeThreadId === null
+      ? 0
+      : (state.pinnedVisualRefsByThreadId[state.activeThreadId]?.length ?? 0),
+  );
+  const openVisualCompare = useCockpitStore((state) => state.openVisualCompare);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const forceStopThread = useCockpitStore((state) => state.forceStopThread);
   const selectThread = useCockpitStore((state) => state.selectThread);
@@ -658,6 +665,20 @@ export const StreamHeader = memo(function StreamHeader({
               >
                 <Columns2 className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden @[480px]/header:inline">Compare</span>
+              </button>
+            ) : null}
+
+            {pinnedVisualCount > 0 && !visualCompareOpen ? (
+              <button
+                type="button"
+                onClick={openVisualCompare}
+                aria-label={`Reopen visual compare (${pinnedVisualCount} pinned)`}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <Columns2 className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden @[480px]/header:inline">
+                  Visual compare ({pinnedVisualCount})
+                </span>
               </button>
             ) : null}
 

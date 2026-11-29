@@ -21,19 +21,19 @@ const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512_0
 });
 
 const HtmlPath = Schema.String.annotate({
-  description: "Absolute .html file path.",
+  description: "Absolute .html path.",
 });
 
-const PAGE_RULES = "Inline CSS/JS. Absolute local image paths are inlined. Remote URLs load as-is.";
+const PAGE_RULES = "Inline CSS/JS. Embeds absolute local image paths. Loads remote URLs as-is.";
 
 export const HtmlPreviewTool = Tool.make("html_preview", {
-  description: `Preview HTML before html_render for PNG, contentHeight, and logs. ${PAGE_RULES} See html_render for layout/theme.`,
+  description: `Preview HTML (PNG, contentHeight, logs). ${PAGE_RULES} See html_render for layout/theme.`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
     width: Schema.optional(
       Schema.Int.annotate({
-        description: `CSS px 240–1600. Default ${HTML_RENDER_COLUMN_WIDTH}, ~390 for phones.`,
+        description: `CSS px 240–1600. Default ${HTML_RENDER_COLUMN_WIDTH}, phone ~390.`,
       }),
     ),
     appearance: Schema.optional(
@@ -77,8 +77,9 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
 // This affects only the caller's thread, not its workspace, so read-only sandboxes and plan mode may use it.
 const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
   description:
-    `Show finished HTML (chart, diagram, mockup) above your reply. Skip announcements/restatements. Fits to ${HTML_RENDER_MAX_FIT_HEIGHT}px. Mobile scrolls past set height. ` +
-    `${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE}`,
+    `Final HTML (chart/diagram/mockup) above reply. Skip announcements/restatements. Fit ≤${HTML_RENDER_MAX_FIT_HEIGHT}px. Mobile scrolls past height. ` +
+    `${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE} ` +
+    'Use data-hbt-choice="<id>" (optional data-hbt-label) or window.hobotnicaBoard.setSelection({items:[{id,state:"pick"|"reject"}]}).',
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
@@ -87,7 +88,7 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
       Schema.isMaxLength(HTML_RENDER_MAX_TITLE_LENGTH),
     ),
     height: Schema.Int.annotate({
-      description: `CSS px ${HTML_RENDER_MIN_HEIGHT}–${HTML_RENDER_MAX_HEIGHT}. Use html_preview's contentHeight.`,
+      description: `CSS px ${HTML_RENDER_MIN_HEIGHT}–${HTML_RENDER_MAX_HEIGHT}. Use html_preview contentHeight.`,
     }),
   }),
   success: Schema.Struct({

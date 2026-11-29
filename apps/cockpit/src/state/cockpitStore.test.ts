@@ -15,6 +15,7 @@ import { CockpitHttpError } from "../wire/httpClient.ts";
 import { CockpitRpcClient, type WebSocketLike } from "../wire/rpcClient.ts";
 import { createCockpitStore } from "./cockpitStore.ts";
 import {
+  PERSISTENCE_KEYS,
   readPersistedNavigation,
   writePersistedNavigation,
   type StorageLike,
@@ -3548,6 +3549,53 @@ describe("cockpitStore", () => {
     expect(store.getState().consumedFocusNeedsYouNonce).toBe(0);
     expect(store.getState().consumedModelPickerOpenNonce).toBe(0);
     expect(store.getState().pendingUploadsByDraftKey).toEqual({});
+  });
+
+  it("keeps explicit cleared board selections and evicts boards LRU on update and hydration", () => {
+    vi.setSystemTime(Date.parse("2026-11-29T10:00:00.000Z"));
+    const storage = makeMemoryStorage();
+    const createTestStore = () =>
+      createCockpitStore({
+        bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+        fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+        storage,
+        setDocumentTitle: vi.fn(),
+      });
+    const store = createTestStore();
+    const { setBoardSelection } = store.getState();
+
+    setBoardSelection("never-edited", []);
+    expect("never-edited" in store.getState().boardSelectionsByKey).toBe(false);
+    setBoardSelection("cleared", [{ id: "a", state: "pick" }]);
+    setBoardSelection("cleared", []);
+    expect(store.getState().boardSelectionsByKey["cleared"]?.items).toEqual([]);
+    expect(createTestStore().getState().boardSelectionsByKey["cleared"]?.items).toEqual([]);
+
+    for (let i = 0; i < 100; i += 1) {
+      vi.advanceTimersByTime(1);
+      setBoardSelection(`board-${i}`, [{ id: "a", state: "pick" }]);
+    }
+    const live = store.getState().boardSelectionsByKey;
+    expect(Object.keys(live)).toHaveLength(100);
+    expect("cleared" in live).toBe(false);
+    expect("board-0" in live).toBe(true);
+
+    // Hydration also caps at 100, keeping the most recently updated boards.
+    storage.setItem(
+      PERSISTENCE_KEYS.boards,
+      JSON.stringify(
+        Object.fromEntries(
+          Array.from({ length: 150 }, (_, i) => [
+            `stale-${i}`,
+            { items: [{ id: "a", state: "pick" }], updatedAtMs: 150 - i },
+          ]),
+        ),
+      ),
+    );
+    const hydrated = createTestStore().getState().boardSelectionsByKey;
+    expect(Object.keys(hydrated)).toHaveLength(100);
+    expect("stale-0" in hydrated).toBe(true);
+    expect("stale-149" in hydrated).toBe(false);
   });
 
   it("persists streamWidth, sidebarCollapsed, settledShelfExpanded and tracks lastVisitedAtByThreadId on selectThread", () => {
