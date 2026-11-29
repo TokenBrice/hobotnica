@@ -43,10 +43,12 @@ export function compileClaudeModelSelection(
   const rawEffort = getModelSelectionStringOptionValue(selection, "effort");
   const resolvedEffort = resolveClaudeCatalogEffort(catalog, selection.model, rawEffort);
   const effort = normalizeClaudeCatalogEffort(catalog, resolvedEffort, selection.model);
+  const inCatalog = resolveClaudeCatalogModel(catalog, selection.model) !== undefined;
   const fastMode = supportsBoolean("fastMode")
     ? (getModelSelectionBooleanOptionValue(selection, "fastMode") ?? false)
-    : undefined;
-  const inCatalog = resolveClaudeCatalogModel(catalog, selection.model) !== undefined;
+    : !inCatalog
+      ? getModelSelectionBooleanOptionValue(selection, "fastMode")
+      : undefined;
   const thinking =
     !inCatalog || supportsBoolean("thinking")
       ? getModelSelectionBooleanOptionValue(selection, "thinking")

@@ -4436,6 +4436,7 @@ it.layer(
                 description: "",
                 supportsEffort: true,
                 supportedEffortLevels: ["low", "high"],
+                supportsFastMode: true,
               },
             ],
           }),
@@ -4463,6 +4464,11 @@ it.layer(
               { id: "low", label: "Low" },
               { id: "high", label: "High" },
             ],
+          },
+          {
+            id: "fastMode",
+            label: "Fast Mode",
+            type: "boolean",
           },
         ]);
       }).pipe(

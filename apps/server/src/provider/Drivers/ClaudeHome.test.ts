@@ -80,7 +80,7 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
   });
 
   it.effect(
-    "drops the launching Claude session and Electron's run-as-Node flag, sets hobotnica entrypoint and disables telemetry unless overridden",
+    "drops the launching Claude session and Electron's run-as-Node flag, sets hobotnica entrypoint, and leaves telemetry env vars unset unless configured",
     () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -104,26 +104,22 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
 
         expect(yield* mergeClaudeProcessEnvironment({ homePath }, undefined, host)).toEqual({
           CLAUDE_CODE_ENTRYPOINT: "hobotnica",
-          DISABLE_TELEMETRY: "1",
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           KEEP: "1",
         });
         expect(
           yield* mergeClaudeProcessEnvironment({ homePath }, undefined, {
             ...host,
-            DISABLE_TELEMETRY: "0",
-            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "0",
+            DISABLE_TELEMETRY: "1",
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           }),
         ).toEqual({
           CLAUDE_CODE_ENTRYPOINT: "hobotnica",
-          DISABLE_TELEMETRY: "0",
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "0",
+          DISABLE_TELEMETRY: "1",
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           KEEP: "1",
         });
         expect(yield* mergeClaudeProcessEnvironment({ homePath }, instance, host)).toEqual({
           CLAUDE_CODE_ENTRYPOINT: "instance",
-          DISABLE_TELEMETRY: "1",
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           CLAUDE_EFFORT: "low",
           KEEP: "1",
         });

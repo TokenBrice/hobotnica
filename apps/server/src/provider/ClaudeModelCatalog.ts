@@ -198,26 +198,32 @@ export function claudeReportedModels(
     if (ids.some((id) => known.has(id))) continue;
     for (const id of ids) known.add(id);
     const efforts = info.supportsEffort ? (info.supportedEffortLevels ?? []) : [];
+    const optionDescriptors: Array<NonNullable<ModelCapabilities["optionDescriptors"]>[number]> =
+      [];
+    if (efforts.length > 0) {
+      optionDescriptors.push({
+        id: "effort",
+        label: "Reasoning",
+        type: "select",
+        // `default` is not an effort, so choosing it sends none and Claude Code picks.
+        options: [
+          { id: "default", label: "Default", isDefault: true },
+          ...efforts.map((id) => ({ id, label: CLAUDE_EFFORT_LABELS[id] ?? id })),
+        ],
+      });
+    }
+    if (info.supportsFastMode) {
+      optionDescriptors.push({
+        id: "fastMode",
+        label: "Fast Mode",
+        type: "boolean",
+      });
+    }
     models.push({
       slug,
       name: info.displayName.trim() || slug,
       isCustom: false,
-      capabilities: {
-        optionDescriptors: efforts.length
-          ? [
-              {
-                id: "effort",
-                label: "Reasoning",
-                type: "select",
-                // `default` is not an effort, so choosing it sends none and Claude Code picks.
-                options: [
-                  { id: "default", label: "Default", isDefault: true },
-                  ...efforts.map((id) => ({ id, label: CLAUDE_EFFORT_LABELS[id] ?? id })),
-                ],
-              },
-            ]
-          : [],
-      },
+      capabilities: { optionDescriptors },
     });
   }
   return models;

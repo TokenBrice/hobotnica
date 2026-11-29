@@ -112,21 +112,29 @@ describe("compileClaudeModelSelection", () => {
     ).not.toHaveProperty("alwaysThinkingEnabled");
   });
 
+  it("ignores fastMode for catalog models without a fastMode option", () => {
+    expect(
+      compileClaudeModelSelection(selection("claude-sonnet-5-5", [{ id: "fastMode", value: true }]))
+        .settings,
+    ).not.toHaveProperty("fastMode");
+  });
+
   it.each(["gateway-route", "gateway-route[1m]"])(
-    "keeps explicit effort and thinking for %s outside the local catalog",
+    "keeps explicit effort, fastMode, and thinking for %s outside the local catalog",
     (model) => {
-      for (const thinking of [true, false]) {
+      for (const flag of [true, false]) {
         expect(
           compileClaudeModelSelection(
             selection(model, [
               { id: "effort", value: "max" },
-              { id: "thinking", value: thinking },
+              { id: "fastMode", value: flag },
+              { id: "thinking", value: flag },
             ]),
           ),
         ).toMatchObject({
           apiModelId: model,
           effort: "max",
-          settings: { alwaysThinkingEnabled: thinking },
+          settings: { fastMode: flag, alwaysThinkingEnabled: flag },
         });
       }
       const unconfigured = compileClaudeModelSelection(selection(model, []));

@@ -72,12 +72,11 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
   instanceEnvironment: ProviderInstanceEnvironment | undefined,
   hostEnvironment: NodeJS.ProcessEnv,
 ) {
+  // Do not inject DISABLE_TELEMETRY or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code
+  // disables remote feature flags and account-gated models (such as Mythos) when either is set.
   const baseEnvironment: NodeJS.ProcessEnv = {
     ...hostEnvironment,
     CLAUDE_CODE_ENTRYPOINT: MCP_SERVER_ID,
-    DISABLE_TELEMETRY: hostEnvironment.DISABLE_TELEMETRY ?? "1",
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:
-      hostEnvironment.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ?? "1",
   };
   for (const name of CLAUDE_HOST_SESSION_VARIABLES) delete baseEnvironment[name];
   // The desktop runs the server as Node through Electron. Commands Claude runs inherit its env, so
