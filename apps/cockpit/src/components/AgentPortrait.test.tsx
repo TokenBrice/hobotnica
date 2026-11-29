@@ -12,7 +12,7 @@ import {
   resetClaudeVillePortraitCacheForTest,
 } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { AgentPortrait } from "./AgentPortrait.tsx";
+import { AgentPortrait, PORTRAIT_MOOD_DWELL_MS } from "./AgentPortrait.tsx";
 
 async function flushMicrotasks(): Promise<void> {
   await act(async () => {
@@ -416,6 +416,115 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
       expect(src).not.toMatch(/data:image\//i);
       expect(src).not.toMatch(/@keyframes\b/i);
       expect(src).not.toMatch(/from\s+["']effect(?:\/|["'])/);
+    }
+  });
+
+  it("forwards allowlisted mood params, applies 1500 ms dwell on mood changes, and holds the last loaded portrait visible with zero fallback flash", async () => {
+    expect(
+      buildClaudeVillePortraitUrl({
+        provider: "codex",
+        mood: "reviewing",
+        size: 32,
+      }),
+    ).toBe("/api/claudeville/portrait?provider=codex&mood=reviewing&size=32");
+    expect(
+      buildClaudeVillePortraitUrl({
+        provider: "codex",
+        mood: "not-a-mood" as unknown as "working",
+        size: 32,
+      }),
+    ).toBe("/api/claudeville/portrait?provider=codex&size=32");
+
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(JSON.stringify({ available: true, assetVersion: "v10" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+      // Very first load requests initial mood immediately (no 1500 ms delay).
+      act(() => {
+        root.render(<AgentPortrait provider="codex" threadId="t-1" mood="working" size={28} />);
+      });
+      await flushMicrotasks();
+
+      const wrapper = container.querySelector<HTMLSpanElement>("[data-agent-portrait]")!;
+      const initialPreload = container.querySelector<HTMLImageElement>("img.hidden")!;
+      expect(initialPreload.getAttribute("src")).toContain("mood=working");
+
+      act(() => {
+        initialPreload.dispatchEvent(new Event("load"));
+      });
+      expect(wrapper.getAttribute("data-agent-portrait")).toBe("ready");
+      expect(container.querySelector("img:not(.hidden)")?.getAttribute("src")).toContain(
+        "mood=working",
+      );
+
+      // Transient mood flip within 1500 ms must not trigger a preload request.
+      act(() => {
+        root.render(<AgentPortrait provider="codex" threadId="t-1" mood="blocked" size={28} />);
+      });
+      act(() => {
+        vi.advanceTimersByTime(PORTRAIT_MOOD_DWELL_MS - 100);
+      });
+      expect(container.querySelector("img.hidden")).toBeNull();
+      expect(wrapper.getAttribute("data-agent-portrait")).toBe("ready");
+
+      // Bouncing back to "working" cancels the pending mood swap completely.
+      act(() => {
+        root.render(<AgentPortrait provider="codex" threadId="t-1" mood="working" size={28} />);
+      });
+      act(() => {
+        vi.advanceTimersByTime(PORTRAIT_MOOD_DWELL_MS + 500);
+      });
+      expect(container.querySelector("img.hidden")).toBeNull();
+
+      // Sustained mood change starts preload after 1500 ms while keeping the last loaded img visible (ZERO fallback icon).
+      act(() => {
+        root.render(<AgentPortrait provider="codex" threadId="t-1" mood="blocked" size={28} />);
+      });
+      act(() => {
+        vi.advanceTimersByTime(PORTRAIT_MOOD_DWELL_MS);
+      });
+
+      const visibleDuringSwap = container.querySelector<HTMLImageElement>("img:not(.hidden)")!;
+      const preloadBlocked = container.querySelector<HTMLImageElement>("img.hidden")!;
+      expect(wrapper.getAttribute("data-agent-portrait")).toBe("ready");
+      expect(container.querySelector("[data-provider-icon]")).toBeNull();
+      expect(visibleDuringSwap.getAttribute("src")).toContain("mood=working");
+      expect(preloadBlocked.getAttribute("src")).toContain("mood=blocked");
+
+      // Once preload completes, visible img swaps cleanly to mood=blocked.
+      act(() => {
+        preloadBlocked.dispatchEvent(new Event("load"));
+      });
+      expect(wrapper.getAttribute("data-agent-portrait")).toBe("ready");
+      expect(container.querySelector("img.hidden")).toBeNull();
+      expect(container.querySelector("img:not(.hidden)")?.getAttribute("src")).toContain(
+        "mood=blocked",
+      );
+
+      // If a subsequent mood preload fails, keep the last loaded portrait visible instead of flashing fallback.
+      act(() => {
+        root.render(<AgentPortrait provider="codex" threadId="t-1" mood="done" size={28} />);
+      });
+      act(() => {
+        vi.advanceTimersByTime(PORTRAIT_MOOD_DWELL_MS);
+      });
+      const preloadDone = container.querySelector<HTMLImageElement>("img.hidden")!;
+      expect(preloadDone.getAttribute("src")).toContain("mood=done");
+      act(() => {
+        preloadDone.dispatchEvent(new Event("error"));
+      });
+      expect(wrapper.getAttribute("data-agent-portrait")).toBe("ready");
+      expect(container.querySelector("[data-provider-icon]")).toBeNull();
+      expect(container.querySelector("img:not(.hidden)")?.getAttribute("src")).toContain(
+        "mood=blocked",
+      );
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

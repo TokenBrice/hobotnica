@@ -15,7 +15,7 @@ import {
   type FileManagerRevealKind,
   type LaunchEditorInput,
 } from "@hobotnica/contracts";
-import { resolveEditorCommand } from "@hobotnica/shared/editor";
+import { buildRepoEditorArgs, resolveEditorCommand } from "@hobotnica/shared/editor";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { isCommandAvailable, resolveSpawnCommand } from "@hobotnica/shared/shell";
 import * as Config from "effect/Config";
@@ -31,6 +31,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as ServerConfig from "../config.ts";
 import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
 export {
@@ -52,6 +53,7 @@ interface EditorLaunch {
   readonly args: ReadonlyArray<string>;
   readonly detached?: boolean;
   readonly waitForExit?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 interface ProcessLaunch {
@@ -140,7 +142,7 @@ function parseTargetPathAndPosition(target: string): Option.Option<TargetPathAnd
 }
 
 function resolveCommandEditorArgs(
-  editor: (typeof EDITORS)[number],
+  editor: Exclude<(typeof EDITORS)[number], { launchStyle: "repo" }>,
   target: string,
   isDirectory: boolean,
   projectRoot: string | undefined,
@@ -471,6 +473,7 @@ const buildAvailableEditors = Effect.fn("externalLauncher.buildAvailableEditors"
   const available: EditorId[] = [];
 
   for (const editor of EDITORS) {
+    if (editor.launchStyle === "repo" && platform !== "linux") continue;
     if (editor.commands === null) {
       if ((yield* resolveUsableFileManagerCommand(platform, env)) !== undefined) {
         available.push(editor.id);
@@ -532,6 +535,7 @@ export class ExternalLauncher extends Context.Service<
 
 const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
   input: LaunchEditorInput,
+  config: Option.Option<ServerConfig.ServerConfig["Service"]>,
 ): Effect.fn.Return<
   EditorLaunch,
   ExternalLauncherError,
@@ -550,6 +554,34 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
   }
 
   const target = input.cwd;
+  if (editorDef.launchStyle === "repo") {
+    const path = yield* Path.Path;
+    const fs = yield* FileSystem.FileSystem;
+    if (
+      platform !== "linux" ||
+      Option.isNone(config) ||
+      !path.isAbsolute(target) ||
+      !(yield* fs.exists(path.join(target, ".git")).pipe(Effect.orElseSucceed(() => false))) ||
+      /[\p{Cc}\p{Cf}]/u.test([target, input.branch, input.threadId].join("")) ||
+      !(yield* fs.stat(target).pipe(
+        Effect.map((entry) => entry.type === "Directory"),
+        Effect.orElseSucceed(() => false),
+      ))
+    ) {
+      return yield* new ExternalLauncherUnsupportedTargetError({ editor: editorDef.id });
+    }
+    return {
+      editor: editorDef.id,
+      target,
+      command: editorDef.commands[0],
+      args: buildRepoEditorArgs(input),
+      env: {
+        HOBOTNICA_HOME: config.value.baseDir,
+        HOBOTNICA_STATE_DIR: config.value.stateDir,
+      },
+    };
+  }
+
   let position = input.position;
   if (editorDef.id === "zed" && position?.line !== undefined) {
     // Zed resolves existing paths before positions, so ambiguous spellings must stay literal.
@@ -820,13 +852,14 @@ const revealWindowsItem = Effect.fn("externalLauncher.revealWindowsItem")(functi
 const launchEditor = Effect.fn("externalLauncher.launchEditor")(function* (
   input: LaunchEditorInput,
   hasStockFolderVerb: Effect.Effect<boolean>,
+  config: Option.Option<ServerConfig.ServerConfig["Service"]>,
 ) {
   // Clients send `~/` host paths as written, and launches run without a shell to expand them.
   const home = yield* HostProcess.HomeDirectory;
   const cwd = expandHomePath(input.cwd, home);
   const projectRoot =
     input.projectRoot === undefined ? undefined : expandHomePath(input.projectRoot, home);
-  const launch = yield* resolveEditorLaunch({ ...input, cwd, projectRoot });
+  const launch = yield* resolveEditorLaunch({ ...input, cwd, projectRoot }, config);
   if (input.editor === "file-manager" && input.reveal === true) {
     const platform = yield* HostProcess.Platform;
     if (
@@ -1014,7 +1047,7 @@ const launchEditorProcess = Effect.fn("externalLauncher.launchEditorProcess")(fu
       options: {
         detached: launch.detached ?? true,
         shell: spawnCommand.shell,
-        env: yield* readGraphicalSessionEnv(),
+        env: { ...(yield* readGraphicalSessionEnv()), ...launch.env },
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",
@@ -1033,6 +1066,7 @@ const launchEditorProcess = Effect.fn("externalLauncher.launchEditorProcess")(fu
 
 /** @public */
 export const make = Effect.gen(function* () {
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1081,7 +1115,7 @@ export const make = Effect.gen(function* () {
     launchEditor: Effect.fnUntraced(
       function* (input) {
         return yield* provideCommandResolutionServices(
-          launchEditor(input, cachedStockWindowsFolderVerb),
+          launchEditor(input, cachedStockWindowsFolderVerb, config),
         );
       },
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

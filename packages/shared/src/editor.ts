@@ -1,4 +1,4 @@
-import type { EDITORS } from "@hobotnica/contracts";
+import type { EDITORS, LaunchEditorInput } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -10,6 +10,18 @@ import * as HostProcess from "./HostProcess.ts";
 import { isCommandAvailable, resolveCommandPath, resolveCommandPaths } from "./shell.ts";
 
 type Editor = (typeof EDITORS)[number];
+
+export function buildRepoEditorArgs(
+  input: Pick<LaunchEditorInput, "cwd" | "branch" | "prNumber" | "threadId" | "noFocus">,
+): ReadonlyArray<string> {
+  return [
+    input.cwd,
+    ...(input.branch === undefined ? [] : [`--branch=${input.branch}`]),
+    ...(input.prNumber === undefined ? [] : [`--pr=${input.prNumber}`]),
+    ...(input.threadId === undefined ? [] : [`--thread=${input.threadId}`]),
+    ...(input.noFocus === true ? ["--no-focus"] : []),
+  ];
+}
 
 // The nearest Zed folder identifies the channel, even below a user named zedpreview.
 const isPrereleaseZedPath = (filePath: string) => {

@@ -186,6 +186,8 @@ const serverConfigStreamCodec = Schema.toCodecJson(ServerConfigStreamEvent);
 const encodeServerConfigStreamEvent = Schema.encodeSync(serverConfigStreamCodec);
 const decodeServerConfigStreamEvent = Schema.decodeUnknownSync(serverConfigStreamCodec);
 
+const encodeCockpitUiCommand = Schema.encodeSync(Schema.toCodecJson(CockpitUiCommand));
+
 const commandOutputCodec = Schema.toCodecJson(OrchestrationV2CommandOutputFrame);
 const encodeCommandOutput = Schema.encodeSync(commandOutputCodec);
 const decodeCommandOutput = Schema.decodeUnknownSync(commandOutputCodec);
@@ -2570,6 +2572,14 @@ function buildCockpitWireGoldenFixtures() {
   };
 
   const serverConfigSnapshot: ServerConfig = {
+    theme: {
+      active: "caelestia",
+      schemeName: "fixture",
+      mode: "dark",
+      updatedAt: T0_ISO,
+      tokens: { "--surface-canvas": "#121019" },
+      htmlRenderTheme: { "--background": "#121019" },
+    },
     buildInfo: {
       commitSha: "a".repeat(40),
       artifactId: "build-running",
@@ -2619,7 +2629,7 @@ function buildCockpitWireGoldenFixtures() {
     keybindings: [],
     issues: [],
     providers: [codexProvider, claudeProvider],
-    availableEditors: ["cursor", "vscode"],
+    availableEditors: ["cursor", "vscode", "githobotnica"],
     observability: {
       logsDirectoryPath: "/home/dev/.t3/logs",
       localTracingEnabled: false,
@@ -2818,6 +2828,25 @@ function buildCockpitWireGoldenFixtures() {
   };
 
   const auxiliary = {
+    insertDraft: toPlainJson(
+      encodeCockpitUiCommand({
+        type: "insertDraft",
+        source: "githobotnica",
+        targetThreadId: null,
+        candidateThreadIds: [THREAD_ID, THREAD_SUBAGENT_ID],
+        title: "Review comment",
+        content: "External review text.",
+        kind: "pr_comment",
+        filePath: "src/main.ts",
+        lineRange: "4-5",
+        commitSha: "abc123",
+        prNumber: 12,
+        author: "reviewer",
+        branch: "main",
+        untrustedExternal: true,
+        receivedAt: T0_ISO,
+      }),
+    ),
     commandOutputFrames: [
       toPlainJson(
         encodeCommandOutput({
@@ -3440,6 +3469,9 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
     ).toEqual({ ok: true, status: "focused" });
 
     const uiCmdCodec = Schema.toCodecJson(CockpitUiCommand);
+    expect(Schema.decodeSync(uiCmdCodec)(goldenFixture.auxiliary.insertDraft)).toEqual(
+      goldenFixture.auxiliary.insertDraft,
+    );
     expect(
       Schema.decodeSync(uiCmdCodec)(
         Schema.encodeSync(uiCmdCodec)({

@@ -5,7 +5,12 @@ import { HttpServer } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as NetAddress from "effect/net/NetAddress";
 
-import { createHyprlandFocusGuard, triggerHyprlandFocus } from "./HyprlandFocus.ts";
+import {
+  createHyprlandFocusGuard,
+  isHobotnicaWindowFocused,
+  readHyprlandActiveWindow,
+  triggerHyprlandFocus,
+} from "./HyprlandFocus.ts";
 
 describe("Hyprland focus on a custom loopback port", () => {
   it.effect.each(["legacy", "Lua"])(
@@ -58,6 +63,33 @@ describe("Hyprland focus on a custom loopback port", () => {
       }),
   );
 
+  it.effect("only suppresses presence alerts for the current port or configured class", () =>
+    Effect.gen(function* () {
+      let active = "chrome-127.0.0.1__5833-Hobotnica";
+      const focused = isHobotnicaWindowFocused((_file, _args, _options, complete) =>
+        complete?.(null, JSON.stringify({ class: active })),
+      );
+      expect(yield* focused).toBe(false);
+      active = "chromium-127.0.0.1:3873__3873-Hobotnica";
+      expect(yield* focused).toBe(true);
+      active = "hobotnica-desktop";
+      expect(
+        yield* focused.pipe(
+          Effect.provideService(HostProcess.Environment, {
+            HOBOTNICA_HYPRLAND_WINDOW_CLASS: "prod-cockpit",
+          }),
+        ),
+      ).toBe(false);
+    }).pipe(
+      Effect.provide(
+        Layer.mock(HttpServer.HttpServer)({
+          address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3873),
+        }),
+      ),
+      Effect.provideService(HostProcess.Environment, {}),
+    ),
+  );
+
   it.effect("focuses only the configured class when it is also a default class", () =>
     Effect.gen(function* () {
       const calls: Array<ReadonlyArray<string>> = [];
@@ -83,3 +115,25 @@ describe("Hyprland focus on a custom loopback port", () => {
     }),
   );
 });
+
+it.effect("queries the active Hyprland window without dispatching focus", () =>
+  Effect.gen(function* () {
+    const active = yield* readHyprlandActiveWindow((file, args, options, complete) => {
+      expect(file).toBe("hyprctl");
+      expect(args).toEqual(["activewindow", "-j"]);
+      expect(options.timeout).toBe(500);
+      complete?.(null, '{"class":"hobotnica-desktop"}');
+    });
+    expect(active).toBe("hobotnica-desktop");
+    expect(
+      yield* readHyprlandActiveWindow((_file, _args, _options, complete) => {
+        complete?.(new Error("hyprctl unavailable"));
+      }),
+    ).toBeNull();
+    expect(
+      yield* readHyprlandActiveWindow((_file, _args, _options, complete) => {
+        complete?.(null, "{}");
+      }),
+    ).toBeNull();
+  }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+);

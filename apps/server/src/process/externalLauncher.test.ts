@@ -20,6 +20,7 @@ import { EDITORS } from "@hobotnica/contracts";
 import { resolveEditorCommand } from "@hobotnica/shared/editor";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { SpawnExecutableResolution } from "@hobotnica/shared/shell";
+import * as ServerConfig from "../config.ts";
 import * as ExternalLauncher from "./externalLauncher.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
 
@@ -59,6 +60,7 @@ function makeMockDetachedHandle(input: MockSpawnResult & { readonly onUnref?: ()
 
 const layerTest = (input: {
   readonly platform: NodeJS.Platform;
+  readonly baseDir?: string;
   readonly env?: Record<string, string>;
   readonly hostEnv?: Record<string, string>;
   readonly path?: Path.Path;
@@ -92,6 +94,11 @@ const layerTest = (input: {
       Layer.provide(
         Layer.mergeAll(
           NodeServices.layer,
+          input.baseDir === undefined
+            ? Layer.empty
+            : ServerConfig.layerTest(input.baseDir, input.baseDir).pipe(
+                Layer.provide(NodeServices.layer),
+              ),
           layerSpawner,
           input.path ? Layer.succeed(Path.Path, input.path) : Layer.empty,
           // Reveal fixtures name paths that do not exist on the test host.
@@ -1673,4 +1680,53 @@ it.effect("openExternal checks xdg-open exit status and fails on non-zero exit",
       assert.instanceOf(err, ExternalLauncher.ExternalLauncherBrowserSpawnError);
     }
   }),
+);
+
+it.effect.skipIf(windowsHost)(
+  "launches GitHobotnica with a literal repo path and instance context",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-git-launch-" });
+      const binDir = path.join(baseDir, "bin");
+      const repo = path.join(baseDir, "checkout:42");
+      yield* fs.makeDirectory(binDir);
+      yield* fs.makeDirectory(path.join(repo, ".git"), { recursive: true });
+      yield* fs.writeFileString(path.join(binDir, "githobotnica"), "#!/bin/sh\n", { mode: 0o755 });
+      const calls: Array<ChildProcess.StandardCommand> = [];
+      yield* Effect.gen(function* () {
+        const launcher = yield* ExternalLauncher.ExternalLauncher;
+        assert.include(yield* launcher.resolveAvailableEditors(), "githobotnica");
+        yield* launcher.launchEditor({
+          editor: "githobotnica",
+          cwd: repo,
+          position: { line: 23 },
+          branch: "review/$branch",
+          prNumber: 42,
+          threadId: "thread:one",
+          noFocus: true,
+        });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            platform: "linux",
+            baseDir,
+            env: { PATH: binDir },
+            onSpawn: (call) => calls.push(call),
+          }),
+        ),
+      );
+      const call = calls.find((candidate) => candidate.command === "githobotnica");
+      assert.deepEqual(call?.args, [
+        repo,
+        "--branch=review/$branch",
+        "--pr=42",
+        "--thread=thread:one",
+        "--no-focus",
+      ]);
+      assert.equal(call?.options.shell, false);
+      assert.equal(call?.options.env?.HOBOTNICA_HOME, baseDir);
+      assert.equal(call?.options.env?.HOBOTNICA_STATE_DIR, path.join(baseDir, "userdata"));
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

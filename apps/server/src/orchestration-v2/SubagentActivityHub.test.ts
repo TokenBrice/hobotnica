@@ -946,6 +946,33 @@ describe("SubagentActivityHub", () => {
           },
         });
 
+        const waveTime = DateTime.makeUnsafe(DateTime.toEpochMillis(now) + 1_000);
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-wave-create-299"),
+          type: "wave.created",
+          threadId: activeThreadId,
+          runId: RunId.make("run-299"),
+          occurredAt: waveTime,
+          payload: {
+            waveId: "wave-299",
+            clientRequestId: "wave-client-299",
+            fingerprint: "fingerprint",
+            rosterName: "Schema Review",
+            maxParallel: 1,
+            wakePolicy: "all_settled",
+            parentNodeId: NodeId.make("node-root-299"),
+            members: [
+              {
+                seatId: "reviewer",
+                brief: "Review schemas.",
+                modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              },
+            ],
+          },
+        });
+
         const snapshot = yield* hub.getSnapshot();
         assert.equal(snapshot.length, 1);
         const entry = snapshot[0]!;
@@ -955,6 +982,18 @@ describe("SubagentActivityHub", () => {
         assert.equal(entry.cwd, "/workspace/dynamic/wt-299");
         assert.equal(entry.projectName, "Dynamic Project");
         assert.equal(entry.phase, "thinking");
+        assert.equal(entry.rosterName, "Schema Review");
+        assert.equal(entry.lastTurnActivityAtMs, DateTime.toEpochMillis(now));
+        assert.equal(entry.updatedAtMs, DateTime.toEpochMillis(waveTime));
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-wave-settle-299"),
+          type: "wave.settled",
+          threadId: activeThreadId,
+          occurredAt: waveTime,
+          payload: { waveId: "wave-299" },
+        });
+        assert.equal((yield* hub.getSnapshot())[0]?.rosterName, undefined);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layerDb, layerProjects)));
     },
   );

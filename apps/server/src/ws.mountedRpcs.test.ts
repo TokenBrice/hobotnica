@@ -93,6 +93,7 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "claudeville.focus",
   "cockpit.subscribeUiCommands",
   "filesystem.browse",
+  "integrations.followThread",
   "orchestration.dispatchCommand",
   "orchestration.forceStopThread",
   "orchestration.getNativeChildWork",
@@ -188,12 +189,12 @@ function makeMockHandle() {
 }
 
 describe("mounted WS RPC surface", () => {
-  it("mounts the exact set of 48 WS RPC tags", () => {
+  it("mounts the exact set of 49 WS RPC tags", () => {
     const serverTags = [...ServerWsRpcGroup.requests.keys()].toSorted();
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(48);
+    expect(serverTags).toHaveLength(49);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);

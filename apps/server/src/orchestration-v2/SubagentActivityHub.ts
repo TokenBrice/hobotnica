@@ -181,6 +181,10 @@ function setBoundedLru<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number):
   }
 }
 
+function lastTurnActivity(entry: SubagentTelemetryEntry, occurredAtMs: number) {
+  return Math.max(entry.lastTurnActivityAtMs ?? occurredAtMs, occurredAtMs);
+}
+
 function withoutSupersedes(entry: SubagentTelemetryEntry): SubagentTelemetryEntry {
   if (entry.supersedes === undefined) return entry;
   const { supersedes: _supersedes, ...rest } = entry;
@@ -439,6 +443,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     { readonly cwd: string | null; readonly model: string | null }
   >();
   const waveTrackers = new Map<string, WaveTracker>();
+  const waveTeams = new Map<string, { readonly threadId: ThreadId; readonly name: string }>();
   const requestVersions = new Map<string, RequestVersion>();
   const turnItemVersions = new Map<string, TurnItemVersion>();
   const subagentVersions = new Map<string, SubagentVersion>();
@@ -885,7 +890,10 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         projectName = yield* resolveProjectName(projectId, nowMs);
       }
     }
-    const rosterName = subagent.rosterName ?? base.rosterName;
+    const rosterName =
+      subagent.rosterName ??
+      (waveId === null ? undefined : waveTeams.get(waveId)?.name) ??
+      base.rosterName;
     const seatIndex = subagent.seatIndex ?? base.seatIndex;
     const { pause: _priorPause, workState: _priorWorkState, ...entryWithoutPause } = base;
     const next: SubagentTelemetryEntry = {
@@ -922,6 +930,9 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       failureClass,
       startedAtMs,
       updatedAtMs,
+      ...(subagent.workState === "paused" || subagent.status === "pending"
+        ? {}
+        : { lastTurnActivityAtMs: lastTurnActivity(base, eventUpdatedAtMs) }),
       completedAtMs,
       ...(migratedFrom !== null ? { supersedes: migratedFrom } : {}),
     };
@@ -1021,6 +1032,16 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       tokenUsage: usage ?? entry.tokenUsage,
       ...(providerTurn.status === "completed" ? { failureSummary: null, failureClass: null } : {}),
       updatedAtMs: nowMs,
+      ...(providerTurn.status === "pending"
+        ? {}
+        : {
+            lastTurnActivityAtMs: lastTurnActivity(
+              entry,
+              DateTime.toEpochMillis(
+                providerTurn.completedAt ?? providerTurn.startedAt ?? DateTime.makeUnsafe(nowMs),
+              ),
+            ),
+          }),
       completedAtMs: isTerminal
         ? providerTurn.completedAt !== null
           ? DateTime.toEpochMillis(providerTurn.completedAt)
@@ -1057,6 +1078,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       phase,
       latestSnippet: snippet,
       updatedAtMs: Math.max(nowMs, DateTime.toEpochMillis(message.updatedAt)),
+      lastTurnActivityAtMs: lastTurnActivity(entry, DateTime.toEpochMillis(message.updatedAt)),
     };
     yield* commitEntry(created ? undefined : entry, next);
   });
@@ -1136,6 +1158,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               extractSnippet(item.progress) ??
               existing.latestSnippet,
             updatedAtMs: Math.max(nowMs, itemUpdatedAtMs),
+            lastTurnActivityAtMs: lastTurnActivity(existing, itemUpdatedAtMs),
           };
           yield* commitEntry(existing, next);
         }
@@ -1357,6 +1380,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       failureSummary,
       failureClass,
       updatedAtMs: Math.max(nowMs, itemUpdatedAtMs),
+      lastTurnActivityAtMs: lastTurnActivity(entry, itemUpdatedAtMs),
       completedAtMs,
     };
     yield* commitEntry(created ? undefined : entry, next);
@@ -1442,6 +1466,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       phase,
       pendingActions,
       updatedAtMs: nowMs,
+      lastTurnActivityAtMs: lastTurnActivity(entry, eventTimeMs),
     };
     yield* commitEntry(created ? undefined : entry, next);
   });
@@ -1460,6 +1485,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       ...withoutSupersedes(entry),
       planProgress: planProgressFromSteps(plan.steps),
       updatedAtMs: nowMs,
+      lastTurnActivityAtMs: lastTurnActivity(entry, nowMs),
     };
     yield* commitEntry(created ? undefined : entry, next);
   });
@@ -1519,6 +1545,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
             ? null
             : (entry.failureClass ?? null),
       updatedAtMs: nowMs,
+      lastTurnActivityAtMs: lastTurnActivity(entry, nowMs),
       completedAtMs: nowMs,
     };
     yield* commitEntry(created ? undefined : entry, next);
@@ -1583,6 +1610,30 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     yield* commitEntry(existing, next);
   });
 
+  const syncWaveTeam = Effect.fn("SubagentActivityHub.syncWaveTeam")(function* (
+    event: Extract<OrchestrationV2DomainEvent, { readonly type: "wave.created" | "wave.settled" }>,
+  ) {
+    const { waveId } = event.payload;
+    if (event.type === "wave.created") {
+      const name = event.payload.rosterName ?? event.payload.title;
+      if (name === undefined) return;
+      setBoundedLru(waveTeams, waveId, { threadId: event.threadId, name }, MAX_WAVE_TRACKERS);
+    } else if (!waveTeams.delete(waveId)) {
+      return;
+    }
+
+    const entry = entries.get(byThreadId.get(event.threadId) ?? event.threadId);
+    if (entry?.origin !== "root") return;
+    const nextTeam = [...waveTeams.values()].findLast((wave) => wave.threadId === event.threadId);
+    const { rosterName: previousName, ...rest } = withoutSupersedes(entry);
+    if (nextTeam?.name === previousName) return;
+    yield* commitEntry(entry, {
+      ...rest,
+      ...(nextTeam === undefined ? {} : { rosterName: nextTeam.name }),
+      updatedAtMs: Math.max(entry.updatedAtMs, DateTime.toEpochMillis(event.occurredAt)),
+    });
+  });
+
   const ingestProviderEvent: SubagentActivityHubShape["ingestProviderEvent"] = (input) =>
     Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
       const event = input.event;
@@ -1637,6 +1688,9 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
       const occurredAtMs = DateTime.toEpochMillis(event.occurredAt);
       switch (event.type) {
+        case "wave.created":
+        case "wave.settled":
+          return syncWaveTeam(event);
         case "thread.created":
         case "thread.metadata-updated":
         case "thread.model-selection-updated":
@@ -1689,6 +1743,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               entry.pendingActions.length > 0,
             );
             const isTerminal = !isSubagentActivityPhaseActive(phase);
+            const activityTime = run.completedAt ?? run.startedAt;
             const clearFailure =
               run.status === "completed" ||
               ((run.status === "preparing" || run.status === "starting") &&
@@ -1704,6 +1759,14 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               startedAtMs:
                 run.startedAt !== null ? DateTime.toEpochMillis(run.startedAt) : entry.startedAtMs,
               updatedAtMs: nowMs,
+              ...(activityTime === null
+                ? {}
+                : {
+                    lastTurnActivityAtMs: lastTurnActivity(
+                      entry,
+                      DateTime.toEpochMillis(activityTime),
+                    ),
+                  }),
               completedAtMs: isTerminal
                 ? run.completedAt !== null
                   ? DateTime.toEpochMillis(run.completedAt)

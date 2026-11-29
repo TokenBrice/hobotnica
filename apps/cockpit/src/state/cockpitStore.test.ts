@@ -8,6 +8,7 @@ import type {
   WireProviderStatus,
   WireServerConfig,
   WireServerSettings,
+  WireServerTheme,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -20,6 +21,7 @@ import {
   writePersistedNavigation,
   type StorageLike,
 } from "./localPersistence.ts";
+import { resetThemeSyncForTest } from "./themeSync.ts";
 
 class FakeWebSocket implements WebSocketLike {
   readyState = 0;
@@ -4586,5 +4588,262 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     });
     store.getState().reloadUi();
     expect(reloadPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("debounces outbound integrations.followThread by 250 ms on operator thread switch and suppresses echo on incoming focus commands", async () => {
+    vi.useFakeTimers();
+    try {
+      const { store, ws } = await connectedStore();
+      const cfgReq = ws.findRequests("subscribeServerConfig")[0]!;
+      const uiCmdReq = ws.findRequests("cockpit.subscribeUiCommands")[0]!;
+
+      // Settings with follow disabled -> selecting threads does not call integrations.followThread.
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: cfgReq.id,
+        values: [
+          {
+            version: 1,
+            type: "snapshot",
+            config: makeConfig({
+              settings: {
+                ...makeConfig().settings,
+                claudeVilleFollowThread: false,
+                gitHobotnicaFollowRepo: false,
+              },
+            }),
+          },
+        ],
+      });
+
+      store.getState().selectThread("thread-a");
+      vi.advanceTimersByTime(300);
+      expect(ws.findRequests("integrations.followThread")).toHaveLength(0);
+
+      // Enable claudeVilleFollowThread -> rapid switches A -> B -> C coalesce into a single 250 ms call for C.
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: cfgReq.id,
+        values: [
+          {
+            version: 1,
+            type: "settingsUpdated",
+            payload: {
+              settings: {
+                ...makeConfig().settings,
+                claudeVilleFollowThread: true,
+                gitHobotnicaFollowRepo: false,
+              },
+            },
+          },
+        ],
+      });
+
+      store.getState().selectThread("thread-b");
+      vi.advanceTimersByTime(100);
+      store.getState().selectThread("thread-c");
+      vi.advanceTimersByTime(249);
+      expect(ws.findRequests("integrations.followThread")).toHaveLength(0);
+
+      vi.advanceTimersByTime(1);
+      const followCalls = ws.findRequests("integrations.followThread");
+      expect(followCalls).toHaveLength(1);
+      expect(followCalls[0]!.payload).toEqual({ threadId: "thread-c" });
+
+      // Incoming focus with mode: "follow" switches activeThreadId WITHOUT triggering outbound echo.
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: uiCmdReq.id,
+        values: [
+          {
+            type: "focus",
+            mode: "follow",
+            threadId: "thread-remote",
+            subagentId: null,
+            childThreadId: null,
+            issuedAtMs: 500,
+          },
+        ],
+      });
+      expect(store.getState().activeThreadId).toBe("thread-remote");
+      vi.advanceTimersByTime(500);
+      expect(ws.findRequests("integrations.followThread")).toHaveLength(1);
+
+      // Incoming insertDraft stores handoff without switching threads or touching draftsByThreadId.
+      store.getState().setThreadDraft("thread-remote", { text: "keep me", attachments: [] });
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: uiCmdReq.id,
+        values: [
+          {
+            type: "insertDraft",
+            source: "githobotnica",
+            targetThreadId: "thread-other",
+            candidateThreadIds: [],
+            kind: "diff_hunk",
+            title: "Patch hunk",
+            content: "+hello",
+            untrustedExternal: false,
+            receivedAt: "2026-11-29T10:00:00.000Z",
+          },
+        ],
+      });
+      expect(store.getState().activeThreadId).toBe("thread-remote");
+      expect(store.getState().draftsByThreadId["thread-remote"]?.text).toBe("keep me");
+      expect(store.getState().pendingGitHobotnicaDrafts).toHaveLength(1);
+      expect(store.getState().pendingGitHobotnicaDrafts[0]?.targetThreadId).toBe("thread-other");
+
+      store.getState().reset();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves active Caelestia root tokens and cache across transient WS disconnects, and clears them on explicit Obsidian, sign-out, or auth reset", async () => {
+    vi.useFakeTimers();
+    const storage = makeMemoryStorage();
+    resetThemeSyncForTest({ storage });
+    try {
+      const sockets: FakeWebSocket[] = [];
+      const store = createCockpitStore({
+        storage,
+        bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+        fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
+        signOutSession: async () => ({ authenticated: false, mode: "local" }),
+        createRpcClient: (options) =>
+          new CockpitRpcClient({
+            ...options,
+            url: "ws://127.0.0.1:13873/ws",
+            reconnectJitterRatio: 0,
+            webSocketFactory: () => {
+              const ws = new FakeWebSocket();
+              sockets.push(ws);
+              return ws;
+            },
+          }),
+      });
+
+      const caelestiaTheme: WireServerTheme = {
+        active: "caelestia",
+        schemeName: "Twilight",
+        mode: "dark",
+        updatedAt: T0,
+        tokens: {
+          "--surface-canvas": "#141218",
+          "--surface-panel": "#1d1b20",
+          "--surface-rail": "#0f0d13",
+          "--ink-primary": "#e6e1e5",
+          "--ink-secondary": "#cac4d0",
+          "--accent-primary": "#d0bcff",
+          "--accent-primary-foreground": "#381e72",
+        },
+        htmlRenderTheme: {
+          "--background": "#141218",
+          "--foreground": "#e6e1e5",
+        },
+      };
+
+      await store.getState().initialize();
+      const ws1 = sockets[0]!;
+      ws1.open();
+      const cfgReq1 = ws1.findRequests("subscribeServerConfig")[0]!;
+      ws1.receiveJson({
+        _tag: "Chunk",
+        requestId: cfgReq1.id,
+        values: [
+          {
+            version: 1,
+            type: "snapshot",
+            config: makeConfig({ theme: caelestiaTheme }),
+          },
+        ],
+      });
+
+      expect(store.getState().serverTheme).toEqual(caelestiaTheme);
+      expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("#141218");
+      expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toContain("Twilight");
+
+      // Transient WS disconnect must preserve root overrides, store state, and localStorage cache.
+      ws1.drop();
+      expect(store.getState().connectionState).toBe("reconnecting");
+      expect(store.getState().serverTheme).toEqual(caelestiaTheme);
+      expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("#141218");
+      expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toContain("Twilight");
+
+      // Reconnecting stays Caelestia without flashing to Obsidian.
+      await vi.advanceTimersByTimeAsync(250);
+      const ws2 = sockets[1]!;
+      ws2.open();
+      expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("#141218");
+      expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toContain("Twilight");
+
+      // Explicit Obsidian resolution from server clears root tokens and localStorage cache.
+      const cfgReq2 = ws2.findRequests("subscribeServerConfig")[0]!;
+      ws2.receiveJson({
+        _tag: "Chunk",
+        requestId: cfgReq2.id,
+        values: [
+          {
+            version: 1,
+            type: "snapshot",
+            config: makeConfig({ theme: { active: "obsidian" } }),
+          },
+        ],
+      });
+      expect(store.getState().serverTheme).toEqual({ active: "obsidian" });
+      expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("");
+      expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toBeNull();
+
+      // Re-apply Caelestia, then verify auth reset (unauthenticated WS close) clears tokens + cache.
+      ws2.receiveJson({
+        _tag: "Chunk",
+        requestId: cfgReq2.id,
+        values: [
+          {
+            version: 1,
+            type: "snapshot",
+            config: makeConfig({ theme: caelestiaTheme }),
+          },
+        ],
+      });
+      expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("#141218");
+      expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toContain("Twilight");
+
+      ws2.close(4401, "Session expired");
+      expect(store.getState().authStatus).toBe("unauthenticated");
+      expect(store.getState().serverTheme).toBeNull();
+      expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("");
+      expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toBeNull();
+
+      // Re-authenticate, re-apply Caelestia, and verify explicit sign-out clears tokens + cache.
+      await store.getState().initialize();
+      const ws3 = sockets[2]!;
+      ws3.open();
+      const cfgReq3 = ws3.findRequests("subscribeServerConfig")[0]!;
+      ws3.receiveJson({
+        _tag: "Chunk",
+        requestId: cfgReq3.id,
+        values: [
+          {
+            version: 1,
+            type: "snapshot",
+            config: makeConfig({ theme: caelestiaTheme }),
+          },
+        ],
+      });
+      expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("#141218");
+      expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toContain("Twilight");
+
+      await store.getState().signOut();
+      expect(store.getState().authStatus).toBe("unauthenticated");
+      expect(store.getState().serverTheme).toBeNull();
+      expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("");
+      expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toBeNull();
+
+      store.getState().reset();
+    } finally {
+      resetThemeSyncForTest({ storage });
+      vi.useRealTimers();
+    }
   });
 });

@@ -136,3 +136,53 @@ A real security finding crosses one of these boundaries:
 - State the precondition and actor first (for example, unauthenticated loopback caller vs. delegated subagent vs. untrusted Markdown).
 - Prove findings with a minimal failing test at the lowest layer (see [`AGENTS.md`](AGENTS.md#verifying-changes)). Never run proof-of-concept scripts against `~/.local/share/hobotnica` or `~/.t3`.
 - When a security boundary changes, update this file in the same pull request.
+
+## Personal Linux workstation integrations
+
+- **Wayland presence** is opt-in. The active-window check is read-only.
+  Desktop alerts use an argv-only `notify-send -- <summary> <body>` call with
+  bounded, control- and bidi-stripped, Pango-escaped text. An already focused
+  Hobotnica window suppresses the alert. The status file contains only an instance
+  hash, counts, drain state, a status class, and escaped display text. Hobotnica
+  requires an owner-only `0700` runtime directory, rejects symlink directories,
+  and checks the presence paths against the stock `~/.t3` boundary before writing.
+  It creates a private `0600` temporary file using
+  `O_CREAT | O_EXCL | O_NOFOLLOW` and atomically renames it to
+  `$XDG_RUNTIME_DIR/hobotnica/status-<hash>.json`. Only a managed instance with
+  `HOBOTNICA_SERVICE_MANAGED=1` maintains the stable `status.json` symlink. A
+  development server with a Vite URL skips the stable link even if it inherits that flag.
+- **Caelestia theme sync** watches the parent directory so atomic scheme-file
+  replacements are observed, and reattaches when the scheme directory is replaced.
+  It opens the scheme with `O_NOFOLLOW`, requires a
+  regular file owned by the server's uid, and caps the scheme data at 64 KiB.
+  Invalid, unsafe, non-dark, or unreadable palettes and palettes that fail WCAG AA
+  contrast checks fall back to Obsidian. Only normalized CSS color values reach
+  the client. The desktop startup color is persisted via atomic rename in a
+  `0600` `$HOBOTNICA_HOME/theme-bg` file. The desktop accepts a regular,
+  non-symlink file containing exactly one lowercase RGB hex color.
+- **GitHobotnica drafts** enter through loopback-only
+  `POST /api/integrations/githobotnica/draft`. It rejects cookies even alongside
+  a bearer and checks the dedicated `0600` `githobotnica-bridge-token` with the same
+  private-file reader used by ClaudeVille and a timing-safe comparison. The body
+  cap is 64 KiB. Worktree paths with control or format characters are rejected.
+  An exact thread id must identify an eligible thread. A canonical
+  worktree match can yield one thread or a chooser listing all matches. Archived,
+  deleted, and fenced threads are excluded. PR comments are always flagged as
+  untrusted external draft content for review before submission.
+- **Follow-thread synchronization** is restricted to local owner WebSocket
+  sessions. ClaudeVille requests use its authenticated loopback `/api/focus`
+  with `mode: "follow"`. Incoming follow callbacks dispatch a tagged Cockpit
+  command without invoking the Hyprland focus dispatcher or sending a reciprocal
+  request. Clients must preserve that tag and avoid echoing passive selections.
+  ClaudeVille's separate `/api/ingest/hook` endpoint requires
+  `CLAUDEVILLE_INGEST_TOKEN`. Optional GitHobotnica follow on Linux reads the
+  per-user `githobotnica/browser-instance.json` descriptor. The server opens it
+  with `O_NOFOLLOW`, requires a regular file owned by its uid, and caps it at
+  64 KiB. It requires protocol v2 and the `no_focus` capability, connects only
+  to `127.0.0.1` on the descriptor's port, and verifies the broker using a
+  fresh 16-byte challenge and a 32-byte HMAC-SHA256 proof. The proof uses the
+  descriptor token as its key and covers the ASCII prefix
+  `browser-instance-server-v2` followed by the challenge. Only then does it
+  send the token and a newline-delimited request for the existing window with
+  `no_focus: true` and the originating `hobotnica_state_dir`. The broker
+  acknowledges acceptance with `ok\n`.

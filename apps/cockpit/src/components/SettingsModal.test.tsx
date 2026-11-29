@@ -10,6 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
+import { resolvePreferredEditor } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type SettingsModalTab } from "../state/cockpitStore.ts";
 import {
   applyServerConfigEvent,
@@ -2144,6 +2145,105 @@ describe("SettingsModal", () => {
       settingsModalTab: "general",
       settingsDirty: false,
       settingsDiscardPrompt: null,
+    });
+  });
+
+  it("renders Phase 5 Theme selector with scheme/fallback status, Integrations switches, and excludes githobotnica from generic file-editor defaults", async () => {
+    expect(resolvePreferredEditor(["githobotnica", "vscode", "file-manager"])).toBe("vscode");
+    expect(resolvePreferredEditor(["githobotnica"])).toBe("file-manager");
+
+    const settings = makeSettings({
+      themePreference: "obsidian",
+      waylandPresence: false,
+      claudeVilleFollowThread: false,
+      gitHobotnicaFollowRepo: false,
+    });
+    const config = makeServerConfig(settings, [], {
+      availableEditors: ["githobotnica", "vscode", "file-manager"],
+    });
+    const updateSettings = vi.fn(async () => settings);
+    const openInEditor = vi.fn(async () => undefined);
+
+    useCockpitStore.setState({
+      settings,
+      serverConfig: {
+        ...createInitialServerConfigState(),
+        config,
+        settings,
+      },
+      serverTheme: { active: "obsidian", fallbackReason: "insufficient_contrast" },
+      updateSettings,
+      openInEditor,
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    expect(container.querySelector('[data-theme-status="fallback"]')?.textContent).toContain(
+      "insufficient_contrast",
+    );
+
+    const caelestiaBtn = findButtonByText(container, "Caelestia M3 (live)")!;
+    expect(caelestiaBtn).toBeDefined();
+    await act(async () => {
+      caelestiaBtn.click();
+    });
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: { themePreference: "caelestia" },
+    });
+
+    act(() => {
+      useCockpitStore.setState({
+        settings: { ...settings, themePreference: "caelestia" },
+        serverTheme: {
+          active: "caelestia",
+          schemeName: "Nocturne M3",
+          mode: "dark",
+          updatedAt: T0,
+          tokens: { "--surface-canvas": "#121318" },
+          htmlRenderTheme: { "--background": "#121318" },
+        },
+      });
+    });
+    expect(container.querySelector('[data-theme-status="caelestia"]')?.textContent).toContain(
+      "Nocturne M3",
+    );
+
+    const waylandSwitch = container.querySelector<HTMLButtonElement>("#settings-wayland-presence")!;
+    const cvFollowSwitch = container.querySelector<HTMLButtonElement>(
+      "#settings-claudeville-follow-thread",
+    )!;
+    const gitFollowSwitch = container.querySelector<HTMLButtonElement>(
+      "#settings-githobotnica-follow-repo",
+    )!;
+    expect(waylandSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(cvFollowSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(gitFollowSwitch.getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => {
+      waylandSwitch.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { waylandPresence: true } });
+
+    await act(async () => {
+      cvFollowSwitch.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { claudeVilleFollowThread: true } });
+
+    await act(async () => {
+      gitFollowSwitch.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { gitHobotnicaFollowRepo: true } });
+
+    // Opening settings.json must pick vscode, never repo-only githobotnica.
+    const openJsonBtn = findButtonByText(container, "Open settings.json in editor")!;
+    act(() => {
+      openJsonBtn.click();
+    });
+    expect(openInEditor).toHaveBeenCalledWith({
+      editor: "vscode",
+      cwd: expect.stringContaining("settings.json"),
     });
   });
 });

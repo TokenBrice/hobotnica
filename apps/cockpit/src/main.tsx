@@ -5,7 +5,11 @@ import { App } from "./App.tsx";
 import { PanelErrorBoundary, PanelErrorReloadContext } from "./components/PanelErrorBoundary.tsx";
 import { installChunkReloadGuard } from "./state/chunkReloadGuard.ts";
 import { useCockpitStore } from "./state/cockpitStore.ts";
+import { applyCachedThemeBeforeMount } from "./state/themeSync.ts";
 import "./styles/tokens.css";
+
+// CSP-safe pre-mount apply so cached Caelestia tokens take effect before first React paint.
+applyCachedThemeBeforeMount();
 
 const rootElement = document.getElementById("root");
 if (rootElement === null) {

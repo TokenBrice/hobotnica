@@ -29,6 +29,7 @@ import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import {
   AuthOrchestrationOperateScope,
+  EnvironmentAuthorizationError,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   type EditorId,
@@ -96,6 +97,8 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as SubagentActivityHub from "./orchestration-v2/SubagentActivityHub.ts";
 import { extractEffortFromModelSelection } from "./orchestration-v2/subagentDiagnostics.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
+import * as ThemeSyncService from "./bridge/ThemeSyncService.ts";
+import * as IntegrationFollow from "./bridge/IntegrationFollow.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
@@ -243,6 +246,7 @@ export const withLateConfigDiscovery = <E, R>(
   releaseUpdates: Stream.Stream<
     Pick<ClientServerConfig, "buildInfo" | "drainState">
   > = Stream.empty,
+  themeUpdates: Stream.Stream<NonNullable<ClientServerConfig["theme"]>> = Stream.empty,
 ) => {
   const lateEditorConfig = Stream.fromEffect(launcher.resolveAvailableEditors()).pipe(
     Stream.filter(
@@ -264,7 +268,10 @@ export const withLateConfigDiscovery = <E, R>(
   );
 
   return Stream.merge(
-    Stream.merge(liveUpdates, lateEditorConfig),
+    Stream.merge(
+      Stream.merge(liveUpdates, lateEditorConfig),
+      themeUpdates.pipe(Stream.map((theme) => ({ type: "themeUpdated" as const, theme }))),
+    ),
     releaseUpdates.pipe(Stream.map((state) => ({ type: "releaseUpdated" as const, state }))),
   ).pipe(
     Stream.mapAccum(
@@ -283,6 +290,13 @@ export const withLateConfigDiscovery = <E, R>(
           }
           case "releaseUpdated": {
             const next = { ...current, ...event.state };
+            return [next, [{ version: 1, type: "snapshot", config: next }]];
+          }
+          case "themeUpdated": {
+            const next = {
+              ...current,
+              ...(event.theme === undefined ? {} : { theme: event.theme }),
+            };
             return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
           case "keybindingsUpdated":
@@ -1267,6 +1281,12 @@ export const layerWsRpc = (
       const claudeVilleBridge = Option.getOrUndefined(
         yield* Effect.serviceOption(ClaudeVilleBridge.ClaudeVilleBridge),
       );
+      const themeSync = Option.getOrUndefined(
+        yield* Effect.serviceOption(ThemeSyncService.ThemeSyncService),
+      );
+      const integrationFollow = Option.getOrUndefined(
+        yield* Effect.serviceOption(IntegrationFollow.IntegrationFollow),
+      );
       const cockpitUiCommandHub = Option.getOrUndefined(
         yield* Effect.serviceOption(CockpitUiCommandHub.CockpitUiCommandHub),
       );
@@ -1360,6 +1380,7 @@ export const layerWsRpc = (
 
         return {
           ...(yield* releaseState),
+          ...(themeSync === undefined ? {} : { theme: yield* themeSync.snapshot }),
           environment,
           auth,
           cwd: config.cwd,
@@ -1476,6 +1497,12 @@ export const layerWsRpc = (
       const verification = Option.getOrUndefined(
         yield* Effect.serviceOption(VerificationOracleService),
       );
+
+      const localOwnerRequired = () =>
+        new EnvironmentAuthorizationError({
+          message: "A local owner session is required for this workstation integration.",
+          requiredScope: AuthOrchestrationOperateScope,
+        });
 
       const ownerDrain = (
         use: (
@@ -1809,6 +1836,14 @@ export const layerWsRpc = (
                 detail: "ClaudeVille bridge is not configured.",
               })
             : claudeVilleBridge.focus(input),
+        [WS_METHODS.integrationsFollowThread]: ({ threadId }) =>
+          !localOwner
+            ? Effect.fail(localOwnerRequired())
+            : (integrationFollow?.followThread(threadId) ??
+              Effect.succeed({
+                claudeVille: "unreachable" as const,
+                gitHobotnica: "unreachable" as const,
+              })),
         [WS_METHODS.cockpitSubscribeUiCommands]: (input) =>
           cockpitUiCommandHub === undefined ? Stream.never : cockpitUiCommandHub.subscribe(input),
         [WS_METHODS.secretsAnswerRequest]: (input) =>
@@ -2121,7 +2156,10 @@ export const layerWsRpc = (
                 }),
             ),
           ),
-        [WS_METHODS.shellOpenInEditor]: (input) => externalLauncher.launchEditor(input),
+        [WS_METHODS.shellOpenInEditor]: (input) =>
+          input.editor === "githobotnica" && !localOwner
+            ? Effect.fail(localOwnerRequired())
+            : externalLauncher.launchEditor(input),
         [WS_METHODS.shellOpenExternal]: (input) => externalLauncher.openExternal(input.url),
         [WS_METHODS.filesystemBrowse]: (input) =>
           workspaceEntries.browse(input).pipe(
@@ -2361,6 +2399,7 @@ export const layerWsRpc = (
                 liveUpdates,
                 externalLauncher,
                 releases,
+                themeSync?.changes.pipe(Stream.dropWhile((theme) => theme === config.theme)),
               );
               return Stream.concat(
                 rpcInitialItems([{ version: 1 as const, type: "snapshot" as const, config }]),
@@ -2390,6 +2429,8 @@ export const layer = Layer.unwrap(
     );
     const projectionStoreV2 = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
     const claudeVilleBridge = yield* Effect.serviceOption(ClaudeVilleBridge.ClaudeVilleBridge);
+    const themeSync = yield* Effect.serviceOption(ThemeSyncService.ThemeSyncService);
+    const integrationFollow = yield* Effect.serviceOption(IntegrationFollow.IntegrationFollow);
     const cockpitUiCommandHub = yield* Effect.serviceOption(
       CockpitUiCommandHub.CockpitUiCommandHub,
     );
@@ -2410,6 +2451,12 @@ export const layer = Layer.unwrap(
         : Layer.empty,
       Option.isSome(projectionStoreV2)
         ? Layer.succeed(ProjectionStore.ProjectionStoreV2, projectionStoreV2.value)
+        : Layer.empty,
+      Option.isSome(themeSync)
+        ? Layer.succeed(ThemeSyncService.ThemeSyncService, themeSync.value)
+        : Layer.empty,
+      Option.isSome(integrationFollow)
+        ? Layer.succeed(IntegrationFollow.IntegrationFollow, integrationFollow.value)
         : Layer.empty,
       Option.isSome(claudeVilleBridge)
         ? Layer.succeed(ClaudeVilleBridge.ClaudeVilleBridge, claudeVilleBridge.value)

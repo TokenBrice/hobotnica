@@ -64,7 +64,11 @@ import {
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
 } from "../state/subagentDetails.ts";
-import { describeAgentStatus, type AgentStatusTone } from "../state/subagentFormat.ts";
+import {
+  deriveAgentPortraitMood,
+  describeAgentStatus,
+  type AgentStatusTone,
+} from "../state/subagentFormat.ts";
 import {
   selectActiveRun,
   selectPendingOperatorActions,
@@ -1175,6 +1179,15 @@ function LiveChildInspectorBody({
               threadId={target.childThreadId ?? target.owningThreadId}
               nativeSessionId={matchedEntry?.nativeSessionId}
               subagentId={target.subagentId}
+              mood={
+                status
+                  ? deriveAgentPortraitMood(status, matchedEntry?.role)
+                  : hasPendingAttention
+                    ? "blocked"
+                    : isActive
+                      ? "working"
+                      : "done"
+              }
               size={24}
               fallbackIconSize={14}
               framed={true}

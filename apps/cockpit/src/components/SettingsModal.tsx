@@ -1360,6 +1360,7 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const settings = useCockpitStore((state) => state.settings);
   const serverConfig = useCockpitStore((state) => state.serverConfig.config);
+  const serverTheme = useCockpitStore((state) => state.serverTheme);
   const uiPrefs = useCockpitStore((state) => state.uiPrefs);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
   const setShowRawDelegationTools = useCockpitStore((state) => state.setShowRawDelegationTools);
@@ -1422,6 +1423,7 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
   const currentEnvMode: WireThreadEnvMode = settings?.defaultThreadEnvMode ?? "local";
   const currentInteractionMode = settings?.defaultInteractionMode ?? "default";
   const currentStreamWidth: CockpitStreamWidth = uiPrefs.streamWidth ?? "comfortable";
+  const currentThemePreference = settings?.themePreference ?? "obsidian";
   const newWorktreesStartFromOrigin = settings?.newWorktreesStartFromOrigin ?? true;
   const sidebarAutoSettleOnMerge = settings?.sidebarAutoSettleOnMerge ?? false;
   const savedBaseDir = settings?.addProjectBaseDirectory ?? "";
@@ -1814,7 +1816,74 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
         </h3>
 
         <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-medium text-[var(--ink-primary)]">Theme</div>
+                <div className="text-2xs text-[var(--ink-muted)]">
+                  Use the default Obsidian palette or live-sync dark Material 3 tokens from
+                  Caelestia.
+                </div>
+              </div>
+              <div
+                role="group"
+                aria-label="Theme"
+                className="inline-flex rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5"
+              >
+                {(
+                  [
+                    { id: "obsidian", label: "Obsidian (default)" },
+                    { id: "caelestia", label: "Caelestia M3 (live)" },
+                  ] as const
+                ).map((option) => {
+                  const selected = currentThemePreference === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      aria-pressed={selected}
+                      disabled={savingField === "themePreference"}
+                      onClick={() => {
+                        if (!selected) {
+                          void runSettingsPatch("themePreference", {
+                            themePreference: option.id,
+                          });
+                        }
+                      }}
+                      className={`cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-2xs font-medium transition-colors disabled:opacity-50 ${
+                        selected
+                          ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {serverTheme?.active === "caelestia" ? (
+              <p
+                role="status"
+                data-theme-status="caelestia"
+                className="text-2xs text-[var(--status-success)]"
+              >
+                {serverTheme.schemeName
+                  ? `Active scheme: ${serverTheme.schemeName}`
+                  : "Active scheme: Caelestia M3"}
+              </p>
+            ) : serverTheme?.active === "obsidian" && serverTheme.fallbackReason ? (
+              <p
+                role="status"
+                data-theme-status="fallback"
+                className="text-2xs text-[var(--status-needs-you)]"
+              >
+                Fallback to Obsidian: {serverTheme.fallbackReason}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3">
             <div>
               <div className="font-medium text-[var(--ink-primary)]">Stream width</div>
               <div className="text-2xs text-[var(--ink-muted)]">
@@ -1934,7 +2003,7 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
 
       <ServerRuntimeSection onActionError={onActionError} />
 
-      <IntegrationsSection focus={focusIntegrations} />
+      <IntegrationsSection focus={focusIntegrations} onActionError={onActionError} />
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3">
         <button
@@ -2051,8 +2120,16 @@ type BridgeProbeState =
   | { readonly kind: "result"; readonly result: WireClaudeVilleFocusResult }
   | { readonly kind: "error"; readonly message: string };
 
-function IntegrationsSection({ focus }: { readonly focus: boolean }) {
+function IntegrationsSection({
+  focus,
+  onActionError,
+}: {
+  readonly focus: boolean;
+  readonly onActionError: (message: string | null) => void;
+}) {
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const settings = useCockpitStore((state) => state.settings);
+  const updateSettings = useCockpitStore((state) => state.updateSettings);
   const showClaudeVillePortraits = useCockpitStore(
     (state) => state.uiPrefs.showClaudeVillePortraits !== false,
   );
@@ -2061,10 +2138,30 @@ function IntegrationsSection({ focus }: { readonly focus: boolean }) {
   const portraitStatus = useClaudeVillePortraitStatus(true);
 
   const [testing, setTesting] = useState(false);
+  const [savingSwitch, setSavingSwitch] = useState<string | null>(null);
   const [probeState, setProbeState] = useState<BridgeProbeState>({ kind: "idle" });
   const scrollIntoViewOnMount = useCallback((node: HTMLElement | null) => {
     node?.scrollIntoView?.({ block: "start" });
   }, []);
+
+  const waylandPresence = settings?.waylandPresence === true;
+  const claudeVilleFollowThread = settings?.claudeVilleFollowThread === true;
+  const gitHobotnicaFollowRepo = settings?.gitHobotnicaFollowRepo === true;
+
+  const updateIntegrationSetting = async (
+    fieldKey: string,
+    patch: Parameters<typeof updateSettings>[0]["patch"],
+  ) => {
+    setSavingSwitch(fieldKey);
+    onActionError(null);
+    try {
+      await updateSettings({ patch });
+    } catch (error) {
+      onActionError(errorMessageOf(error));
+    } finally {
+      setSavingSwitch(null);
+    }
+  };
 
   const telemetryCounts = useMemo(
     () => countEligibleBridgeSubagents(subagentTelemetryByKey),
@@ -2163,6 +2260,43 @@ function IntegrationsSection({ focus }: { readonly focus: boolean }) {
           description="Display pixel-art ClaudeVille villager portraits in the navigation rail, fleet, waves, and inspector when ClaudeVille is running on loopback."
           checked={showClaudeVillePortraits}
           onToggle={(nextChecked) => setShowClaudeVillePortraits(nextChecked)}
+        />
+
+        <SettingsSwitchRow
+          id="settings-wayland-presence"
+          title="Wayland / Hyprland presence"
+          description="Publish local workspace status for Wayland and Hyprland desktop integrations."
+          checked={waylandPresence}
+          disabled={savingSwitch === "waylandPresence"}
+          onToggle={(nextChecked) => {
+            void updateIntegrationSetting("waylandPresence", { waylandPresence: nextChecked });
+          }}
+        />
+
+        <SettingsSwitchRow
+          id="settings-claudeville-follow-thread"
+          title="ClaudeVille follow active thread"
+          description="Passively sync ClaudeVille focus when you switch active threads in Cockpit."
+          checked={claudeVilleFollowThread}
+          disabled={savingSwitch === "claudeVilleFollowThread"}
+          onToggle={(nextChecked) => {
+            void updateIntegrationSetting("claudeVilleFollowThread", {
+              claudeVilleFollowThread: nextChecked,
+            });
+          }}
+        />
+
+        <SettingsSwitchRow
+          id="settings-githobotnica-follow-repo"
+          title="GitHobotnica follow active repo"
+          description="Passively follow the active thread worktree and branch in GitHobotnica when you switch threads."
+          checked={gitHobotnicaFollowRepo}
+          disabled={savingSwitch === "gitHobotnicaFollowRepo"}
+          onToggle={(nextChecked) => {
+            void updateIntegrationSetting("gitHobotnicaFollowRepo", {
+              gitHobotnicaFollowRepo: nextChecked,
+            });
+          }}
         />
 
         <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 border-t border-[var(--hairline-subtle)] pt-3 text-2xs">

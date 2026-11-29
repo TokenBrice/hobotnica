@@ -8,7 +8,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useBoardFeedbackRouting } from "../state/boardFeedbackRouting.ts";
 import {
@@ -30,6 +30,7 @@ import {
   summarizeBoardSelection,
   type BoardSelectionItem,
 } from "../state/htmlRenderBridge.ts";
+import { mergeHtmlRenderThemeVariables } from "../state/themeSync.ts";
 
 export const COCKPIT_HTML_RENDER_THEME = {
   appearance: "dark" as const,
@@ -81,8 +82,15 @@ export const COCKPIT_HTML_RENDER_THEME = {
   },
 } as const;
 
-export function buildCockpitHtmlRenderThemeFragment(): string {
-  const theme = encodeURIComponent(JSON.stringify(COCKPIT_HTML_RENDER_THEME));
+export function buildCockpitHtmlRenderThemeFragment(
+  variables: Readonly<Record<string, string>> = COCKPIT_HTML_RENDER_THEME.variables,
+): string {
+  const theme = encodeURIComponent(
+    JSON.stringify({
+      appearance: COCKPIT_HTML_RENDER_THEME.appearance,
+      variables,
+    }),
+  );
   // Published attachments keep the bootstrap they were created with.
   return `#hobotnica-theme=${theme}&hobotnica-contain-scroll&t3-theme=${theme}&t3-contain-scroll`;
 }
@@ -262,6 +270,11 @@ export function HtmlRenderFrame({
   const openExternal = useCockpitStore((state) => state.openExternal);
   const setBoardSelection = useCockpitStore((state) => state.setBoardSelection);
   const setBoardOperatorNote = useCockpitStore((state) => state.setBoardOperatorNote);
+  const serverTheme = useCockpitStore((state) => state.serverTheme);
+  const effectiveThemeVariables = useMemo(
+    () => mergeHtmlRenderThemeVariables(COCKPIT_HTML_RENDER_THEME.variables, serverTheme),
+    [serverTheme],
+  );
   const boardKey = producingThreadId
     ? boardSelectionKey(producingThreadId, meta.attachmentId)
     : null;
@@ -286,6 +299,8 @@ export function HtmlRenderFrame({
   const mintTokenRef = useRef(0);
   const mountedRef = useRef(true);
   const lastShortcutAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const lastPostedThemeVariablesRef =
+    useRef<Readonly<Record<string, string>>>(effectiveThemeVariables);
   const bindingRef = useRef<DocumentBinding>(createDocumentBinding(0));
   const sizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingHeightRef = useRef<number | null>(null);
@@ -348,7 +363,13 @@ export function HtmlRenderFrame({
           setGeneration(bindingRef.current.generation);
           setReadyGeneration(null);
           setLoadError(null);
-          setIframeSrc(`${result.relativeUrl}${buildCockpitHtmlRenderThemeFragment()}`);
+          const bootstrapVariables = mergeHtmlRenderThemeVariables(
+            COCKPIT_HTML_RENDER_THEME.variables,
+            useCockpitStore.getState().serverTheme,
+          );
+          setIframeSrc(
+            `${result.relativeUrl}${buildCockpitHtmlRenderThemeFragment(bootstrapVariables)}`,
+          );
         })
         .catch((error: unknown) => {
           if (!mountedRef.current || mintTokenRef.current !== token) return;
@@ -382,6 +403,25 @@ export function HtmlRenderFrame({
       pushBoardSelection(bindingRef.current, boardEntry?.items ?? null, false);
     }
   }, [boardEntry]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-posts updated host theme variables to live mounted iframes without reloading them
+  useEffect(() => {
+    if (lastPostedThemeVariablesRef.current === effectiveThemeVariables) return;
+    lastPostedThemeVariablesRef.current = effectiveThemeVariables;
+    const frameWindow = iframeRef.current?.contentWindow;
+    if (!frameWindow) return;
+    frameWindow.postMessage(
+      {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: {
+          theme: COCKPIT_HTML_RENDER_THEME.appearance,
+          styles: { variables: effectiveThemeVariables },
+        },
+      },
+      "*",
+    );
+  }, [effectiveThemeVariables]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tells a parent compare studio which frames show live selections so it formats only displayed snapshots
   useEffect(() => {
@@ -586,13 +626,18 @@ export function HtmlRenderFrame({
     }
     const frameWindow = iframeRef.current?.contentWindow;
     if (!frameWindow) return;
+    const currentThemeVariables = mergeHtmlRenderThemeVariables(
+      COCKPIT_HTML_RENDER_THEME.variables,
+      useCockpitStore.getState().serverTheme,
+    );
+    lastPostedThemeVariablesRef.current = currentThemeVariables;
     frameWindow.postMessage(
       {
         jsonrpc: "2.0",
         method: "ui/notifications/host-context-changed",
         params: {
           theme: COCKPIT_HTML_RENDER_THEME.appearance,
-          styles: { variables: COCKPIT_HTML_RENDER_THEME.variables },
+          styles: { variables: currentThemeVariables },
         },
       },
       "*",

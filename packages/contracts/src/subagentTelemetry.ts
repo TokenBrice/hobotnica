@@ -162,6 +162,7 @@ export const SubagentTelemetryEntry = Schema.Struct({
   ),
   startedAtMs: Schema.Finite,
   updatedAtMs: Schema.Finite,
+  lastTurnActivityAtMs: Schema.optionalKey(Schema.Finite),
   completedAtMs: Schema.NullOr(Schema.Finite),
   supersedes: Schema.optional(Schema.NullOr(Schema.String)),
 });

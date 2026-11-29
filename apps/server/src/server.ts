@@ -124,6 +124,10 @@ import * as LocalAuth from "./security/LocalAuth.ts";
 import * as LocalAuthHttp from "./security/localAuthHttp.ts";
 import * as LoopbackGuard from "./security/LoopbackGuard.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
+import * as IntegrationFollow from "./bridge/IntegrationFollow.ts";
+import * as ThemeSyncService from "./bridge/ThemeSyncService.ts";
+import * as WaylandPresenceService from "./bridge/WaylandPresenceService.ts";
+import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
@@ -540,9 +544,20 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
 );
 
 const layerRuntimeDependencies = Layer.mergeAll(
-  ClaudeVilleBridge.layer,
-  CockpitUiCommandHub.layer,
+  ThemeSyncService.layer,
+  WaylandPresenceService.layer.pipe(
+    Layer.provide(Layer.merge(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink)),
+  ),
+  IntegrationFollow.layer.pipe(
+    Layer.provide(RuntimeLayer.layerProjectService),
+    Layer.provide(ProjectionStoreV2.layer),
+  ),
+  GitHobotnicaDraft.layer.pipe(
+    Layer.provide(RuntimeLayer.layerProjectService),
+    Layer.provide(ProjectionStoreV2.layer),
+  ),
 ).pipe(
+  Layer.provideMerge(Layer.merge(ClaudeVilleBridge.layer, CockpitUiCommandHub.layer)),
   Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerBackground),
   // The same layer the event sink uses; memoized, subscriptions and batch ranking share it.
@@ -576,6 +591,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     ServerHttp.layerCockpitFocusRoute,
+    ServerHttp.layerGitHobotnicaDraftRoute,
     ServerHttp.layerClaudeVillePortraitRoutes,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,

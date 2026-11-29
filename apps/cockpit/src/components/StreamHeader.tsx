@@ -26,6 +26,7 @@ import {
 
 import {
   formatCompactTokens,
+  isGitHobotnicaAvailable,
   newClientId,
   resolvePreferredEditor,
   selectNextNeedsYouThreadId,
@@ -329,6 +330,63 @@ export const StreamHeader = memo(function StreamHeader({
     void openInEditor({ editor, cwd }).catch(() => undefined);
   };
 
+  const effectiveBranch =
+    observedCheckout?.cwd === cwd && observedCheckout.isRepo && observedCheckout.branch
+      ? observedCheckout.branch
+      : thread.branch || undefined;
+  const primaryPrNumber =
+    thread.pullRequests?.[0]?.number ??
+    thread.linkedPullRequest?.number ??
+    thread.branchPullRequest?.number;
+  const canOpenGitHobotnica = cwd !== null && isGitHobotnicaAvailable(availableEditors);
+
+  const handleOpenInGitHobotnica = () => {
+    if (!cwd || !canOpenGitHobotnica) return;
+    void openInEditor({
+      editor: "githobotnica",
+      cwd,
+      ...(effectiveBranch ? { branch: effectiveBranch } : {}),
+      ...(primaryPrNumber !== undefined ? { prNumber: primaryPrNumber } : {}),
+      threadId: thread.id,
+    }).catch(() => undefined);
+  };
+
+  const handleBranchContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (prefersNativeContextMenu(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const { x, y } = resolveContextMenuCoords(event, event.currentTarget);
+    const items = [
+      {
+        kind: "action" as const,
+        id: "open-workspace-editor",
+        label: "Open in editor",
+        disabled: cwd === null,
+        onSelect: handleOpenWorkspace,
+      },
+      ...(canOpenGitHobotnica
+        ? [
+            {
+              kind: "action" as const,
+              id: "open-in-githobotnica",
+              label: "Open in GitHobotnica",
+              onSelect: handleOpenInGitHobotnica,
+            },
+          ]
+        : []),
+    ];
+    openContextMenu(
+      x,
+      y,
+      {
+        kind: "custom",
+        label: "Branch actions",
+        items,
+      },
+      { returnFocusTo: event.currentTarget },
+    );
+  };
+
   const openThreadMenu = (x: number, y: number, options?: OpenContextMenuOptions) => {
     openContextMenu(
       x,
@@ -495,6 +553,7 @@ export const StreamHeader = memo(function StreamHeader({
               <button
                 type="button"
                 onClick={handleOpenWorkspace}
+                onContextMenu={handleBranchContextMenu}
                 aria-label="Open thread workspace in editor"
                 title={checkoutDrift ?? undefined}
                 data-checkout-drift={checkoutDrift !== null ? "true" : undefined}

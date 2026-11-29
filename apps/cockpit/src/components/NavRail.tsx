@@ -44,7 +44,10 @@ import {
   type RefObject,
 } from "react";
 
-import { useClaudeVillePortraitStatus } from "../state/claudevillePortraitCache.ts";
+import {
+  useClaudeVillePortraitStatus,
+  type ClaudeVillePortraitMood,
+} from "../state/claudevillePortraitCache.ts";
 import {
   formatRelativeAge,
   newClientId,
@@ -281,6 +284,26 @@ function resolvePortraitProviderDriver(
       return instanceId;
     default:
       return configuredDriver || instanceId;
+  }
+}
+
+function resolvePortraitMood(status: ThreadCardStatus): ClaudeVillePortraitMood | undefined {
+  switch (status.kind) {
+    case "approval":
+    case "input":
+    case "failed":
+    case "limited":
+      return "blocked";
+    case "preparing":
+    case "goal":
+    case "working":
+      return "working";
+    case "waiting":
+      return "paused";
+    case "done":
+      return "done";
+    case "idle":
+      return undefined;
   }
 }
 
@@ -575,6 +598,7 @@ const ThreadCard = memo(function ThreadCard({
   showPortrait,
   providerDriverByInstanceId,
   hideProjectLabel,
+  hasGitHobotnicaDraft,
   isSelected,
   isRenaming,
   confirmDelete,
@@ -597,6 +621,7 @@ const ThreadCard = memo(function ThreadCard({
   readonly showPortrait: boolean;
   readonly providerDriverByInstanceId: ReadonlyMap<string, string>;
   readonly hideProjectLabel: boolean;
+  readonly hasGitHobotnicaDraft: boolean;
   readonly isSelected: boolean;
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
@@ -662,7 +687,11 @@ const ThreadCard = memo(function ThreadCard({
     primaryPullRequest === null && Boolean(thread.branch && thread.branch.length > 0);
   const showProviderIcons = priorProviders.length > 0 || !hideCurrentProviderIcon;
   const hasMetaRow =
-    effectiveActiveChildCount > 0 || primaryPullRequest !== null || showBranch || showProviderIcons;
+    hasGitHobotnicaDraft ||
+    effectiveActiveChildCount > 0 ||
+    primaryPullRequest !== null ||
+    showBranch ||
+    showProviderIcons;
 
   const urgencyCardClass =
     status.kind === "approval"
@@ -744,6 +773,16 @@ const ThreadCard = memo(function ThreadCard({
 
       {hasMetaRow ? (
         <div className="mt-1 flex h-4 items-center gap-2 text-2xs">
+          {hasGitHobotnicaDraft ? (
+            <span
+              data-githobotnica-draft-badge="true"
+              title="Draft waiting from GitHobotnica"
+              className="inline-flex shrink-0 items-center rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1 font-mono text-2xs font-medium text-[var(--accent-brand)]"
+            >
+              Draft
+            </span>
+          ) : null}
+
           {effectiveActiveChildCount > 0 ? (
             <span
               aria-label={`${effectiveActiveChildCount} active subagents`}
@@ -806,6 +845,7 @@ const ThreadCard = memo(function ThreadCard({
         effort={resolvedEffort}
         threadId={thread.id}
         nativeSessionId={thread.activeProviderThreadId}
+        mood={resolvePortraitMood(status)}
         size={28}
         fallbackIconSize={14}
         framed={true}
@@ -934,6 +974,7 @@ function SettledThreadRow({
   showPortrait,
   providerDriverByInstanceId,
   hideProjectLabel,
+  hasGitHobotnicaDraft,
   isSelected,
   isRenaming,
   confirmDelete,
@@ -948,6 +989,7 @@ function SettledThreadRow({
   readonly showPortrait: boolean;
   readonly providerDriverByInstanceId: ReadonlyMap<string, string>;
   readonly hideProjectLabel: boolean;
+  readonly hasGitHobotnicaDraft: boolean;
   readonly isSelected: boolean;
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
@@ -982,6 +1024,7 @@ function SettledThreadRow({
       effort={resolvedEffort}
       threadId={thread.id}
       nativeSessionId={thread.activeProviderThreadId}
+      mood="done"
       size={20}
       fallbackIconSize={12}
       dimmed={true}
@@ -1046,6 +1089,15 @@ function SettledThreadRow({
               {hideProjectLabel ? null : (
                 <span className="min-w-0 truncate">{project?.title ?? "No project"}</span>
               )}
+              {hasGitHobotnicaDraft ? (
+                <span
+                  data-githobotnica-draft-badge="true"
+                  title="Draft waiting from GitHobotnica"
+                  className="inline-flex shrink-0 items-center rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1 font-mono text-2xs font-medium text-[var(--accent-brand)]"
+                >
+                  Draft
+                </span>
+              ) : null}
               {!hideTrailingProviderIcon ? (
                 <span className="ml-auto shrink-0">
                   <ProviderIcon provider={providerKey} size={11} colored />
@@ -1126,6 +1178,7 @@ export const NavRail = memo(function NavRail({
   });
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const pendingGitHobotnicaDrafts = useCockpitStore((state) => state.pendingGitHobotnicaDrafts);
   const lastVisitedAtByThreadId = useCockpitStore((state) => state.lastVisitedAtByThreadId);
   const settledShelfExpanded = useCockpitStore(
     (state) => state.uiPrefs.settledShelfExpanded === true,
@@ -2097,6 +2150,14 @@ export const NavRail = memo(function NavRail({
     );
   };
 
+  const gitHobotnicaDraftThreadIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const draft of pendingGitHobotnicaDrafts) {
+      if (draft.targetThreadId !== null) ids.add(draft.targetThreadId);
+    }
+    return ids;
+  }, [pendingGitHobotnicaDrafts]);
+
   const renderThreadCard = (summary: FlatNavThreadSummary, section: ReorderableThreadSection) => {
     const isDragging = dragState?.threadId === summary.thread.id;
     const dropIndicator =
@@ -2117,6 +2178,7 @@ export const NavRail = memo(function NavRail({
         showPortrait={portraitsEnabledAndAvailable}
         providerDriverByInstanceId={providerDriverByInstanceId}
         hideProjectLabel={scopedProject !== null}
+        hasGitHobotnicaDraft={gitHobotnicaDraftThreadIds.has(summary.thread.id)}
         isSelected={summary.thread.id === activeThreadId}
         isRenaming={renamingThreadId === summary.thread.id}
         confirmDelete={confirmDeleteThreadId === summary.thread.id}
@@ -2409,6 +2471,7 @@ export const NavRail = memo(function NavRail({
                     showPortrait={portraitsEnabledAndAvailable}
                     providerDriverByInstanceId={providerDriverByInstanceId}
                     hideProjectLabel={scopedProject !== null}
+                    hasGitHobotnicaDraft={gitHobotnicaDraftThreadIds.has(summary.thread.id)}
                     isSelected={summary.thread.id === activeThreadId}
                     isRenaming={renamingThreadId === summary.thread.id}
                     confirmDelete={confirmDeleteThreadId === summary.thread.id}

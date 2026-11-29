@@ -1489,6 +1489,7 @@ name = "hobotnica-desktop"
 version = "0.1.3"
 dependencies = [
  "gtk",
+ "libc",
  "serde",
  "serde_json",
  "tauri",

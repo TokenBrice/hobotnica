@@ -7,7 +7,7 @@ use config::{
 use std::fs;
 use std::io::Read;
 #[cfg(target_os = "linux")]
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
@@ -19,6 +19,45 @@ use std::time::{Duration, Instant};
 use tauri::webview::NewWindowResponse;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
+
+const OBSIDIAN_BACKGROUND: tauri::window::Color = tauri::window::Color(6, 6, 7, 255);
+
+#[cfg(target_os = "linux")]
+fn desktop_background(home: &Path) -> tauri::window::Color {
+    let read = || {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(home.join("theme-bg"))
+            .ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() || metadata.len() != 7 {
+            return None;
+        }
+        let mut value = String::new();
+        file.take(8).read_to_string(&mut value).ok()?;
+        let hex = value.strip_prefix('#')?;
+        if hex.len() != 6
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        Some(tauri::window::Color(
+            u8::from_str_radix(&hex[..2], 16).ok()?,
+            u8::from_str_radix(&hex[2..4], 16).ok()?,
+            u8::from_str_radix(&hex[4..], 16).ok()?,
+            255,
+        ))
+    };
+    read().unwrap_or(OBSIDIAN_BACKGROUND)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn desktop_background(_home: &Path) -> tauri::window::Color {
+    OBSIDIAN_BACKGROUND
+}
 
 const APP_TITLE: &str = "Hobotnica";
 const NONCE_RETRY_DELAY: Duration = Duration::from_secs(30);
@@ -855,7 +894,7 @@ fn main() {
                 .title(APP_TITLE)
                 .inner_size(1440.0, 920.0)
                 .min_inner_size(480.0, 420.0)
-                .background_color(tauri::window::Color(6, 6, 7, 255))
+                .background_color(desktop_background(&recovery.config.hobotnica_home))
                 .data_directory(recovery.config.webview_data_dir.clone())
                 .initialization_script(INIT_SCRIPT)
                 .on_navigation({
@@ -962,6 +1001,31 @@ mod tests {
 
         fn test_dir() -> PathBuf {
             glib::mkdtemp(std::env::temp_dir().join("hobotnica-desktop-XXXXXX")).unwrap()
+        }
+
+        #[test]
+        fn desktop_background_accepts_only_a_regular_lowercase_rgb_file() {
+            let home = test_dir();
+            let file = home.join("theme-bg");
+            let assert_rgb = |expected| {
+                let tauri::window::Color(r, g, b, a) = desktop_background(&home);
+                assert_eq!((r, g, b, a), expected);
+            };
+            assert_rgb((6, 6, 7, 255));
+
+            fs::write(&file, "#123abc").unwrap();
+            assert_rgb((18, 58, 188, 255));
+            for invalid in ["", "#12ABcd", "#123abg", "#123abc\n", "#0000", "#ffffffff"] {
+                fs::write(&file, invalid).unwrap();
+                assert_rgb((6, 6, 7, 255));
+            }
+
+            let other = home.join("other");
+            fs::write(&other, "#123abc").unwrap();
+            fs::remove_file(&file).unwrap();
+            symlink(other, &file).unwrap();
+            assert_rgb((6, 6, 7, 255));
+            fs::remove_dir_all(home).unwrap();
         }
 
         #[test]

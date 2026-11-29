@@ -29,6 +29,7 @@ import type {
   WireClaudeVilleFocusResult,
   WireCockpitFocusRequest,
   WireCockpitUiCommand,
+  WireCockpitUiCommandEvent,
   WireCommandOutputFrame,
   WireEnvironmentHttpError,
   WireExecutionEnvironmentDescriptor,
@@ -87,6 +88,8 @@ import type {
   WireWorktreeSetupEvent,
   WireWsRpcMap,
   WireWsRpcTag,
+  WireWsUnaryRpcTag,
+  WireWsStreamRpcTag,
 } from "./cockpitWireTypes.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import { EnvironmentHttpCommonError, LocalAuthLaunchNonceResult } from "./environmentHttp.ts";
@@ -367,6 +370,11 @@ type _CheckTurnItemTags = AssertTrue<
 type _CheckDomainEventTags = AssertTrue<
   IsExact<WireOrchestrationV2DomainEvent["type"], OrchestrationV2DomainEvent["type"]>
 >;
+type WireTagsByStream<Streaming extends boolean> = {
+  [Tag in WireWsRpcTag]: WireWsRpcMap[Tag]["stream"] extends Streaming ? Tag : never;
+}[WireWsRpcTag];
+type _CheckWireUnaryTags = AssertTrue<IsExact<WireWsUnaryRpcTag, WireTagsByStream<false>>>;
+type _CheckWireStreamTags = AssertTrue<IsExact<WireWsStreamRpcTag, WireTagsByStream<true>>>;
 type _CheckMountedRpcTags = AssertTrue<IsExact<keyof EncodedWsRpcMap, WireWsRpcTag>>;
 type _CheckMountedRpcFields = AssertExtends<
   {
@@ -709,14 +717,14 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
     expect(cockpitWireTypesSource).not.toMatch(/[:<|&]\s*any\b|\bas\s+any\b/);
   });
 
-  it("matches all 48 mounted WS RPC tags and all 31 public orchestration commands", () => {
+  it("matches all 49 mounted WS RPC tags and all 31 public orchestration commands", () => {
     const mountedTags = [...WsRpcGroup.requests.keys()].toSorted();
     const constantTags = [
       ...Object.values(WS_METHODS),
       ...Object.values(ORCHESTRATION_V2_WS_METHODS),
     ].toSorted();
 
-    expect(mountedTags).toHaveLength(48);
+    expect(mountedTags).toHaveLength(49);
     expect(mountedTags).toEqual(constantTags);
 
     expect(PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES).toHaveLength(31);
@@ -967,6 +975,13 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
       issuedAtMs: 1_780_000_000_000,
     } satisfies WireCockpitUiCommand;
     expect(decodeCockpitUiCommand(uiCommand)).toEqual(uiCommand);
+    const insertDraft = {
+      ...goldenFixture.auxiliary.insertDraft,
+      type: "insertDraft",
+      source: "githobotnica",
+      kind: "pr_comment",
+    } satisfies WireCockpitUiCommandEvent;
+    expect(decodeCockpitUiCommand(insertDraft)).toEqual(insertDraft);
 
     const focusResult = { ok: true, status: "focused" } satisfies WireClaudeVilleFocusResult;
     expect(decodeClaudeVilleFocusResult(focusResult)).toEqual(focusResult);

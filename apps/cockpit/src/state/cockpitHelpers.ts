@@ -20,14 +20,24 @@ export function newClientId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${fallbackIdCounter.toString(36)}`;
 }
 
+export function isGitHobotnicaAvailable(
+  availableEditors: ReadonlyArray<WireEditorId> | undefined,
+): boolean {
+  return availableEditors?.includes("githobotnica") === true;
+}
+
 export function resolvePreferredEditor(
   availableEditors: ReadonlyArray<WireEditorId> | undefined,
 ): WireEditorId {
   if (!availableEditors || availableEditors.length === 0) {
     return "file-manager";
   }
-  const codeEditor = availableEditors.find((editor) => editor !== "file-manager");
-  return codeEditor ?? availableEditors[0] ?? "file-manager";
+  const codeEditor = availableEditors.find(
+    (editor) => editor !== "file-manager" && editor !== "githobotnica",
+  );
+  return (
+    codeEditor ?? availableEditors.find((editor) => editor !== "githobotnica") ?? "file-manager"
+  );
 }
 
 export function getAvailableModelsForProvider(

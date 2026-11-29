@@ -46,7 +46,7 @@ import {
   resolveFirstOperatorPendingRequestId,
   type WorkingSetCollision,
 } from "../state/subagentDetails.ts";
-import { describeAgentStatus } from "../state/subagentFormat.ts";
+import { deriveAgentPortraitMood, describeAgentStatus } from "../state/subagentFormat.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { RIGHT_PANEL_OVERLAY_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
@@ -354,6 +354,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
               threadId={agent.childThreadId ?? agent.owningThreadId}
               nativeSessionId={agent.nativeSessionId}
               subagentId={agent.subagentId}
+              mood={deriveAgentPortraitMood(status, agent.role)}
               size={24}
               fallbackIconSize={15}
               framed={true}

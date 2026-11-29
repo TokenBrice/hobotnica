@@ -27,6 +27,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as ServerConfig from "./config.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
+import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
 import * as HyprlandFocus from "./bridge/HyprlandFocus.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
@@ -782,6 +783,7 @@ export const layerCockpitFocusRoute = Layer.unwrap(
         const issuedAtMs = yield* Clock.currentTimeMillis;
         const delivered = yield* uiCommands.dispatchFocus({
           type: "focus",
+          ...(parsed.value.mode === undefined ? {} : { mode: parsed.value.mode }),
           threadId: parsed.value.threadId,
           ...(parsed.value.subagentId === undefined ? {} : { subagentId: parsed.value.subagentId }),
           ...(parsed.value.childThreadId === undefined
@@ -789,13 +791,88 @@ export const layerCockpitFocusRoute = Layer.unwrap(
             : { childThreadId: parsed.value.childThreadId }),
           issuedAtMs,
         });
-        if (delivered) {
+        if (delivered && parsed.value.mode !== "follow") {
           yield* HyprlandFocus.triggerHyprlandFocus();
         }
         return HttpServerResponse.jsonUnsafe(
           { ok: true, delivered },
           { status: delivered ? 200 : 202, headers: { "cache-control": "no-store" } },
         );
+      }),
+    );
+  }),
+);
+
+class GitHobotnicaDraftBodyError extends Schema.TaggedError<GitHobotnicaDraftBodyError>()(
+  "GitHobotnicaDraftBodyError",
+  { reason: Schema.Literals(["too_large", "invalid_utf8"]) },
+) {}
+
+export const layerGitHobotnicaDraftRoute = Layer.unwrap(
+  Effect.gen(function* () {
+    const bridge = yield* GitHobotnicaDraft.GitHobotnicaDraft;
+    const policy = yield* LoopbackGuard.resolveActivePolicy;
+
+    return HttpRouter.add(
+      "POST",
+      GitHobotnicaDraft.GITHOBOTNICA_DRAFT_PATH,
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const json = (body: object, status: number) =>
+          HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } });
+        const peer = Option.getOrUndefined(
+          Option.orElse(request.peerAddress, () => request.remoteAddress),
+        );
+        if (peer === undefined || !LoopbackGuard.isLoopbackPeerAddress(peer)) {
+          return json({ error: "non_loopback_peer" }, 403);
+        }
+        const guard = LoopbackGuard.checkHttpServerRequest(request, {
+          ...policy,
+          allowNonLoopback: false,
+        });
+        if (!guard.ok) return LoopbackGuard.rejectionResponse(guard);
+        if (request.headers.cookie !== undefined) return json({ error: "cookies_forbidden" }, 403);
+
+        const bearer = parseBearerToken(request);
+        if (bearer === undefined || !(yield* bridge.verifyToken(bearer))) {
+          return json({ error: "unauthorized" }, 401);
+        }
+
+        const maxBytes = GitHobotnicaDraft.GITHOBOTNICA_DRAFT_MAX_BYTES;
+        if (Number(request.headers["content-length"]) > maxBytes) {
+          return json({ error: "body_too_large" }, 413);
+        }
+        const decoder = new TextDecoder("utf-8", { fatal: true });
+        let body = "";
+        let bytes = 0;
+        const read = yield* request.stream.pipe(
+          Stream.runForEach((chunk) => {
+            bytes += chunk.byteLength;
+            if (bytes > maxBytes)
+              return Effect.fail(new GitHobotnicaDraftBodyError({ reason: "too_large" }));
+            return Effect.try({
+              try: () => {
+                body += decoder.decode(chunk, { stream: true });
+              },
+              catch: () => new GitHobotnicaDraftBodyError({ reason: "invalid_utf8" }),
+            });
+          }),
+          Effect.andThen(
+            Effect.try({
+              try: () => body + decoder.decode(),
+              catch: () => new GitHobotnicaDraftBodyError({ reason: "invalid_utf8" }),
+            }),
+          ),
+          Effect.result,
+        );
+        if (read._tag === "Failure") {
+          return read.failure._tag === "GitHobotnicaDraftBodyError" &&
+            read.failure.reason === "too_large"
+            ? json({ error: "body_too_large" }, 413)
+            : json({ error: "invalid_request" }, 400);
+        }
+        const result = yield* bridge.receive(read.success);
+        return json(result, result.ok ? 200 : result.status);
       }),
     );
   }),
@@ -906,7 +983,9 @@ export const layerClaudeVillePortraitRoutes = Layer.unwrap(
         const threadId = searchParams.get("threadId");
         const subagentId = searchParams.get("subagentId");
 
+        const mood = searchParams.get("mood");
         const query: ClaudeVilleBridge.ClaudeVillePortraitQuery = {
+          ...(ClaudeVilleBridge.isClaudeVilleMood(mood) ? { mood } : {}),
           ...(model === null ? {} : { model }),
           ...(provider === null ? {} : { provider }),
           ...(effort === null ? {} : { effort }),

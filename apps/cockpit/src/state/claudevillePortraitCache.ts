@@ -1,5 +1,21 @@
 import { useEffect, useSyncExternalStore } from "react";
 
+export const CLAUDEVILLE_PORTRAIT_MOODS = [
+  "working",
+  "reviewing",
+  "blocked",
+  "paused",
+  "done",
+] as const;
+export type ClaudeVillePortraitMood = (typeof CLAUDEVILLE_PORTRAIT_MOODS)[number];
+
+export function isClaudeVillePortraitMood(value: unknown): value is ClaudeVillePortraitMood {
+  return (
+    typeof value === "string" &&
+    (CLAUDEVILLE_PORTRAIT_MOODS as ReadonlyArray<string>).includes(value)
+  );
+}
+
 export interface ClaudeVillePortraitStatus {
   readonly available: boolean;
   readonly assetVersion: string | null;
@@ -14,6 +30,7 @@ export interface ClaudeVillePortraitUrlParams {
   readonly threadId?: string | null | undefined;
   readonly nativeSessionId?: string | null | undefined;
   readonly subagentId?: string | null | undefined;
+  readonly mood?: ClaudeVillePortraitMood | null | undefined;
   readonly size?: 32 | 64 | undefined;
   readonly assetVersion?: string | null | undefined;
 }
@@ -351,6 +368,9 @@ export function buildClaudeVillePortraitUrl(params: ClaudeVillePortraitUrlParams
   appendParam(search, "threadId", params.threadId);
   appendParam(search, "nativeSessionId", params.nativeSessionId);
   appendParam(search, "subagentId", params.subagentId);
+  if (isClaudeVillePortraitMood(params.mood)) {
+    search.set("mood", params.mood);
+  }
   if (params.size === 32 || params.size === 64) {
     search.set("size", String(params.size));
   }

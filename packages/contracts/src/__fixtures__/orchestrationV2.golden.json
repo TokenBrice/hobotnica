@@ -6479,6 +6479,18 @@
       "version": 1,
       "type": "snapshot",
       "config": {
+        "theme": {
+          "active": "caelestia",
+          "schemeName": "fixture",
+          "mode": "dark",
+          "updatedAt": "2026-06-20T12:00:00.000Z",
+          "tokens": {
+            "--surface-canvas": "#121019"
+          },
+          "htmlRenderTheme": {
+            "--background": "#121019"
+          }
+        },
         "buildInfo": {
           "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "artifactId": "build-running",
@@ -6646,7 +6658,7 @@
             "skills": []
           }
         ],
-        "availableEditors": ["cursor", "vscode"],
+        "availableEditors": ["cursor", "vscode", "githobotnica"],
         "observability": {
           "logsDirectoryPath": "/home/dev/.t3/logs",
           "localTracingEnabled": false,
@@ -6655,6 +6667,10 @@
           "otlpLogsEnabled": false
         },
         "settings": {
+          "waylandPresence": false,
+          "themePreference": "obsidian",
+          "claudeVilleFollowThread": false,
+          "gitHobotnicaFollowRepo": false,
           "teamRosters": [
             {
               "id": "schema-review",
@@ -6884,6 +6900,10 @@
       "type": "settingsUpdated",
       "payload": {
         "settings": {
+          "waylandPresence": false,
+          "themePreference": "obsidian",
+          "claudeVilleFollowThread": false,
+          "gitHobotnicaFollowRepo": false,
           "teamRosters": [],
           "favorites": null,
           "providerModelPreferences": null,
@@ -7039,6 +7059,23 @@
     }
   },
   "auxiliary": {
+    "insertDraft": {
+      "kind": "pr_comment",
+      "title": "Review comment",
+      "content": "External review text.",
+      "filePath": "src/main.ts",
+      "lineRange": "4-5",
+      "commitSha": "abc123",
+      "prNumber": 12,
+      "author": "reviewer",
+      "branch": "main",
+      "type": "insertDraft",
+      "source": "githobotnica",
+      "targetThreadId": null,
+      "candidateThreadIds": ["thread-main-1", "thread-subagent-4"],
+      "untrustedExternal": true,
+      "receivedAt": "2026-06-20T12:00:00.000Z"
+    },
     "commandOutputFrames": [
       {
         "kind": "replace",

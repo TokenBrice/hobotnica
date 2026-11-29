@@ -19,6 +19,7 @@ import {
 import { AppStatusBanner } from "./components/AppStatusBanner.tsx";
 import { AuthGate } from "./components/AuthGate.tsx";
 import type { ComposerSubmitPayload } from "./components/Composer.tsx";
+import { GitHobotnicaDraftBanner } from "./components/GitHobotnicaDraftUI.tsx";
 import { NavRail } from "./components/NavRail.tsx";
 import {
   PanelErrorBoundary,
@@ -1137,6 +1138,7 @@ function CockpitWorkspace() {
   const topBanners = (
     <>
       <AppStatusBanner />
+      <GitHobotnicaDraftBanner />
       {errorBanner}
     </>
   );

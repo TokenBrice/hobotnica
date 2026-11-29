@@ -17,7 +17,12 @@ interface UiCommandSubscriber {
 
 export interface CockpitUiCommandHubShape {
   /** Ephemeral: delivers to the most recently focused connected window (falling back to most recently connected), with no replay. */
-  readonly dispatchFocus: (command: CockpitUiCommand) => Effect.Effect<boolean>;
+  readonly dispatchDraft: (
+    command: Extract<CockpitUiCommand, { type: "insertDraft" }>,
+  ) => Effect.Effect<boolean>;
+  readonly dispatchFocus: (
+    command: Extract<CockpitUiCommand, { type: "focus" }>,
+  ) => Effect.Effect<boolean>;
   /** Records window focus recency so subsequent focus commands prefer that window. */
   readonly markWindowFocused: (windowId: string, focusedAtMs?: number) => Effect.Effect<boolean>;
   readonly subscribe: (input?: { readonly windowId?: string }) => Stream.Stream<CockpitUiCommand>;
@@ -50,7 +55,7 @@ export const make = Effect.sync(() => {
   let nextFocusSeq = 1;
   const subscribers = new Map<number, UiCommandSubscriber>();
 
-  const dispatchFocus: CockpitUiCommandHubShape["dispatchFocus"] = (command) =>
+  const dispatch = (command: CockpitUiCommand) =>
     Effect.suspend(() => {
       let target: UiCommandSubscriber | undefined;
       for (const subscriber of subscribers.values()) {
@@ -61,7 +66,7 @@ export const make = Effect.sync(() => {
       if (target === undefined) {
         return Effect.succeed(false);
       }
-      return Queue.offer(target.queue, command).pipe(Effect.as(true));
+      return Queue.offer(target.queue, command);
     });
 
   const markWindowFocused: CockpitUiCommandHubShape["markWindowFocused"] = (
@@ -111,7 +116,8 @@ export const make = Effect.sync(() => {
   const subscriberCount = Effect.sync(() => subscribers.size);
 
   return CockpitUiCommandHub.of({
-    dispatchFocus,
+    dispatchFocus: dispatch,
+    dispatchDraft: dispatch,
     markWindowFocused,
     subscribe,
     subscriberCount,

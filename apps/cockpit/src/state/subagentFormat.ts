@@ -5,6 +5,7 @@ import type {
   WireSubagentPendingAction,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import type { ClaudeVillePortraitMood } from "./claudevillePortraitCache.ts";
 import { formatCompactTokens } from "./cockpitHelpers.ts";
 import { formatDurationMs } from "./elapsedTimer.ts";
 
@@ -34,6 +35,26 @@ export interface AgentStatusDescription {
   readonly isTerminal: boolean;
   readonly isActive: boolean;
   readonly needsOperatorAttention: boolean;
+}
+
+export function deriveAgentPortraitMood(
+  status: Pick<AgentStatusDescription, "kind" | "isActive" | "isTerminal">,
+  role?: string | null,
+): ClaudeVillePortraitMood | undefined {
+  if (status.kind === "paused") return "paused";
+  if (
+    status.kind === "needs_you" ||
+    status.kind === "asked_parent" ||
+    status.kind === "failed" ||
+    status.kind === "interrupted" ||
+    status.kind === "stopped"
+  ) {
+    return "blocked";
+  }
+  if (status.kind === "done") return "done";
+  if (role && /\breview(?:er|ing)?\b/i.test(role)) return "reviewing";
+  if (status.isActive) return "working";
+  return status.isTerminal ? "done" : undefined;
 }
 
 export interface FleetSummaryCounts {

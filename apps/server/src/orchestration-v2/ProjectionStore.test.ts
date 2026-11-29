@@ -12752,6 +12752,46 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           });
         }
 
+        const secretTime = DateTime.add(baseTime, { seconds: 10 });
+        yield* store.apply({
+          id: EventId.make("event:pending-align:secret"),
+          type: "turn-item.updated",
+          threadId: approvalsThreadId,
+          runId: approvalsRunId,
+          occurredAt: secretTime,
+          payload: {
+            id: TurnItemId.make("pending-align-secret"),
+            threadId: approvalsThreadId,
+            runId: approvalsRunId,
+            nodeId: NodeId.make(`node:${approvalsRunId}`),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "waiting",
+            title: null,
+            startedAt: secretTime,
+            completedAt: null,
+            updatedAt: secretTime,
+            type: "secret_request",
+            label: "TOKEN",
+            reason: "Needed to continue",
+            secretStatus: "pending",
+          },
+        });
+        const pending = yield* store.listPendingOperatorActions([approvalsThreadId]);
+        assert.equal(pending.length, 10);
+        assert.deepStrictEqual(
+          pending.find((action) => action.kind === "secret"),
+          {
+            threadId: approvalsThreadId,
+            kind: "secret",
+            id: "pending-align-secret",
+            createdAt: DateTime.formatIso(secretTime),
+          },
+        );
+
         // Case 2: 8 older questions + 1 newer approval -> newer approval takes priority and stays inside the 8-item window.
         const mixedThreadId = ThreadId.make("thread:pending-align:8q-1a");
         const mixedRunId = RunId.make("run:pending-align:8q-1a");
@@ -12815,7 +12855,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ]) {
           assert.isDefined(shell);
           assert.equal(shell?.pendingRuntimeRequest?.id, "req:appr:1");
-          assert.equal(shell?.pendingOperatorActionCount, 9);
+          assert.equal(shell?.pendingOperatorActionCount, 10);
           assert.equal(shell?.pendingOperatorActions?.length, 8);
           assert.equal(shell?.pendingOperatorActions?.[0]?.id, "req:appr:1");
           assert.equal(shell?.pendingOperatorActions?.at(-1)?.id, "req:appr:8");

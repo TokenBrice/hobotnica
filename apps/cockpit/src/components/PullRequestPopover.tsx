@@ -16,6 +16,7 @@ import {
   CircleDot,
   Clock,
   ExternalLink,
+  FolderGit2,
   GitMerge,
   MinusCircle,
   RefreshCw,
@@ -30,6 +31,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 
+import { isGitHobotnicaAvailable } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
 import {
@@ -49,6 +51,9 @@ export interface PullRequestPrimarySnapshotUpdate {
 export interface PullRequestPopoverProps {
   readonly projectId: string;
   readonly links: ReadonlyArray<WireThreadPullRequestLink>;
+  readonly threadId?: string | undefined;
+  readonly worktreePath?: string | null | undefined;
+  readonly branch?: string | null | undefined;
   readonly onClose: (options?: { readonly restoreFocus?: boolean }) => void;
   readonly onPrimarySnapshot?: (snapshot: PullRequestPrimarySnapshotUpdate) => void;
 }
@@ -151,6 +156,9 @@ interface LoadedPullRequestSummary {
 export function PullRequestPopover({
   projectId,
   links,
+  threadId,
+  worktreePath,
+  branch,
   onClose,
   onPrimarySnapshot,
 }: PullRequestPopoverProps) {
@@ -158,6 +166,11 @@ export function PullRequestPopover({
   const getPullRequestChecks = useCockpitStore((state) => state.getPullRequestChecks);
   const runPullRequestAction = useCockpitStore((state) => state.runPullRequestAction);
   const openExternal = useCockpitStore((state) => state.openExternal);
+  const openInEditor = useCockpitStore((state) => state.openInEditor);
+  const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
+  const projectWorkspaceRoot = useCockpitStore(
+    (state) => state.shell.projectsById[projectId]?.workspaceRoot ?? null,
+  );
   const prRefreshGeneration = useCockpitStore((state) => state.prRefreshGeneration);
 
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -609,14 +622,38 @@ export function PullRequestPopover({
 
         <div className="space-y-2 border-t border-[var(--hairline-subtle)] pt-2.5">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <button
-              type="button"
-              onClick={() => void openExternal(detailUrl).catch(() => undefined)}
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              {formatOpenPullRequestLabel(detailUrl)}
-            </button>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void openExternal(detailUrl).catch(() => undefined)}
+                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                {formatOpenPullRequestLabel(detailUrl)}
+              </button>
+              {isGitHobotnicaAvailable(availableEditors) &&
+              (worktreePath ?? projectWorkspaceRoot) !== null ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetCwd = worktreePath ?? projectWorkspaceRoot;
+                    if (!targetCwd) return;
+                    const targetBranch = detailHeadBranch ?? branch ?? undefined;
+                    void openInEditor({
+                      editor: "githobotnica",
+                      cwd: targetCwd,
+                      ...(targetBranch ? { branch: targetBranch } : {}),
+                      prNumber: selectedLink.number,
+                      ...(threadId ? { threadId } : {}),
+                    }).catch(() => undefined);
+                  }}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <FolderGit2 className="h-3 w-3" aria-hidden="true" />
+                  Open in GitHobotnica
+                </button>
+              ) : null}
+            </div>
 
             {detailState === "open" && detailIsDraft ? (
               <button

@@ -780,7 +780,24 @@ export class ServerDrainError extends Schema.TaggedError<ServerDrainError>()("Se
   message: Schema.String,
 }) {}
 
+export const ServerThemeState = Schema.Union([
+  Schema.Struct({
+    active: Schema.Literal("obsidian"),
+    fallbackReason: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    active: Schema.Literal("caelestia"),
+    schemeName: Schema.optionalKey(Schema.String),
+    mode: Schema.Literal("dark"),
+    updatedAt: IsoDateTime,
+    tokens: Schema.Record(Schema.String, Schema.String),
+    htmlRenderTheme: Schema.Record(Schema.String, Schema.String),
+  }),
+]);
+export type ServerThemeState = typeof ServerThemeState.Type;
+
 export const ServerConfig = Schema.Struct({
+  theme: Schema.optionalKey(ServerThemeState),
   buildInfo: Schema.optional(ServerBuildInfo),
   drainState: Schema.optional(ServerDrainState),
   environment: ExecutionEnvironmentDescriptor,

@@ -1,0 +1,184 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as ServerConfig from "../config.ts";
+import * as Settings from "../serverSettings.ts";
+import { make, mapCaelestiaScheme, meetsWcagAa } from "./ThemeSyncService.ts";
+
+const scheme = (surface = "121019", mode = "dark", extraColours = {}) =>
+  JSON.stringify({
+    name: "fixture",
+    mode,
+    colours: {
+      surface,
+      onSurface: "#F2EFF8",
+      primary: "CBBBFA",
+      onPrimary: "#22163D",
+      ...extraColours,
+    },
+  });
+
+it("normalizes Caelestia colors and requires AA contrast for text and controls", () => {
+  expect(meetsWcagAa("ffffff", "#767676", 4.5)).toBe(true);
+  expect(meetsWcagAa("ffffff", "#777777", 4.5)).toBe(false);
+  expect(meetsWcagAa("ffffff", "#949494", 3)).toBe(true);
+  expect(meetsWcagAa("ffffff", "#959595", 3)).toBe(false);
+  expect(meetsWcagAa("var(--foo)", "#ffffff", 3)).toBe(false);
+  expect(mapCaelestiaScheme(scheme())).toMatchObject({
+    active: "caelestia",
+    tokens: { "--surface-canvas": "#121019", "--ink-primary": "#f2eff8" },
+    htmlRenderTheme: { "--background": "#121019", "--foreground": "#f2eff8" },
+  });
+  expect(mapCaelestiaScheme(scheme("121019", "light"))).toEqual({
+    active: "obsidian",
+    fallbackReason: "unsupported_mode",
+  });
+  expect(mapCaelestiaScheme(scheme("575757"))).toEqual({
+    active: "obsidian",
+    fallbackReason: "insufficient_contrast",
+  });
+  expect(mapCaelestiaScheme(scheme("url()"))).toEqual({
+    active: "obsidian",
+    fallbackReason: "invalid_palette",
+  });
+});
+
+it("falls back when the input badge text fails AA over its tint", () => {
+  expect(meetsWcagAa("#808080", "#121019", 4.5)).toBe(true);
+  expect(meetsWcagAa("#808080", "#27262d", 4.5)).toBe(false);
+  expect(
+    mapCaelestiaScheme(
+      scheme("#121019", "dark", { surfaceContainerLow: "#1a1821", secondary: "#808080" }),
+    ),
+  ).toEqual({
+    active: "obsidian",
+    fallbackReason: "insufficient_contrast",
+  });
+});
+
+it.effect(
+  "reloads replaced schemes and directories, validates files, and persists a private background",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-theme-sync-" });
+      const directory = path.join(root, "caelestia");
+      const filename = path.join(directory, "scheme.json");
+      const replacement = path.join(directory, "replacement");
+      const background = path.join(root, "theme-bg");
+      yield* fs.makeDirectory(directory);
+      yield* fs.writeFileString(filename, scheme());
+      const watcherReady = yield* Queue.sliding<void>(1);
+      const changes = yield* Queue.sliding<void>(1);
+      const theme = yield* make({ schemeDirectory: directory }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          watch: (watchedPath, options) =>
+            fs
+              .watch(watchedPath, {
+                ...options,
+                onReady: () => {
+                  expect(watchedPath).toBe(directory);
+                  options?.onReady?.();
+                  Queue.offerUnsafe(watcherReady, undefined);
+                },
+              })
+              .pipe(
+                Stream.tap((event) =>
+                  path.resolve(directory, event.path) === filename
+                    ? Queue.offer(changes, undefined).pipe(Effect.asVoid)
+                    : Effect.void,
+                ),
+              ),
+        }),
+        Effect.provide(
+          Layer.merge(
+            Settings.layerTest({ themePreference: "caelestia" }),
+            ServerConfig.layerTest(root, root),
+          ),
+        ),
+      );
+      yield* Queue.take(watcherReady);
+      const active = yield* theme.changes.pipe(
+        Stream.filter((state) => state.active === "caelestia"),
+        Stream.runHead,
+      );
+      expect(Option.getOrUndefined(active)).toMatchObject({ active: "caelestia" });
+      expect(yield* fs.readFileString(background)).toBe("#121019");
+      expect((yield* fs.stat(background)).mode & 0o777).toBe(0o600);
+
+      yield* fs.writeFileString(replacement, scheme("#14111A"));
+      yield* fs.rename(replacement, filename);
+      yield* Queue.take(changes);
+      yield* TestClock.adjust("150 millis");
+      const changed = yield* theme.changes.pipe(
+        Stream.filter(
+          (state) => state.active === "caelestia" && state.tokens["--surface-canvas"] === "#14111a",
+        ),
+        Stream.runHead,
+      );
+      expect(Option.isSome(changed)).toBe(true);
+      expect(yield* fs.readFileString(background)).toBe("#14111a");
+
+      const target = path.join(root, "valid.json");
+      yield* fs.writeFileString(target, scheme());
+      yield* fs.symlink(target, replacement);
+      yield* fs.rename(replacement, filename);
+      yield* Queue.take(changes);
+      yield* TestClock.adjust("150 millis");
+      const unsafe = yield* theme.changes.pipe(
+        Stream.filter((state) => state.active === "obsidian" && state.fallbackReason === "unsafe"),
+        Stream.runHead,
+      );
+      expect(Option.isSome(unsafe)).toBe(true);
+      expect(yield* fs.exists(background)).toBe(false);
+
+      yield* fs.writeFileString(replacement, " ".repeat(64 * 1024 + 1));
+      yield* fs.rename(replacement, filename);
+      yield* Queue.take(changes);
+      yield* TestClock.adjust("150 millis");
+      const oversized = yield* theme.changes.pipe(
+        Stream.filter(
+          (state) => state.active === "obsidian" && state.fallbackReason === "too_large",
+        ),
+        Stream.runHead,
+      );
+      expect(Option.isSome(oversized)).toBe(true);
+      expect(yield* fs.exists(background)).toBe(false);
+
+      const oldDirectory = path.join(root, "caelestia-old");
+      const newDirectory = path.join(root, "caelestia-new");
+      yield* fs.makeDirectory(newDirectory);
+      yield* fs.writeFileString(path.join(newDirectory, "scheme.json"), scheme());
+      yield* fs.rename(directory, oldDirectory);
+      yield* fs.rename(newDirectory, directory);
+      yield* theme.changes.pipe(
+        Stream.filter((state) => state.active === "caelestia"),
+        Stream.runHead,
+      );
+
+      yield* fs.writeFileString(replacement, scheme("#14111A"));
+      yield* fs.rename(replacement, filename);
+      yield* Queue.take(changes);
+      yield* TestClock.adjust("150 millis");
+      const afterReplacement = yield* theme.changes.pipe(
+        Stream.filter(
+          (state) => state.active === "caelestia" && state.tokens["--surface-canvas"] === "#14111a",
+        ),
+        Stream.runHead,
+      );
+      expect(Option.isSome(afterReplacement)).toBe(true);
+      expect(yield* fs.exists(path.join(oldDirectory, "scheme.json"))).toBe(true);
+      expect(yield* fs.readFileString(background)).toBe("#14111a");
+    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);

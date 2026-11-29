@@ -1203,11 +1203,16 @@ export type WireEditorId =
   | "rubymine"
   | "rustrover"
   | "webstorm"
+  | "githobotnica"
   | "file-manager";
 
 export interface WireLaunchEditorInput {
   readonly cwd: string;
   readonly editor: WireEditorId;
+  readonly branch?: string;
+  readonly prNumber?: number;
+  readonly threadId?: string;
+  readonly noFocus?: boolean;
   readonly position?: {
     readonly line?: number;
     readonly column?: number;
@@ -4333,6 +4338,10 @@ export interface WireServerSettings {
   readonly compactIdleThreads: boolean | "onReturn" | "beforeCacheExpires" | "off";
   readonly idleCompaction?: "onReturn" | "beforeCacheExpires" | "off";
   readonly snoozeLimitedThreads: boolean;
+  readonly waylandPresence?: boolean;
+  readonly themePreference?: "obsidian" | "caelestia";
+  readonly claudeVilleFollowThread?: boolean;
+  readonly gitHobotnicaFollowRepo?: boolean;
   readonly autoResumeLimitedThreads: boolean;
   readonly snoozePresets: ReadonlyArray<WireSnoozePresetSetting>;
   readonly hiddenThreadTags: ReadonlyArray<string>;
@@ -4463,6 +4472,10 @@ export interface WireClientServerSettingsPatch {
   readonly idleCompaction?: "onReturn" | "beforeCacheExpires" | "off";
   readonly sidebarAutoSettleKeepPullRequests?: boolean;
   readonly sidebarAutoSettleOnMerge?: boolean;
+  readonly waylandPresence?: boolean;
+  readonly themePreference?: "obsidian" | "caelestia";
+  readonly claudeVilleFollowThread?: boolean;
+  readonly gitHobotnicaFollowRepo?: boolean;
   readonly autoResumeLimitedThreads?: boolean;
   readonly snoozeLimitedThreads?: boolean;
   readonly snoozePresets?: ReadonlyArray<WireSnoozePresetSetting>;
@@ -4545,7 +4558,19 @@ export interface WireServerDrainState {
   readonly reason: string | null;
 }
 
+export type WireServerTheme =
+  | { readonly active: "obsidian"; readonly fallbackReason?: string }
+  | {
+      readonly active: "caelestia";
+      readonly schemeName?: string;
+      readonly mode: "dark";
+      readonly updatedAt: WireIsoDateTime;
+      readonly tokens: Readonly<Record<string, string>>;
+      readonly htmlRenderTheme: Readonly<Record<string, string>>;
+    };
+
 export interface WireServerConfig {
+  readonly theme?: WireServerTheme;
   readonly buildInfo?: WireServerBuildInfo;
   readonly drainState?: WireServerDrainState;
   readonly environment: WireExecutionEnvironmentDescriptor;
@@ -5056,6 +5081,7 @@ export interface WireSubagentTelemetryEntry {
   readonly failureClass?: string | null;
   readonly startedAtMs: number;
   readonly updatedAtMs: number;
+  readonly lastTurnActivityAtMs?: number;
   readonly completedAtMs: number | null;
   readonly supersedes?: string | null;
 }
@@ -5129,6 +5155,7 @@ export interface WireOrchestrationV2GetThreadSubagentsResult {
 }
 
 export interface WireClaudeVilleFocusInput {
+  readonly mode?: "follow";
   readonly threadId?: string;
   readonly subagentId?: string;
   readonly nativeSessionId?: string;
@@ -5144,17 +5171,45 @@ export interface WireClaudeVilleFocusResult {
 }
 
 export interface WireCockpitFocusRequest {
+  readonly mode?: "follow";
   readonly threadId: string;
   readonly subagentId?: string | null;
   readonly childThreadId?: string | null;
 }
 
 export interface WireCockpitUiCommand {
+  readonly mode?: "follow";
   readonly type: "focus";
   readonly threadId: string;
   readonly subagentId?: string | null;
   readonly childThreadId?: string | null;
   readonly issuedAtMs: number;
+}
+
+export interface WireCockpitUiInsertDraftCommand {
+  readonly type: "insertDraft";
+  readonly source: "githobotnica";
+  readonly targetThreadId: string | null;
+  readonly candidateThreadIds: ReadonlyArray<string>;
+  readonly title: string;
+  readonly content: string;
+  readonly kind: "diff_hunk" | "commit" | "pr_comment";
+  readonly filePath?: string;
+  readonly lineRange?: string;
+  readonly commitSha?: string;
+  readonly prNumber?: number;
+  readonly author?: string;
+  readonly branch?: string;
+  readonly untrustedExternal: boolean;
+  readonly receivedAt: WireIsoDateTime;
+}
+
+// The pre-Phase 5 Cockpit focus decoder consumes WireCockpitUiCommand directly.
+export type WireCockpitUiCommandEvent = WireCockpitUiCommand | WireCockpitUiInsertDraftCommand;
+
+export interface WireIntegrationsFollowThreadResult {
+  readonly claudeVille: "disabled" | "focused" | "unreachable" | "rejected";
+  readonly gitHobotnica: "disabled" | "followed" | "unreachable" | "rejected";
 }
 
 export interface WireCockpitSubscribeUiCommandsInput {
@@ -5471,6 +5526,11 @@ export interface WireWsUnaryRpcMap {
     readonly response: WireClaudeVilleFocusResult;
     readonly stream: false;
   };
+  readonly "integrations.followThread": {
+    readonly payload: { readonly threadId: string };
+    readonly response: WireIntegrationsFollowThreadResult;
+    readonly stream: false;
+  };
 }
 
 /** All 10 mounted streaming WS RPC endpoints. */
@@ -5522,7 +5582,7 @@ export interface WireWsStreamRpcMap {
   };
   readonly "cockpit.subscribeUiCommands": {
     readonly payload: WireCockpitSubscribeUiCommandsInput;
-    readonly response: WireCockpitUiCommand;
+    readonly response: WireCockpitUiCommandEvent;
     readonly stream: true;
   };
 }

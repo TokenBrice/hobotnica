@@ -1306,7 +1306,7 @@ describe("layerClaudeVillePortraitRoutes", () => {
         const portraitRes = yield* Effect.promise(() =>
           handler(
             new Request(
-              `http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?provider=claudeAgent&model=claude-sonnet-4-5&effort=high&size=32&ignored=secret`,
+              `http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?provider=claudeAgent&model=claude-sonnet-4-5&effort=high&size=32&mood=reviewing&ignored=secret`,
               {
                 headers: {
                   host: "127.0.0.1:3873",
@@ -1330,13 +1330,14 @@ describe("layerClaudeVillePortraitRoutes", () => {
         expect(lastUpstream.searchParams.get("provider")).toBe("claude");
         expect(lastUpstream.searchParams.get("size")).toBe("32");
         expect(lastUpstream.searchParams.get("ignored")).toBeNull();
+        expect(lastUpstream.searchParams.get("mood")).toBe("reviewing");
 
         // 6. If-None-Match -> 304 Not Modified (both exact and weak ETag match)
         for (const ifNoneMatch of ['"portrait-v42-claude-32"', 'W/"portrait-v42-claude-32"']) {
           const notModified = yield* Effect.promise(() =>
             handler(
               new Request(
-                `http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?provider=claudeAgent&model=claude-sonnet-4-5&effort=high&size=32`,
+                `http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?provider=claudeAgent&model=claude-sonnet-4-5&effort=high&size=32&mood=reviewing`,
                 {
                   headers: {
                     host: "127.0.0.1:3873",
@@ -1351,6 +1352,17 @@ describe("layerClaudeVillePortraitRoutes", () => {
           expect(notModified.headers.get("etag")).toBe('"portrait-v42-claude-32"');
           expect(yield* Effect.promise(() => notModified.text())).toBe("");
         }
+
+        const unknownMood = yield* Effect.promise(() =>
+          handler(
+            new Request(
+              `http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?provider=claudeAgent&size=32&mood=other`,
+              { headers: { host: "127.0.0.1:3873", authorization: `Bearer ${ownerToken}` } },
+            ),
+          ),
+        );
+        expect(unknownMood.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("mood")).toBeNull();
 
         // 7. Control chars in query -> 404 without upstream fetch; upstream 404 -> 404; upstream 503 -> 503
         const upstreamCountBeforeInvalid = upstreamUrls.length;

@@ -157,6 +157,7 @@ function layerProjectionStore(
       readShellSnapshot: () => Effect.die("unused readShellSnapshot"),
       getVerificationFailures: () => Effect.die("unused getVerificationFailures"),
       getVerifiedTree: () => Effect.die("unused getVerifiedTree"),
+      listPendingOperatorActions: () => Effect.die("unused listPendingOperatorActions"),
       getThreadShell: () => Effect.die("unused getThreadShell"),
       getForkSourceRunIds: () => Effect.die("unused getForkSourceRunIds"),
       getThreadTitles: () => Effect.die("unused getThreadTitles"),

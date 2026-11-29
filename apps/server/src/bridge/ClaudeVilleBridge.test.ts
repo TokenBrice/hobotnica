@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
 import {
   NodeId,
   ProviderDriverKind,
@@ -110,6 +110,41 @@ function listenLoopback(
     });
   });
 }
+
+it("pins additive ClaudeVille v1 fields without deriving turn activity from metadata", () => {
+  const [snapshot] = ClaudeVilleBridge.chunkTelemetrySnapshot({
+    snapshotId: "phase-5",
+    serverTimeMs: 1_700_000_000_080,
+    entries: [
+      makeEntry(1, "reviewing", {
+        rosterName: "Core\u202E Review\u0000",
+        role: "Reviewer",
+        lastTurnActivityAtMs: 1_700_000_000_025,
+        updatedAtMs: 1_700_000_000_071,
+      }),
+    ],
+  });
+  assert.equal(snapshot?.protocol, "hobotnica-telemetry.v1");
+  const agent = snapshot?.agents[0];
+  assert.deepEqual(
+    {
+      teamName: agent?.teamName,
+      lastTurnActivityAtMs: agent?.lastTurnActivityAtMs,
+      updatedAtMs: agent?.updatedAtMs,
+      mood: agent?.mood,
+    },
+    {
+      teamName: "Core Review",
+      lastTurnActivityAtMs: 1_700_000_000_025,
+      updatedAtMs: 1_700_000_000_071,
+      mood: "reviewing",
+    },
+  );
+  assert.equal(
+    ClaudeVilleBridge.toClaudeVilleAgentPayload(makeEntry(2)).lastTurnActivityAtMs,
+    undefined,
+  );
+});
 
 describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
   it("restricts ClaudeVille base URL strictly to loopback HTTP origins and defaults push to opt-in", () => {
@@ -518,6 +553,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
         // claudeville.focus -> 200 focused (normalized provider), 200 focused:false -> unreachable, 404 rejected, 307 unreachable, network error unreachable
         const okRes = yield* bridge.focus({
           threadId: ThreadId.make("t-1"),
+          mode: "follow",
           nativeSessionId: "native-1",
           provider: "claudeAgent",
         });
@@ -525,6 +561,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
         assert.equal(focusRequests[0]?.url, "http://127.0.0.1:4000/api/focus");
         assert.equal(focusRequests[0]?.auth, `Bearer ${diskToken}`);
         assert.equal((focusRequests[0]?.body as Record<string, unknown>)?.provider, "claude");
+        assert.equal((focusRequests[0]?.body as Record<string, unknown>)?.mode, "follow");
 
         focusResponseBody = { ok: true, focused: false };
         const noConnectedWindowRes = yield* bridge.focus({ threadId: ThreadId.make("t-1") });
@@ -705,7 +742,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
 
         assert.equal(yield* Queue.size(win1Queue), 0);
         const received = yield* Queue.take(win2Queue);
-        assert.equal(received.type, "focus");
+        assert(received.type === "focus");
         assert.equal(received.threadId, "thread-live");
         assert.equal(received.subagentId, "sub-42");
         assert.equal(received.childThreadId, "thread-child-42");
@@ -714,6 +751,14 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
         yield* TestClock.adjust(50);
         assert.isTrue(yield* uiCommands.markWindowFocused("win-1"));
         assert.isFalse(yield* uiCommands.markWindowFocused("win-missing"));
+        const focusDispatch = yield* Effect.acquireRelease(
+          Effect.sync(() => vi.spyOn(HyprlandFocus, "triggerHyprlandFocus")),
+          (spy) =>
+            Effect.sync(() => {
+              spy.mockRestore();
+            }),
+        );
+        const focusRequestsBeforeCallback = focusRequests.length;
         const deliveredToWin1 = yield* Effect.promise(() =>
           handler(
             new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
@@ -723,14 +768,19 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
                 authorization: `Bearer ${diskToken}`,
                 "content-type": "application/json",
               },
-              body: JSON.stringify({ threadId: "thread-focused-win1" }),
+              body: JSON.stringify({ threadId: "thread-focused-win1", mode: "follow" }),
             }),
           ),
         );
         assert.equal(deliveredToWin1.status, 200);
         yield* TestClock.adjust(0);
         assert.equal(yield* Queue.size(win2Queue), 0);
-        assert.equal((yield* Queue.take(win1Queue)).threadId, "thread-focused-win1");
+        const followed = yield* Queue.take(win1Queue);
+        assert(followed.type === "focus");
+        assert.equal(followed.threadId, "thread-focused-win1");
+        assert.equal(followed.mode, "follow");
+        assert.equal(focusRequests.length, focusRequestsBeforeCallback);
+        assert.equal(focusDispatch.mock.calls.length, 0);
 
         // 7. Live 0600 token-file revocation: loosening perms, replacing with symlink, or deleting file immediately invalidates verifyBridgeToken & POST /api/cockpit/focus!
         NodeFS.chmodSync(expectedTokenPath, 0o644);

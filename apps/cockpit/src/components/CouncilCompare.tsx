@@ -41,7 +41,11 @@ import {
 } from "../state/fleetReducer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { detectWorkingSetCollisions, formatCompactModelEffort } from "../state/subagentDetails.ts";
-import { describeAgentStatus, type AgentStatusDescription } from "../state/subagentFormat.ts";
+import {
+  deriveAgentPortraitMood,
+  describeAgentStatus,
+  type AgentStatusDescription,
+} from "../state/subagentFormat.ts";
 import { HALF_TILE_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
@@ -812,6 +816,7 @@ export function CouncilCompare({
                           threadId={seat.entry.childThreadId ?? seat.entry.owningThreadId}
                           nativeSessionId={seat.entry.nativeSessionId}
                           subagentId={seat.entry.subagentId}
+                          mood={deriveAgentPortraitMood(seat.status, seat.entry.role)}
                           size={20}
                           fallbackIconSize={12}
                           framed={true}
@@ -978,6 +983,7 @@ export function CouncilCompare({
                       threadId={seat.entry.childThreadId ?? seat.entry.owningThreadId}
                       nativeSessionId={seat.entry.nativeSessionId}
                       subagentId={seat.entry.subagentId}
+                      mood={deriveAgentPortraitMood(seat.status, seat.entry.role)}
                       size={20}
                       fallbackIconSize={12}
                       framed={true}

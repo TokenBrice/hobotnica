@@ -1,6 +1,3 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- uses lstatSync/openSync(O_NOFOLLOW)/fstatSync to validate private 0600 token files without following symlinks.
-import * as NodeFS from "node:fs";
-
 import {
   SUBAGENT_PLAN_STEPS_MAX_ENTRIES,
   SUBAGENT_PLAN_STEP_TEXT_MAX_CHARS,
@@ -30,8 +27,13 @@ import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SubagentActivityHub from "../orchestration-v2/SubagentActivityHub.ts";
+import {
+  inspectPrivateTokenFile,
+  readValidatedPrivateTokenFile,
+} from "../security/privateTokenFile.ts";
 import { base64UrlEncode, timingSafeEqualStrings } from "../security/utils.ts";
 import { forkParked } from "../serverActivation.ts";
+import { sanitizeExternalText } from "./externalText.ts";
 
 export const DEFAULT_CLAUDEVILLE_BASE_URL = "http://127.0.0.1:4000";
 export const CLAUDEVILLE_PROTOCOL_VERSION = "hobotnica-telemetry.v1";
@@ -51,7 +53,6 @@ const CLAUDEVILLE_BRIDGE_PENDING_ACTIONS_MAX_ENTRIES = 16;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const LEVEL_05_HOOK_PROVIDERS = new Set(["claude", "codex", "antigravity"]);
-const MAX_TOKEN_FILE_BYTES = 4096;
 const FOCUS_TIMEOUT_MS = 2_000;
 const PUSH_TIMEOUT_MS = 2_000;
 const PORTRAIT_TIMEOUT_MS = 1_500;
@@ -78,6 +79,27 @@ const TOKEN_BYTES = 32;
 export type ClaudeVilleBridgeMode = "dev" | "prod";
 export type ClaudeVilleTurnState = "working" | "tool_pending" | "awaiting_input" | "unknown";
 
+const claudeVilleMoods = ["working", "reviewing", "blocked", "paused", "done"] as const;
+type ClaudeVilleMood = (typeof claudeVilleMoods)[number];
+
+export function isClaudeVilleMood(value: unknown): value is ClaudeVilleMood {
+  return claudeVilleMoods.some((mood) => mood === value);
+}
+
+function moodForEntry(entry: SubagentTelemetryEntry): ClaudeVilleMood {
+  if (entry.workState === "paused") return "paused";
+  if (
+    entry.pendingActions.length > 0 ||
+    entry.phase === "awaiting_approval" ||
+    entry.phase === "failed" ||
+    entry.phase === "interrupted"
+  )
+    return "blocked";
+  if (entry.phase === "completed") return "done";
+  if (/\breview(?:er|ing)?\b/i.test(entry.role ?? "")) return "reviewing";
+  return "working";
+}
+
 export interface ClaudeVilleAgentWirePayload {
   readonly key: string;
   readonly subagentId: string;
@@ -86,7 +108,9 @@ export interface ClaudeVilleAgentWirePayload {
   readonly childThreadId: string | null;
   readonly origin: SubagentTelemetryEntry["origin"];
   readonly waveId: string | null;
-  readonly teamName: null;
+  readonly teamName: string | null;
+  readonly lastTurnActivityAtMs?: number;
+  readonly mood?: ClaudeVilleMood;
   readonly supersedes: string | null;
   readonly role: string | null;
   readonly title: string | null;
@@ -141,6 +165,7 @@ export interface ClaudeVilleHeartbeatEnvelope extends ClaudeVilleEnvelopeMeta {
 }
 
 export interface ClaudeVillePortraitQuery {
+  readonly mood?: ClaudeVilleMood;
   readonly model?: string;
   readonly provider?: string;
   readonly effort?: string;
@@ -289,6 +314,7 @@ function normalizePortraitQuery(query: ClaudeVillePortraitQuery): string | null 
   const size: 32 | 64 = query.size === 32 ? 32 : 64;
 
   const params = new URLSearchParams();
+  if (isClaudeVilleMood(query.mood)) params.set("mood", query.mood);
   if (model.value !== undefined) params.set("model", model.value);
   if (normalizedProvider !== undefined) params.set("provider", normalizedProvider);
   if (effort.value !== undefined) params.set("effort", effort.value);
@@ -438,7 +464,11 @@ export function toClaudeVilleAgentPayload(
     childThreadId: boundNullableString(entry.childThreadId, CLAUDEVILLE_BRIDGE_ID_MAX_CHARS),
     origin: entry.origin,
     waveId: boundNullableString(entry.waveId, CLAUDEVILLE_BRIDGE_ID_MAX_CHARS),
-    teamName: null,
+    teamName: sanitizeExternalText(entry.rosterName ?? "", 64).trim() || null,
+    ...(entry.lastTurnActivityAtMs === undefined
+      ? {}
+      : { lastTurnActivityAtMs: entry.lastTurnActivityAtMs }),
+    mood: moodForEntry(entry),
     supersedes: boundNullableString(entry.supersedes, CLAUDEVILLE_BRIDGE_ID_MAX_CHARS),
     role: boundNullableString(entry.role, CLAUDEVILLE_BRIDGE_ROLE_MAX_CHARS),
     title: boundNullableString(entry.title, CLAUDEVILLE_BRIDGE_TITLE_MAX_CHARS),
@@ -682,114 +712,6 @@ export function resolveDefaultPushEnabled(env: {
   readonly bridgeFlag: string | undefined;
 }): boolean {
   return env.bridgeFlag?.trim() === "1";
-}
-
-type PrivateTokenFileInspection =
-  | { readonly status: "valid"; readonly token: string }
-  | { readonly status: "missing" }
-  | { readonly status: "unsafe"; readonly reason: string };
-
-function inspectPrivateTokenFile(
-  tokenPath: string,
-  options: {
-    readonly platform: NodeJS.Platform;
-    readonly uid: number | undefined;
-  },
-): PrivateTokenFileInspection {
-  let lstat: NodeFS.Stats;
-  try {
-    lstat = NodeFS.lstatSync(tokenPath);
-  } catch (error: unknown) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      (error as { readonly code?: unknown }).code === "ENOENT"
-    ) {
-      return { status: "missing" };
-    }
-    return {
-      status: "unsafe",
-      reason: error instanceof Error ? error.message : String(error),
-    };
-  }
-
-  if (lstat.isSymbolicLink()) {
-    return { status: "unsafe", reason: "token path must not be a symlink" };
-  }
-  if (!lstat.isFile()) {
-    return { status: "unsafe", reason: "token path must be a regular file" };
-  }
-  if (options.platform !== "win32") {
-    if ((lstat.mode & 0o077) !== 0) {
-      return { status: "unsafe", reason: "token file permissions must be 0600" };
-    }
-    if (options.uid !== undefined && lstat.uid !== options.uid) {
-      return { status: "unsafe", reason: "token file must be owned by the current user" };
-    }
-  }
-  if (lstat.size <= 0 || lstat.size > MAX_TOKEN_FILE_BYTES) {
-    return {
-      status: "unsafe",
-      reason: `token file size must be between 1 and ${MAX_TOKEN_FILE_BYTES} bytes`,
-    };
-  }
-
-  const openFlags = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0);
-  let fd: number | undefined;
-  try {
-    fd = NodeFS.openSync(tokenPath, openFlags);
-    const fdStat = NodeFS.fstatSync(fd);
-    if (!fdStat.isFile()) {
-      return { status: "unsafe", reason: "token path must be a regular file" };
-    }
-    if (options.platform !== "win32") {
-      if ((fdStat.mode & 0o077) !== 0) {
-        return { status: "unsafe", reason: "token file permissions must be 0600" };
-      }
-      if (options.uid !== undefined && fdStat.uid !== options.uid) {
-        return { status: "unsafe", reason: "token file must be owned by the current user" };
-      }
-    }
-    if (fdStat.size <= 0 || fdStat.size > MAX_TOKEN_FILE_BYTES) {
-      return {
-        status: "unsafe",
-        reason: `token file size must be between 1 and ${MAX_TOKEN_FILE_BYTES} bytes`,
-      };
-    }
-    const token = NodeFS.readFileSync(fd, "utf8").trim();
-    if (token.length === 0) {
-      return { status: "unsafe", reason: "token file must not be empty" };
-    }
-    return { status: "valid", token };
-  } catch (error: unknown) {
-    return {
-      status: "unsafe",
-      reason: error instanceof Error ? error.message : String(error),
-    };
-  } finally {
-    if (fd !== undefined) {
-      try {
-        NodeFS.closeSync(fd);
-      } catch {
-        // Ignore close failure on already-failed descriptor.
-      }
-    }
-  }
-}
-
-export function readValidatedPrivateTokenFile(
-  tokenPath: string,
-  options?: {
-    readonly platform?: NodeJS.Platform;
-    readonly uid?: number | undefined;
-  },
-): string | null {
-  const inspection = inspectPrivateTokenFile(tokenPath, {
-    platform: options?.platform ?? HostProcess.Platform.defaultValue(),
-    uid: options && "uid" in options ? options.uid : HostProcess.UserId.defaultValue(),
-  });
-  return inspection.status === "valid" ? inspection.token : null;
 }
 
 const loadOrCreateBridgeToken = Effect.fn("ClaudeVilleBridge.loadOrCreateBridgeToken")(function* (
@@ -1350,6 +1272,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     const sessionId = input.nativeSessionId ?? input.threadId ?? input.subagentId;
     const normalizedProvider = normalizeClaudeVilleProvider(input.provider);
     const body = {
+      ...(input.mode === undefined ? {} : { mode: input.mode }),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(input.nativeSessionId === undefined ? {} : { nativeSessionId: input.nativeSessionId }),
       ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
@@ -1365,6 +1288,9 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
       };
     }
     if (result.status >= 200 && result.status < 300) {
+      if (input.mode === "follow" && result.json?.followed === true) {
+        return { ok: true, status: "focused" as const };
+      }
       if (result.json?.focused === false) {
         return {
           ok: false,

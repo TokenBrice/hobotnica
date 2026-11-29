@@ -2,11 +2,15 @@ import { useEffect, useRef, useState } from "react";
 
 import {
   buildClaudeVillePortraitUrl,
+  isClaudeVillePortraitMood,
   notifyClaudeVillePortraitLoadError,
   useClaudeVillePortraitStatus,
+  type ClaudeVillePortraitMood,
 } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { ProviderIcon } from "./ProviderIcons.tsx";
+
+export const PORTRAIT_MOOD_DWELL_MS = 1_500;
 
 const HIGH_PRIORITY_STATUS_COLORS = new Set([
   "var(--status-needs-you)",
@@ -22,6 +26,7 @@ export interface AgentPortraitProps {
   readonly threadId?: string | null | undefined;
   readonly nativeSessionId?: string | null | undefined;
   readonly subagentId?: string | null | undefined;
+  readonly mood?: ClaudeVillePortraitMood | null | undefined;
   readonly size?: number | undefined;
   readonly fallbackIconSize?: number | undefined;
   readonly dimmed?: boolean | undefined;
@@ -41,6 +46,7 @@ export function AgentPortrait({
   threadId,
   nativeSessionId,
   subagentId,
+  mood,
   size = 24,
   fallbackIconSize,
   dimmed = false,
@@ -56,33 +62,75 @@ export function AgentPortrait({
   );
   const portraitStatus = useClaudeVillePortraitStatus(showClaudeVillePortraits);
 
-  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
-  const [failedKey, setFailedKey] = useState<string | null>(null);
-
   const requestSize: 32 | 64 = size > 32 ? 64 : 32;
   const innerSize = framed ? Math.max(1, size - 2) : size;
   const usePixelatedRendering =
     innerSize >= requestSize ? innerSize % requestSize === 0 : requestSize % innerSize === 0;
 
-  const candidateUrl =
-    showClaudeVillePortraits && portraitStatus.available && portraitStatus.checked
-      ? buildClaudeVillePortraitUrl({
-          provider,
-          model,
-          effort,
-          threadId,
-          nativeSessionId,
-          subagentId,
-          size: requestSize,
-          assetVersion: portraitStatus.assetVersion,
-        })
-      : null;
+  const normalizedMood = isClaudeVillePortraitMood(mood) ? mood : undefined;
+  const identityKey = `${provider ?? ""}\u0000${model ?? ""}\u0000${effort ?? ""}\u0000${threadId ?? ""}\u0000${nativeSessionId ?? ""}\u0000${subagentId ?? ""}\u0000${requestSize}`;
+
+  const [settledMoodState, setSettledMoodState] = useState<{
+    readonly identityKey: string;
+    readonly mood: ClaudeVillePortraitMood | undefined;
+  }>(() => ({ identityKey, mood: normalizedMood }));
+  const [displayedPortrait, setDisplayedPortrait] = useState<{
+    readonly identityKey: string;
+    readonly url: string;
+  } | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+
+  const effectiveSettledMood =
+    settledMoodState.identityKey === identityKey ? settledMoodState.mood : normalizedMood;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- applies 1500 ms dwell before requesting a new mood portrait so transient mood flips never churn requests
+  useEffect(() => {
+    if (settledMoodState.identityKey !== identityKey) {
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (!cancelled) {
+          setSettledMoodState({ identityKey, mood: normalizedMood });
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (settledMoodState.mood === normalizedMood) return;
+    const timer = setTimeout(() => {
+      setSettledMoodState({ identityKey, mood: normalizedMood });
+    }, PORTRAIT_MOOD_DWELL_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [identityKey, normalizedMood, settledMoodState.identityKey, settledMoodState.mood]);
+
+  const portraitsActive =
+    showClaudeVillePortraits && portraitStatus.available && portraitStatus.checked;
+  const candidateUrl = portraitsActive
+    ? buildClaudeVillePortraitUrl({
+        provider,
+        model,
+        effort,
+        threadId,
+        nativeSessionId,
+        subagentId,
+        mood: effectiveSettledMood,
+        size: requestSize,
+        assetVersion: portraitStatus.assetVersion,
+      })
+    : null;
   const candidateKey =
     candidateUrl !== null ? `${candidateUrl}#${portraitStatus.statusEpoch}` : null;
 
-  const isFailed = candidateKey !== null && failedKey === candidateKey;
-  const isReady = candidateUrl !== null && loadedUrl === candidateUrl && !isFailed;
-  const needsPreload = candidateUrl !== null && !isReady && !isFailed;
+  // Keep the last loaded portrait visible for this identity during mood or assetVersion preloads.
+  const visibleUrl =
+    portraitsActive && displayedPortrait !== null && displayedPortrait.identityKey === identityKey
+      ? displayedPortrait.url
+      : null;
+  const isCandidateFailed = candidateKey !== null && failedKey === candidateKey;
+  const isReady = visibleUrl !== null;
+  const needsPreload = candidateUrl !== null && candidateUrl !== visibleUrl && !isCandidateFailed;
 
   const lastReportedReadyRef = useRef<boolean | null>(null);
 
@@ -120,15 +168,15 @@ export function AgentPortrait({
       className={containerClasses}
       style={{ width: size, height: size }}
     >
-      {isReady && candidateUrl !== null ? (
+      {visibleUrl !== null ? (
         <img
-          src={candidateUrl}
+          src={visibleUrl}
           alt=""
           style={{ imageRendering: usePixelatedRendering ? "pixelated" : "auto" }}
           className="h-full w-full object-contain"
           onError={() => {
-            setFailedKey(candidateKey);
-            setLoadedUrl((prev) => (prev === candidateUrl ? null : prev));
+            setFailedKey(`${visibleUrl}#${portraitStatus.statusEpoch}`);
+            setDisplayedPortrait((prev) => (prev?.url === visibleUrl ? null : prev));
             notifyClaudeVillePortraitLoadError();
           }}
         />
@@ -147,12 +195,13 @@ export function AgentPortrait({
           alt=""
           className="hidden"
           onLoad={() => {
-            setLoadedUrl(candidateUrl);
+            setDisplayedPortrait({ identityKey, url: candidateUrl });
             setFailedKey((prev) => (prev === candidateKey ? null : prev));
           }}
           onError={() => {
             setFailedKey(candidateKey);
-            setLoadedUrl((prev) => (prev === candidateUrl ? null : prev));
+            // Keep any previously loaded portrait for this identity visible instead of flashing fallback.
+            setDisplayedPortrait((prev) => (prev?.url === candidateUrl ? null : prev));
             notifyClaudeVillePortraitLoadError();
           }}
         />

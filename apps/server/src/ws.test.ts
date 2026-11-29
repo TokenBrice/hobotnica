@@ -153,6 +153,39 @@ it.effect("resends late editors without rolling back updates already sent", () =
   }),
 );
 
+it.effect("publishes live themes in config snapshots without reverting the current settings", () =>
+  Effect.gen(function* () {
+    const settingsSent = yield* Deferred.make<void>();
+    const theme = {
+      active: "obsidian" as const,
+      fallbackReason: "unsafe",
+    };
+    const events = yield* withLateConfigDiscovery(
+      snapshotConfig({ theme: { active: "obsidian" } }),
+      Stream.make(settingsUpdated({ themePreference: "caelestia" })),
+      {
+        resolveAvailableEditors: () => Effect.succeed([]),
+        resolveFileManagerRevealKind: () => Effect.undefined,
+      },
+      Stream.empty,
+      Stream.fromEffect(Deferred.await(settingsSent).pipe(Effect.as(theme))),
+    ).pipe(
+      Stream.tap((event) =>
+        event.type === "settingsUpdated" ? Deferred.succeed(settingsSent, undefined) : Effect.void,
+      ),
+      Stream.runCollect,
+    );
+    assert.deepEqual(
+      Array.from(events).map((event) => event.type),
+      ["settingsUpdated", "snapshot"],
+    );
+    const updated = Array.from(events)[1];
+    assert(updated?.type === "snapshot");
+    assert.deepEqual(updated.config.theme, theme);
+    assert.equal(updated.config.settings.themePreference, "caelestia");
+  }),
+);
+
 it.effect("resolves editors and reveal kind side by side", () =>
   Effect.gen(function* () {
     const discovery = yield* resolveOpenDiscoveryForConfig({

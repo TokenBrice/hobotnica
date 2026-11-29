@@ -70,6 +70,7 @@ import {
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { GitHobotnicaDraftStrip } from "./GitHobotnicaDraftUI.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 
 const SUPPORTS_FIELD_SIZING_CONTENT =
@@ -1126,6 +1127,13 @@ export const Composer = memo(function Composer({
               </button>
             ) : null}
           </div>
+        ) : null}
+
+        {threadId !== null ? (
+          <GitHobotnicaDraftStrip
+            threadId={threadId}
+            onInserted={() => textareaRef.current?.focus()}
+          />
         ) : null}
 
         {composerError ? (

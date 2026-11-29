@@ -672,6 +672,14 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  readonly listPendingOperatorActions: (threadIds: ReadonlyArray<ThreadId>) => Effect.Effect<
+    ReadonlyArray<
+      Pick<OrchestrationV2PendingOperatorAction, "kind" | "id" | "createdAt"> & {
+        readonly threadId: ThreadId;
+      }
+    >,
+    ProjectionStoreV2Error
+  >;
   /** The thread whose current guest share has this id. Scans thread rows; only redeem uses it. */
   readonly findGuestShareThreadId: (
     shareId: GuestShareId,
@@ -9704,7 +9712,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         GROUP BY s.thread_id
       `;
 
-    const selectShellPendingOperatorActions = (threadIds: ReadonlyArray<ThreadId>) =>
+    const selectShellPendingOperatorActions = (
+      threadIds: ReadonlyArray<ThreadId>,
+      includeSummaries = true,
+    ) =>
       sql<ShellPendingOperatorActionRow>`
         SELECT
           req.thread_id AS thread_id,
@@ -9712,7 +9723,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           req.runtime_request_id AS action_id,
           req.kind AS request_kind,
           req.created_at AS created_at,
-          (
+          ${
+            includeSummaries
+              ? sql`(
             SELECT ti.payload_json
             FROM orchestration_v2_projection_turn_items ti
               INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
@@ -9722,7 +9735,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               AND ${displayJsonField("ti.payload_json", "$.requestId")} = req.runtime_request_id
             ORDER BY ti.updated_at DESC, ti.turn_item_id DESC
             LIMIT 1
-          ) AS item_payload_json
+          )`
+              : sql`NULL`
+          } AS item_payload_json
         FROM orchestration_v2_projection_runtime_requests req
         JOIN orchestration_v2_projection_threads t ON t.thread_id = req.thread_id
         WHERE req.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
@@ -9741,7 +9756,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             CASE WHEN json_valid(secret.payload_json) THEN json_extract(secret.payload_json, '$.startedAt') END,
             secret.updated_at
           ) AS created_at,
-          secret.payload_json AS item_payload_json
+          ${includeSummaries ? sql`secret.payload_json` : sql`NULL`} AS item_payload_json
         FROM orchestration_v2_projection_runs r
           INDEXED BY orchestration_v2_projection_runs_thread_status_idx
         CROSS JOIN orchestration_v2_projection_turn_items secret
@@ -10792,6 +10807,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       )).filter((row) => row !== null);
     }, Effect.mapError(shellSnapshotReadError));
 
+    const listPendingOperatorActions = Effect.fn("ProjectionStore.listPendingOperatorActions")(
+      function* (threadIds: ReadonlyArray<ThreadId>) {
+        if (threadIds.length === 0) return [];
+        const rows = yield* selectShellPendingOperatorActions(threadIds, false);
+        return rows.map((row) => ({
+          threadId: ThreadId.make(row.thread_id),
+          kind: row.kind,
+          id: row.action_id,
+          createdAt: row.created_at,
+        }));
+      },
+      Effect.mapError(shellSnapshotReadError),
+    );
+
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
       projectId?: ProjectId,
     ) {
@@ -11086,6 +11115,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
+      listPendingOperatorActions: readOnReader(listPendingOperatorActions),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),

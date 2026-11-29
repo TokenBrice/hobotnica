@@ -18,6 +18,8 @@ import {
   ClaudeVilleFocusResult,
   CockpitSubscribeUiCommandsInput,
   CockpitUiCommand,
+  IntegrationsFollowThreadInput,
+  IntegrationsFollowThreadResult,
 } from "./cockpitUi.ts";
 import { ExternalLauncherError, LaunchEditorInput, OpenExternalUrlInput } from "./editor.ts";
 import {
@@ -150,6 +152,7 @@ export const WS_METHODS = {
   systemCancelDrain: "system.cancelDrain",
 
   claudevilleFocus: "claudeville.focus",
+  integrationsFollowThread: "integrations.followThread",
   cockpitSubscribeUiCommands: "cockpit.subscribeUiCommands",
 } as const;
 
@@ -477,6 +480,12 @@ const WsClaudeVilleFocusRpc = Rpc.make(WS_METHODS.claudevilleFocus, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsIntegrationsFollowThreadRpc = Rpc.make(WS_METHODS.integrationsFollowThread, {
+  payload: IntegrationsFollowThreadInput,
+  success: IntegrationsFollowThreadResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsCockpitSubscribeUiCommandsRpc = Rpc.make(WS_METHODS.cockpitSubscribeUiCommands, {
   payload: CockpitSubscribeUiCommandsInput,
   success: CockpitUiCommand,
@@ -576,5 +585,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribeSubagentTelemetryRpc,
   WsClaudeVilleFocusRpc,
+  WsIntegrationsFollowThreadRpc,
   WsCockpitSubscribeUiCommandsRpc,
 );

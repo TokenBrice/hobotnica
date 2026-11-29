@@ -4,7 +4,7 @@ import type {
   WireChatAttachment,
   WireClaudeVilleFocusInput,
   WireClaudeVilleFocusResult,
-  WireCockpitUiCommand,
+  WireCockpitUiCommandEvent,
   WireCommandOutputFrame,
   WireExecutionEnvironmentDescriptor,
   WireFilesystemBrowseResult,
@@ -50,6 +50,7 @@ import type {
   WireSecretRequestAnswerInput,
   WireServerRefreshProvidersInput,
   WireServerSettings,
+  WireServerTheme,
   WireServerUpdateSettingsInput,
   WireSourceControlLookupRepositoryInput,
   WireSourceControlLookupRepositoryResult,
@@ -83,7 +84,15 @@ import {
 import { readSessionStorage, recordChunkReloadAttempt } from "./chunkReloadGuard.ts";
 import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
 import { newClientId, type HtmlRenderMetadata, type LightboxImage } from "./cockpitHelpers.ts";
+import {
+  appendMarkdownToDraftText,
+  formatGitHobotnicaDraftMarkdown,
+  MAX_PENDING_GITHOBOTNICA_DRAFTS,
+  validateGitHobotnicaInsertDraftCommand,
+  type PendingGitHobotnicaDraft,
+} from "./gitHobotnicaDraft.ts";
 import type { BoardSelectionItem } from "./htmlRenderBridge.ts";
+import { clearRootThemeTokens, syncServerTheme } from "./themeSync.ts";
 import { ManagedRpcStream } from "./managedRpcStream.ts";
 import {
   DEFAULT_PERSISTED_UI_PREFS,
@@ -282,6 +291,7 @@ export interface CockpitStoreState {
   readonly connectionState: CockpitRpcConnectionState;
   readonly session: WireLocalAuthSessionState | null;
   readonly serverConfig: ServerConfigState;
+  readonly serverTheme: WireServerTheme | null;
   readonly environment: WireExecutionEnvironmentDescriptor | null;
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly modelRefreshErrors: Readonly<Record<string, string>>;
@@ -331,7 +341,8 @@ export interface CockpitStoreState {
   readonly consumedModelPickerOpenNonce: number;
   readonly inspectorSteerDraftsByChildKey: Readonly<Record<string, string>>;
   readonly prRefreshGeneration: number;
-  readonly lastUiCommand: WireCockpitUiCommand | null;
+  readonly lastUiCommand: WireCockpitUiCommandEvent | null;
+  readonly pendingGitHobotnicaDrafts: ReadonlyArray<PendingGitHobotnicaDraft>;
   readonly draftsByThreadId: Readonly<Record<string, ComposerDraft>>;
   readonly pendingUploadsByDraftKey: Readonly<Record<string, ReadonlyArray<PendingDraftUpload>>>;
   readonly scrollByThreadId: Readonly<Record<string, ThreadScrollPosition>>;
@@ -516,6 +527,9 @@ export interface CockpitStoreState {
   ) => void;
   readonly clearSubmittedDraft: (threadId: string, expected: ClearSubmittedDraftExpected) => void;
   readonly clearThreadDraft: (threadId: string) => void;
+  readonly assignGitHobotnicaDraftThread: (draftId: string, threadId: string) => void;
+  readonly insertGitHobotnicaDraft: (draftId: string, threadId: string) => boolean;
+  readonly dismissGitHobotnicaDraft: (draftId: string) => void;
   readonly startDraftImageUploads: (
     draftKey: string,
     threadId: string,
@@ -604,9 +618,12 @@ function sanitizeOptionalFocusId(value: unknown): string | null {
   return trimmed;
 }
 
-function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommand | null {
+function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEvent | null {
   if (typeof raw !== "object" || raw === null) return null;
   const record = raw as Readonly<Record<string, unknown>>;
+  if (record.type === "insertDraft") {
+    return validateGitHobotnicaInsertDraftCommand(record);
+  }
   if (record.type !== "focus") return null;
   if (typeof record.threadId !== "string") return null;
   const threadId = record.threadId.trim();
@@ -619,6 +636,7 @@ function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommand | null {
       : Date.now();
   return {
     type: "focus",
+    ...(record.mode === "follow" ? { mode: "follow" as const } : {}),
     threadId,
     subagentId,
     childThreadId,
@@ -656,6 +674,7 @@ function errorMessageOf(error: unknown): string {
 
 const TERMINAL_OUTPUT_TAIL_CHARS = 64 * 1024;
 const DRAFT_PERSIST_DEBOUNCE_MS = 250;
+const FOLLOW_THREAD_DEBOUNCE_MS = 250;
 const HIGHLIGHT_WAVE_AUTO_CLEAR_MS = 2_200;
 const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
   text: "",
@@ -1005,6 +1024,37 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       writePersistedBoardOperatorNotes(notes, storage);
     };
 
+    let followThreadTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearFollowThreadTimer = () => {
+      if (followThreadTimer !== null) {
+        clearTimeout(followThreadTimer);
+        followThreadTimer = null;
+      }
+    };
+
+    const scheduleFollowThread = (threadId: string | null) => {
+      clearFollowThreadTimer();
+      if (threadId === null) return;
+      const settingsNow = get().settings;
+      if (!settingsNow?.claudeVilleFollowThread && !settingsNow?.gitHobotnicaFollowRepo) {
+        return;
+      }
+      const scheduledEpoch = storeEpoch;
+      followThreadTimer = setTimeout(() => {
+        followThreadTimer = null;
+        if (scheduledEpoch !== storeEpoch) return;
+        const latestSettings = get().settings;
+        if (!latestSettings?.claudeVilleFollowThread && !latestSettings?.gitHobotnicaFollowRepo) {
+          return;
+        }
+        if (get().activeThreadId !== threadId) return;
+        const client = rpcClient;
+        if (client === null || client.connectionState !== "connected") return;
+        void client.callUnary("integrations.followThread", { threadId }).catch(() => undefined);
+      }, FOLLOW_THREAD_DEBOUNCE_MS);
+    };
+
     const schedulePersistedDraftsWrite = () => {
       draftPersistDirty = true;
       if (draftPersistTimer !== null) {
@@ -1128,7 +1178,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (rpcClient !== null) {
         rpcClient.markUnauthenticated();
       } else {
-        set({ authStatus: "unauthenticated", connectionState: "unauthenticated" });
+        syncServerTheme(null, { storage });
+        set({
+          authStatus: "unauthenticated",
+          connectionState: "unauthenticated",
+          serverTheme: null,
+        });
       }
       return true;
     };
@@ -1148,9 +1203,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           if (connectionState === "unauthenticated") {
             teardownStreams(false);
             rpcClient = null;
+            syncServerTheme(null, { storage });
             set({
               connectionState: "unauthenticated",
               authStatus: "unauthenticated",
+              serverTheme: null,
             });
             return;
           }
@@ -1527,6 +1584,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         { providerStatusDeltas: true },
         {
           onValue: (event) => {
+            let nextServerTheme: WireServerTheme | undefined;
             set((state) => {
               let serverConfig = applyServerConfigEvent(state.serverConfig, event);
               if (pendingFavoritesByKey.size > 0 && serverConfig.settings !== null) {
@@ -1535,8 +1593,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                   serverConfig = applyServerSettings(serverConfig, merged);
                 }
               }
+              const resolvedTheme =
+                event.type === "snapshot" ? serverConfig.config?.theme : undefined;
+              if (resolvedTheme !== undefined) {
+                nextServerTheme = resolvedTheme;
+              }
               return {
                 serverConfig,
+                ...(resolvedTheme !== undefined ? { serverTheme: resolvedTheme } : {}),
                 ...(state.bundleBuildInfo === null && serverConfig.config?.buildInfo !== undefined
                   ? { bundleBuildInfo: serverConfig.config.buildInfo }
                   : {}),
@@ -1549,6 +1613,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                 ),
               };
             });
+            if (nextServerTheme !== undefined) {
+              syncServerTheme(nextServerTheme, { storage });
+            }
           },
           onError: (error) => {
             set({ lastError: error.message });
@@ -2085,11 +2152,109 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       }
     };
 
+    function selectThreadInternal(threadId: string | null, suppressFollow: boolean): void {
+      const { activeThreadId: previousThreadId, activeThread } = get();
+      if (suppressFollow) {
+        clearFollowThreadTimer();
+      }
+      if (
+        previousThreadId === threadId &&
+        threadStream.active &&
+        (activeThread.projection !== null || activeThread.error === null)
+      ) {
+        return;
+      }
+      unavailableThreadId = null;
+      historyCursorRefreshAttempted = false;
+      const switchingRootThread = previousThreadId !== threadId;
+      threadStream.dispose();
+      unsubscribeAllCommandOutputs(true);
+      if (switchingRootThread) {
+        pendingFocus = null;
+        clearHighlightWaveTimer();
+        inspectedChildStream.dispose();
+        nativeWorkRequestId += 1;
+      }
+      const visitedAtIso = new Date().toISOString();
+      set((state) => {
+        let nextLastVisited = state.lastVisitedAtByThreadId;
+        if (previousThreadId !== null || threadId !== null) {
+          const updated: Record<string, string> = { ...state.lastVisitedAtByThreadId };
+          if (previousThreadId !== null) {
+            updated[previousThreadId] = visitedAtIso;
+          }
+          if (threadId !== null) {
+            updated[threadId] = visitedAtIso;
+          }
+          nextLastVisited = updated;
+        }
+        return {
+          activeThreadId: threadId,
+          activeThread: selectActiveThreadState(state.activeThread, threadId),
+          commandOutputsByItemId: {},
+          lastVisitedAtByThreadId: nextLastVisited,
+          ...(switchingRootThread
+            ? {
+                inspectedChild: createClearedInspectedChildState(),
+                compareOpen: false,
+                compareSeatKeysByThreadId: {},
+                visualCompareOpen: false,
+                highlightedWaveId: null,
+                consumedFocusNeedsYouNonce: Math.max(
+                  state.consumedFocusNeedsYouNonce,
+                  state.focusNeedsYouNonce,
+                  state.focusNeedsYouTarget.nonce,
+                ),
+                focusNeedsYouTarget: INITIAL_FOCUS_NEEDS_YOU_TARGET,
+                ...(state.halfTileMode === "inspect"
+                  ? { halfTileMode: "orchestrate" as const }
+                  : {}),
+              }
+            : {}),
+        };
+      });
+      writePersistedNavigation({ activeThreadId: threadId }, storage);
+      if (!suppressFollow && switchingRootThread) {
+        scheduleFollowThread(threadId);
+      }
+      if (threadId !== null && rpcClient !== null && rpcClient.connectionState === "connected") {
+        subscribeToActiveThread(threadId, false);
+        const shellThread = get().shell.threadsById[threadId];
+        if (shellThread?.status === "preparing") {
+          subscribeToWorktreeSetup(threadId);
+        }
+        const subagentsCache = get().threadSubagentsByThreadId[threadId];
+        if (!subagentsCache?.loaded && !subagentsCache?.loading) {
+          void get()
+            .loadThreadSubagents(threadId, { reset: true })
+            .catch(() => undefined);
+        }
+      }
+    }
+
     const applyCockpitUiCommand = (rawCommand: unknown) => {
       const command = validateCockpitUiCommand(rawCommand);
       if (command === null) return;
+      if (command.type === "insertDraft") {
+        const entry: PendingGitHobotnicaDraft = {
+          ...command,
+          id: newClientId("ghdraft"),
+        };
+        set((state) => {
+          const next = [...state.pendingGitHobotnicaDrafts, entry];
+          return {
+            lastUiCommand: command,
+            pendingGitHobotnicaDrafts:
+              next.length > MAX_PENDING_GITHOBOTNICA_DRAFTS
+                ? next.slice(next.length - MAX_PENDING_GITHOBOTNICA_DRAFTS)
+                : next,
+          };
+        });
+        return;
+      }
       set({ lastUiCommand: command });
-      get().selectThread(command.threadId);
+      // Incoming focus commands must never trigger outbound integrations.followThread echo loops.
+      selectThreadInternal(command.threadId, true);
       const isRootFocus =
         command.childThreadId === null &&
         (command.subagentId === null || command.subagentId === command.threadId);
@@ -2208,6 +2373,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       connectionState: "idle",
       session: null,
       serverConfig: initialServerConfig,
+      serverTheme: null,
       environment: null,
       providers: [],
       modelRefreshErrors: {},
@@ -2258,6 +2424,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       inspectorSteerDraftsByChildKey: {},
       prRefreshGeneration: 0,
       lastUiCommand: null,
+      pendingGitHobotnicaDrafts: [],
       draftsByThreadId: persistedDrafts,
       pendingUploadsByDraftKey: {},
       scrollByThreadId: persistedScroll,
@@ -2310,11 +2477,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           set({
             session,
             authStatus: session.authenticated ? "authenticated" : "unauthenticated",
+            ...(session.authenticated ? {} : { serverTheme: null }),
             lastError: null,
           });
           if (session.authenticated) {
             const client = ensureRpcClient();
             client.connect();
+          } else {
+            syncServerTheme(null, { storage });
           }
           return session;
         } catch (error) {
@@ -2344,6 +2514,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         nativeWorkRequestId += 1;
         pendingFocus = null;
         clearHighlightWaveTimer();
+        clearFollowThreadTimer();
+        syncServerTheme(null, { storage });
         threadCursors.clear();
         shellCursor = null;
         shellStreamError = null;
@@ -2409,6 +2581,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             inspectorSteerDraftsByChildKey: {},
             prRefreshGeneration: 0,
             lastUiCommand: null,
+            pendingGitHobotnicaDrafts: [],
+            serverTheme: null,
             pendingUploadsByDraftKey: {},
             lastError: null,
           });
@@ -2420,76 +2594,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       selectThread: (threadId) => {
-        const { activeThreadId: previousThreadId, activeThread } = get();
-        if (
-          previousThreadId === threadId &&
-          threadStream.active &&
-          (activeThread.projection !== null || activeThread.error === null)
-        )
-          return;
-        unavailableThreadId = null;
-        historyCursorRefreshAttempted = false;
-        const switchingRootThread = previousThreadId !== threadId;
-        threadStream.dispose();
-        unsubscribeAllCommandOutputs(true);
-        if (switchingRootThread) {
-          pendingFocus = null;
-          clearHighlightWaveTimer();
-          inspectedChildStream.dispose();
-          nativeWorkRequestId += 1;
-        }
-        const visitedAtIso = new Date().toISOString();
-        set((state) => {
-          let nextLastVisited = state.lastVisitedAtByThreadId;
-          if (previousThreadId !== null || threadId !== null) {
-            const updated: Record<string, string> = { ...state.lastVisitedAtByThreadId };
-            if (previousThreadId !== null) {
-              updated[previousThreadId] = visitedAtIso;
-            }
-            if (threadId !== null) {
-              updated[threadId] = visitedAtIso;
-            }
-            nextLastVisited = updated;
-          }
-          return {
-            activeThreadId: threadId,
-            activeThread: selectActiveThreadState(state.activeThread, threadId),
-            commandOutputsByItemId: {},
-            lastVisitedAtByThreadId: nextLastVisited,
-            ...(switchingRootThread
-              ? {
-                  inspectedChild: createClearedInspectedChildState(),
-                  compareOpen: false,
-                  compareSeatKeysByThreadId: {},
-                  visualCompareOpen: false,
-                  highlightedWaveId: null,
-                  consumedFocusNeedsYouNonce: Math.max(
-                    state.consumedFocusNeedsYouNonce,
-                    state.focusNeedsYouNonce,
-                    state.focusNeedsYouTarget.nonce,
-                  ),
-                  focusNeedsYouTarget: INITIAL_FOCUS_NEEDS_YOU_TARGET,
-                  ...(state.halfTileMode === "inspect"
-                    ? { halfTileMode: "orchestrate" as const }
-                    : {}),
-                }
-              : {}),
-          };
-        });
-        writePersistedNavigation({ activeThreadId: threadId }, storage);
-        if (threadId !== null && rpcClient !== null && rpcClient.connectionState === "connected") {
-          subscribeToActiveThread(threadId, false);
-          const shellThread = get().shell.threadsById[threadId];
-          if (shellThread?.status === "preparing") {
-            subscribeToWorktreeSetup(threadId);
-          }
-          const subagentsCache = get().threadSubagentsByThreadId[threadId];
-          if (!subagentsCache?.loaded && !subagentsCache?.loading) {
-            void get()
-              .loadThreadSubagents(threadId, { reset: true })
-              .catch(() => undefined);
-          }
-        }
+        selectThreadInternal(threadId, false);
       },
 
       loadOlderHistory: async () => {
@@ -4182,6 +4287,47 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         flushPersistedDrafts();
       },
 
+      assignGitHobotnicaDraftThread: (draftId, threadId) => {
+        set((state) => {
+          let changed = false;
+          const next = state.pendingGitHobotnicaDrafts.map((entry) => {
+            if (entry.id !== draftId) return entry;
+            changed = true;
+            return {
+              ...entry,
+              targetThreadId: threadId,
+              candidateThreadIds: [],
+            };
+          });
+          return changed ? { pendingGitHobotnicaDrafts: next } : state;
+        });
+      },
+
+      insertGitHobotnicaDraft: (draftId, threadId) => {
+        const entry = get().pendingGitHobotnicaDrafts.find((item) => item.id === draftId);
+        if (!entry) return false;
+        const snippet = formatGitHobotnicaDraftMarkdown(entry);
+        get().updateThreadDraft(threadId, (current) => ({
+          ...current,
+          text: appendMarkdownToDraftText(current.text, snippet),
+        }));
+        set((state) => ({
+          pendingGitHobotnicaDrafts: state.pendingGitHobotnicaDrafts.filter(
+            (item) => item.id !== draftId,
+          ),
+        }));
+        return true;
+      },
+
+      dismissGitHobotnicaDraft: (draftId) => {
+        set((state) => {
+          const next = state.pendingGitHobotnicaDrafts.filter((item) => item.id !== draftId);
+          return next.length === state.pendingGitHobotnicaDrafts.length
+            ? state
+            : { pendingGitHobotnicaDrafts: next };
+        });
+      },
+
       startDraftImageUploads: (draftKey, threadId, files) => {
         if (files.length === 0) return;
         const entries: PendingDraftUpload[] = files.map((file) => ({
@@ -4269,6 +4415,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         nativeWorkRequestId += 1;
         pendingFocus = null;
         clearHighlightWaveTimer();
+        clearFollowThreadTimer();
+        clearRootThemeTokens();
         threadCursors.clear();
         shellCursor = null;
         shellStreamError = null;
@@ -4292,6 +4440,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           connectionState: "idle",
           session: null,
           serverConfig: createInitialServerConfigState(),
+          serverTheme: null,
           environment: null,
           providers: [],
           modelRefreshErrors: {},
@@ -4337,6 +4486,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           inspectorSteerDraftsByChildKey: {},
           prRefreshGeneration: 0,
           lastUiCommand: null,
+          pendingGitHobotnicaDrafts: [],
           draftsByThreadId: {},
           pendingUploadsByDraftKey: {},
           scrollByThreadId: {},

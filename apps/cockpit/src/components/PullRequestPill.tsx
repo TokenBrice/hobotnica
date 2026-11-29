@@ -21,7 +21,13 @@ export interface PullRequestPillProps {
   readonly thread: Pick<
     WireOrchestrationV2AppThread | WireOrchestrationV2ThreadShell,
     "projectId" | "updatedAt" | "pullRequests" | "linkedPullRequest" | "branchPullRequest"
-  >;
+  > &
+    Partial<
+      Pick<
+        WireOrchestrationV2AppThread | WireOrchestrationV2ThreadShell,
+        "id" | "worktreePath" | "branch"
+      >
+    >;
 }
 
 const CHECKS_SEVERITY: Readonly<Record<WirePullRequestChecksState, number>> = {
@@ -247,6 +253,9 @@ export function PullRequestPill({ thread }: PullRequestPillProps) {
             <PullRequestPopover
               projectId={thread.projectId}
               links={links}
+              threadId={thread.id}
+              worktreePath={thread.worktreePath}
+              branch={thread.branch}
               onClose={handleClose}
               onPrimarySnapshot={handlePrimarySnapshot}
             />

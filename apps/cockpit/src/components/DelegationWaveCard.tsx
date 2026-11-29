@@ -27,6 +27,7 @@ import {
   resolveFirstOperatorPendingRequestId,
 } from "../state/subagentDetails.ts";
 import {
+  deriveAgentPortraitMood,
   describeAgentStatus,
   formatRunLedger,
   summarizeFleet,
@@ -282,6 +283,7 @@ const WaveAvatarCluster = memo(function WaveAvatarCluster({
               threadId={agent.childThreadId ?? agent.owningThreadId}
               nativeSessionId={agent.nativeSessionId}
               subagentId={agent.subagentId}
+              mood={deriveAgentPortraitMood(status, agent.role)}
               size={20}
               fallbackIconSize={11}
               framed={true}
@@ -376,6 +378,7 @@ const SubagentChildRow = memo(function SubagentChildRow({
               threadId={agent.childThreadId ?? agent.owningThreadId}
               nativeSessionId={agent.nativeSessionId}
               subagentId={agent.subagentId}
+              mood={deriveAgentPortraitMood(status, agent.role)}
               size={24}
               fallbackIconSize={13}
               framed={true}

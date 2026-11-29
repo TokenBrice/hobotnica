@@ -1,8 +1,9 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IsoDateTime, PositiveInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const ClaudeVilleFocusInput = Schema.Struct({
+  mode: Schema.optionalKey(Schema.Literal("follow")),
   threadId: Schema.optionalKey(ThreadId),
   subagentId: Schema.optionalKey(TrimmedNonEmptyString),
   nativeSessionId: Schema.optionalKey(TrimmedNonEmptyString),
@@ -21,20 +22,61 @@ export const ClaudeVilleFocusResult = Schema.Struct({
 export type ClaudeVilleFocusResult = typeof ClaudeVilleFocusResult.Type;
 
 export const CockpitFocusRequest = Schema.Struct({
+  mode: Schema.optionalKey(Schema.Literal("follow")),
   threadId: ThreadId,
   subagentId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   childThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
 });
 export type CockpitFocusRequest = typeof CockpitFocusRequest.Type;
 
-export const CockpitUiCommand = Schema.Struct({
+export const CockpitUiFocusCommand = Schema.Struct({
+  mode: Schema.optionalKey(Schema.Literal("follow")),
   type: Schema.Literal("focus"),
   threadId: ThreadId,
   subagentId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   childThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   issuedAtMs: Schema.Finite,
 });
+export const GitHobotnicaDraftKind = Schema.Literals(["diff_hunk", "commit", "pr_comment"]);
+
+const draftFields = {
+  kind: GitHobotnicaDraftKind,
+  title: Schema.String,
+  content: Schema.String,
+  filePath: Schema.optionalKey(Schema.String),
+  lineRange: Schema.optionalKey(Schema.String),
+  commitSha: Schema.optionalKey(Schema.String),
+  prNumber: Schema.optionalKey(PositiveInt),
+  author: Schema.optionalKey(Schema.String),
+  branch: Schema.optionalKey(Schema.String),
+};
+
+export const GitHobotnicaDraftInput = Schema.Struct({
+  ...draftFields,
+  worktreePath: Schema.String,
+  threadId: Schema.optionalKey(Schema.String),
+  untrustedExternal: Schema.optionalKey(Schema.Boolean),
+});
+
+export const CockpitUiInsertDraftCommand = Schema.Struct({
+  ...draftFields,
+  type: Schema.Literal("insertDraft"),
+  source: Schema.Literal("githobotnica"),
+  targetThreadId: Schema.NullOr(ThreadId),
+  candidateThreadIds: Schema.Array(ThreadId),
+  untrustedExternal: Schema.Boolean,
+  receivedAt: IsoDateTime,
+});
+
+export const CockpitUiCommand = Schema.Union([CockpitUiFocusCommand, CockpitUiInsertDraftCommand]);
 export type CockpitUiCommand = typeof CockpitUiCommand.Type;
+
+export const IntegrationsFollowThreadInput = Schema.Struct({ threadId: ThreadId });
+
+export const IntegrationsFollowThreadResult = Schema.Struct({
+  claudeVille: Schema.Literals(["disabled", "focused", "unreachable", "rejected"]),
+  gitHobotnica: Schema.Literals(["disabled", "followed", "unreachable", "rejected"]),
+});
 
 export const CockpitSubscribeUiCommandsInput = Schema.Struct({
   windowId: Schema.optionalKey(TrimmedNonEmptyString),

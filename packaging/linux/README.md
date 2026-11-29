@@ -120,3 +120,56 @@ ls -la ~/.local/share/hobotnica/userdata/secrets/claudeville-bridge-token
 - State, SQLite DB, logs, secrets, WebKitGTK desktop profile (`desktop-webview`), and Chrome fallback profile all live under `HOBOTNICA_HOME=~/.local/share/hobotnica` with `UMask=0077` and `NoNewPrivileges=yes`.
 - `install-user-service.sh`, `hobotnica-open`, `hobotnica-desktop`, and the server runtime all reject any `HOBOTNICA_HOME` (or installer XDG target) resolving into `~/.t3`.
 - Provider CLI directories from `~/.t3` are excluded from the rendered service `PATH`.
+
+## Workstation integrations
+
+### Waybar and local notifications
+
+Enable **Wayland presence** in Hobotnica's server settings, or set
+`HOBOTNICA_WAYLAND_PRESENCE=1` in a systemd user service override. The service
+inherits the graphical session's `HYPRLAND_INSTANCE_SIGNATURE` and D-Bus session
+environment. Install `notify-send` from your distribution's libnotify package and
+run a notification daemon to receive alerts. A focused Hobotnica window suppresses
+the alert. Presence adds no global shortcut.
+
+Add `custom/hobotnica` to your Waybar modules. This example uses `jq` to translate
+the presence status class into Waybar's `class` field:
+
+```json
+"custom/hobotnica": {
+  "exec": "jq -c '{text, tooltip, class: .statusClass}' \"$XDG_RUNTIME_DIR/hobotnica/status.json\" 2>/dev/null || printf '%s\\n' '{\"text\":\"\",\"class\":\"hidden\"}'",
+  "return-type": "json",
+  "interval": 2
+}
+```
+
+The managed service owns the `status.json` symlink. To show a development instance,
+point its Waybar module at that instance's `status-<hash>.json` directly. The status
+contains counts and a drain indicator. It is removed when presence is disabled or
+the server shuts down.
+
+### Caelestia and GitHobotnica
+
+Choose **Caelestia** as the theme preference to follow the local dark scheme in
+`${XDG_STATE_HOME:-$HOME/.local/state}/caelestia/scheme.json`. If the scheme is
+unavailable or fails contrast validation, the Cockpit and native startup background
+fall back to Obsidian.
+
+The Linux editor picker discovers the `githobotnica` executable on the server's PATH.
+GitHobotnica receives the selected worktree and any branch, pull request, or thread
+context. To send a draft back, use the dedicated bearer token the server creates at
+`$HOBOTNICA_STATE_DIR/secrets/githobotnica-bridge-token` (mode `0600`). Keep a
+Cockpit window connected to receive the draft.
+
+**GitHobotnica follow repository** is Linux-only and contacts the already
+running GitHobotnica instance. The broker publishes its port, token, and
+capabilities in `${XDG_STATE_HOME:-$HOME/.local/state}/githobotnica/browser-instance.json`.
+If set, `GITCOMET_BROWSER_INSTANCE_FILE` overrides the path, and
+`GITCOMET_PROFILE_ROOT` sets the state directory to
+`$GITCOMET_PROFILE_ROOT/state/githobotnica`.
+
+Hobotnica requires protocol v2 and the `no_focus` capability. It verifies the
+broker on `127.0.0.1` with an HMAC-SHA256 challenge before sending the checkout,
+optional branch, thread ID, and originating Hobotnica state directory. The request
+uses `no_focus: true` and targets the existing window. An unavailable broker or
+an older version without `no_focus` leaves the desktop as it is.

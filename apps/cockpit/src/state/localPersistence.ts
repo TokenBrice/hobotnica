@@ -75,6 +75,7 @@ export const PERSISTENCE_KEYS = {
   prefs: "hobotnica.cockpit.v1.prefs",
   boards: "hobotnica.cockpit.v1.boards",
   boardNotes: "hobotnica.cockpit.v1.boardNotes",
+  themeCache: "hobotnica.cockpit.v1.theme",
 } as const;
 
 const MAX_PERSISTED_THREADS = 100;
