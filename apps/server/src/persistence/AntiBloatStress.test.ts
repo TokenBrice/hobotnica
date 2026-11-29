@@ -24,6 +24,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
@@ -112,6 +113,8 @@ it.effect(
           Layer.provide(ProjectionMaintenance.layer),
           Layer.provide(dbLayer),
           Layer.provide(configLayer),
+          // Park background DatabaseStorage timers so TestClock.adjust does not race explicit WAL truncation.
+          Layer.provide(Layer.succeed(ServerActivation, Effect.never)),
         ),
       ).pipe(Layer.provide(NodeServices.layer));
 
@@ -529,7 +532,8 @@ it.effect(
 
         // Reclaim freed pages online via DatabaseStorage incremental vacuum and checkpoint WAL.
         yield* storage.reclaim;
-        yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+        const checkpoint = yield* sql<{ readonly busy: number }>`PRAGMA wal_checkpoint(TRUNCATE)`;
+        assert.equal(checkpoint[0]?.busy, 0);
 
         // Assert zero inline base64 PNG blobs survive anywhere in events or turn items.
         const base64Leaks = yield* sql<{ readonly count: number }>`

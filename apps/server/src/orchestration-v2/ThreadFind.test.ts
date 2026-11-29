@@ -894,12 +894,13 @@ describe("V2 history materialization", () => {
             exitCode: 0,
           },
         ]).flat();
-        yield* putItems(items);
+        const endAnchor = item("cursor:end", items.length, "anchor");
+        yield* putItems([...items, endAnchor]);
         const snapshot = yield* projection.getThreadSnapshot(threadId);
         const cursor = encodeThreadHistoryCursor({
           snapshotSequence: snapshot.snapshotSequence,
           sourceThreadId: threadId,
-          sourceItemId: "absent",
+          sourceItemId: endAnchor.id,
           position: items.length,
         });
         const ordinary = yield* projection.getThreadHistoryPage(threadId, cursor);
@@ -959,7 +960,8 @@ describe("V2 history materialization", () => {
           turn === 40 ? "large ".repeat(200_000) : `answer ${turn}`,
         ),
       ]).flat();
-      yield* putItems(items);
+      const endAnchor = item("cursor:end", items.length, "anchor");
+      yield* putItems([...items, endAnchor]);
       const snapshot = yield* projection.getThreadSnapshot(threadId);
       const rows = snapshot.projection.visibleTurnItems.map((row) => ({
         ...row,
@@ -968,8 +970,8 @@ describe("V2 history materialization", () => {
       let cursor: string | null = encodeThreadHistoryCursor({
         snapshotSequence: snapshot.snapshotSequence,
         sourceThreadId: threadId,
-        sourceItemId: "absent",
-        position: rows.length,
+        sourceItemId: endAnchor.id,
+        position: items.length,
       });
       const collected: string[] = [];
       while (cursor !== null) {
@@ -1004,11 +1006,13 @@ describe("V2 history materialization", () => {
   it.effect("enforces fallback item and byte limits and always admits an oversized row", () =>
     Effect.gen(function* () {
       const projection = yield* setup;
-      yield* putItems(
-        Array.from({ length: 80 }, (_, ordinal) =>
+      const endAnchor = item("cursor:end", 80, "anchor");
+      yield* putItems([
+        ...Array.from({ length: 80 }, (_, ordinal) =>
           item(`row:${ordinal}`, ordinal, ordinal < 78 ? "small" : "large ".repeat(200_000)),
         ),
-      );
+        endAnchor,
+      ]);
       const snapshot = yield* projection.getThreadSnapshot(threadId);
       const rows = snapshot.projection.visibleTurnItems.map((row) => ({
         ...row,
@@ -1017,8 +1021,8 @@ describe("V2 history materialization", () => {
       let cursor: string | null = encodeThreadHistoryCursor({
         snapshotSequence: snapshot.snapshotSequence,
         sourceThreadId: threadId,
-        sourceItemId: "absent",
-        position: rows.length,
+        sourceItemId: endAnchor.id,
+        position: 80,
       });
       const sizes: number[] = [];
       while (cursor !== null) {

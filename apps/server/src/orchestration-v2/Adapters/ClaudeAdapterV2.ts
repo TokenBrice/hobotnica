@@ -1909,25 +1909,28 @@ export const layerQueryRunner: Layer.Layer<
             ).pipe(
               Effect.onError(() =>
                 Queue.shutdown(promptQueue).pipe(
+                  // SDK disposal can return before process exit; await the owned child's exit before retrying.
                   Effect.andThen(
                     Effect.tryPromise({
-                      try: () => queryRuntime[Symbol.asyncDispose](),
+                      try: async () => {
+                        if (spawnedProcess !== undefined && !processExited) {
+                          spawnedProcess.kill("SIGKILL");
+                        }
+                        await processExit;
+                      },
                       catch: (cause) => queryRunnerError(cause, "close"),
                     }).pipe(
-                      Effect.timeoutOption(CLAUDE_STARTUP_DISPOSE_TIMEOUT),
-                      Effect.ignore,
-                      // SDK disposal can return before process exit; await the owned child before retrying.
-                      Effect.andThen(
+                      Effect.timeout("10 seconds"),
+                      Effect.ensuring(
                         Effect.tryPromise({
-                          try: async () => {
-                            if (spawnedProcess !== undefined && !processExited) {
-                              spawnedProcess.kill("SIGKILL");
-                            }
-                            await processExit;
-                          },
+                          try: () => queryRuntime[Symbol.asyncDispose](),
                           catch: (cause) => queryRunnerError(cause, "close"),
-                        }).pipe(Effect.timeoutOption("10 seconds"), Effect.ignore),
+                        }).pipe(
+                          Effect.timeoutOption(CLAUDE_STARTUP_DISPOSE_TIMEOUT),
+                          Effect.ignore,
+                        ),
                       ),
+                      Effect.orDie,
                       // The cleanup has its own interruptible deadlines even when startup was interrupted.
                       Effect.forkChild({ uninterruptible: false }),
                       Effect.flatMap(Fiber.join),
