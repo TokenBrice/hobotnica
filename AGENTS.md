@@ -27,7 +27,7 @@ Hobotnica is a local-first GUI and event-sourced Node WebSocket server for orche
 
 All cockpit changes are audited by `scripts/smoke-installed-artifact.ts`, `apps/cockpit/src/styles/cssAudit.test.ts`, and `apps/cockpit/src/components/ProviderIcons.test.tsx`:
 
-- **Zero Effect runtime.** Never import runtime code from `effect`, `@effect/*`, or `@hobotnica/*` in `apps/cockpit/src` (`import type` is allowed; enforced by lint, and `smoke:artifact` scans built `.map` sourcemaps for `effect`/`@effect`).
+- **Zero Effect runtime.** Never import runtime code from `effect`, `@effect/*`, or `@hobotnica/*` in `apps/cockpit/src` outside the verified pure zero-Effect `@hobotnica/shared/*` subpaths allowlisted in `vite.config.ts` (`import type` is allowed; enforced by lint, and `smoke:artifact` scans built `.map` sourcemaps for `effect`/`@effect`).
 - **Strict gzip budgets.** Keep built assets within:
   - `entryJsGz <= 175 KB` (`175_000` bytes)
   - `entryCssGz <= 15 KB` (`15_000` bytes)

@@ -9,7 +9,7 @@ See [Install Hobotnica](./install.md) for building `apps/server/dist/bin.mjs` or
 | Command                               | Description                                                                                                    |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `hobotnica [cwd]` / `hobotnica start` | Start a foreground server on loopback (`127.0.0.1`, default port `3873`) and open the Cockpit in your browser. |
-| `hobotnica serve`                     | Start the server without opening a browser or auto-bootstrapping a project from `cwd`.                         |
+| `hobotnica serve`                     | Start headless and print a single-use launch URL. A QR code is shown for non-loopback binds in a terminal.     |
 | `hobotnica open [--print]`            | Mint a fresh single-use `#nonce=` launch URL for the running server and open it (or print it with `--print`).  |
 | `hobotnica help`                      | Show command help.                                                                                             |
 

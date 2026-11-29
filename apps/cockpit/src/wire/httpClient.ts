@@ -4,6 +4,7 @@ import type {
   WireLocalAuthCreateSessionResult,
   WireLocalAuthDeleteSessionResult,
   WireLocalAuthSessionState,
+  WireOrchestrationV2CompactedThreadHistoryPage,
   WireOrchestrationV2ShellHttpResponse,
   WireOrchestrationV2ThreadHistoryPage,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -223,7 +224,7 @@ export async function fetchShellSnapshot(
 
 export async function fetchThreadHistory(
   threadId: string,
-  params: WireEnvironmentOrchestrationThreadHistoryQuery,
+  params: Omit<WireEnvironmentOrchestrationThreadHistoryQuery, "compactIds">,
   options?: CockpitHttpClientOptions,
 ): Promise<WireOrchestrationV2ThreadHistoryPage> {
   const search = new URLSearchParams();
@@ -237,11 +238,10 @@ export async function fetchThreadHistory(
   if (params.deferWork !== undefined) {
     search.set("deferWork", params.deferWork);
   }
-  if (params.compactIds !== undefined) {
-    search.set("compactIds", params.compactIds);
-  }
   const path = `/api/orchestration/threads/${encodeURIComponent(threadId)}/history?${search.toString()}`;
-  return await fetchJson<WireOrchestrationV2ThreadHistoryPage>(
+  const page = await fetchJson<
+    WireOrchestrationV2ThreadHistoryPage | WireOrchestrationV2CompactedThreadHistoryPage
+  >(
     path,
     {
       method: "GET",
@@ -251,6 +251,10 @@ export async function fetchThreadHistory(
     },
     options,
   );
+  if ("ids" in page) {
+    throw new Error("Unexpected compacted thread history page.");
+  }
+  return page;
 }
 
 function isAllowedUploadUrl(raw: string): boolean {

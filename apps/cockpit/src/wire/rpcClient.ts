@@ -1,10 +1,9 @@
 import type {
   RpcCauseReason,
   RpcClientFrame,
-  RpcExit,
   RpcExitFailure,
+  RpcExitSuccess,
   RpcRequestId,
-  RpcServerFrame,
   WireOrchestrationV2DispatchCommandResult,
   WirePublicOrchestrationV2Command,
   WireWsStreamRpcMap,
@@ -146,6 +145,16 @@ export interface CockpitRpcClientOptions {
 
 const WS_OPEN_READY_STATE = 1;
 const UNAUTH_CLOSE_CODES = new Set([1008, 4401, 4403]);
+type VoidUnaryRpcTag = {
+  [Tag in WireWsUnaryRpcTag]: WireWsUnaryRpcMap[Tag]["response"] extends void ? Tag : never;
+}[WireWsUnaryRpcTag];
+const VOID_UNARY_RPC_TAGS = {
+  "secrets.answerRequest": true,
+  "shell.openInEditor": true,
+  "shell.openExternal": true,
+  "attachments.delete": true,
+  "vcs.removeWorktree": true,
+} satisfies Record<VoidUnaryRpcTag, true>;
 
 export function resolveCockpitWsUrl(loc?: Pick<Location, "protocol" | "host">): string {
   const target = loc ?? globalThis.window?.location;
@@ -184,16 +193,51 @@ function extractMessageFromUnknown(
   return { message: fallback, tag: null };
 }
 
-function normalizeCauseReasons(cause: unknown): ReadonlyArray<RpcCauseReason> {
-  if (Array.isArray(cause)) return cause as ReadonlyArray<RpcCauseReason>;
-  if (typeof cause === "object" && cause !== null && "_tag" in cause) {
-    return [cause as RpcCauseReason];
+function isFrameObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isCauseReason(value: unknown): value is RpcCauseReason {
+  if (!isFrameObject(value)) return false;
+  switch (value._tag) {
+    case "Fail":
+      return "error" in value;
+    case "Die":
+      return "defect" in value;
+    case "Interrupt":
+      return value.fiberId == null || typeof value.fiberId === "number";
+    default:
+      return false;
   }
-  return [];
+}
+
+function normalizeCauseReasons(cause: unknown): ReadonlyArray<RpcCauseReason> {
+  if (Array.isArray(cause)) return cause.filter(isCauseReason);
+  return isCauseReason(cause) ? [cause] : [];
+}
+
+type ReceivedRpcExitFailure = Omit<RpcExitFailure, "cause"> & { readonly cause: unknown };
+
+function isRpcExit(value: unknown): value is RpcExitSuccess | ReceivedRpcExitFailure {
+  if (!isFrameObject(value)) return false;
+  if (value._tag === "Success") return true;
+  if (value._tag !== "Failure") return false;
+  const isReason = (reason: unknown) =>
+    isFrameObject(reason) &&
+    typeof reason._tag === "string" &&
+    (reason._tag === "Fail" || reason._tag === "Die" || reason._tag === "Interrupt"
+      ? isCauseReason(reason)
+      : true);
+  const { cause } = value;
+  return Array.isArray(cause) ? cause.every(isReason) : isReason(cause);
+}
+
+function isRpcRequestId(value: unknown): value is RpcRequestId {
+  return typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
 }
 
 export function decodeRpcExitFailure(
-  exit: RpcExitFailure,
+  exit: ReceivedRpcExitFailure,
   rpcTag?: string,
   requestId?: RpcRequestId,
 ): CockpitRpcError {
@@ -939,26 +983,26 @@ export class CockpitRpcClient {
     const frames = Array.isArray(parsed) ? parsed : [parsed];
     let recognizedFrame = false;
     for (const candidate of frames) {
-      if (typeof candidate !== "object" || candidate === null || !("_tag" in candidate)) continue;
-      recognizedFrame = true;
-      this.handleServerFrame(socket, candidate as RpcServerFrame);
+      if (this.handleServerFrame(socket, candidate)) recognizedFrame = true;
     }
     if (recognizedFrame && this.socket === socket) {
       this.resetWatchdog(socket);
     }
   }
 
-  private handleServerFrame(socket: WebSocketLike, frame: RpcServerFrame): void {
+  private handleServerFrame(socket: WebSocketLike, frame: unknown): boolean {
+    if (!isFrameObject(frame)) return false;
     switch (frame._tag) {
       case "Pong":
-        return;
+        return true;
       case "Chunk":
+        if (!isRpcRequestId(frame.requestId) || !Array.isArray(frame.values)) return false;
         this.handleChunkFrame(socket, frame.requestId, frame.values);
-        return;
+        return true;
       case "Exit":
-        this.handleExitFrame(frame.requestId, frame.exit);
-        return;
+        return isRpcRequestId(frame.requestId) && this.handleExitFrame(frame.requestId, frame.exit);
       case "Defect": {
+        if (!("defect" in frame)) return false;
         const extracted = extractMessageFromUnknown(
           frame.defect,
           "Server reported a socket-level RPC defect.",
@@ -983,8 +1027,10 @@ export class CockpitRpcClient {
             }
           }
         }
-        return;
+        return true;
       }
+      default:
+        return false;
     }
   }
 
@@ -1100,24 +1146,41 @@ export class CockpitRpcClient {
     }
   }
 
-  private handleExitFrame(requestId: RpcRequestId, exit: RpcExit): void {
+  private handleExitFrame(requestId: RpcRequestId, rawExit: unknown): boolean {
+    const exit = isRpcExit(rawExit) ? rawExit : null;
     const key = String(requestId);
+    const protocolError = (rpcTag: string, message: string) =>
+      new CockpitRpcError({ kind: "protocol", message, rpcTag, requestId, rawError: rawExit });
     const unary = this.pendingUnary.get(key);
     if (unary) {
       if (unary.timer !== null) clearTimeout(unary.timer);
       unary.cleanupAbort?.();
       this.pendingUnary.delete(key);
-      if (exit._tag === "Success") {
-        unary.resolve(exit.value);
+      if (exit === null) {
+        unary.reject(protocolError(unary.tag, `RPC ${unary.tag} received a malformed exit.`));
+      } else if (exit._tag === "Success") {
+        if ("value" in exit || Object.hasOwn(VOID_UNARY_RPC_TAGS, unary.tag)) {
+          unary.resolve(exit.value);
+        } else {
+          unary.reject(protocolError(unary.tag, `RPC ${unary.tag} success is missing a value.`));
+        }
       } else {
         unary.reject(decodeRpcExitFailure(exit, unary.tag, requestId));
       }
-      return;
+      return true;
     }
 
     const stream = this.activeStreams.get(key);
     if (!stream || stream.aborted || stream.ended) {
-      return;
+      return exit !== null;
+    }
+    if (exit === null) {
+      this.failSubscription(
+        stream,
+        protocolError(stream.tag, `RPC ${stream.tag} received a malformed exit.`),
+        false,
+      );
+      return true;
     }
     stream.ended = true;
 
@@ -1136,10 +1199,11 @@ export class CockpitRpcClient {
         deliverExit();
       });
       stream.pendingChain = chained;
-      return;
+      return true;
     }
 
     deliverExit();
+    return true;
   }
 
   private failAllInFlight(error: CockpitRpcError): void {

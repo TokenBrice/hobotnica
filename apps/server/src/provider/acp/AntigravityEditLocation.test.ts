@@ -1,3 +1,4 @@
+import { parsePatch } from "diff";
 import { describe, expect, it } from "vite-plus/test";
 
 import { ANTIGRAVITY_EDIT_DIFF_OMITTED, antigravityEditPatch } from "./AntigravityEditLocation.ts";
@@ -14,6 +15,26 @@ const replace = { TargetContent: "const target = 10;", ReplacementContent: "cons
 const header = `--- ${path}\n+++ ${path}\n`;
 
 describe("antigravityEditPatch", () => {
+  it.each([
+    ["src/модуль/привет.ts", "src/модуль/привет.ts"],
+    ["src/日本語/テスト.ts", "src/日本語/テスト.ts"],
+    ["src/two words.ts", "src/two words.ts"],
+    ['src/"notes".ts', '"src/\\"notes\\".ts"'],
+    ["src/a\\\\b.ts", '"src/a\\\\\\\\b.ts"'],
+    ["src/one\r\n+++ two\t.ts", '"src/one\\r\\n+++ two\\t.ts"'],
+  ])("round-trips a single header pair for %j", (path, headerPath) => {
+    const patch = antigravityEditPatch({
+      path,
+      rawInput: replace,
+      readPreEditFile: (requestedPath) => (requestedPath === path ? file : undefined),
+    });
+    expect(patch).toBe(
+      `--- ${headerPath}\n+++ ${headerPath}\n@@ -10,1 +10,1 @@\n-const target = 10;\n+const target = 100;\n`,
+    );
+    if (typeof patch !== "string") throw new Error("Expected a placed patch");
+    expect(parsePatch(patch)).toMatchObject([{ oldFileName: path, newFileName: path }]);
+  });
+
   it("finds the target inside the announced search range, in either argument casing", () => {
     const expected = `${header}@@ -10,1 +10,1 @@\n-const target = 10;\n+const target = 100;\n`;
     const readPreEditFile = () => file;

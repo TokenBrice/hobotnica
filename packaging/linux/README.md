@@ -29,10 +29,11 @@ This installs:
 
 - `~/.config/systemd/user/hobotnica.service`
 - `~/.local/share/applications/hobotnica.desktop`
+- `~/.local/share/icons/hicolor/scalable/apps/hobotnica.svg`
 - `~/.local/bin/hobotnica-open`
 - `~/.local/bin/hobotnica-desktop` (when `apps/desktop/target/release/hobotnica-desktop` is built)
 
-Pass `--no-enable` to install files for manual inspection without acting on service enablement.
+The service and desktop entries follow `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. The icon follows `XDG_DATA_HOME`. Pass `--no-enable` to install files without reloading or restarting the service.
 
 ## 4. Enable and start via `systemd --user`
 
@@ -51,7 +52,7 @@ Launch the Hobotnica cockpit window:
 `hobotnica-open` honors `HOBOTNICA_LAUNCHER` (`auto`, `desktop`, or `chrome`; default `auto`):
 
 - **`desktop` (default when `hobotnica-desktop` is built):** launches the native Wayland Tauri v2 shell (`class: hobotnica-desktop`) with an isolated WebKitGTK profile (`~/.local/share/hobotnica/desktop-webview`), persistent `HttpOnly` cookies, single-instance focus, and automatic `#nonce=` minting via `hobotnica open --print`.
-- **`chrome` (automatic fallback, or forced with `HOBOTNICA_LAUNCHER=chrome`):** launches Chromium with a dedicated user data dir (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica`, producing the unique window class `chrome-127.0.0.1__-Hobotnica`. It also requests a fresh single-use `#nonce=` launch URL via `hobotnica open --print` (falling back to `http://127.0.0.1:3873` if already signed in).
+- **`chrome` (automatic fallback, or forced with `HOBOTNICA_LAUNCHER=chrome`):** launches Chromium with a dedicated user data dir (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica`. The portless class `chrome-127.0.0.1__-Hobotnica` can apply to app windows on any loopback port. The launcher also requests a fresh single-use `#nonce=` launch URL via `hobotnica open --print` (falling back to `http://127.0.0.1:3873` if already signed in).
 
 ### Wayland / Ozone platform selection for Chrome fallback (`HOBOTNICA_OZONE_PLATFORM`)
 
@@ -62,6 +63,16 @@ When using the Chrome fallback, `hobotnica-open` honors `HOBOTNICA_OZONE_PLATFOR
 - `x11`: forces XWayland/X11 with `--ozone-platform=x11`.
 
 **Upgrading from an earlier XWayland window:** if an older Hobotnica Chromium window is still open under XWayland, close that stale XWayland window once before relaunching `hobotnica-open` so Chromium starts a fresh native Wayland process with `--profile-directory=Hobotnica` instead of delegating to the running XWayland process.
+
+## Upgrading Hobotnica
+
+1. Check out the release you want, install its dependencies with `vp i`, and rebuild with `vp run --filter hobotnica build`. Run `vp run desktop:build` if you use the native shell.
+2. Rerun `./packaging/linux/install-user-service.sh` with the same `--port` and `HOBOTNICA_HOME` as your current install. The installer backs up modified service and desktop files as `.bak` and uses timestamped names for later backups. It runs `daemon-reload` and restarts the active service when the loaded unit path matches the installed file.
+3. Check `systemctl --user status hobotnica.service` and refresh the Cockpit. Close and reopen the native shell if you rebuilt it.
+
+Threads and unexpired browser sessions persist across restarts when the service uses the same data directory and port. Passing `--no-enable` or running from a Hobotnica thread (`HOBOTNICA_THREAD_ID` is set) skips both `daemon-reload` and restart. Run `systemctl --user daemon-reload && systemctl --user restart hobotnica.service` from a terminal when ready.
+
+The unit records the absolute Node.js path in `ExecStart`. Node.js 26.13.1 or newer is required. With a version manager such as mise, nvm, or Volta, keep that path available or rerun the installer after changing Node versions. A stable system Node path avoids this dependency.
 
 ## 5. Hyprland Lua window rules and focus dispatch
 
@@ -79,7 +90,7 @@ After launching Hobotnica once, verify the window class:
 hyprctl clients | grep -i hobotnica
 ```
 
-By default, `POST /api/cockpit/focus` matches both `hobotnica-desktop` and `chrome-127.0.0.1__-Hobotnica` when `HOBOTNICA_HYPRLAND_FOCUS=1`. On Hyprland `>= 0.57`, the server automatically dispatches via Lua (`hyprctl dispatch 'hl.dsp.focus({ window = "class:^(hobotnica-desktop|chrome-127\\\\.0\\\\.0\\\\.1__-Hobotnica)$" })'`), falling back to legacy `hyprctl dispatch focuswindow` on older releases. To override the target window class, set a systemd override:
+By default, `POST /api/cockpit/focus` matches the native shell, Chrome or Chromium app classes that include the server's loopback port, and portless classes such as `chrome-127.0.0.1__-Hobotnica`. A portless class can match windows from other Hobotnica instances on loopback. When `HOBOTNICA_HYPRLAND_FOCUS=1`, the server uses Lua dispatch on Hyprland 0.57 and newer and legacy `focuswindow` dispatch on older releases. To override the target window class, set a systemd override.
 
 ```bash
 systemctl --user edit hobotnica.service

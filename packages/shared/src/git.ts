@@ -9,7 +9,24 @@ import type {
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 
+import { quoteGitPatchPath } from "./gitPatchPath.ts";
 import { foldLatinDiacritics } from "./path.ts";
+
+const diffHeaderUtf8 = new TextEncoder();
+
+export function formatUnifiedDiffHeaderPath(path: string, alwaysQuote = false): string {
+  const quoted = quoteGitPatchPath(path);
+  // diff@9 decodes octal UTF-8 bytes in quotes and trims whitespace outside quotes.
+  const escaped = quoted.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (character) =>
+    Array.from(
+      diffHeaderUtf8.encode(character),
+      (byte) => "\\" + byte.toString(8).padStart(3, "0"),
+    ).join(""),
+  );
+  return quoted === path && (alwaysQuote || escaped !== path || path.trim() !== path)
+    ? '"' + escaped + '"'
+    : escaped;
+}
 
 export const WORKTREE_BRANCH_PREFIX = "t3";
 const TEMP_WORKTREE_HEX_TOKEN = "[0-9a-f]{8}";

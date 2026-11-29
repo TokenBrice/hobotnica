@@ -211,6 +211,160 @@ describe("rpcClient", () => {
     client.close();
   });
 
+  it("ignores malformed envelopes and handles valid frames in the same batch", async () => {
+    const ws = new FakeWebSocket("ws://127.0.0.1/ws");
+    const client = new CockpitRpcClient({ url: ws.url, webSocketFactory: () => ws });
+    client.connect();
+    ws.open();
+    const onValue = vi.fn();
+    const stream = client.subscribe("orchestration.subscribeShell", {}, { onValue });
+    const call = client.callUnary("projects.ensureScratch", {});
+    const requestId = ws.sentFrames.at(-1)!.id;
+    const synchronized = { kind: "synchronized" };
+
+    ws.receiveJson([
+      null,
+      [],
+      { _tag: "Chunk", requestId: stream.requestId },
+      { _tag: "Chunk", requestId: {}, values: [synchronized] },
+      { _tag: "Exit", requestId: {}, exit: null },
+      { _tag: "Defect" },
+      { _tag: "Chunk", requestId: stream.requestId, values: [synchronized] },
+      { _tag: "Exit", requestId, exit: { _tag: "Success", value: { projectId: "project-1" } } },
+    ]);
+
+    expect(onValue).toHaveBeenCalledExactlyOnceWith(synchronized);
+    expect(ws.sentFrames.filter((frame) => frame._tag === "Ack")).toHaveLength(1);
+    await expect(call).resolves.toEqual({ projectId: "project-1" });
+    expect(ws.closeCalls).toEqual([]);
+    client.close();
+  });
+
+  it.each([undefined, null, { _tag: "Failure", cause: [null] }, { _tag: "Failure" }])(
+    "fails pending unary calls and streams immediately on a malformed exit (%j)",
+    async (exit) => {
+      const ws = new FakeWebSocket("ws://127.0.0.1/ws");
+      const client = new CockpitRpcClient({ url: ws.url, webSocketFactory: () => ws });
+      client.connect();
+      ws.open();
+      const reject = vi.fn();
+      void client.callUnary("projects.ensureScratch", {}).catch(reject);
+      const requestId = ws.sentFrames.at(-1)!.id;
+      const onValue = vi.fn();
+      const onError = vi.fn();
+      const onEnd = vi.fn();
+      const stream = client.subscribe(
+        "orchestration.subscribeShell",
+        {},
+        { onValue, onError, onEnd },
+      );
+
+      ws.receiveJson([
+        { _tag: "Exit", requestId, exit },
+        { _tag: "Exit", requestId: stream.requestId, exit },
+        { _tag: "Chunk", requestId: stream.requestId, values: [{ kind: "synchronized" }] },
+        { _tag: "Exit", requestId: stream.requestId, exit: { _tag: "Success" } },
+      ]);
+      await Promise.resolve();
+      expect(reject).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          name: "CockpitRpcError",
+          kind: "protocol",
+          rpcTag: "projects.ensureScratch",
+          requestId,
+        }),
+      );
+      expect(onError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          name: "CockpitRpcError",
+          kind: "protocol",
+          rpcTag: "orchestration.subscribeShell",
+          requestId: stream.requestId,
+        }),
+      );
+      expect(onValue).not.toHaveBeenCalled();
+      expect(onEnd).not.toHaveBeenCalled();
+      expect(client.connectionState).toBe("connected");
+      client.close();
+    },
+  );
+
+  it("requires a success value for value-returning calls and allows void successes", async () => {
+    const ws = new FakeWebSocket("ws://127.0.0.1/ws");
+    const client = new CockpitRpcClient({ url: ws.url, webSocketFactory: () => ws });
+    client.connect();
+    ws.open();
+    const reject = vi.fn();
+    void client.callUnary("projects.ensureScratch", {}).catch(reject);
+    const valueId = ws.sentFrames.at(-1)!.id;
+    const voidCall = client.callUnary("shell.openExternal", { url: "https://example.com" });
+    const voidId = ws.sentFrames.at(-1)!.id;
+    const onEnd = vi.fn();
+    const stream = client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      { onValue: vi.fn(), onEnd },
+    );
+
+    ws.receiveJson(
+      [valueId, voidId, stream.requestId].map((requestId) => ({
+        _tag: "Exit",
+        requestId,
+        exit: { _tag: "Success" },
+      })),
+    );
+    await expect(voidCall).resolves.toBeUndefined();
+    expect(reject).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "protocol",
+        rpcTag: "projects.ensureScratch",
+        requestId: valueId,
+      }),
+    );
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    client.close();
+  });
+
+  it("settles failed requests with future cause reason tags", async () => {
+    const ws = new FakeWebSocket("ws://127.0.0.1/ws");
+    const client = new CockpitRpcClient({ url: ws.url, webSocketFactory: () => ws });
+    client.connect();
+    ws.open();
+    const futureReason = { _tag: "FutureCause", details: "new reason" };
+    const failed = client.callUnary("projects.ensureScratch", {});
+    const onError = vi.fn();
+    const requestId = ws.sentFrames.at(-1)!.id;
+    const stream = client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      { onValue: vi.fn(), onError },
+    );
+
+    ws.receiveJson([
+      { _tag: "Exit", requestId, exit: { _tag: "Failure", cause: [futureReason] } },
+      {
+        _tag: "Exit",
+        requestId: stream.requestId,
+        exit: {
+          _tag: "Failure",
+          cause: [futureReason, { _tag: "Fail", error: "Known failure" }],
+        },
+      },
+    ]);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "fail",
+        message: "Known failure",
+      }),
+    );
+    await expect(failed).rejects.toMatchObject({
+      kind: "fail",
+      message: "RPC projects.ensureScratch failed.",
+      rawError: [futureReason],
+    });
+    client.close();
+  });
+
   it("decodes Exit Success and Exit Failure (Fail, Die, Interrupt) and socket-level Defect frames", async () => {
     const sockets: FakeWebSocket[] = [];
     const defects: CockpitRpcError[] = [];

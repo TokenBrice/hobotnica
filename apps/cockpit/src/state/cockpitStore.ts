@@ -71,14 +71,14 @@ import {
 } from "../wire/httpClient.ts";
 import {
   CockpitRpcClient,
-  computeReconnectDelayMs,
   type CockpitRpcClientOptions,
   type CockpitRpcConnectionState,
-  type CockpitRpcError,
+  CockpitRpcError,
   type RpcSubscriptionHandle,
 } from "../wire/rpcClient.ts";
 import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
 import { newClientId } from "./cockpitHelpers.ts";
+import { ManagedRpcStream } from "./managedRpcStream.ts";
 import {
   DEFAULT_PERSISTED_UI_PREFS,
   readPersistedDrafts,
@@ -114,7 +114,6 @@ import {
   indexChildNeedsYouCounts,
   selectGlobalNeedsYouCount,
   selectOlderSettledCursorForScope,
-  type NavTab,
   type ShellState,
 } from "./shellReducer.ts";
 import {
@@ -240,7 +239,6 @@ export interface CockpitStoreState {
   readonly settings: WireServerSettings | null;
   readonly shell: ShellState;
   readonly globalNeedsYouCount: number;
-  readonly activeNavTab: NavTab;
   readonly activeThreadId: string | null;
   readonly activeThread: ActiveThreadState;
   readonly commandOutputsByItemId: Readonly<Record<string, CommandOutputTail>>;
@@ -282,7 +280,6 @@ export interface CockpitStoreState {
   readonly initialize: () => Promise<WireLocalAuthSessionState>;
   readonly signInWithToken: (token: string) => Promise<void>;
   readonly signOut: () => Promise<void>;
-  readonly setActiveNavTab: (tab: NavTab) => void;
   readonly selectThread: (threadId: string | null) => void;
   readonly loadOlderHistory: () => Promise<void>;
   readonly expandDeferredWork: (anchorCursor: string, anchorItemId?: string) => Promise<void>;
@@ -348,7 +345,7 @@ export interface CockpitStoreState {
     input: WireOrchestrationV2SearchThreadsInput,
   ) => Promise<WireOrchestrationV2SearchThreadsResult>;
   readonly getPullRequestSummary: (ref: WirePullRequestRef) => Promise<WirePullRequestSummary>;
-  readonly getPullRequestChecks: (ref: WirePullRequestRef) => Promise<WirePullRequestChecks>;
+  readonly getPullRequestChecks: (ref: WirePullRequestRef) => Promise<WirePullRequestChecks | null>;
   readonly runPullRequestAction: (
     input: WirePullRequestActionInput,
   ) => Promise<WirePullRequestSummary | null>;
@@ -555,8 +552,6 @@ function errorMessageOf(error: unknown): string {
 const TERMINAL_OUTPUT_TAIL_CHARS = 64 * 1024;
 const DRAFT_PERSIST_DEBOUNCE_MS = 250;
 const HIGHLIGHT_WAVE_AUTO_CLEAR_MS = 2_200;
-const CORE_STREAM_INITIAL_RETRY_MS = 500;
-const CORE_STREAM_MAX_RETRY_MS = 5_000;
 const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
   text: "",
   attachments: [],
@@ -691,31 +686,19 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   const uiCommandsWindowId = newClientId("cockpit-win");
 
   let rpcClient: CockpitRpcClient | null = null;
-  let serverConfigSub: RpcSubscriptionHandle | null = null;
-  let shellSub: RpcSubscriptionHandle | null = null;
-  let threadSub: RpcSubscriptionHandle | null = null;
-  let inspectedChildSub: RpcSubscriptionHandle | null = null;
-  let telemetrySub: RpcSubscriptionHandle | null = null;
-  let uiCommandsSub: RpcSubscriptionHandle | null = null;
-  let pullRequestsRefreshSub: RpcSubscriptionHandle | null = null;
-  let shellResyncInFlight = false;
+  const serverConfigStream = new ManagedRpcStream("subscribeServerConfig");
+  const shellStream = new ManagedRpcStream("orchestration.subscribeShell");
+  const threadStream = new ManagedRpcStream("orchestration.subscribeThread");
+  const inspectedChildStream = new ManagedRpcStream("orchestration.subscribeThread");
+  const telemetryStream = new ManagedRpcStream("orchestration.subscribeSubagentTelemetry");
+  const uiCommandsStream = new ManagedRpcStream("cockpit.subscribeUiCommands");
+  const pullRequestsRefreshStream = new ManagedRpcStream(
+    "pullRequests.subscribeLinkedThreadRefreshes",
+  );
+  let shellResyncInFlight: symbol | null = null;
   let knownProjectIdentitiesSequence: number | null = null;
-  let serverConfigRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  let serverConfigRetryAttempt = 0;
-  let shellRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  let shellRetryAttempt = 0;
-  let threadRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  let threadRetryAttempt = 0;
   let unavailableThreadId: string | null = null;
   let historyCursorRefreshAttempted = false;
-  let inspectedChildRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  let inspectedChildRetryAttempt = 0;
-  let telemetryRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  let telemetryRetryAttempt = 0;
-  let uiCommandsRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  let uiCommandsRetryAttempt = 0;
-  let pullRequestsRefreshRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  let pullRequestsRefreshRetryAttempt = 0;
   let storeEpoch = 0;
   let nativeWorkRequestId = 0;
   let inspectedChildGenerationCounter = 0;
@@ -775,54 +758,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       ? selectActiveThreadState(createInitialActiveThreadState(), persistedNav.activeThreadId)
       : createInitialActiveThreadState();
 
-  function clearInspectedChildRetryTimer() {
-    if (inspectedChildRetryTimer !== null) {
-      clearTimeout(inspectedChildRetryTimer);
-      inspectedChildRetryTimer = null;
-    }
-    inspectedChildRetryAttempt = 0;
-  }
-
-  function clearCoreResubscribeTimers() {
-    if (serverConfigRetryTimer !== null) {
-      clearTimeout(serverConfigRetryTimer);
-      serverConfigRetryTimer = null;
-    }
-    if (shellRetryTimer !== null) {
-      clearTimeout(shellRetryTimer);
-      shellRetryTimer = null;
-    }
-    if (threadRetryTimer !== null) {
-      clearTimeout(threadRetryTimer);
-      threadRetryTimer = null;
-    }
-    if (telemetryRetryTimer !== null) {
-      clearTimeout(telemetryRetryTimer);
-      telemetryRetryTimer = null;
-    }
-    if (uiCommandsRetryTimer !== null) {
-      clearTimeout(uiCommandsRetryTimer);
-      uiCommandsRetryTimer = null;
-    }
-    if (pullRequestsRefreshRetryTimer !== null) {
-      clearTimeout(pullRequestsRefreshRetryTimer);
-      pullRequestsRefreshRetryTimer = null;
-    }
-    clearInspectedChildRetryTimer();
-    serverConfigRetryAttempt = 0;
-    shellRetryAttempt = 0;
-    threadRetryAttempt = 0;
-    telemetryRetryAttempt = 0;
-    uiCommandsRetryAttempt = 0;
-    pullRequestsRefreshRetryAttempt = 0;
-  }
-
-  function clearThreadRetryTimer() {
-    if (threadRetryTimer !== null) {
-      clearTimeout(threadRetryTimer);
-      threadRetryTimer = null;
-    }
-    threadRetryAttempt = 0;
+  function disposeCoreStreams() {
+    serverConfigStream.dispose();
+    shellStream.dispose();
+    threadStream.dispose();
+    inspectedChildStream.dispose();
+    telemetryStream.dispose();
+    uiCommandsStream.dispose();
+    pullRequestsRefreshStream.dispose();
   }
 
   function unsubscribeAllCommandOutputs(clearDesired = true) {
@@ -865,21 +808,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   }
 
   function teardownStreams(clearDesired = true) {
-    clearCoreResubscribeTimers();
-    serverConfigSub?.unsubscribe();
-    serverConfigSub = null;
-    shellSub?.unsubscribe();
-    shellSub = null;
-    threadSub?.unsubscribe();
-    threadSub = null;
-    inspectedChildSub?.unsubscribe();
-    inspectedChildSub = null;
-    telemetrySub?.unsubscribe();
-    telemetrySub = null;
-    uiCommandsSub?.unsubscribe();
-    uiCommandsSub = null;
-    pullRequestsRefreshSub?.unsubscribe();
-    pullRequestsRefreshSub = null;
+    disposeCoreStreams();
+    shellResyncInFlight = null;
     unsubscribeAllCommandOutputs(clearDesired);
     unsubscribeAllWorktreeSetups(clearDesired);
     unsubscribeProjectClonesInternal(clearDesired);
@@ -988,6 +918,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       }
     >();
     let shellCursor: { base: ShellState["cursor"]; sequence: number } | null = null;
+    let shellStreamError: string | null = null;
 
     const readThreadCursor = (stream: "active" | "inspected", state: ActiveThreadState) => {
       const cursor = threadCursors.get(stream);
@@ -1092,16 +1023,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           }
         },
         onDisconnect: () => {
-          // Stream subscriptions die with the socket; clear live handles while keeping desired ones for reconnect.
-          clearCoreResubscribeTimers();
+          disposeCoreStreams();
+          shellResyncInFlight = null;
           knownProjectIdentitiesSequence = null;
-          serverConfigSub = null;
-          shellSub = null;
-          threadSub = null;
-          inspectedChildSub = null;
-          telemetrySub = null;
-          uiCommandsSub = null;
-          pullRequestsRefreshSub = null;
           commandOutputSubs.clear();
           worktreeSetupSubs.clear();
           projectClonesSub = null;
@@ -1203,10 +1127,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
             const isTerminal = isTerminalWorktreePhase(snapshot.phase);
             if (isTerminal && desired?.ignoreTerminalBefore != null) {
-              const snapshotTs =
-                (snapshot as { readonly updatedAt?: string | null }).updatedAt ??
-                snapshot.endedAt ??
-                snapshot.startedAt;
+              const snapshotTs = snapshot.endedAt ?? snapshot.startedAt;
               if (
                 compareIsoTimestamps(snapshotTs, desired.ignoreTerminalBefore) <= 0 ||
                 compareIsoTimestamps(snapshot.startedAt, desired.ignoreTerminalBefore) <= 0
@@ -1452,31 +1373,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       providerAuthSubs.set(instanceId, handle);
     };
 
-    const scheduleServerConfigResubscribe = () => {
-      if (rpcClient === null || rpcClient.connectionState !== "connected") return;
-      if (serverConfigRetryTimer !== null) return;
-      serverConfigRetryAttempt += 1;
-      const delayMs = computeReconnectDelayMs(serverConfigRetryAttempt, {
-        initialDelayMs: CORE_STREAM_INITIAL_RETRY_MS,
-        maxDelayMs: CORE_STREAM_MAX_RETRY_MS,
-        jitterRatio: 0,
-      });
-      serverConfigRetryTimer = setTimeout(() => {
-        serverConfigRetryTimer = null;
-        startServerConfigSubscription();
-      }, delayMs);
-    };
-
     const startServerConfigSubscription = () => {
       const client = rpcClient;
       if (client === null || client.connectionState !== "connected") return;
-      serverConfigSub?.unsubscribe();
-      const handle = client.subscribe(
-        "subscribeServerConfig",
+      serverConfigStream.start(
+        client,
         { providerStatusDeltas: true },
         {
           onValue: (event) => {
-            serverConfigRetryAttempt = 0;
             set((state) => {
               let serverConfig = applyServerConfigEvent(state.serverConfig, event);
               if (pendingFavoritesByKey.size > 0 && serverConfig.settings !== null) {
@@ -1493,44 +1397,16 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               };
             });
           },
-          onEnd: () => {
-            if (serverConfigSub !== handle) return;
-            serverConfigSub = null;
-            scheduleServerConfigResubscribe();
-          },
           onError: (error) => {
-            if (serverConfigSub !== handle) return;
-            serverConfigSub = null;
             set({ lastError: error.message });
-            scheduleServerConfigResubscribe();
           },
         },
+        startServerConfigSubscription,
       );
-      serverConfigSub = handle;
-    };
-
-    const scheduleThreadResubscribe = (threadId: string) => {
-      if (rpcClient === null || rpcClient.connectionState !== "connected") return;
-      if (get().activeThreadId !== threadId || unavailableThreadId === threadId) return;
-      if (threadRetryTimer !== null) return;
-      threadRetryAttempt += 1;
-      const delayMs = computeReconnectDelayMs(threadRetryAttempt, {
-        initialDelayMs: CORE_STREAM_INITIAL_RETRY_MS,
-        maxDelayMs: CORE_STREAM_MAX_RETRY_MS,
-        jitterRatio: 0,
-      });
-      threadRetryTimer = setTimeout(() => {
-        threadRetryTimer = null;
-        if (get().activeThreadId === threadId) {
-          subscribeToActiveThread(threadId, true);
-        }
-      }, delayMs);
     };
 
     const subscribeToActiveThread = (threadId: string, allowResume: boolean) => {
       const client = rpcClient;
-      threadSub?.unsubscribe();
-      threadSub = null;
       if (client === null || client.connectionState !== "connected") return;
 
       const currentActive = get().activeThread;
@@ -1542,7 +1418,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         cursor !== null;
 
       const applyFrames = (frames: ReadonlyArray<WireOrchestrationV2RawThreadStreamItem>) => {
-        threadRetryAttempt = 0;
         set((state) => {
           const activeThread = foldThreadFrames("active", state.activeThread, threadId, frames);
           const threadSubagentsByThreadId =
@@ -1571,8 +1446,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         reconcilePendingFocus();
       };
 
-      const handle = client.subscribe(
-        "orchestration.subscribeThread",
+      threadStream.start(
+        client,
         {
           threadId,
           requestCompletionMarker: true,
@@ -1583,22 +1458,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         {
           onValue: (frame) => applyFrames([frame]),
           onChunkBatch: applyFrames,
-          onEnd: () => {
-            if (threadSub !== handle) return;
-            threadSub = null;
-            scheduleThreadResubscribe(threadId);
-          },
+          isTerminal: isThreadNotFoundRpcError,
           onError: (error) => {
-            if (threadSub !== handle) return;
-            threadSub = null;
             const unavailable = isThreadNotFoundRpcError(error);
             if (unavailable) {
               unavailableThreadId = threadId;
-              clearThreadRetryTimer();
-              writePersistedNavigation(
-                { activeThreadId: null, activeNavTab: get().activeNavTab },
-                storage,
-              );
+              writePersistedNavigation({ activeThreadId: null }, storage);
             }
             set((state) => ({
               activeThread:
@@ -1614,39 +1479,18 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                   : state.activeThread,
               ...(unavailable ? {} : { lastError: error.message }),
             }));
-            if (!unavailable) scheduleThreadResubscribe(threadId);
           },
         },
+        () => {
+          if (get().activeThreadId === threadId && unavailableThreadId !== threadId) {
+            subscribeToActiveThread(threadId, true);
+          }
+        },
       );
-      threadSub = handle;
-    };
-
-    const scheduleInspectedChildResubscribe = (childThreadId: string) => {
-      if (rpcClient === null || rpcClient.connectionState !== "connected") return;
-      const { target, activeThread } = get().inspectedChild;
-      if (target?.childThreadId !== childThreadId || activeThread.unavailable) {
-        return;
-      }
-      if (inspectedChildRetryTimer !== null) return;
-      inspectedChildRetryAttempt += 1;
-      const delayMs = computeReconnectDelayMs(inspectedChildRetryAttempt, {
-        initialDelayMs: CORE_STREAM_INITIAL_RETRY_MS,
-        maxDelayMs: CORE_STREAM_MAX_RETRY_MS,
-        jitterRatio: 0,
-      });
-      inspectedChildRetryTimer = setTimeout(() => {
-        inspectedChildRetryTimer = null;
-        const current = get().inspectedChild.target;
-        if (current !== null && current.childThreadId === childThreadId) {
-          subscribeToInspectedChild(childThreadId, true);
-        }
-      }, delayMs);
     };
 
     const subscribeToInspectedChild = (childThreadId: string, allowResume: boolean) => {
       const client = rpcClient;
-      inspectedChildSub?.unsubscribe();
-      inspectedChildSub = null;
       if (client === null || client.connectionState !== "connected") return;
 
       const currentChild = get().inspectedChild.activeThread;
@@ -1658,7 +1502,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         cursor !== null;
 
       const applyFrames = (frames: ReadonlyArray<WireOrchestrationV2RawThreadStreamItem>) => {
-        inspectedChildRetryAttempt = 0;
         set((state) => {
           if (state.inspectedChild.target?.childThreadId !== childThreadId) return state;
           const current = state.inspectedChild.activeThread;
@@ -1677,8 +1520,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         });
       };
 
-      const handle = client.subscribe(
-        "orchestration.subscribeThread",
+      inspectedChildStream.start(
+        client,
         {
           threadId: childThreadId,
           requestCompletionMarker: true,
@@ -1689,16 +1532,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         {
           onValue: (frame) => applyFrames([frame]),
           onChunkBatch: applyFrames,
-          onEnd: () => {
-            if (inspectedChildSub !== handle) return;
-            inspectedChildSub = null;
-            scheduleInspectedChildResubscribe(childThreadId);
-          },
+          isTerminal: isThreadNotFoundRpcError,
           onError: (error) => {
-            if (inspectedChildSub !== handle) return;
-            inspectedChildSub = null;
             const unavailable = isThreadNotFoundRpcError(error);
-            if (unavailable) clearInspectedChildRetryTimer();
             set((state) => {
               if (state.inspectedChild.target?.childThreadId !== childThreadId) {
                 return state;
@@ -1724,57 +1560,47 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                 },
               };
             });
-            if (!unavailable) scheduleInspectedChildResubscribe(childThreadId);
           },
         },
+        () => {
+          const { target, activeThread } = get().inspectedChild;
+          if (target?.childThreadId === childThreadId && !activeThread.unavailable) {
+            subscribeToInspectedChild(childThreadId, true);
+          }
+        },
       );
-      inspectedChildSub = handle;
     };
 
     const resyncShellViaHttpAndResubscribe = async () => {
-      if (shellResyncInFlight) return;
-      shellResyncInFlight = true;
+      if (shellResyncInFlight !== null) return;
+      const request = Symbol();
+      const client = rpcClient;
+      shellResyncInFlight = request;
       try {
         const response = await fetchShellSnapshotHttp({
           omitIdleSubagents: "1",
           omitOlderSettled: "1",
         });
+        if (shellResyncInFlight !== request || rpcClient !== client) return;
         if (!("resumable" in response)) {
           knownProjectIdentitiesSequence =
             response.projectIdentities != null ? response.snapshotSequence : null;
           shellCursor = null;
           set((state) => syncShellDerived(applyShellHttpSnapshot(state.shell, response)));
         }
-        if (rpcClient !== null && rpcClient.connectionState === "connected") {
-          startShellSubscription();
-        }
+        startShellSubscription();
       } catch (error) {
+        if (shellResyncInFlight !== request || rpcClient !== client) return;
         handleHttpAuthError(error);
         set({ lastError: errorMessageOf(error) });
       } finally {
-        shellResyncInFlight = false;
+        if (shellResyncInFlight === request) shellResyncInFlight = null;
       }
-    };
-
-    const scheduleShellResubscribe = () => {
-      if (rpcClient === null || rpcClient.connectionState !== "connected") return;
-      if (shellRetryTimer !== null) return;
-      shellRetryAttempt += 1;
-      const delayMs = computeReconnectDelayMs(shellRetryAttempt, {
-        initialDelayMs: CORE_STREAM_INITIAL_RETRY_MS,
-        maxDelayMs: CORE_STREAM_MAX_RETRY_MS,
-        jitterRatio: 0,
-      });
-      shellRetryTimer = setTimeout(() => {
-        shellRetryTimer = null;
-        startShellSubscription();
-      }, delayMs);
     };
 
     const startShellSubscription = () => {
       const client = rpcClient;
       if (client === null || client.connectionState !== "connected") return;
-      shellSub?.unsubscribe();
       const { shell } = get();
       const cursor = readShellCursor(shell);
       const canSendKnownProjectIdentities =
@@ -1783,8 +1609,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         cursor === knownProjectIdentitiesSequence;
 
       const applyFrames = (frames: ReadonlyArray<WireOrchestrationV2ShellStreamItem>) => {
-        shellRetryAttempt = 0;
         set((state) => {
+          const recovered = shellStreamError !== null && state.lastError === shellStreamError;
+          shellStreamError = null;
           const current = state.shell;
           const cursor = readShellCursor(current);
           let shell = cursor === current.cursor ? current : { ...current, cursor };
@@ -1816,20 +1643,27 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               shell.cursor === null || shell.cursor === current.cursor
                 ? null
                 : { base: current.cursor, sequence: shell.cursor };
-            return threadSubagents === state.threadSubagentsByThreadId
+            return threadSubagents === state.threadSubagentsByThreadId && !recovered
               ? state
-              : { threadSubagentsByThreadId: threadSubagents };
+              : {
+                  threadSubagentsByThreadId: threadSubagents,
+                  ...(recovered ? { lastError: null } : {}),
+                };
           }
           shellCursor = null;
-          return { ...syncShellDerived(shell), threadSubagentsByThreadId: threadSubagents };
+          return {
+            ...syncShellDerived(shell),
+            threadSubagentsByThreadId: threadSubagents,
+            ...(recovered ? { lastError: null } : {}),
+          };
         });
         if (frames.some((item) => item.kind === "snapshot-required")) {
           void resyncShellViaHttpAndResubscribe();
         }
       };
 
-      const handle = client.subscribe(
-        "orchestration.subscribeShell",
+      shellStream.start(
+        client,
         {
           requestCompletionMarker: true,
           omitIdleSubagents: true,
@@ -1844,47 +1678,23 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         {
           onValue: (item) => applyFrames([item]),
           onChunkBatch: applyFrames,
-          onEnd: () => {
-            if (shellSub !== handle) return;
-            shellSub = null;
-            scheduleShellResubscribe();
-          },
           onError: (error) => {
-            if (shellSub !== handle) return;
-            shellSub = null;
+            shellStreamError = error.message;
             set({ lastError: error.message });
-            scheduleShellResubscribe();
           },
         },
+        startShellSubscription,
       );
-      shellSub = handle;
-    };
-
-    const scheduleTelemetryResubscribe = () => {
-      if (rpcClient === null || rpcClient.connectionState !== "connected") return;
-      if (telemetryRetryTimer !== null) return;
-      telemetryRetryAttempt += 1;
-      const delayMs = computeReconnectDelayMs(telemetryRetryAttempt, {
-        initialDelayMs: CORE_STREAM_INITIAL_RETRY_MS,
-        maxDelayMs: CORE_STREAM_MAX_RETRY_MS,
-        jitterRatio: 0,
-      });
-      telemetryRetryTimer = setTimeout(() => {
-        telemetryRetryTimer = null;
-        startTelemetrySubscription();
-      }, delayMs);
     };
 
     const startTelemetrySubscription = () => {
       const client = rpcClient;
       if (client === null || client.connectionState !== "connected") return;
-      telemetrySub?.unsubscribe();
-      const handle = client.subscribe(
-        "orchestration.subscribeSubagentTelemetry",
+      telemetryStream.start(
+        client,
         {},
         {
           onValue: (frame) => {
-            telemetryRetryAttempt = 0;
             const boundChild: { target: InspectedChildTarget | null } = { target: null };
             set((state) => {
               if (frame.type === "remove") {
@@ -1947,19 +1757,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               inspectSubagentInternal(boundChild.target, false);
             }
           },
-          onEnd: () => {
-            if (telemetrySub !== handle) return;
-            telemetrySub = null;
-            scheduleTelemetryResubscribe();
-          },
-          onError: () => {
-            if (telemetrySub !== handle) return;
-            telemetrySub = null;
-            scheduleTelemetryResubscribe();
-          },
         },
+        startTelemetrySubscription,
       );
-      telemetrySub = handle;
     };
 
     const inspectSubagentInternal = (target: InspectedChildTarget | null, clearPending = true) => {
@@ -1967,9 +1767,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         pendingFocus = null;
       }
       clearHighlightWaveTimer();
-      clearInspectedChildRetryTimer();
-      inspectedChildSub?.unsubscribe();
-      inspectedChildSub = null;
+      inspectedChildStream.dispose();
       nativeWorkRequestId += 1;
 
       if (target === null) {
@@ -2132,21 +1930,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       }
     };
 
-    const scheduleUiCommandsResubscribe = () => {
-      if (rpcClient === null || rpcClient.connectionState !== "connected") return;
-      if (uiCommandsRetryTimer !== null) return;
-      uiCommandsRetryAttempt += 1;
-      const delayMs = computeReconnectDelayMs(uiCommandsRetryAttempt, {
-        initialDelayMs: CORE_STREAM_INITIAL_RETRY_MS,
-        maxDelayMs: CORE_STREAM_MAX_RETRY_MS,
-        jitterRatio: 0,
-      });
-      uiCommandsRetryTimer = setTimeout(() => {
-        uiCommandsRetryTimer = null;
-        startUiCommandsSubscription();
-      }, delayMs);
-    };
-
     const applyCockpitUiCommand = (rawCommand: unknown) => {
       const command = validateCockpitUiCommand(rawCommand);
       if (command === null) return;
@@ -2191,76 +1974,36 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     const startUiCommandsSubscription = () => {
       const client = rpcClient;
       if (client === null || client.connectionState !== "connected") return;
-      uiCommandsSub?.unsubscribe();
-      const handle = client.subscribe(
-        "cockpit.subscribeUiCommands",
+      uiCommandsStream.start(
+        client,
         { windowId: uiCommandsWindowId },
         {
           onValue: (rawCommand) => {
-            uiCommandsRetryAttempt = 0;
             applyCockpitUiCommand(rawCommand);
           },
-          onEnd: () => {
-            if (uiCommandsSub !== handle) return;
-            uiCommandsSub = null;
-            scheduleUiCommandsResubscribe();
-          },
-          onError: () => {
-            if (uiCommandsSub !== handle) return;
-            uiCommandsSub = null;
-            scheduleUiCommandsResubscribe();
-          },
         },
+        startUiCommandsSubscription,
       );
-      uiCommandsSub = handle;
-    };
-
-    const schedulePullRequestsRefreshResubscribe = () => {
-      if (rpcClient === null || rpcClient.connectionState !== "connected") return;
-      if (pullRequestsRefreshRetryTimer !== null) return;
-      pullRequestsRefreshRetryAttempt += 1;
-      const delayMs = computeReconnectDelayMs(pullRequestsRefreshRetryAttempt, {
-        initialDelayMs: CORE_STREAM_INITIAL_RETRY_MS,
-        maxDelayMs: CORE_STREAM_MAX_RETRY_MS,
-        jitterRatio: 0,
-      });
-      pullRequestsRefreshRetryTimer = setTimeout(() => {
-        pullRequestsRefreshRetryTimer = null;
-        startPullRequestsRefreshSubscription();
-      }, delayMs);
     };
 
     const startPullRequestsRefreshSubscription = () => {
       const client = rpcClient;
       if (client === null || client.connectionState !== "connected") return;
-      pullRequestsRefreshSub?.unsubscribe();
-      const handle = client.subscribe(
-        "pullRequests.subscribeLinkedThreadRefreshes",
+      pullRequestsRefreshStream.start(
+        client,
         {},
         {
           onValue: () => {
-            pullRequestsRefreshRetryAttempt = 0;
             set((state) => ({ prRefreshGeneration: state.prRefreshGeneration + 1 }));
           },
-          onEnd: () => {
-            if (pullRequestsRefreshSub !== handle) return;
-            pullRequestsRefreshSub = null;
-            schedulePullRequestsRefreshResubscribe();
-          },
-          onError: () => {
-            if (pullRequestsRefreshSub !== handle) return;
-            pullRequestsRefreshSub = null;
-            schedulePullRequestsRefreshResubscribe();
-          },
         },
+        startPullRequestsRefreshSubscription,
       );
-      pullRequestsRefreshSub = handle;
     };
 
     const startCoreSubscriptions = () => {
       const client = rpcClient;
       if (client === null || client.connectionState !== "connected") return;
-      clearCoreResubscribeTimers();
 
       startServerConfigSubscription();
       startShellSubscription();
@@ -2313,7 +2056,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       settings: null,
       shell: initialShell,
       globalNeedsYouCount: 0,
-      activeNavTab: persistedNav.activeNavTab,
       activeThreadId: persistedNav.activeThreadId,
       activeThread: initialActiveThread,
       commandOutputsByItemId: {},
@@ -2397,6 +2139,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         clearHighlightWaveTimer();
         threadCursors.clear();
         shellCursor = null;
+        shellStreamError = null;
         threadSubagentsRequests.clear();
         providerAuthWriteSeq.clear();
         pendingFavoritesByKey.clear();
@@ -2463,39 +2206,23 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         }
       },
 
-      setActiveNavTab: (tab) => {
-        set({ activeNavTab: tab });
-        const { activeThreadId } = get();
-        writePersistedNavigation(
-          {
-            activeThreadId: activeThreadId === unavailableThreadId ? null : activeThreadId,
-            activeNavTab: tab,
-          },
-          storage,
-        );
-      },
-
       selectThread: (threadId) => {
         const { activeThreadId: previousThreadId, activeThread } = get();
         if (
           previousThreadId === threadId &&
-          threadSub !== null &&
+          threadStream.active &&
           (activeThread.projection !== null || activeThread.error === null)
         )
           return;
         unavailableThreadId = null;
         historyCursorRefreshAttempted = false;
         const switchingRootThread = previousThreadId !== threadId;
-        clearThreadRetryTimer();
-        threadSub?.unsubscribe();
-        threadSub = null;
+        threadStream.dispose();
         unsubscribeAllCommandOutputs(true);
         if (switchingRootThread) {
           pendingFocus = null;
           clearHighlightWaveTimer();
-          clearInspectedChildRetryTimer();
-          inspectedChildSub?.unsubscribe();
-          inspectedChildSub = null;
+          inspectedChildStream.dispose();
           nativeWorkRequestId += 1;
         }
         const visitedAtIso = new Date().toISOString();
@@ -2535,10 +2262,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               : {}),
           };
         });
-        writePersistedNavigation(
-          { activeThreadId: threadId, activeNavTab: get().activeNavTab },
-          storage,
-        );
+        writePersistedNavigation({ activeThreadId: threadId }, storage);
         if (threadId !== null && rpcClient !== null && rpcClient.connectionState === "connected") {
           subscribeToActiveThread(threadId, false);
           const shellThread = get().shell.threadsById[threadId];
@@ -2614,7 +2338,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ...(refresh ? {} : { lastError: message }),
           }));
           if (refresh) {
-            clearThreadRetryTimer();
+            threadStream.dispose();
             subscribeToActiveThread(targetThreadId, false);
             return;
           }
@@ -3563,14 +3287,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       getPullRequestChecks: async (ref) => {
         const client = requireConnectedClient();
-        const checks = await client.callUnary("pullRequests.checks", ref);
-        return checks ?? { state: "open", checks: [] };
+        return await client.callUnary("pullRequests.checks", ref);
       },
 
       runPullRequestAction: async (input) => {
         const client = requireConnectedClient();
-        const summary = await client.callUnary("pullRequests.runAction", input);
-        return summary ?? null;
+        return await client.callUnary("pullRequests.runAction", input);
       },
 
       dispatchCommand: async (command) => {
@@ -4199,6 +3921,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         clearHighlightWaveTimer();
         threadCursors.clear();
         shellCursor = null;
+        shellStreamError = null;
         threadSubagentsRequests.clear();
         providerAuthWriteSeq.clear();
         pendingFavoritesByKey.clear();
@@ -4211,7 +3934,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         teardownStreams(true);
         rpcClient?.close();
         rpcClient = null;
-        shellResyncInFlight = false;
         knownProjectIdentitiesSequence = null;
         const resetShell = createInitialShellState();
         set({
@@ -4223,7 +3945,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           providers: [],
           settings: null,
           ...syncShellDerived(resetShell),
-          activeNavTab: "active",
           activeThreadId: null,
           activeThread: createInitialActiveThreadState(),
           commandOutputsByItemId: {},

@@ -65,6 +65,12 @@ const AGY_CLI_IMPORT_METHOD_ID = "agy-cli-import";
 const ANTIGRAVITY_GOOGLE_METHOD_ID = "oauth-personal";
 const DEFAULT_GLM_INSTANCE_ID = "glm-acp";
 const DEFAULT_GLM_COMMAND_PATH = "glm-acp-agent";
+const DEFAULT_PROVIDER_BINARY: Readonly<Record<CanonicalProviderKey, string>> = {
+  codex: "codex",
+  claude: "claude",
+  gemini: "agy",
+  glm: DEFAULT_GLM_COMMAND_PATH,
+};
 const GLM_API_KEY_HINT =
   "Requires Z_AI_API_KEY (or ZAI_API_KEY) in the Hobotnica systemd user environment.";
 
@@ -148,12 +154,25 @@ const STREAM_WIDTH_OPTIONS: ReadonlyArray<{
   { id: "full", label: "Full", hint: "100%" },
 ];
 
+// `installed: false` errors also cover unknown ACP registry agents and unsupported platforms.
+const MISSING_BINARY_DIAGNOSTIC =
+  /\bENOENT\b|\bnot found\b|\bnot installed\b|could not be found|not available on .*\bPATH\b|could not start .*\bCLI\b/i;
+
+function isBinaryMissing(provider: WireProviderStatus | null): boolean {
+  if (provider === null || !provider.enabled || provider.installed) return false;
+  if (provider.status !== "error") return false;
+  const diagnostic = (provider.unavailableReason ?? provider.message ?? "").trim();
+  return diagnostic.length === 0 || MISSING_BINARY_DIAGNOSTIC.test(diagnostic);
+}
+
 function statusColorFor(provider: WireProviderStatus | null): string {
   if (provider === null || !provider.enabled || provider.status === "disabled") {
     return "var(--ink-muted)";
   }
   if (provider.status === "ready") return "var(--status-success)";
-  if (provider.status === "warning") return "var(--status-needs-you)";
+  if (provider.status === "warning" || isBinaryMissing(provider)) {
+    return "var(--status-needs-you)";
+  }
   if (provider.status === "error") return "var(--status-failed)";
   return "var(--ink-muted)";
 }
@@ -161,6 +180,7 @@ function statusColorFor(provider: WireProviderStatus | null): string {
 function statusLabelFor(provider: WireProviderStatus | null): string {
   if (provider === null) return "Not configured";
   if (!provider.enabled || provider.status === "disabled") return "Disabled";
+  if (isBinaryMissing(provider)) return "Not installed";
   if (provider.status === "ready") return "Ready";
   if (provider.status === "warning") return "Warning";
   return "Error";
@@ -411,13 +431,13 @@ function ProviderThreePartStatus({
         ? "Disabled"
         : provider.installed
           ? "Installed"
-          : "Missing";
+          : "Not found";
   const binaryColor =
     provider === null || isDisabled
       ? "var(--ink-muted)"
       : provider.installed
         ? "var(--status-success)"
-        : "var(--status-failed)";
+        : "var(--status-needs-you)";
   const binaryDetail =
     (provider?.installedVersion ?? provider?.version)
       ? `v${provider.installedVersion ?? provider.version}`
@@ -1131,17 +1151,20 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
         : isGlm
           ? settings?.providerInstances?.[DEFAULT_GLM_INSTANCE_ID]
           : undefined;
+    const { rawConfig } = extractLocalAcpConfig(existingInstance);
     const configuredCommandPath =
-      existingInstance &&
-      typeof existingInstance.config === "object" &&
-      existingInstance.config !== null &&
-      !Array.isArray(existingInstance.config) &&
-      typeof (existingInstance.config as Readonly<Record<string, unknown>>).commandPath === "string"
-        ? String((existingInstance.config as Readonly<Record<string, unknown>>).commandPath)
-        : null;
+      [rawConfig.commandPath, rawConfig.binaryPath].find(
+        (value): value is string => typeof value === "string" && value.trim().length > 0,
+      ) ?? null;
     const diagnosticText = provider?.unavailableReason ?? provider?.message ?? null;
+    const binaryMissing = isBinaryMissing(provider);
+    const expectedBinary =
+      configuredCommandPath ?? (canonicalKey ? DEFAULT_PROVIDER_BINARY[canonicalKey] : null);
+    const binaryIsPath = expectedBinary !== null && /[/\\]/.test(expectedBinary);
     const showCliLoginChip =
-      loginCommand.length > 0 && (provider === null || provider.auth.status !== "authenticated");
+      !binaryMissing &&
+      loginCommand.length > 0 &&
+      (provider === null || provider.auth.status !== "authenticated");
 
     return (
       <li
@@ -1240,15 +1263,32 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
           />
         ) : null}
 
-        {diagnosticText && provider?.status !== "ready" ? (
+        {binaryMissing || (diagnosticText && provider?.status !== "ready") ? (
           <p
             className={`mt-2 break-words rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs ${
-              provider?.status === "error"
+              provider?.status === "error" && !binaryMissing
                 ? "text-[var(--status-failed)]"
                 : "text-[var(--ink-secondary)]"
             }`}
           >
             {diagnosticText}
+            {diagnosticText && binaryMissing ? " " : null}
+            {binaryMissing ? (
+              <span className={`block text-[var(--ink-muted)] ${diagnosticText ? "mt-1" : ""}`}>
+                {binaryIsPath ? "Check that " : "Install "}
+                {expectedBinary ? (
+                  <code className="font-mono text-[var(--ink-secondary)]">{expectedBinary}</code>
+                ) : (
+                  "the provider CLI"
+                )}
+                {binaryIsPath
+                  ? " exists and is executable"
+                  : isGlm
+                    ? " or set the executable path above"
+                    : " or add it to PATH"}
+                {isGlm ? ", then Save & Test." : ", then refresh."}
+              </span>
+            ) : null}
           </p>
         ) : null}
       </li>

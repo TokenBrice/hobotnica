@@ -241,7 +241,7 @@ describe("cockpitStore", () => {
   it("keeps an unavailable thread selected for recovery without persisting or resubscribing it", async () => {
     const sockets: FakeWebSocket[] = [];
     const storage = makeMemoryStorage();
-    writePersistedNavigation({ activeThreadId: "missing", activeNavTab: "active" }, storage);
+    writePersistedNavigation({ activeThreadId: "missing" }, storage);
     const store = createCockpitStore({
       storage,
       bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
@@ -299,10 +299,8 @@ describe("cockpitStore", () => {
     expect(store.getState().activeThread.projection).toBeNull();
     expect(readPersistedNavigation(storage).activeThreadId).toBeNull();
 
-    store.getState().setActiveNavTab("settled");
     expect(readPersistedNavigation(storage)).toEqual({
       activeThreadId: null,
-      activeNavTab: "settled",
     });
     await vi.advanceTimersByTimeAsync(15_000);
     expect(socket.findRequests("orchestration.subscribeThread")).toHaveLength(1);
@@ -496,7 +494,7 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
-  it("resumes loaded thread projections after domain errors and socket defects", async () => {
+  it("retains loaded projections and resumes from the last cursor after transient failures", async () => {
     const sockets: FakeWebSocket[] = [];
     const storage = makeMemoryStorage();
     const store = createCockpitStore({
@@ -615,12 +613,8 @@ describe("cockpitStore", () => {
     }
     expectLoadedThreads();
     await vi.advanceTimersByTimeAsync(500);
-    expect(
-      socket
-        .findRequests("orchestration.subscribeThread")
-        .slice(2)
-        .map((req) => req.payload),
-    ).toEqual([
+    const retried = socket.findRequests("orchestration.subscribeThread").slice(2);
+    expect(retried.map((req) => req.payload)).toEqual([
       expect.objectContaining({ threadId: "thread-1", afterSequence: 12 }),
       expect.objectContaining({ threadId: "child-a", afterSequence: 12 }),
     ]);
@@ -1398,15 +1392,50 @@ describe("cockpitStore", () => {
       ).output,
     ).toBe("hydrated-from-parent");
 
-    // 5. Core stream error while socket stays connected schedules backoff resubscribe.
     const shellReq2 = ws2.findRequests("orchestration.subscribeShell")[0]!;
+    const shellError = "Failed while streaming the application shell";
     ws2.receiveJson({
       _tag: "Exit",
       requestId: shellReq2.id,
-      exit: { _tag: "Success", value: null },
+      exit: {
+        _tag: "Failure",
+        cause: [
+          {
+            _tag: "Fail",
+            error: {
+              _tag: "OrchestrationV2GetShellSnapshotError",
+              message: shellError,
+              cause: {
+                name: "LiveStreamBufferError",
+                message: "The live event buffer is full. Resume from the last received sequence.",
+              },
+            },
+          },
+        ],
+      },
     });
-    vi.advanceTimersByTime(500);
-    expect(ws2.findRequests("orchestration.subscribeShell")).toHaveLength(2);
+    expect(store.getState().connectionState).toBe("connected");
+    expect(store.getState().lastError).toBe(shellError);
+    vi.advanceTimersByTime(499);
+    expect(ws2.findRequests("orchestration.subscribeShell")).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    const retriedShell = ws2.findRequests("orchestration.subscribeShell")[1]!;
+    ws2.receiveJson({
+      _tag: "Chunk",
+      requestId: retriedShell.id,
+      values: [
+        {
+          kind: "thread.updated",
+          thread: makeThreadShell("thread-after-retry"),
+          location: "active",
+          sequence: 100,
+        },
+        { kind: "synchronized" },
+      ],
+    });
+    expect(store.getState().shell.threadsById["thread-after-retry"]?.id).toBe("thread-after-retry");
+    expect(store.getState().shell.synchronized).toBe(true);
+    expect(store.getState().lastError).toBeNull();
 
     store.getState().reset();
   });
@@ -1818,14 +1847,41 @@ describe("cockpitStore", () => {
       requestId: checksReq.id,
       exit: { _tag: "Success", value: null },
     });
-    await expect(checksPromise).resolves.toEqual({ state: "open", checks: [] });
+    await expect(checksPromise).resolves.toBeNull();
+
+    const emptyChecksPromise = store.getState().getPullRequestChecks(prRef);
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: ws2.findRequests("pullRequests.checks").at(-1)!.id,
+      exit: { _tag: "Success", value: { state: "open", checks: [] } },
+    });
+    await expect(emptyChecksPromise).resolves.toEqual({ state: "open", checks: [] });
+
+    const missingChecksPromise = store.getState().getPullRequestChecks(prRef);
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: ws2.findRequests("pullRequests.checks").at(-1)!.id,
+      exit: { _tag: "Success" },
+    });
+    await expect(missingChecksPromise).rejects.toMatchObject({ kind: "protocol" });
+
+    const failedChecksPromise = store.getState().getPullRequestChecks(prRef);
+    ws2.receiveJson({
+      _tag: "Exit",
+      requestId: ws2.findRequests("pullRequests.checks").at(-1)!.id,
+      exit: {
+        _tag: "Failure",
+        cause: [{ _tag: "Fail", error: { message: "Checks unavailable" } }],
+      },
+    });
+    await expect(failedChecksPromise).rejects.toThrow("Checks unavailable");
 
     const actionPromise = store.getState().runPullRequestAction({ ...prRef, action: "merge" });
     const actionReq = ws2.findRequests("pullRequests.runAction")[0]!;
     ws2.receiveJson({
       _tag: "Exit",
       requestId: actionReq.id,
-      exit: { _tag: "Success", value: undefined },
+      exit: { _tag: "Success", value: null },
     });
     await expect(actionPromise).resolves.toBeNull();
 

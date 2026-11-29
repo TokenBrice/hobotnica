@@ -3,7 +3,7 @@ import {
   MessageId,
   ProjectId,
   ProviderInstanceId,
-  type OrchestrationV2ThreadProjection,
+  OrchestrationV2DomainEvent,
   ThreadId,
   RunId,
   TurnItemId,
@@ -11,8 +11,13 @@ import {
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
 import { it } from "@effect/vitest";
+import type {
+  WireOrchestrationV2DomainEvent,
+  WireOrchestrationV2ThreadProjection,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect } from "vite-plus/test";
@@ -29,6 +34,7 @@ const threadId = ThreadId.make("thread-coalescer-test");
 const runId = RunId.make("run-coalescer-test");
 const now = DateTime.makeUnsafe("2026-01-01T00:00:01.000Z");
 const encodeEvent = JSON.stringify;
+const encodeWireEvent = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2DomainEvent));
 
 function makeToolActivity(
   sequence: number,
@@ -335,8 +341,8 @@ describe("ThreadLiveEventCoalescer", () => {
             forkedFrom: null,
             createdBy: "user",
             creationSource: "web",
-            createdAt: now,
-            updatedAt: now,
+            createdAt: DateTime.formatIso(now),
+            updatedAt: DateTime.formatIso(now),
             archivedAt: null,
             settledOverride: null,
             settledAt: null,
@@ -358,13 +364,14 @@ describe("ThreadLiveEventCoalescer", () => {
           contextHandoffs: [],
           contextTransfers: [],
           visibleTurnItems: [],
-          updatedAt: now,
-        } satisfies OrchestrationV2ThreadProjection;
+          updatedAt: DateTime.formatIso(now),
+        } satisfies WireOrchestrationV2ThreadProjection;
         const apply = (inputs: ReadonlyArray<ThreadEvent>, partialTimeline: boolean) => {
-          let projection: OrchestrationV2ThreadProjection = emptyProjection;
+          let projection: WireOrchestrationV2ThreadProjection = emptyProjection;
           let latestLocalTurnOrdinal = 0;
           for (const { event } of inputs) {
-            const next = applyOrchestrationV2ProjectionEvent(projection, event, {
+            const wireEvent = encodeWireEvent(event) as unknown as WireOrchestrationV2DomainEvent;
+            const next = applyOrchestrationV2ProjectionEvent(projection, wireEvent, {
               partialTimeline,
               latestLocalTurnOrdinal,
             });

@@ -13,9 +13,12 @@ Use a separate thread for each task. Choose **New worktree** when a task needs i
 
 The Navigation Rail on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus search) organizes your projects and threads:
 
+- **Version badge** shows the version of the server the Cockpit is connected to.
 - **Project switcher**: Filter the rail to a single project or view all projects.
 - **Status badges**: Each thread row shows live state—**Approval** or **Input** (needs attention), **Setting up**, **Goal**, **Working**, **Waiting**, **Limited** (quota exhausted), **Failed**, or **Done**—along with elapsed run time, active subagent count, provider icons, and linked GitHub PR status.
 - **Needs You jump**: Press `Alt+U` to jump directly to the next thread with a pending approval, question, or secret request.
+- **Reorder threads** by dragging a row within **Pinned** or **Active**. To move a row without dragging, right-click it and choose **Move to top**, **Move up**, or **Move down** when available.
+- **Thread context menu** opens on right-click. Use it to rename a thread, pin or unpin it, snooze it, open its workspace, or copy thread details.
 - **Pin, settle, and fork**:
   - **Pin**: Keep important threads at the top of the rail.
   - **Settle / Unsettle**: Move finished work to the **Settled** section (remains searchable; sending a new message or unsettling reactivates it, and any `runOnSettle` / `stopOnSettle` project scripts run). You can also send `/settle` in the composer.

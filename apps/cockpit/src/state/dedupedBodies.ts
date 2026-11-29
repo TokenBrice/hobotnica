@@ -1,17 +1,15 @@
 import type {
-  MessageId,
-  NodeId,
-  OrchestrationV2Subagent,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2TurnItem,
-} from "@hobotnica/contracts";
+  WireOrchestrationV2Subagent,
+  WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2TurnItem,
+} from "@hobotnica/contracts/cockpitWireTypes";
 
 export interface DedupedBodySource {
-  readonly messageText: (id: MessageId) => string | undefined;
-  readonly subagent: (id: NodeId) => WithSubagentBodies | undefined;
+  readonly messageText: (id: string) => string | undefined;
+  readonly subagent: (id: string) => WithSubagentBodies | undefined;
 }
 
-type SubagentBodies = Pick<OrchestrationV2Subagent, "prompt" | "result">;
+type SubagentBodies = Pick<WireOrchestrationV2Subagent, "prompt" | "result">;
 type WithSubagentBodies = SubagentBodies & {
   readonly promptOmitted?: true;
   readonly resultOmitted?: true;
@@ -35,9 +33,9 @@ export function restoreSubagentBodies<T extends WithSubagentBodies>(
 }
 
 export function restoreTurnItemBodies(
-  item: OrchestrationV2TurnItem,
+  item: WireOrchestrationV2TurnItem,
   source: DedupedBodySource,
-): OrchestrationV2TurnItem {
+): WireOrchestrationV2TurnItem {
   switch (item.type) {
     case "user_message":
     case "assistant_message": {
@@ -55,9 +53,9 @@ export function restoreTurnItemBodies(
   }
 }
 
-function snapshotBodySource(projection: OrchestrationV2ThreadProjection): DedupedBodySource {
-  let messages: Map<MessageId, string> | undefined;
-  let subagents: Map<NodeId, OrchestrationV2Subagent> | undefined;
+function snapshotBodySource(projection: WireOrchestrationV2ThreadProjection): DedupedBodySource {
+  let messages: Map<string, string> | undefined;
+  let subagents: Map<string, WireOrchestrationV2Subagent> | undefined;
   return {
     messageText: (id) =>
       (messages ??= new Map(projection.messages.map((message) => [message.id, message.text]))).get(
@@ -71,12 +69,12 @@ function snapshotBodySource(projection: OrchestrationV2ThreadProjection): Dedupe
 }
 
 export function restoreSnapshotBodies(
-  projection: OrchestrationV2ThreadProjection,
-): OrchestrationV2ThreadProjection {
+  projection: WireOrchestrationV2ThreadProjection,
+): WireOrchestrationV2ThreadProjection {
   const source = snapshotBodySource(projection);
-  const mapped = new Map<OrchestrationV2TurnItem, OrchestrationV2TurnItem>();
+  const mapped = new Map<WireOrchestrationV2TurnItem, WireOrchestrationV2TurnItem>();
   let changed = false;
-  const once = (item: OrchestrationV2TurnItem) => {
+  const once = (item: WireOrchestrationV2TurnItem) => {
     let next = mapped.get(item);
     if (next === undefined) {
       next = restoreTurnItemBodies(item, source);

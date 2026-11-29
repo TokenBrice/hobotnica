@@ -13,20 +13,31 @@ vp run desktop:build   # optional: builds apps/desktop/target/release/hobotnica-
 ./packaging/linux/install-user-service.sh
 ```
 
-Use `--port <port>` to override the default port (`3873`), or `--no-enable` to write the files without enabling the service yet. The installer creates:
+Use `--port <port>` to override the default port (`3873`), or `--no-enable` to write files without reloading or restarting the service. The installer creates:
 
 - `~/.config/systemd/user/hobotnica.service`
 - `~/.local/share/applications/hobotnica.desktop`
+- `~/.local/share/icons/hicolor/scalable/apps/hobotnica.svg`
 - `~/.local/bin/hobotnica-open`
 - `~/.local/bin/hobotnica-desktop` (when `apps/desktop/target/release/hobotnica-desktop` is built)
 
-Manage the service with standard `systemctl --user` commands:
+Enable and start the service on first install, then use the standard `systemctl --user` commands.
 
 ```bash
+systemctl --user daemon-reload
+systemctl --user enable --now hobotnica.service
 systemctl --user status hobotnica.service
 systemctl --user restart hobotnica.service
 journalctl --user -u hobotnica.service -f
 ```
+
+The unit sets `HOBOTNICA_SERVICE_MANAGED=1`, which makes startup logs show the connection address without logging a launch nonce. Use `hobotnica-open` or `hobotnica open --print` for a fresh launch URL.
+
+## Upgrading the user service
+
+Check out the new release, run `vp i`, and repeat the build and install steps above. Use the same `--port` and `HOBOTNICA_HOME` as the existing service. The installer backs up modified service and desktop files as `.bak` and gives later backups timestamped names. It reloads systemd and restarts the active service when the loaded unit path matches the installed file. Refresh the Cockpit to see the new version badge. Unexpired browser sessions and stored threads survive the restart.
+
+If you use `--no-enable` or run the installer from a Hobotnica thread, run `systemctl --user daemon-reload && systemctl --user restart hobotnica.service` from a terminal when ready. If your installed Node path comes from a version manager, rerun the installer whenever that path changes. See [Linux packaging](../../packaging/linux/README.md#upgrading-hobotnica) for details.
 
 ## Launch the Cockpit window (`hobotnica-open`)
 
@@ -59,7 +70,7 @@ Include [`packaging/linux/hyprland-rules.lua`](../../packaging/linux/hyprland-ru
 dofile("/path/to/hobotnica/packaging/linux/hyprland-rules.lua")
 ```
 
-With `HOBOTNICA_HYPRLAND_FOCUS=1`, `POST /api/cockpit/focus` matches both `hobotnica-desktop` and `chrome-127.0.0.1__-Hobotnica` by default via `hyprctl`. Override the target class or add environment variables (such as `Z_AI_API_KEY` for GLM ACP) using a systemd drop-in:
+With `HOBOTNICA_HYPRLAND_FOCUS=1`, `POST /api/cockpit/focus` uses `hyprctl` to match `hobotnica-desktop`, Chrome or Chromium classes for the server's loopback port, and portless classes such as `chrome-127.0.0.1__-Hobotnica`. A portless class can match app windows from other Hobotnica instances on loopback. Override the target class or add environment variables (such as `Z_AI_API_KEY` for GLM ACP) using a systemd drop-in:
 
 ```bash
 systemctl --user edit hobotnica.service

@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-29
+
+### Added
+
+- Release version checks, a dry-run version bump command, and a tag-triggered GitHub Release workflow with notes from this changelog.
+- Installed-artifact checks for the CLI version, shipped SVG, and authenticated Cockpit startup in headless Chromium. CI also verifies orchestration transfer budgets.
+
+### Changed
+
+- Refined the Obsidian Cockpit layout, thread context menus, keyboard navigation, scroll following, provider setup guidance, and the Needs You tray. Lazy-load the conversation stream and its styles to keep startup within the bundle budgets.
+- Reduced Cockpit rerenders and routed WebSocket events by thread. Added SQLite migration 003 for hot-query indexes and tightened bounded thread history paging.
+- Updated visible Hobotnica branding and retained compatibility with older HTML-render and provider protocol identifiers where existing sessions and clients rely on them.
+- Removed the obsolete `hobotnica app` command and the no-op `LegacyV1ThreadImporter` layer. Use `hobotnica open` to open a running server.
+- Raised the server’s Node.js minimum to 26.13.1 to match the workspace and CI. The Linux installer installs a themed icon, backs up modified service and desktop files, and can restart a matching active user service after an upgrade.
+
+### Fixed
+
+- Fixed Cockpit black screens and settled-thread history handling. Improved native Linux desktop startup, fallback, and reconnect behavior.
+- Fixed Hyprland focus for Chrome and Chromium app windows created on custom loopback ports.
+- Improved provider and thread lifecycle cleanup, including outstanding turn controls and ACP session resources.
+
+### Security
+
+- Persisted hashed browser sessions across server restarts and tightened local authentication, native desktop navigation, and HTML render handling.
+- Restricted startup QR codes to non-loopback listeners with a non-loopback launch URL. Managed background services continue logging only the server address.
+
 ## [0.1.2] - 2026-11-28
 
 ### Added

@@ -7,6 +7,7 @@ import type {
   WireProviderInteractionMode,
   WireProviderStatus,
   WireRuntimeMode,
+  WireSendableChatAttachment,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   ArrowUp,
@@ -75,7 +76,7 @@ function measureFallbackTextareaHeight(el: HTMLTextAreaElement): void {
 
 export interface ComposerSubmitPayload {
   readonly text: string;
-  readonly attachments: ReadonlyArray<WireChatAttachment>;
+  readonly attachments: ReadonlyArray<WireSendableChatAttachment>;
   readonly intent: ComposerSendIntent;
   readonly modelSelection: WireModelSelection | null;
   readonly freshContext: boolean;
@@ -141,6 +142,12 @@ function cacheLocalFilePreview(file: File): void {
   } catch {
     // Ignore object URL failures in constrained runtimes.
   }
+}
+
+function isSendableChatAttachment(
+  attachment: WireChatAttachment,
+): attachment is WireSendableChatAttachment {
+  return attachment.type === "image" || attachment.type === "file";
 }
 
 function getLocalAttachmentPreviewUrl(attachment: WireChatAttachment): string | null {
@@ -433,7 +440,12 @@ export const Composer = memo(function Composer({
   );
   const hasUploadingAttachments = uploadingItems.length > 0;
   const hasFailedAttachments = pendingUploads.some((entry) => entry.status === "failed");
-  const hasBlockingAttachments = hasUploadingAttachments || hasFailedAttachments;
+  const unsupportedAttachmentCount = storedDraft.attachments.filter(
+    (entry) => !isSendableChatAttachment(entry),
+  ).length;
+  const hasUnsupportedAttachments = unsupportedAttachmentCount > 0;
+  const hasBlockingAttachments =
+    hasUploadingAttachments || hasFailedAttachments || hasUnsupportedAttachments;
 
   const activeProvider = useMemo(
     () =>
@@ -738,7 +750,7 @@ export const Composer = memo(function Composer({
       return;
     }
     const submittedText = storedDraft.text;
-    const submittedAttachments = storedDraft.attachments;
+    const submittedAttachments = storedDraft.attachments.filter(isSendableChatAttachment);
     const submittedAttachmentIds = submittedAttachments.map((entry) => entry.id);
     const trimmed = submittedText.trim();
     if (trimmed.length === 0 && submittedAttachments.length === 0) return;
@@ -996,6 +1008,39 @@ export const Composer = memo(function Composer({
               ) : null}
 
               {storedDraft.attachments.map((attachment) => {
+                const removeButton = (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      useCockpitStore.getState().updateThreadDraft(draftKey, (current) => ({
+                        ...current,
+                        attachments: current.attachments.filter(
+                          (entry) => entry.id !== attachment.id,
+                        ),
+                        updatedAtMs: Date.now(),
+                      }))
+                    }
+                    aria-label={`Remove attachment ${attachment.name}`}
+                    className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                );
+                if (!isSendableChatAttachment(attachment)) {
+                  return (
+                    <span
+                      key={attachment.id}
+                      data-attachment-status="unsupported"
+                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] px-2 py-1 text-2xs text-[var(--ink-secondary)]"
+                    >
+                      <span className="max-w-[140px] truncate font-mono">{attachment.name}</span>
+                      <span className="font-medium text-[var(--status-needs-you)]">
+                        Unsupported
+                      </span>
+                      {removeButton}
+                    </span>
+                  );
+                }
                 const previewUrl = getLocalAttachmentPreviewUrl(attachment);
                 const sizeLabel = formatFileSize(attachment.sizeBytes);
                 return (
@@ -1026,22 +1071,7 @@ export const Composer = memo(function Composer({
                         {sizeLabel}
                       </span>
                     ) : null}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        useCockpitStore.getState().updateThreadDraft(draftKey, (current) => ({
-                          ...current,
-                          attachments: current.attachments.filter(
-                            (entry) => entry.id !== attachment.id,
-                          ),
-                          updatedAtMs: Date.now(),
-                        }))
-                      }
-                      aria-label={`Remove attachment ${attachment.name}`}
-                      className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
+                    {removeButton}
                   </span>
                 );
               })}
@@ -1095,6 +1125,14 @@ export const Composer = memo(function Composer({
                   </span>
                 ),
               )}
+
+              {hasUnsupportedAttachments ? (
+                <span role="status" className="basis-full text-2xs text-[var(--ink-muted)]">
+                  {unsupportedAttachmentCount === 1
+                    ? "Remove the unsupported attachment to send."
+                    : "Remove unsupported attachments to send."}
+                </span>
+              ) : null}
             </div>
           ) : null}
 

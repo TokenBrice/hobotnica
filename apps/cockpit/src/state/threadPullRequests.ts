@@ -1,11 +1,11 @@
 import type {
-  OrchestrationV2AppThread,
-  ThreadLinkedPullRequest,
-  ThreadPullRequestKey,
-  ThreadPullRequestLink,
-} from "@hobotnica/contracts";
+  WireOrchestrationV2AppThread,
+  WireThreadLinkedPullRequest,
+  WireThreadPullRequestKey,
+  WireThreadPullRequestLink,
+} from "@hobotnica/contracts/cockpitWireTypes";
 
-type ThreadPullRequestKeySource = ThreadPullRequestKey & {
+type ThreadPullRequestKeySource = WireThreadPullRequestKey & {
   readonly authority?: string;
   readonly url?: string;
 };
@@ -165,7 +165,7 @@ function canonicalRepositoryKey(written: string): string {
 
 export function normalizeThreadPullRequestKey(
   key: ThreadPullRequestKeySource,
-): ThreadPullRequestKey {
+): WireThreadPullRequestKey {
   const parsed = key.url === undefined ? null : parseChangeRequestUrl(key.url);
   const authority =
     key.authority ??
@@ -185,9 +185,9 @@ export function normalizeThreadPullRequestKey(
 }
 
 export function legacyThreadPullRequestKey(
-  linked: Pick<ThreadLinkedPullRequest, "repository" | "number" | "url">,
+  linked: Pick<WireThreadLinkedPullRequest, "repository" | "number" | "url">,
   fallbackHost?: string,
-): ThreadPullRequestKey {
+): WireThreadPullRequestKey {
   const parsed = parseChangeRequestUrl(linked.url);
   if (parsed !== null && parsed.number === linked.number) {
     if (
@@ -225,9 +225,9 @@ export function threadPullRequestKeysEqual(
 }
 
 export function threadPullRequestsOf(thread: {
-  readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
-  readonly linkedPullRequest?: ThreadLinkedPullRequest | null | undefined;
-}): ReadonlyArray<ThreadPullRequestLink> {
+  readonly pullRequests?: ReadonlyArray<WireThreadPullRequestLink> | undefined;
+  readonly linkedPullRequest?: WireThreadLinkedPullRequest | null | undefined;
+}): ReadonlyArray<WireThreadPullRequestLink> {
   if (thread.pullRequests !== undefined) return thread.pullRequests;
   const linked = thread.linkedPullRequest;
   return linked == null
@@ -245,9 +245,9 @@ export function threadPullRequestsOf(thread: {
 }
 
 export function applyThreadPullRequestLinkUpdate(
-  thread: OrchestrationV2AppThread,
-  updated: ThreadPullRequestLink,
-): OrchestrationV2AppThread {
+  thread: WireOrchestrationV2AppThread,
+  updated: WireThreadPullRequestLink,
+): WireOrchestrationV2AppThread {
   return {
     ...thread,
     pullRequests: threadPullRequestsOf(thread).map((link) =>

@@ -134,6 +134,21 @@ const makeRun = (
 });
 
 describe("threadSync", () => {
+  it("reports an unexpected compact snapshot even after a synchronization marker", () => {
+    const state = selectActiveThreadState(createInitialActiveThreadState(), "thread-1");
+    const rejected = applyThreadStreamItem(state, "thread-1", {
+      kind: "snapshot",
+      snapshotSequence: 10,
+      projection: { thread: { id: 0 } },
+      ids: ["thread-1"],
+    });
+    expect(rejected).toEqual({
+      ...state,
+      error: "Protocol error: received an unexpected compacted thread snapshot.",
+    });
+    expect(applyThreadStreamItem(rejected, "thread-1", { kind: "synchronized" })).toBe(rejected);
+  });
+
   it.each([
     { nextCursor: "still-older", hasMoreHistory: true },
     { nextCursor: null, hasMoreHistory: false },

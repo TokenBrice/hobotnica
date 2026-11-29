@@ -18,7 +18,6 @@ import {
   selectChildPendingRuntimeRequestsForRoot,
   selectFlatNavThreads,
   selectGlobalNeedsYouCount,
-  selectNavProjectsWithThreads,
   selectOlderSettledCursorForScope,
 } from "./shellReducer.ts";
 
@@ -174,19 +173,6 @@ describe("shellReducer", () => {
     expect(state.projectsById["proj-a"]?.repositoryIdentity?.canonicalKey).toBe(
       "github.com/org/alpha",
     );
-
-    // Nav rail excludes child subagent threads and rolls their pending actions onto root.
-    const activeGroups = selectNavProjectsWithThreads(state, "active");
-    expect(activeGroups).toHaveLength(1);
-    expect(activeGroups[0]?.threads.map((t) => t.thread.id)).toEqual(["t-root-1"]);
-    expect(activeGroups[0]?.threads[0]?.activeSubagentCount).toBe(2);
-    expect(activeGroups[0]?.threads[0]?.pendingOperatorActionCount).toBe(2);
-    expect(activeGroups[0]?.threads[0]?.primaryPullRequest?.number).toBe(42);
-
-    // Settled tab lists settled threads and olderSettledCount.
-    const settledGroups = selectNavProjectsWithThreads(state, "settled");
-    expect(settledGroups[0]?.threads.map((t) => t.thread.id)).toEqual(["t-settled-1"]);
-    expect(settledGroups[0]?.olderSettledCount).toBe(2);
 
     // Older settled paging merges threads and clears cursor when remaining counts reach 0.
     const olderSettledThread = makeThread("t-settled-old", "proj-a", {

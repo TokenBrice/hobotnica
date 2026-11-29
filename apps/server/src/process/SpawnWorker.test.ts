@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off - fixtures need real paths, the process resource list and the live environment.
+import * as NodeEvents from "node:events";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -61,6 +62,7 @@ describe("SpawnWorker", () => {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const literal = "quote' \" $HOME; * & %PATH%";
       const cwd = NodeOS.tmpdir();
+      const largeInput = "я".repeat(256 * 1024);
       const script = `
         const fs = require('node:fs');
         const input = fs.readFileSync(0, 'utf8');
@@ -74,7 +76,7 @@ describe("SpawnWorker", () => {
             cwd,
             env: { SPAWN_WORKER_TEST: "inherited value" },
             extendEnv: true,
-            stdin: Stream.encodeText(Stream.make("stdin value")),
+            stdin: Stream.encodeText(Stream.make("stdin ", largeInput, " value")),
           }),
         );
         const [stdout, stderr, code] = yield* Effect.all(
@@ -82,7 +84,12 @@ describe("SpawnWorker", () => {
           { concurrency: "unbounded" },
         );
         expect(stdout).toBe(
-          JSON.stringify(["stdin value", NodePath.resolve(cwd), "inherited value", literal]) +
+          JSON.stringify([
+            `stdin ${largeInput} value`,
+            NodePath.resolve(cwd),
+            "inherited value",
+            literal,
+          ]) +
             "\n" +
             "a".repeat(1024 * 1024),
         );
@@ -135,6 +142,59 @@ describe("SpawnWorker", () => {
       const healthy = yield* spawner.spawn(node("process.stdout.write('ok')"));
       expect(yield* text(healthy.stdout)).toBe("ok");
       expect(yield* healthy.exitCode).toBe(0);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live("removes the abort listener when a direct launch fails before exit", () =>
+    Effect.gen(function* () {
+      const signal = yield* Effect.abortSignal;
+      const child = SpawnWorker.spawnPiped("hobotnica-missing-command-25245", [], { signal });
+      expect(NodeEvents.getEventListeners(signal, "abort")).toHaveLength(1);
+
+      const [error] = yield* Effect.promise(() => NodeEvents.once(child, "error"));
+      expect(error).toMatchObject({ code: "ENOENT" });
+      expect(NodeEvents.getEventListeners(signal, "abort")).toHaveLength(0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("escalates to SIGKILL at the force-kill deadline and clears the timer", () =>
+    Effect.gen(function* () {
+      if (HostProcess.Platform.defaultValue() === "win32") return;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const child = yield* spawner.spawn(
+        node(
+          "process.on('SIGTERM', () => process.stdout.write('term\\n'));process.stdin.resume();process.stdout.write('ready\\n')",
+          [],
+          { detached: false, forceKillAfter: 0 },
+        ),
+      );
+      const ready = yield* Deferred.make<void>();
+      const term = yield* Deferred.make<void>();
+      yield* child.stdout.pipe(
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.runForEach((line) => Deferred.succeed(line === "ready" ? ready : term, undefined)),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(ready);
+
+      // The platform spawner uses native timers for its kill deadline.
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const killing = yield* child.kill({ forceKillAfter: "100 millis" }).pipe(Effect.forkChild);
+        yield* Deferred.await(term);
+        vi.advanceTimersByTime(99);
+        expect(yield* child.isRunning).toBe(true);
+        vi.advanceTimersByTime(1);
+
+        yield* Fiber.join(killing);
+        const failure = yield* Effect.flip(child.exitCode);
+        expect(failure.cause).toMatchObject({ message: expect.stringContaining("SIGKILL") });
+        expect(yield* child.isRunning).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 

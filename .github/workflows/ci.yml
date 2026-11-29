@@ -73,6 +73,9 @@ jobs:
       - name: Check unused files & dependencies
         run: vp run knip:check:files
 
+      - name: Check release versions
+        run: vp run check:versions
+
       - name: Zero phone-home audit
         run: vp test run apps/server/src/security/noPhoneHome.test.ts
 
@@ -143,6 +146,32 @@ jobs:
       - name: Build apps
         run: vp run build
 
+      - name: Resolve Playwright version
+        id: playwright_version
+        run: echo "version=$(node -p "require('./apps/server/node_modules/playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Chromium
+        id: chromium_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+
+      - name: Install Chromium for artifact smoke
+        if: steps.chromium_cache.outputs.cache-hit != 'true'
+        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      - name: Configure Chromium for artifact smoke
+        run: |
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/server/node_modules/playwright-core/cli.js install-deps chromium
+          fi
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - name: Smoke installed artifact out-of-repo
         run: node scripts/smoke-installed-artifact.ts
 
@@ -172,7 +201,12 @@ jobs:
 
       - name: Test server
         working-directory: apps/server
-        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --exclude 'src/preview/ServerBrowser*.test.ts' --exclude 'src/htmlRender/HtmlRender.test.ts'
+        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --exclude 'src/preview/ServerBrowser*.test.ts' --exclude 'src/htmlRender/HtmlRender.test.ts' --exclude 'integration/transferBudgetV2.integration.test.ts'
+
+      - name: Check orchestration transfer budgets
+        if: matrix.shard == 1
+        working-directory: apps/server
+        run: vp test run integration/transferBudgetV2.integration.test.ts
 
   test_server_browser:
     name: Test Server Browser

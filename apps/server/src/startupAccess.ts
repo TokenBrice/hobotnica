@@ -247,13 +247,12 @@ export const renderTerminalQrCode = (value: string, margin = 2): string => {
   return rows.join("\n");
 };
 
-const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string =>
+const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo, showQr: boolean): string =>
   [
     "Hobotnica server is ready.",
     `Connection string: ${accessInfo.connectionString}`,
     `Launch URL: ${accessInfo.launchUrl}`,
-    "",
-    renderTerminalQrCode(accessInfo.launchUrl),
+    ...(showQr ? ["", renderTerminalQrCode(accessInfo.launchUrl)] : []),
     "",
   ].join("\n");
 
@@ -288,7 +287,15 @@ export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (o
   readonly serviceManaged: boolean;
 }) {
   if (!options.serviceManaged) {
-    return formatHeadlessServeOutput(yield* issueHeadlessServeAccessInfo());
+    const { address } = yield* HttpServer.HttpServer;
+    const accessInfo = yield* issueHeadlessServeAccessInfo();
+    const launchUrlHost = URL.parse(accessInfo.launchUrl)?.hostname;
+    const showQr =
+      NetAddress.isInetAddress(address) &&
+      !NetAddress.isLoopback(NetAddress.toCanonical(address.address)) &&
+      !!launchUrlHost &&
+      !isLoopbackHost(launchUrlHost);
+    return formatHeadlessServeOutput(accessInfo, showQr);
   }
   return [
     "Hobotnica server is ready.",

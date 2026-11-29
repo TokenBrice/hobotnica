@@ -8,7 +8,7 @@ Hobotnica runs coding agents on your machine via a local Node server (`hobotnica
 
 ### To run (built artifact)
 
-- **Node.js `^22.16 || ^23.11 || >=24.10`**
+- **Node.js 26.13.1 or newer**
 - **Git** (plus **`gh` `>= 2.81`** for GitHub PR and issue integration)
 - **At least one installed, authenticated coding agent**: Hobotnica drives agent harnesses already installed on your machine—**Claude Code**, **Codex**, **Antigravity**, or any **ACP** agent. You can start Hobotnica first and finish provider setup in **Settings → Providers & Auth** (`Ctrl+,`).
 - **Chrome / Chromium**: Required for server-side headless HTML render previews or the Linux Chrome `--app` launcher fallback.
@@ -29,10 +29,10 @@ Hobotnica runs coding agents on your machine via a local Node server (`hobotnica
 curl -fsSL https://vite.plus | bash
 vp i
 vp run --filter hobotnica build
-node apps/server/dist/bin.mjs
+vp run start
 ```
 
-`vp run --filter hobotnica build` builds `apps/server/dist/bin.mjs` alongside the bundled Cockpit UI in `apps/server/dist/client/`. Running `node apps/server/dist/bin.mjs` (or `vp run start`) starts the standalone production server on `127.0.0.1:3873` and opens Hobotnica in your browser with a single-use `#nonce=` launch URL.
+`vp run --filter hobotnica build` builds `apps/server/dist/bin.mjs` alongside the bundled Cockpit UI in `apps/server/dist/client/`. Running `vp run start` (or `node apps/server/dist/bin.mjs`) starts the standalone production server on `127.0.0.1:3873` and opens Hobotnica in your browser with a single-use `#nonce=` launch URL.
 
 | Task                                         | Command                                                                          |
 | -------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -58,7 +58,11 @@ vp run desktop:build   # optional: builds apps/desktop/target/release/hobotnica-
 ./packaging/linux/install-user-service.sh
 ```
 
-This installs `hobotnica.service` (`systemd --user`), `~/.local/bin/hobotnica-open`, `~/.local/bin/hobotnica-desktop` (when built), and `~/.local/share/applications/hobotnica.desktop`. If `hobotnica-desktop` is omitted, `hobotnica-open` automatically falls back to an isolated native Wayland Chromium `--app` window. See [Linux background service & Hyprland](./background-service.md) and [packaging/linux/README.md](../../packaging/linux/README.md) for details.
+This installs `hobotnica.service` (`systemd --user`), `~/.local/bin/hobotnica-open`, `~/.local/bin/hobotnica-desktop` (when built), `~/.local/share/applications/hobotnica.desktop`, and `~/.local/share/icons/hicolor/scalable/apps/hobotnica.svg`. If `hobotnica-desktop` is omitted, `hobotnica-open` automatically falls back to an isolated native Wayland Chromium `--app` window. See [Linux background service & Hyprland](./background-service.md) and [packaging/linux/README.md](../../packaging/linux/README.md) for details.
+
+## Upgrading
+
+Check out the new release and run `vp i` and `vp run --filter hobotnica build` again. For a foreground server, stop the old process and launch the new build with `vp run start`. If you use the Linux service, follow the [service upgrade steps](./background-service.md#upgrading-the-user-service). Keep the same data directory and port to retain your threads and browser session. The version badge in the Cockpit sidebar shows the connected server version.
 
 ## Providers
 

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   applyGitStatusStreamEvent,
   formatGeneratedBranchName,
+  formatUnifiedDiffHeaderPath,
   buildTemporaryWorktreeBranchName,
   flattenTemporaryWorktreeBranchName,
   isBareGitConfig,
@@ -15,6 +16,10 @@ import {
   sanitizeFeatureBranchName,
   WORKTREE_BRANCH_PREFIX,
 } from "./git.ts";
+
+it("preserves whitespace at the edges of a unified diff header path", () => {
+  expect(formatUnifiedDiffHeaderPath(" src/日本語.ts ")).toBe('" src/日本語.ts "');
+});
 
 describe("normalizeGitRemoteUrl", () => {
   it("canonicalizes equivalent GitHub remotes across protocol variants", () => {

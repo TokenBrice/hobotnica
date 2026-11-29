@@ -313,10 +313,6 @@
       "types": "./src/usageLimits.ts",
       "import": "./src/usageLimits.ts"
     },
-    "./desktopAppControl": {
-      "types": "./src/desktopAppControl.ts",
-      "import": "./src/desktopAppControl.ts"
-    },
     "./commandOutput": {
       "types": "./src/commandOutput.ts",
       "import": "./src/commandOutput.ts"

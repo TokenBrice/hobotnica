@@ -4,6 +4,11 @@ import * as NodeChildProcess from "node:child_process";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import { HttpServer } from "effect/http";
+import * as NetAddress from "effect/net/NetAddress";
+import * as Option from "effect/Option";
+
+import * as ServerConfig from "../config.ts";
 
 export const DEFAULT_HYPRLAND_WINDOW_CLASS = "hobotnica-desktop";
 export const DEFAULT_HYPRLAND_WINDOW_CLASSES: ReadonlyArray<string> = [
@@ -62,23 +67,22 @@ export function validateHyprlandWindowClass(raw: string): string | null {
 function resolveHyprlandFocusWindowClasses(input: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
-}): ReadonlyArray<string> | null {
+}) {
   if (input.platform !== "linux") return null;
   if (input.env.HOBOTNICA_HYPRLAND_FOCUS?.trim() !== "1") return null;
   const configured = input.env.HOBOTNICA_HYPRLAND_WINDOW_CLASS?.trim();
   if (configured !== undefined && configured.length > 0) {
     const validated = validateHyprlandWindowClass(configured);
-    return validated === null ? null : [validated];
+    return validated === null ? null : { classes: [validated], usesDefaultClasses: false };
   }
-  return DEFAULT_HYPRLAND_WINDOW_CLASSES;
+  return { classes: DEFAULT_HYPRLAND_WINDOW_CLASSES, usesDefaultClasses: true };
 }
 
 export function resolveHyprlandFocusWindowClass(input: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
 }): string | null {
-  const classes = resolveHyprlandFocusWindowClasses(input);
-  return classes?.[0] ?? null;
+  return resolveHyprlandFocusWindowClasses(input)?.classes[0] ?? null;
 }
 
 function isAtLeastLuaVersion(majorText: string, minorText: string): boolean {
@@ -134,21 +138,23 @@ export function parseHyprlandUsesLuaDispatch(versionJsonOrText: string): boolean
 export function buildHyprlandFocusArgs(
   windowClass: string | ReadonlyArray<string>,
   useLua: boolean,
+  defaultClassesPort?: number,
 ): ReadonlyArray<string> {
   const classes = typeof windowClass === "string" ? [windowClass] : windowClass;
-  const regexEscaped = classes
-    .map((entry) => entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
+  const classPattern =
+    defaultClassesPort !== undefined
+      ? `hobotnica-desktop|(?:chrome|chromium)-127\\.0\\.0\\.1(?::${defaultClassesPort})?__(?:${defaultClassesPort})?-Hobotnica|Hobotnica`
+      : classes.map((entry) => entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   if (useLua) {
     // Double-escape backslashes for the Lua double-quoted string so Hyprland's regex engine sees `\.`.
-    const luaStringEscaped = regexEscaped
+    const luaStringEscaped = classPattern
       .replace(/\\/g, "\\\\")
       .replace(/"/g, '\\"')
       .replace(/\r/g, "\\r")
       .replace(/\n/g, "\\n");
     return ["dispatch", `hl.dsp.focus({ window = "class:^(${luaStringEscaped})$" })`];
   }
-  return ["dispatch", "focuswindow", `class:^(${regexEscaped})$`];
+  return ["dispatch", "focuswindow", `class:^(${classPattern})$`];
 }
 
 const defaultExecFile: HyprlandExecFile = (file, args, options, onComplete) => {
@@ -180,6 +186,12 @@ export const triggerHyprlandFocus = Effect.fn("HyprlandFocus.trigger")(function*
   if (guard.inFlight || (elapsedMs >= 0 && elapsedMs < HYPRLAND_FOCUS_DEBOUNCE_MS)) {
     return false;
   }
+  const server = yield* Effect.serviceOption(HttpServer.HttpServer);
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const port =
+    Option.isSome(server) && NetAddress.isInetAddress(server.value.address)
+      ? server.value.address.port
+      : Option.map(config, (value) => value.port).valueOrUndefined;
   guard.inFlight = true;
   guard.lastTriggeredAtMs = nowMs;
   let completed = false;
@@ -194,7 +206,16 @@ export const triggerHyprlandFocus = Effect.fn("HyprlandFocus.trigger")(function*
   } as const;
   const dispatchWithMode = (useLua: boolean) => {
     try {
-      execFile("hyprctl", buildHyprlandFocusArgs(windowClasses, useLua), execOptions, onComplete);
+      execFile(
+        "hyprctl",
+        buildHyprlandFocusArgs(
+          windowClasses.classes,
+          useLua,
+          windowClasses.usesDefaultClasses ? port : undefined,
+        ),
+        execOptions,
+        onComplete,
+      );
       if (execFile.length < 4) {
         onComplete();
       }

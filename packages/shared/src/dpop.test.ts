@@ -98,6 +98,37 @@ describe("verifyDpopProof", () => {
     assert.equal(result.jti, "proof-1");
   });
 
+  it("accepts a fixed ES256 proof with a high-S signature", () => {
+    const jwk = {
+      kty: "EC",
+      crv: "P-256",
+      x: "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY",
+      y: "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+    };
+    const url = "https://example.com/oauth/token";
+    const header = Buffer.from(JSON.stringify({ typ: "dpop+jwt", alg: "ES256", jwk })).toString(
+      "base64url",
+    );
+    const payload = Buffer.from(
+      JSON.stringify({ htm: "POST", htu: url, iat: 100, jti: "high-s-proof" }),
+    ).toString("base64url");
+    // For the P-256 generator key, the compact signature uses n - s from a low-S signature.
+    const r = "2bc84a15765323a35a58994a1d6e40b8a768c4a48bbdb5d2c25772f4e9d378cf";
+    const s = "f69f2cc447e135ebbd43aa10f3eaf1877540c8e43602aed164f2472ce0eaeaed";
+    const order = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+    assert.isTrue(BigInt(`0x${s}`) > order / 2n);
+    const signature = Buffer.from(r + s, "hex").toString("base64url");
+    const result = verifyDpopProof({
+      proof: `${header}.${payload}.${signature}`,
+      method: "POST",
+      url,
+      nowEpochSeconds: 101,
+    });
+
+    if (!result.ok) assert.fail(result.reason);
+    assert.equal(result.jti, "high-s-proof");
+  });
+
   it("rejects malformed DPoP header and payload JSON", () => {
     const [header, payload, signature] = proof.split(".");
     if (!header || !payload || !signature) {

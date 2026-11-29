@@ -3,7 +3,6 @@
   "scripts/dev-replay-agent.test.ts": 9,
   "src/assets/AssetAccess.test.ts": 0.6,
   "src/binCli.test.ts": 0.8,
-  "src/cli/app.test.ts": 0.6,
   "src/cli/doctor.test.ts": 0.5,
   "src/cli/project.test.ts": 3.2,
   "src/cliCompileCache.test.ts": 4.3,

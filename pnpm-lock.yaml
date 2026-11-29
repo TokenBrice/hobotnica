@@ -306,6 +306,9 @@ importers:
       '@hobotnica/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@hobotnica/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@pierre/highlights':
         specifier: 'catalog:'
         version: 0.5.2

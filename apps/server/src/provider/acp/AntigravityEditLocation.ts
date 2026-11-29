@@ -2,7 +2,8 @@
 import * as NodeFS from "node:fs";
 
 import { PositiveInt } from "@hobotnica/contracts";
-import { FILE_HEADERS_ONLY, formatPatch, structuredPatch, type StructuredPatchHunk } from "diff";
+import { formatUnifiedDiffHeaderPath } from "@hobotnica/shared/git";
+import { OMIT_HEADERS, formatPatch, structuredPatch, type StructuredPatchHunk } from "diff";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -203,10 +204,11 @@ export function antigravityEditPatch(input: {
       for (const hunk of hunks) shift += hunk.newLines - hunk.oldLines;
       return shifted;
     });
+  const headerPath = formatUnifiedDiffHeaderPath(input.path);
   const section = (hunks: StructuredPatchHunk[]) =>
     hunks.length === 0
       ? ""
-      : formatPatch(
+      : `--- ${headerPath}\n+++ ${headerPath}\n${formatPatch(
           {
             oldFileName: input.path,
             newFileName: input.path,
@@ -214,8 +216,8 @@ export function antigravityEditPatch(input: {
             newHeader: undefined,
             hunks,
           },
-          FILE_HEADERS_ONLY,
-        );
+          OMIT_HEADERS,
+        )}`;
   const patch = [
     section(placedHunks),
     section(snippets).replace(/^@@ .* @@$/gm, `$&${SNIPPET_LABEL}`),

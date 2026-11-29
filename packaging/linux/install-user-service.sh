@@ -17,7 +17,7 @@ Chrome --app fallback) without touching ~/.t3.
 Options:
   --dry-run       Print rendered unit, desktop entry, and target paths without writing files
   --port <port>   Server loopback port (default: 3873)
-  --no-enable     Install files only; do not print auto-enable cutover as active
+  --no-enable     Install files only without reloading or restarting the service
   -h, --help      Show this help message
 EOF
 }
@@ -165,16 +165,18 @@ validate_node_version() {
   local node_bin="$1"
   local raw_ver
   raw_ver="$("$node_bin" -v 2>/dev/null || true)"
-  if [[ "$raw_ver" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)? ]]; then
+  if [[ "$raw_ver" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)([+-].*)?$ ]]; then
     local major="${BASH_REMATCH[1]}"
     local minor="${BASH_REMATCH[2]}"
-    if (( (10#$major == 22 && 10#$minor >= 16) \
-       || (10#$major == 23 && 10#$minor >= 11) \
-       || (10#$major == 24 && 10#$minor >= 10) \
-       || (10#$major >= 25) )); then
+    local patch="${BASH_REMATCH[3]}"
+    if (( 10#$major > 26 || (10#$major == 26 && (10#$minor > 13 || (10#$minor == 13 && 10#$patch >= 1))) )); then
       return 0
     fi
-    printf 'Error: unsupported Node.js version %s at %s (requires ^22.16 || ^23.11 || >=24.10).\n' \
+    if ((DRY_RUN == 1)); then
+      printf 'Warning: installation requires Node.js >=26.13.1, but %s reports %s.\n' "$node_bin" "$raw_ver" >&2
+      return 0
+    fi
+    printf 'Error: unsupported Node.js version %s at %s (requires >=26.13.1).\n' \
       "$raw_ver" "$node_bin" >&2
     return 1
   fi
@@ -186,6 +188,11 @@ validate_node_version() {
 }
 
 validate_node_version "$NODE_BIN"
+
+VERSION_MANAGER_PATH='/(\.?nvm|\.?fnm|\.?mise|\.?asdf|\.?volta|\.vite-plus)/'
+if [[ "$NODE_BIN" =~ $VERSION_MANAGER_PATH || "$(resolve_canonical_path "$NODE_BIN")" =~ $VERSION_MANAGER_PATH ]]; then
+  printf 'Warning: systemd ExecStart uses a version-manager Node path (%s). Rerun the installer after changing Node versions, or install Node at a stable path.\n' "$NODE_BIN" >&2
+fi
 
 find_xdg_glm_acp_binary() {
   local data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
@@ -283,16 +290,18 @@ collect_extra_path() {
   printf '%s' "${dirs[*]}"
 }
 
-warn_missing_zai_env() {
-  if ! command -v systemctl >/dev/null 2>&1; then
-    return 0
-  fi
+warn_missing_systemd_env() {
   local sd_env
-  if ! sd_env="$(systemctl --user show-environment 2>/dev/null)"; then
+  local current_desktop="${XDG_CURRENT_DESKTOP:-}"
+  if ! command -v systemctl >/dev/null 2>&1 || ! sd_env="$(systemctl --user show-environment 2>/dev/null)"; then
     return 0
   fi
   if ! printf '%s\n' "$sd_env" | grep -Eq '^(Z_AI_API_KEY|ZAI_API_KEY)=.+'; then
     printf 'Warning: neither Z_AI_API_KEY nor ZAI_API_KEY is set in `systemctl --user show-environment`; GLM ACP sessions may fail to authenticate until imported.\n' >&2
+  fi
+  if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || "${current_desktop,,}" == *hyprland* ]] &&
+     ! printf '%s\n' "$sd_env" | grep -Eq '^HYPRLAND_INSTANCE_SIGNATURE=.+'; then
+    printf 'Warning: HYPRLAND_INSTANCE_SIGNATURE is missing from the systemd user environment. For Hyprland focus, run systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY from your Hyprland session.\n' >&2
   fi
 }
 
@@ -384,10 +393,14 @@ reject_t3_path "XDG_DATA_HOME" "$XDG_DATA_DIR"
 
 TARGET_SERVICE="${XDG_CONFIG_DIR%/}/systemd/user/hobotnica.service"
 TARGET_DESKTOP="${XDG_DATA_DIR%/}/applications/hobotnica.desktop"
+TARGET_ICON="${XDG_DATA_DIR%/}/icons/hicolor/scalable/apps/hobotnica.svg"
 TARGET_OPEN_BIN="${HOME}/.local/bin/hobotnica-open"
 TARGET_DESKTOP_BIN="${HOME}/.local/bin/hobotnica-desktop"
 reject_t3_path "TARGET_SERVICE" "$TARGET_SERVICE"
 reject_t3_path "TARGET_DESKTOP" "$TARGET_DESKTOP"
+reject_t3_path "TARGET_ICON" "$TARGET_ICON"
+reject_t3_path "SERVICE_BACKUP" "${TARGET_SERVICE}.bak"
+reject_t3_path "DESKTOP_BACKUP" "${TARGET_DESKTOP}.bak"
 reject_t3_path "TARGET_OPEN_BIN" "$TARGET_OPEN_BIN"
 reject_t3_path "TARGET_DESKTOP_BIN" "$TARGET_DESKTOP_BIN"
 
@@ -407,7 +420,8 @@ fi
 
 ICON_PATH="${REPO_ROOT}/apps/cockpit/public/favicon.svg"
 if [[ ! -f "$ICON_PATH" ]]; then
-  ICON_PATH="utilities-terminal"
+  printf 'Error: missing Hobotnica icon at %s.\n' "$ICON_PATH" >&2
+  exit 1
 fi
 
 SERVICE_TEMPLATE="$(<"${SCRIPT_DIR}/hobotnica.service")"
@@ -440,12 +454,10 @@ if [[ "$RESOLVED_HOBOTNICA_HOME" != "$RESOLVED_DEFAULT_HOME" ]]; then
 fi
 
 DESKTOP_OPEN_BIN="$(escape_desktop_exec_arg "$TARGET_OPEN_BIN")"
-DESKTOP_ICON="$(escape_desktop_string "$ICON_PATH")"
 DESKTOP_WM_CLASS_ESCAPED="$(escape_desktop_string "$DESKTOP_WM_CLASS")"
 
 RENDERED_DESKTOP="$DESKTOP_TEMPLATE"
 RENDERED_DESKTOP="${RENDERED_DESKTOP//"@HOBOTNICA_OPEN_BIN@"/$DESKTOP_OPEN_BIN}"
-RENDERED_DESKTOP="${RENDERED_DESKTOP//"@HOBOTNICA_ICON@"/$DESKTOP_ICON}"
 RENDERED_DESKTOP="${RENDERED_DESKTOP//"@HOBOTNICA_WM_CLASS@"/$DESKTOP_WM_CLASS_ESCAPED}"
 
 SH_NODE_BIN="$(escape_sh_single_quoted "$NODE_BIN")"
@@ -464,6 +476,7 @@ if ((DRY_RUN == 1)); then
   printf '=== DRY RUN (no files written) ===\n'
   printf 'Target service:  %s\n' "$TARGET_SERVICE"
   printf 'Target desktop:  %s\n' "$TARGET_DESKTOP"
+  printf 'Target icon:     %s\n' "$TARGET_ICON"
   printf 'Target launcher: %s\n' "$TARGET_OPEN_BIN"
   if ((HAS_DESKTOP_BIN == 1)); then
     printf 'Target shell:    %s (from %s)\n\n' "$TARGET_DESKTOP_BIN" "$HOBOTNICA_DESKTOP_BIN"
@@ -473,42 +486,70 @@ if ((DRY_RUN == 1)); then
   printf -- '--- %s ---\n%s\n\n' "$TARGET_SERVICE" "$RENDERED_SERVICE"
   printf -- '--- %s ---\n%s\n' "$TARGET_DESKTOP" "$RENDERED_DESKTOP"
   print_glm_diagnostic
-  warn_missing_zai_env
+  warn_missing_systemd_env
   print_hyprland_hint
   exit 0
 fi
 
-mkdir -p "$(dirname "$TARGET_SERVICE")" "$(dirname "$TARGET_DESKTOP")" "$(dirname "$TARGET_OPEN_BIN")"
+mkdir -p "$(dirname "$TARGET_SERVICE")" "$(dirname "$TARGET_DESKTOP")" "$(dirname "$TARGET_ICON")" "$(dirname "$TARGET_OPEN_BIN")"
 
-if [[ -f "$TARGET_SERVICE" ]]; then
-  EXISTING_SERVICE="$(<"$TARGET_SERVICE")"
-  if [[ "$EXISTING_SERVICE" != "$RENDERED_SERVICE" ]]; then
-    cp -p "$TARGET_SERVICE" "${TARGET_SERVICE}.bak"
-    printf 'Note: overwriting modified %s (backup saved to %s.bak)\n' "$TARGET_SERVICE" "$TARGET_SERVICE"
+install_atomic() (
+  local target="$1" mode="$2" source="$3" temp
+  temp="$(mktemp -- "${target}.tmp.XXXXXX")"
+  trap 'rm -f -- "$temp"' EXIT
+  cat -- "$source" >"$temp"
+  chmod -- "$mode" "$temp"
+  mv -fT -- "$temp" "$target"
+)
+
+backup_config() (
+  local target="$1" backup="${1}.bak" temp
+  temp="$(mktemp -- "${backup}.tmp.XXXXXX")"
+  trap 'rm -f -- "$temp"' EXIT
+  cp --preserve=timestamps -- "$target" "$temp"
+  chmod --reference="$target" -- "$temp"
+  if ! mv -nT -- "$temp" "$backup"; then
+    [[ -e "$backup" || -L "$backup" ]] || return 1
   fi
-fi
+  if [[ -e "$temp" ]]; then
+    backup+=".$(date +%Y%m%d-%H%M%S).${temp##*.}"
+    mv -nT -- "$temp" "$backup"
+    if [[ -e "$temp" ]]; then
+      printf 'Error: backup already exists at %s.\n' "$backup" >&2
+      return 1
+    fi
+  fi
+  printf 'Note: overwriting modified %s (backup saved to %s)\n' "$target" "$backup"
+)
 
-printf '%s\n' "$RENDERED_SERVICE" >"$TARGET_SERVICE"
-chmod 0644 "$TARGET_SERVICE"
+install_config() {
+  local target="$1"
+  local rendered="$2"
+  if [[ -f "$target" ]]; then
+    if cmp -s "$target" <(printf '%s\n' "$rendered"); then
+      if [[ "$(stat -c '%a' -- "$target")" == 644 ]]; then return; fi
+    else
+      backup_config "$target"
+    fi
+  fi
+  install_atomic "$target" 0644 <(printf '%s\n' "$rendered")
+}
 
-printf '%s\n' "$RENDERED_DESKTOP" >"$TARGET_DESKTOP"
-chmod 0644 "$TARGET_DESKTOP"
-
-printf '%s\n' "$RENDERED_OPEN" >"$TARGET_OPEN_BIN"
-chmod 0755 "$TARGET_OPEN_BIN"
+install_config "$TARGET_SERVICE" "$RENDERED_SERVICE"
+install_config "$TARGET_DESKTOP" "$RENDERED_DESKTOP"
+install_atomic "$TARGET_ICON" 0644 "$ICON_PATH"
+install_atomic "$TARGET_OPEN_BIN" 0755 <(printf '%s\n' "$RENDERED_OPEN")
 
 if ((HAS_DESKTOP_BIN == 1)); then
   if [[ "$(resolve_canonical_path "$HOBOTNICA_DESKTOP_BIN")" != "$(resolve_canonical_path "$TARGET_DESKTOP_BIN")" ]]; then
-    TMP_DESKTOP_BIN="${TARGET_DESKTOP_BIN}.tmp.$$"
-    cp "$HOBOTNICA_DESKTOP_BIN" "$TMP_DESKTOP_BIN"
-    chmod 0755 "$TMP_DESKTOP_BIN"
-    mv -f "$TMP_DESKTOP_BIN" "$TARGET_DESKTOP_BIN"
+    install_atomic "$TARGET_DESKTOP_BIN" 0755 "$HOBOTNICA_DESKTOP_BIN"
   fi
 fi
 
 printf 'Installed:\n'
 printf '  %s\n' "$TARGET_SERVICE"
 printf '  %s\n' "$TARGET_DESKTOP"
+printf '  %s\n' "$TARGET_ICON"
 printf '  %s\n' "$TARGET_OPEN_BIN"
 if ((HAS_DESKTOP_BIN == 1)); then
   printf '  %s\n\n' "$TARGET_DESKTOP_BIN"
@@ -517,12 +558,28 @@ else
 fi
 
 if ((NO_ENABLE == 1)); then
-  printf 'Skipping service enablement (--no-enable). When ready, run:\n'
+  printf 'Skipping service reload and restart (--no-enable). When ready, run:\n'
+  printf '  systemctl --user daemon-reload && systemctl --user enable --now hobotnica.service\n'
+  printf '  systemctl --user restart hobotnica.service  # if it was already running\n'
+elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet hobotnica.service; then
+  if ! fragment_path="$(systemctl --user show -p FragmentPath --value hobotnica.service 2>/dev/null)" || [[ -z "$fragment_path" ]]; then
+    printf 'Warning: could not determine the active hobotnica.service unit path. Skipping reload and restart.\n' >&2
+  elif [[ "$(resolve_canonical_path "$fragment_path")" != "$(resolve_canonical_path "$TARGET_SERVICE")" ]]; then
+    printf 'Warning: active hobotnica.service is loaded from a different path (%s). Skipping reload and restart of %s.\n' \
+      "$fragment_path" "$TARGET_SERVICE" >&2
+  elif [[ -n "${HOBOTNICA_THREAD_ID:-}" ]]; then
+    printf 'Skipping service reload and restart from a Hobotnica thread. Run this from a terminal when ready:\n'
+    printf '  systemctl --user daemon-reload && systemctl --user restart hobotnica.service\n'
+  else
+    systemctl --user daemon-reload
+    systemctl --user restart hobotnica.service
+    printf 'Restarted the active hobotnica.service.\n'
+  fi
 else
-  printf 'Next steps to enable and start the user service:\n'
+  printf 'To enable and start the user service, run:\n'
+  printf '  systemctl --user daemon-reload && systemctl --user enable --now hobotnica.service\n'
 fi
-printf '  systemctl --user daemon-reload && systemctl --user enable --now hobotnica.service\n'
 printf '  systemctl --user status hobotnica.service\n'
 print_glm_diagnostic
-warn_missing_zai_env
+warn_missing_systemd_env
 print_hyprland_hint

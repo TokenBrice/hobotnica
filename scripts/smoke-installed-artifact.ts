@@ -9,6 +9,7 @@ import * as NodeZlib from "node:zlib";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
 const cockpitSrcDir = NodePath.join(repoRoot, "apps/cockpit/src");
+const iconSource = NodePath.join(repoRoot, "apps/cockpit/public/favicon.svg");
 const serverPackageJsonSource = NodePath.join(repoRoot, "apps/server/package.json");
 const serverDistSource = NodePath.join(repoRoot, "apps/server/dist");
 const serverNodeModulesSource = NodePath.join(repoRoot, "apps/server/node_modules");
@@ -16,6 +17,8 @@ const serverNodeModulesSource = NodePath.join(repoRoot, "apps/server/node_module
 const EFFECT_SOURCE_PATTERN =
   /(?:^|[/\\])(?:effect|@effect)(?:@[^/\\]+)?[/\\]|(?:^|[/\\])effect(?:\.[cm]?[jt]s)?$/i;
 const EFFECT_JS_REFERENCE_PATTERN = /["']@?effect\//i;
+const SHARED_SOURCE_PATTERN = /(?:^|\/)packages\/shared\/src\/(.*)$/;
+const ALLOWED_SHARED_SOURCES = new Set(["orchestrationV2Timeline.ts", "pinOrderKey.ts"]);
 const ENTRY_JS_GZIP_BUDGET_BYTES = 175_000;
 const ENTRY_CSS_GZIP_BUDGET_BYTES = 15_000;
 const PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES = 95_000;
@@ -95,6 +98,15 @@ function verifyZeroEffectInClientMaps(assetsDir: string): number {
       offending.length === 0,
       `Client sourcemap ${mapFile} references Effect modules: ${offending.slice(0, 5).join(", ")}`,
     );
+    for (const source of sources) {
+      if (typeof source !== "string") continue;
+      const normalized = NodePath.posix.normalize(source.replaceAll("\\", "/"));
+      const sharedPath = SHARED_SOURCE_PATTERN.exec(normalized)?.[1];
+      assertCondition(
+        sharedPath === undefined || ALLOWED_SHARED_SOURCES.has(sharedPath),
+        `Client sourcemap ${mapFile} references a shared module outside the allowlist: ${source}`,
+      );
+    }
   }
 
   const jsFiles = entries.filter((name) => name.endsWith(".js") || name.endsWith(".mjs")).sort();
@@ -530,6 +542,88 @@ function pruneStagedClientAssetsToManifest(stagedClientDir: string, indexHtmlPat
   }
 }
 
+async function verifyCockpitBoot(
+  stageRequire: NodeJS.Require,
+  baseUrl: string,
+  mintLaunchUrl: () => string,
+): Promise<void> {
+  const { chromium } = stageRequire(
+    "playwright-core",
+  ) as typeof import("../apps/server/node_modules/playwright-core/index.js");
+  const configuredBrowser =
+    process.env.HOBOTNICA_BROWSER_EXECUTABLE?.trim() ||
+    process.env.HOBOTNICA_TEST_HEADLESS_SHELL?.trim();
+  const launch = (executablePath?: string) =>
+    chromium.launch({
+      ...(executablePath ? { executablePath } : {}),
+      ...(process.env.CI ? { chromiumSandbox: false } : {}),
+      timeout: 15_000,
+    });
+  let browser;
+  try {
+    browser = await launch(configuredBrowser);
+  } catch (error) {
+    if (
+      configuredBrowser ||
+      !(error instanceof Error) ||
+      !error.message.includes("Executable doesn't exist")
+    ) {
+      throw error;
+    }
+    const systemBrowser = [
+      "/usr/bin/chromium",
+      "/usr/bin/google-chrome-stable",
+      "/usr/bin/chromium-browser",
+      "/usr/bin/google-chrome",
+    ].find((candidate) => NodeFS.existsSync(candidate));
+    if (!systemBrowser) {
+      assertCondition(
+        !process.env.CI,
+        "No local Chromium available for the required CI Cockpit boot check",
+      );
+      console.log("smoke:artifact skipped Cockpit boot check (no local Chromium found)");
+      return;
+    }
+    browser = await launch(systemBrowser);
+  }
+
+  try {
+    const page = await browser.newPage();
+    const pageErrors: Array<string> = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.route("**/*", (route) =>
+      new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort(),
+    );
+    const launchUrl = new URL(mintLaunchUrl());
+    assertCondition(
+      launchUrl.origin === baseUrl &&
+        launchUrl.pathname === "/" &&
+        launchUrl.hash.startsWith("#nonce="),
+      "hobotnica open --print did not return a launch nonce on the staged server origin",
+    );
+    const [session, response] = await Promise.all([
+      page.waitForResponse(
+        (result) =>
+          result.url() === `${baseUrl}/api/auth/session` && result.request().method() === "POST",
+        { timeout: 15_000 },
+      ),
+      page.goto(launchUrl.href, { timeout: 15_000 }),
+    ]);
+    assertCondition(response?.ok(), "Failed to load the deployed Cockpit");
+    assertCondition(session.ok(), `Cockpit launch nonce rejected with HTTP ${session.status()}`);
+    await page
+      .getByRole("complementary", { name: "Workspace navigation", exact: true })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    assertCondition(
+      pageErrors.length === 0,
+      `Uncaught Cockpit page errors: ${pageErrors.join("; ")}`,
+    );
+    console.log("smoke:artifact booted the authenticated Cockpit in Chromium");
+  } finally {
+    await browser.close();
+  }
+}
+
 async function main(): Promise<void> {
   assertCondition(
     NodeFS.existsSync(serverDistSource),
@@ -542,12 +636,15 @@ async function main(): Promise<void> {
 
   const serverPackageJson = JSON.parse(NodeFS.readFileSync(serverPackageJsonSource, "utf8")) as {
     readonly name?: unknown;
+    readonly version?: unknown;
     readonly bin?: Record<string, unknown>;
   };
   assertCondition(
     serverPackageJson.name === "hobotnica",
     `Expected apps/server/package.json name to be "hobotnica", got ${String(serverPackageJson.name)}`,
   );
+  const version = serverPackageJson.version;
+  assertCondition(typeof version === "string", "Missing version in apps/server/package.json");
   const binRelativePath = serverPackageJson.bin?.hobotnica;
   assertCondition(
     typeof binRelativePath === "string" && binRelativePath.length > 0,
@@ -580,23 +677,33 @@ async function main(): Promise<void> {
     assertCondition(NodeFS.existsSync(stagedIndexHtml), `Missing staged client ${stagedIndexHtml}`);
     NodeFS.symlinkSync(stagedBin, stagedHobotnicaBin);
 
-    const helpResult = NodeChildProcess.spawnSync(
-      process.execPath,
-      [stagedHobotnicaBin, "--help"],
-      {
+    const runStagedCli = (...args: string[]): string => {
+      const result = NodeChildProcess.spawnSync(process.execPath, [stagedHobotnicaBin, ...args], {
         cwd: stageRoot,
         encoding: "utf8",
         env: { ...process.env, HOBOTNICA_HOME: tempHome },
         timeout: 15_000,
-      },
-    );
+      });
+      assertCondition(
+        result.status === 0,
+        `hobotnica ${args[0]} exited with ${String(result.status)}: ${result.error?.message || result.stderr || result.stdout}`,
+      );
+      return result.stdout.trim();
+    };
+    const help = runStagedCli("--help");
     assertCondition(
-      helpResult.status === 0,
-      `hobotnica --help exited with ${String(helpResult.status)}: ${helpResult.stderr || helpResult.stdout}`,
+      help.includes("hobotnica"),
+      `Expected hobotnica --help output to mention "hobotnica", got: ${help.slice(0, 200)}`,
     );
+    const actualVersion = runStagedCli("--version");
     assertCondition(
-      helpResult.stdout.includes("hobotnica"),
-      `Expected hobotnica --help output to mention "hobotnica", got: ${helpResult.stdout.slice(0, 200)}`,
+      actualVersion === `hobotnica v${version}`,
+      `Expected hobotnica --version to return hobotnica v${version}, got ${actualVersion}`,
+    );
+    const expectedIcon = NodeFS.readFileSync(iconSource);
+    assertCondition(
+      expectedIcon.equals(NodeFS.readFileSync(NodePath.join(stagedClientDir, "favicon.svg"))),
+      "Staged favicon.svg differs from the SVG used by the Linux desktop installer",
     );
 
     const sourceFileCount = verifyZeroBakedOriginsInCockpitSource(cockpitSrcDir);
@@ -666,6 +773,12 @@ async function main(): Promise<void> {
       await verifyHttpEndpoint(baseUrl, endpoint);
     }
 
+    const shippedIcon = await fetch(`${baseUrl}/favicon.svg`);
+    assertCondition(
+      expectedIcon.equals(Buffer.from(await shippedIcon.arrayBuffer())),
+      "Served favicon.svg differs from the SVG used by the Linux desktop installer",
+    );
+
     const sessionResponse = await fetch(`${baseUrl}/api/auth/session`);
     assertCondition(
       sessionResponse.status === 200,
@@ -684,6 +797,10 @@ async function main(): Promise<void> {
     assertCondition(
       protectedResponse.status === 401,
       `Unauthenticated GET /api/projects returned HTTP ${protectedResponse.status} (expected 401)`,
+    );
+
+    await verifyCockpitBoot(stageRequire, baseUrl, () =>
+      runStagedCli("open", "--print", "--base-dir", tempHome),
     );
 
     console.log(

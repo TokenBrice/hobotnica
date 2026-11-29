@@ -351,8 +351,17 @@ class SpawnWorker {
       const abort = () => child.kill();
       if (signal.aborted) queueMicrotask(abort);
       else {
+        const cleanup = () => {
+          signal.removeEventListener("abort", abort);
+          child.off("exit", cleanup);
+          child.off(NodeEvents.errorMonitor, onError);
+        };
+        const onError = () => {
+          if (!child.spawned) cleanup();
+        };
         signal.addEventListener("abort", abort, { once: true });
-        child.once("exit", () => signal.removeEventListener("abort", abort));
+        child.once("exit", cleanup);
+        child.on(NodeEvents.errorMonitor, onError);
       }
     }
     this.children.set(id, child);

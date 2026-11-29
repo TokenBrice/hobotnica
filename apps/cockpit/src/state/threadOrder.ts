@@ -1,7 +1,11 @@
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 
-const ORDER_DIGITS = "abcdefghijklmnopqrstuvwxyz";
-const LEADING_ORDER_TIER = "0";
+import {
+  generateSpreadPinOrderKeys,
+  LEADING_ORDER_TIER,
+  pinOrderKeyBetween,
+  topOfPinnedRunOrderKey,
+} from "@hobotnica/shared/pinOrderKey";
 
 export type ReorderableThreadSection = "pinned" | "active";
 export type ThreadDropPlacement = "before" | "after";
@@ -29,96 +33,14 @@ export function activeOrderTier(key: string | null | undefined): 0 | 1 | 2 {
   return key.startsWith(LEADING_ORDER_TIER) ? 0 : 2;
 }
 
-function isValidOrderKey(key: string): boolean {
-  let body = key;
-  if (body.startsWith(LEADING_ORDER_TIER)) {
-    body = body.slice(LEADING_ORDER_TIER.length);
-  }
-  if (body.length === 0) return false;
-  for (const char of body) {
-    if (!ORDER_DIGITS.includes(char)) return false;
-  }
-  // Trailing minimum digit leaves no room to insert a key immediately before it.
-  return body.at(-1) !== ORDER_DIGITS[0];
-}
-
-function orderMidpoint(a: string, b: string): string {
-  if (b !== "" && a >= b) {
-    throw new Error("orderMidpoint: bounds out of order");
-  }
-  if (b !== "") {
-    let prefixLen = 0;
-    while ((a.charAt(prefixLen) || ORDER_DIGITS[0]) === b.charAt(prefixLen)) {
-      prefixLen += 1;
-    }
-    if (prefixLen > 0) {
-      return b.slice(0, prefixLen) + orderMidpoint(a.slice(prefixLen), b.slice(prefixLen));
-    }
-  }
-  const digitA = a === "" ? 0 : ORDER_DIGITS.indexOf(a.charAt(0));
-  const digitB = b === "" ? ORDER_DIGITS.length : ORDER_DIGITS.indexOf(b.charAt(0));
-  if (digitB - digitA > 1) {
-    return ORDER_DIGITS.charAt(Math.round((digitA + digitB) / 2));
-  }
-  if (b.length > 1) return b.charAt(0);
-  return ORDER_DIGITS.charAt(digitA) + orderMidpoint(a.slice(1), "");
-}
-
-function orderKeyBetween(before: string | null, after: string | null): string | null {
-  const a = before ?? "";
-  const b = after ?? "";
-  if (a !== "" && !isValidOrderKey(a)) return null;
-  if (b !== "" && !isValidOrderKey(b)) return null;
-  if (b !== "" && a >= b) return null;
-  const tier = LEADING_ORDER_TIER;
-  if (b.startsWith(tier)) {
-    return tier + orderMidpoint(a.slice(tier.length), b.slice(tier.length));
-  }
-  if (a.startsWith(tier)) {
-    return tier + orderMidpoint(a.slice(tier.length), "");
-  }
-  return orderMidpoint(a, b);
-}
-
-function generateSpreadOrderKeys(count: number): ReadonlyArray<string> {
-  let width = 2;
-  let space = ORDER_DIGITS.length ** width;
-  while (space <= (count + 1) * 2) {
-    width += 1;
-    space *= ORDER_DIGITS.length;
-  }
-  const step = space / (count + 1);
-  const keys: string[] = [];
-  for (let idx = 0; idx < count; idx += 1) {
-    let value = Math.round(step * (idx + 1));
-    if (value % ORDER_DIGITS.length === 0) value += 1;
-    let key = "";
-    for (let digit = 0; digit < width; digit += 1) {
-      key = ORDER_DIGITS.charAt(value % ORDER_DIGITS.length) + key;
-      value = Math.floor(value / ORDER_DIGITS.length);
-    }
-    keys.push(key);
-  }
-  return keys;
-}
-
 export function topOfPinnedOrderKey(
   threads: Iterable<Pick<WireOrchestrationV2ThreadShell, "pinnedAt" | "pinOrderKey">>,
 ): string | null {
-  let firstKey: string | null = null;
+  const keys: string[] = [];
   for (const thread of threads) {
-    if (thread.pinnedAt == null) continue;
-    const key = thread.pinOrderKey;
-    if (!key) continue;
-    if (firstKey === null || compareOrderKey(key, firstKey) < 0) {
-      firstKey = key;
-    }
+    if (thread.pinnedAt != null && thread.pinOrderKey) keys.push(thread.pinOrderKey);
   }
-  const between = orderKeyBetween(null, firstKey);
-  if (between !== null || firstKey === null) return between;
-  // Nothing fits below a corrupt minimum like "a"; the leading tier still sorts ahead of plain keys.
-  const leadingKey = LEADING_ORDER_TIER + orderMidpoint("", "");
-  return compareOrderKey(leadingKey, firstKey) < 0 ? leadingKey : null;
+  return topOfPinnedRunOrderKey(keys);
 }
 
 export function isNoOpVisibleReorder(
@@ -155,7 +77,7 @@ function buildSpreadUpdates(
   orderedThreads: ReadonlyArray<OrderableThread>,
   section: ReorderableThreadSection,
 ): ReadonlyArray<ThreadOrderKeyUpdate> {
-  const spreadKeys = generateSpreadOrderKeys(orderedThreads.length);
+  const spreadKeys = generateSpreadPinOrderKeys(orderedThreads.length);
   const updates: ThreadOrderKeyUpdate[] = [];
   for (let idx = 0; idx < orderedThreads.length; idx += 1) {
     const thread = orderedThreads[idx]!;
@@ -204,7 +126,7 @@ export function planThreadReorder(input: {
 
   if (section === "pinned") {
     if (!prev || prevKey !== null) {
-      const candidate = orderKeyBetween(prevKey, nextKey);
+      const candidate = pinOrderKeyBetween(prevKey, nextKey);
       if (candidate !== null) {
         return [{ threadId: draggedId, orderKey: candidate }];
       }
@@ -217,7 +139,8 @@ export function planThreadReorder(input: {
   const nextTier = next ? activeOrderTier(nextKey) : null;
 
   if (next === undefined) {
-    const candidate = prevTier === 2 ? orderKeyBetween(prevKey, null) : orderKeyBetween(null, null);
+    const candidate =
+      prevTier === 2 ? pinOrderKeyBetween(prevKey, null) : pinOrderKeyBetween(null, null);
     if (candidate !== null) {
       return [{ threadId: draggedId, orderKey: candidate }];
     }
@@ -227,8 +150,8 @@ export function planThreadReorder(input: {
   if (nextTier !== 1) {
     const candidate =
       prev === undefined || prevTier === 1
-        ? orderKeyBetween(null, nextKey)
-        : orderKeyBetween(prevKey, nextKey);
+        ? pinOrderKeyBetween(null, nextKey)
+        : pinOrderKeyBetween(prevKey, nextKey);
     if (candidate !== null) {
       const candidateTier = activeOrderTier(candidate);
       const fitsPrev =

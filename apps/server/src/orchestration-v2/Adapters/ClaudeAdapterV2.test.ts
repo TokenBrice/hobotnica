@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
 
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
+import { parsePatch } from "diff";
 import { beforeEach, vi } from "vite-plus/test";
 
 import type {
@@ -17105,15 +17106,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
   it.effect.each([
     {
-      case: "an Edit",
+      case: "an Edit to a Cyrillic path",
       toolName: "Edit",
       toolInput: {
-        file_path: "/workspace/src/math.ts",
+        file_path: "/workspace/src/модуль/привет.ts",
         old_string: "  return a - b;",
         new_string: "  return a + b;",
       },
       toolUseResult: {
-        filePath: "/workspace/src/math.ts",
+        filePath: "/workspace/src/модуль/привет.ts",
         oldString: "  return a - b;",
         newString: "  return a + b;",
         originalFile: "export function add(a: number, b: number) {\n  return a - b;\n}\n",
@@ -17135,21 +17136,35 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         replaceAll: false,
       },
       diffStr:
-        "--- /workspace/src/math.ts\n+++ /workspace/src/math.ts\n@@ -1,3 +1,3 @@\n export function add(a: number, b: number) {\n-  return a - b;\n+  return a + b;\n }\n",
+        "--- /workspace/src/модуль/привет.ts\n+++ /workspace/src/модуль/привет.ts\n@@ -1,3 +1,3 @@\n export function add(a: number, b: number) {\n-  return a - b;\n+  return a + b;\n }\n",
     },
     {
-      case: "a Write that creates a file",
+      case: "a Write that creates a file at a CJK path",
       toolName: "Write",
-      toolInput: { file_path: "/workspace/notes.md", content: "# Notes\n\nShip it.\n" },
+      toolInput: { file_path: "/workspace/src/日本語/テスト.ts", content: "# Notes\n\nShip it.\n" },
       toolUseResult: {
         type: "create",
-        filePath: "/workspace/notes.md",
+        filePath: "/workspace/src/日本語/テスト.ts",
         content: "# Notes\n\nShip it.\n",
         structuredPatch: [],
         originalFile: null,
         userModified: false,
       },
-      diffStr: "--- /dev/null\n+++ /workspace/notes.md\n@@ -0,0 +1,3 @@\n+# Notes\n+\n+Ship it.\n",
+      diffStr:
+        "--- /dev/null\n+++ /workspace/src/日本語/テスト.ts\n@@ -0,0 +1,3 @@\n+# Notes\n+\n+Ship it.\n",
+    },
+    {
+      case: "a Write to a path with quotes, backslashes, and a tab",
+      toolName: "Write",
+      toolInput: { file_path: '/workspace/src/"notes"\\\\draft\t.ts', content: "hello\n" },
+      toolUseResult: {
+        type: "create",
+        filePath: '/workspace/src/"notes"\\\\draft\t.ts',
+        content: "hello\n",
+        structuredPatch: [],
+      },
+      diffStr:
+        '--- /dev/null\n+++ "/workspace/src/\\"notes\\"\\\\\\\\draft\\t.ts"\n@@ -0,0 +1,1 @@\n+hello\n',
     },
     {
       case: "a Write that creates an empty file",
@@ -17234,12 +17249,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           event.type === "turn_item.updated" &&
           event.turnItem.nativeItemRef?.nativeId === toolUseId,
       );
-      assert.deepEqual(
-        fileChange?.type === "turn_item.updated" && fileChange.turnItem.type === "file_change"
-          ? { diffStr: fileChange.turnItem.diffStr }
-          : undefined,
-        { diffStr: testCase.diffStr },
+      assert(
+        fileChange?.type === "turn_item.updated" && fileChange.turnItem.type === "file_change",
       );
+      const { diffStr } = fileChange.turnItem;
+      assert.equal(diffStr, testCase.diffStr);
+      if (diffStr !== undefined) {
+        assert.equal(parsePatch(diffStr)[0]?.newFileName, testCase.toolInput.file_path);
+      }
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

@@ -1,10 +1,7 @@
 import type {
-  OrchestrationV2AppThread,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  ThreadPullRequestLink,
-} from "@hobotnica/contracts";
+  WireOrchestrationV2AppThread,
+  WireThreadPullRequestLink,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -18,8 +15,8 @@ import {
 
 function link(
   number: number,
-  input: Partial<Omit<ThreadPullRequestLink, "number">> = {},
-): ThreadPullRequestLink {
+  input: Partial<Omit<WireThreadPullRequestLink, "number">> = {},
+): WireThreadPullRequestLink {
   return {
     host: "github.com",
     repository: "acme/hobotnica",
@@ -135,7 +132,7 @@ describe("threadPullRequestKeysEqual & authority-aware key normalization", () =>
 
   it("updates only the matching authority link in applyThreadPullRequestLinkUpdate", () => {
     const timestamp =
-      "2026-06-20T00:00:00.000Z" as unknown as OrchestrationV2AppThread["createdAt"];
+      "2026-06-20T00:00:00.000Z" as unknown as WireOrchestrationV2AppThread["createdAt"];
     const port3000 = link(1, {
       host: "forge.example",
       repository: "team/repo",
@@ -148,12 +145,12 @@ describe("threadPullRequestKeysEqual & authority-aware key normalization", () =>
       url: "http://forge.example:4000/team/repo/pulls/1",
       source: "manual",
     });
-    const thread: OrchestrationV2AppThread = {
-      id: "thread-pr" as ThreadId,
-      projectId: "project-pr" as ProjectId,
+    const thread: WireOrchestrationV2AppThread = {
+      id: "thread-pr",
+      projectId: "project-pr",
       title: "PR authority",
-      providerInstanceId: "codex" as ProviderInstanceId,
-      modelSelection: { instanceId: "codex" as ProviderInstanceId, model: "gpt-5.4" },
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-5.4" },
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
@@ -161,7 +158,7 @@ describe("threadPullRequestKeysEqual & authority-aware key normalization", () =>
       pullRequests: [port3000, port4000],
       activeProviderThreadId: null,
       lineage: {
-        rootThreadId: "thread-pr" as ThreadId,
+        rootThreadId: "thread-pr",
         parentThreadId: null,
         relationshipToParent: null,
       },
@@ -177,7 +174,7 @@ describe("threadPullRequestKeysEqual & authority-aware key normalization", () =>
       deletedAt: null,
     };
 
-    const updatedPort3000: ThreadPullRequestLink = {
+    const updatedPort3000: WireThreadPullRequestLink = {
       ...port3000,
       host: "forge.example:3000",
       source: "agent",
@@ -188,7 +185,7 @@ describe("threadPullRequestKeysEqual & authority-aware key normalization", () =>
 
     const legacyLinks = threadPullRequestsOf({
       linkedPullRequest: {
-        projectId: "project-pr" as ProjectId,
+        projectId: "project-pr",
         repository: "team/repo",
         number: 1,
         url: "http://forge.example:3000/team/repo/pulls/1",

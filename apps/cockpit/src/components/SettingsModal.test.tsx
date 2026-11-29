@@ -684,6 +684,193 @@ describe("SettingsModal", () => {
     });
   });
 
+  it("turns a missing provider CLI into calm install/PATH guidance and keeps installed, auth-needed, custom-path, and real error states intact", () => {
+    const codex = makeProvider({ version: null });
+    const claude = makeProvider({
+      instanceId: "claudeAgent",
+      driver: "claudeAgent",
+      displayName: "Claude",
+      installed: false,
+      version: null,
+      status: "error",
+      auth: { status: "unknown" },
+      message: "Claude Agent CLI (`claude`) was not found on PATH.",
+      models: [],
+    });
+    const antigravity = makeProvider({
+      instanceId: "antigravity",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      status: "warning",
+      auth: { status: "unauthenticated" },
+      message: "Sign in to Antigravity to load models.",
+      models: [],
+    });
+    const glm = makeProvider({
+      instanceId: "glm-acp",
+      driver: "acpRegistry",
+      displayName: "GLM",
+      installed: false,
+      version: null,
+      status: "error",
+      auth: { status: "unknown" },
+      message: "Local ACP executable is not available on this environment's PATH.",
+      models: [],
+    });
+    const broken = makeProvider({
+      instanceId: "custom-acp",
+      driver: "acpRegistry",
+      displayName: "Custom ACP",
+      status: "error",
+      message: "ACP handshake failed.",
+    });
+    const providers = [codex, claude, antigravity, glm, broken];
+    const baseSettings = makeSettings();
+    const settings = makeSettings({
+      providerInstances: {
+        ...baseSettings.providerInstances,
+        codex: { driver: "codex", enabled: true, config: { binaryPath: "/opt/codex/bin/codex" } },
+      },
+    });
+
+    useCockpitStore.setState({
+      providers,
+      settings,
+      serverConfig: makeServerConfigState(settings, providers),
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const card = (key: string) => container.querySelector(`[data-provider-card="${key}"]`)!;
+    const chip = (key: string) =>
+      card(key).querySelector<HTMLElement>("span.rounded-full.font-medium")!;
+    const diagnostic = (key: string) => card(key).querySelector<HTMLParagraphElement>("p.mt-2");
+
+    expect(container.textContent).not.toContain("Missing");
+
+    const claudeCard = card("claude");
+    expect(chip("claude").textContent).toBe("Not installed");
+    expect(chip("claude").style.color).toBe("var(--status-needs-you)");
+    expect(claudeCard.textContent).toContain("Not found");
+    expect(claudeCard.textContent).not.toContain("claude /login");
+    const claudeHint = diagnostic("claude")!;
+    expect(claudeHint.className).toContain("text-[var(--ink-secondary)]");
+    expect(claudeHint.className).not.toContain("status-failed");
+    expect(claudeHint.textContent).toBe(
+      "Claude Agent CLI (`claude`) was not found on PATH. Install claude or add it to PATH, then refresh.",
+    );
+    expect(claudeHint.querySelector("code")?.textContent).toBe("claude");
+    expect(claudeHint.querySelector("span.block")?.className).toContain("mt-1");
+
+    const glmHint = diagnostic("glm")!;
+    expect(chip("glm").textContent).toBe("Not installed");
+    expect(glmHint.textContent).toContain(
+      "Check that /opt/bin/glm-acp-agent exists and is executable, then Save & Test.",
+    );
+
+    const codexCard = card("codex");
+    expect(chip("codex").textContent).toBe("Ready");
+    expect(codexCard.textContent).toContain("Installed");
+    expect(codexCard.textContent).toContain("/opt/codex/bin/codex");
+    expect(diagnostic("codex")).toBeNull();
+
+    const antigravityCard = card("gemini");
+    expect(chip("gemini").textContent).toBe("Warning");
+    expect(antigravityCard.textContent).toContain("Installed");
+    expect(antigravityCard.textContent).toContain("Unauthenticated");
+    expect(diagnostic("gemini")!.textContent).toBe("Sign in to Antigravity to load models.");
+
+    expect(chip("custom-acp").textContent).toBe("Error");
+    const brokenDiagnostic = diagnostic("custom-acp")!;
+    expect(brokenDiagnostic.className).toContain("text-[var(--status-failed)]");
+    expect(brokenDiagnostic.textContent).toBe("ACP handshake failed.");
+  });
+
+  it("keeps unrelated not-installed errors red without CLI advice and treats Windows custom paths as paths", () => {
+    const codex = makeProvider({
+      installed: false,
+      version: null,
+      status: "error",
+      auth: { status: "unknown" },
+      message:
+        "Could not start Codex CLI (`C:\\Tools\\codex.exe`). Make sure the configured executable exists and can be run.",
+      models: [],
+    });
+    const unknownAgent = makeProvider({
+      instanceId: "registry-unknown",
+      driver: "acpRegistry",
+      displayName: "Unknown Agent",
+      installed: false,
+      version: null,
+      status: "error",
+      auth: { status: "unknown" },
+      message: "ACP Registry does not contain agent 'ghost-agent'.",
+      models: [],
+    });
+    const unsupportedPlatform = makeProvider({
+      instanceId: "registry-unsupported",
+      driver: "acpRegistry",
+      displayName: "Unsupported Agent",
+      installed: false,
+      version: "1.0.0",
+      status: "error",
+      auth: { status: "unknown" },
+      message: "ACP Registry agent 'arm-only' has no compatible distribution for this environment.",
+      models: [],
+    });
+    const providers = [codex, unknownAgent, unsupportedPlatform];
+    const baseSettings = makeSettings();
+    const settings = makeSettings({
+      providerInstances: {
+        ...baseSettings.providerInstances,
+        codex: { driver: "codex", enabled: true, config: { binaryPath: "C:\\Tools\\codex.exe" } },
+      },
+    });
+
+    useCockpitStore.setState({
+      providers,
+      settings,
+      serverConfig: makeServerConfigState(settings, providers),
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const card = (key: string) => container.querySelector(`[data-provider-card="${key}"]`)!;
+    const chip = (key: string) =>
+      card(key).querySelector<HTMLElement>("span.rounded-full.font-medium")!;
+    const diagnostic = (key: string) => card(key).querySelector<HTMLParagraphElement>("p.mt-2")!;
+
+    expect(chip("codex").textContent).toBe("Not installed");
+    expect(chip("codex").style.color).toBe("var(--status-needs-you)");
+    expect(diagnostic("codex").textContent).toContain(
+      "can be run. Check that C:\\Tools\\codex.exe exists and is executable, then refresh.",
+    );
+    expect(diagnostic("codex").textContent).not.toContain("add it to PATH");
+
+    for (const [key, message] of [
+      ["registry-unknown", "ACP Registry does not contain agent 'ghost-agent'."],
+      [
+        "registry-unsupported",
+        "ACP Registry agent 'arm-only' has no compatible distribution for this environment.",
+      ],
+    ] as const) {
+      expect(chip(key).textContent).toBe("Error");
+      expect(chip(key).style.color).toBe("var(--status-failed)");
+      expect(diagnostic(key).className).toContain("text-[var(--status-failed)]");
+      expect(diagnostic(key).textContent).toBe(message);
+      expect(card(key).textContent).not.toContain("Not installed");
+      expect(card(key).textContent).not.toContain("PATH");
+    }
+  });
+
   it("updates defaultRuntimeMode and toggles showRawDelegationTools in the General tab", async () => {
     const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
     const settings = makeSettings({ defaultRuntimeMode: "auto" });

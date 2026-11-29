@@ -5,7 +5,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { resolveProviderVisualMeta, type CanonicalProviderKey } from "./providerOptions.ts";
-import { selectNavProjectsWithThreads, type ShellState } from "./shellReducer.ts";
+import { selectFlatNavThreads, type ShellState } from "./shellReducer.ts";
 
 let fallbackIdCounter = 0;
 
@@ -200,18 +200,10 @@ export function selectNextNeedsYouThreadId(
   shell: ShellState,
   currentThreadId: string | null,
 ): string | null {
-  const groups = [
-    ...selectNavProjectsWithThreads(shell, "active"),
-    ...selectNavProjectsWithThreads(shell, "settled"),
-  ];
-  const pendingIds: string[] = [];
-  for (const group of groups) {
-    for (const summary of group.threads) {
-      if (summary.pendingOperatorActionCount > 0) {
-        pendingIds.push(summary.thread.id);
-      }
-    }
-  }
+  const { pinned, active, settled } = selectFlatNavThreads(shell);
+  const pendingIds = [...pinned, ...active, ...settled]
+    .filter((summary) => summary.pendingOperatorActionCount > 0)
+    .map((summary) => summary.thread.id);
   if (pendingIds.length === 0) return null;
   if (currentThreadId === null) return pendingIds[0] ?? null;
   const currentIndex = pendingIds.indexOf(currentThreadId);

@@ -24,7 +24,14 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 
 ## Quickstart
 
-1. **Build and install Hobotnica** ([Install Hobotnica](./install.md)).
+1. Install [Vite+](https://viteplus.dev/guide/) and run these commands from your Hobotnica checkout. See [Install Hobotnica](./install.md) for requirements and upgrade steps.
+
+   ```sh
+   vp i
+   vp run --filter hobotnica build
+   vp run start
+   ```
+
 2. **Set up at least one agent** via **Settings → Providers & Auth** (`Ctrl+,`), or sign in from your terminal (`claude auth login`, `codex login`).
 3. **Add or clone a project** and start a thread ([Working with threads](./thread-sidebar.md)).
 4. **Optional — Linux user service, desktop shell & Hyprland**: Install the `systemd --user` service, optional `hobotnica-desktop` Tauri v2 shell, and `hobotnica-open` launcher ([Linux background service](./background-service.md)).
@@ -40,7 +47,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 
 ### Everyday workflow
 
-- [Working with threads](./thread-sidebar.md) — Starting threads, worktrees, pinning, settling, forking, and searching.
+- [Working with threads](./thread-sidebar.md) — Starting threads, worktrees, sidebar reordering, context menus, and searching.
 - [Messages and context](./composer.md) — Composer, attachments, queueing/steering, slash commands, and model picker.
 - [Permission modes](./permission-modes.md) — Supervised, Auto-accept edits, Auto, Full access, push-hook prompts, and provider differences.
 - [Subagents and Fleet Rail](./subagents.md) — Parallel delegated and provider-native subagents, Live Child Inspector, Council Compare, and ClaudeVille bridge.

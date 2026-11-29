@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as NetAddress from "effect/net/NetAddress";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as LocalAuth from "./security/LocalAuth.ts";
 import * as ServerConfig from "./config.ts";
@@ -24,6 +25,11 @@ import {
   resolveHeadlessConnectionString,
   resolveLocalOrigin,
 } from "./startupAccess.ts";
+
+vi.mock("node:os", async (importOriginal) => ({
+  ...(await importOriginal<typeof NodeOS>()),
+  networkInterfaces: () => ({}),
+}));
 
 const ipv4 = (address: string, internal = false): NodeOS.NetworkInterfaceInfo => ({
   address,
@@ -220,7 +226,7 @@ describe("closeNonPrivateNetworkConnections", () => {
 });
 
 describe("headlessServeOutput", () => {
-  const output = (serviceManaged: boolean) =>
+  const output = (serviceManaged: boolean, bindAddress = "127.0.0.1", host?: string) =>
     Effect.gen(function* () {
       let issued = 0;
       const text = yield* headlessServeOutput({ serviceManaged }).pipe(
@@ -237,9 +243,17 @@ describe("headlessServeOutput", () => {
                 }),
             }),
             Layer.mock(HttpServer.HttpServer)({
-              address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
+              address: NetAddress.inetAddressFromIpStringUnsafe(bindAddress, 3773),
             }),
-            ServerConfig.layerTest(process.cwd(), { prefix: "t3code-startup-access-test-" }).pipe(
+            Layer.effect(
+              ServerConfig.ServerConfig,
+              Effect.map(ServerConfig.ServerConfig, (config) =>
+                ServerConfig.make({ ...config, host }),
+              ),
+            ).pipe(
+              Layer.provide(
+                ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-startup-access-test-" }),
+              ),
               Layer.provide(NodeServices.layer),
             ),
           ),
@@ -255,6 +269,42 @@ describe("headlessServeOutput", () => {
       expect(text).toContain("Launch URL: http://127.0.0.1:3773/#nonce=FIXTURENONCE1");
       expect(text).not.toContain("?nonce=");
     }),
+  );
+
+  it.effect("omits QR codes on loopback but still prints a launch URL", () =>
+    Effect.gen(function* () {
+      for (const [host, bindAddress] of [
+        ["127.0.0.1", "127.0.0.1"],
+        ["localhost", "127.0.0.1"],
+        ["::1", "::1"],
+        ["::ffff:127.0.0.1", "::ffff:127.0.0.1"],
+      ] as const) {
+        const { text } = yield* output(false, bindAddress, host);
+        expect(text).toContain("Launch URL:");
+        expect(text).not.toMatch(/[█▀▄]/);
+      }
+    }),
+  );
+
+  it.effect("prints a QR code for a non-loopback terminal listener", () =>
+    Effect.gen(function* () {
+      const { text } = yield* output(false, "192.168.1.42", "192.168.1.42");
+      expect(text).toContain("Launch URL: http://192.168.1.42:3773/#nonce=FIXTURENONCE1");
+      expect(text).toMatch(/[█▀▄]/);
+    }),
+  );
+
+  it.effect.each([
+    { host: "0.0.0.0", fallback: "127.0.0.1" },
+    { host: "::", fallback: "[::1]" },
+  ])(
+    "omits the QR code for a wildcard listener at $host with only a loopback URL",
+    ({ host, fallback }) =>
+      Effect.gen(function* () {
+        const { text } = yield* output(false, host, host);
+        expect(text).toContain("Launch URL: http://" + fallback + ":3773/#nonce=FIXTURENONCE1");
+        expect(text).not.toMatch(/[█▀▄]/);
+      }),
   );
 
   it.effect("prints only the connection string for the background service", () =>

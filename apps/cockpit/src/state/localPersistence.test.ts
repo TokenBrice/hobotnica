@@ -35,12 +35,9 @@ describe("localPersistence", () => {
   it("persists and restores navigation, composer drafts, and scroll positions", () => {
     const storage = makeMemoryStorage();
 
-    expect(
-      writePersistedNavigation({ activeThreadId: "thread-1", activeNavTab: "settled" }, storage),
-    ).toBe(true);
+    expect(writePersistedNavigation({ activeThreadId: "thread-1" }, storage)).toBe(true);
     expect(readPersistedNavigation(storage)).toEqual({
       activeThreadId: "thread-1",
-      activeNavTab: "settled",
     });
 
     const drafts = {
@@ -110,10 +107,8 @@ describe("localPersistence", () => {
   });
 
   it("falls back safely when storage is unavailable, throws quota errors, or holds corrupted JSON", () => {
-    expect(readPersistedNavigation(null)).toEqual({ activeThreadId: null, activeNavTab: "active" });
-    expect(writePersistedNavigation({ activeThreadId: "t-1", activeNavTab: "active" }, null)).toBe(
-      false,
-    );
+    expect(readPersistedNavigation(null)).toEqual({ activeThreadId: null });
+    expect(writePersistedNavigation({ activeThreadId: "t-1" }, null)).toBe(false);
 
     const throwingStorage: StorageLike = {
       getItem: () => {
@@ -142,10 +137,18 @@ describe("localPersistence", () => {
 
     expect(readPersistedNavigation(corruptStorage)).toEqual({
       activeThreadId: null,
-      activeNavTab: "active",
     });
     expect(readPersistedDrafts(corruptStorage)).toEqual({});
     expect(readPersistedScrollPositions(corruptStorage)).toEqual({});
+  });
+
+  it("restores the thread from a legacy navigation record and ignores the tab", () => {
+    const storage = makeMemoryStorage();
+    storage.data.set(
+      PERSISTENCE_KEYS.navigation,
+      JSON.stringify({ activeThreadId: "thread-1", activeNavTab: "settled" }),
+    );
+    expect(readPersistedNavigation(storage)).toEqual({ activeThreadId: "thread-1" });
   });
 
   it("prunes persisted drafts by updatedAtMs LRU rather than object insertion order", () => {

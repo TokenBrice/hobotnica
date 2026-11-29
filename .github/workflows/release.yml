@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Verify tag and release versions
+        run: node scripts/check-versions.ts "${GITHUB_REF_NAME#v}"
+
+      - name: Extract release notes
+        run: |
+          NOTES_FILE="$RUNNER_TEMP/hobotnica-release-notes.md"
+          awk -v heading="## [${GITHUB_REF_NAME#v}]" '
+            active && /^## / { exit }
+            active { print }
+            index($0, heading " - ") == 1 || $0 == heading { active = 1 }
+          ' CHANGELOG.md > "$NOTES_FILE"
+          grep -q '[^[:space:]]' "$NOTES_FILE"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          CORE_AND_PRE="${VERSION%%+*}"
+          flags=()
+          if [[ "$CORE_AND_PRE" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Hobotnica $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/hobotnica-release-notes.md" "${flags[@]}"

@@ -302,10 +302,39 @@ export default defineConfig({
             {
               patterns: [
                 {
-                  group: ["effect", "effect/*", "@effect/*", "@hobotnica/*"],
+                  group: [
+                    "effect",
+                    "effect/**",
+                    "@effect/**",
+                    "@hobotnica/**",
+                    "../**/packages/shared/**",
+                    "!@hobotnica/shared/orchestrationV2Timeline",
+                    "!@hobotnica/shared/pinOrderKey",
+                  ],
                   allowTypeImports: true,
                   message:
-                    "apps/cockpit must remain zero-Effect at runtime; only type-only imports from @hobotnica/* are permitted.",
+                    "Cockpit runtime imports from Effect and workspace packages require a verified pure shared subpath.",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        files: [
+          "packages/shared/src/orchestrationV2Timeline.ts",
+          "packages/shared/src/pinOrderKey.ts",
+        ],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                {
+                  group: ["effect", "effect/**", "@effect/**", "@hobotnica/**"],
+                  allowTypeImports: true,
+                  message:
+                    "Shared modules used by the cockpit must stay free of Effect at runtime.",
                 },
               ],
             },

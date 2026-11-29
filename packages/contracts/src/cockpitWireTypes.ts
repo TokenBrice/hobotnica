@@ -88,7 +88,7 @@ export type RpcCauseReason<TError = unknown> =
 
 export interface RpcExitSuccess<TValue = unknown> {
   readonly _tag: "Success";
-  readonly value: TValue;
+  readonly value?: TValue;
 }
 
 export interface RpcExitFailure<TError = unknown> {
@@ -309,10 +309,9 @@ export interface WireChatUnknownAttachment {
   readonly sizeBytes: number;
 }
 
-export type WireChatAttachment =
-  | WireChatImageAttachment
-  | WireChatFileAttachment
-  | WireChatUnknownAttachment;
+export type WireSendableChatAttachment = WireChatImageAttachment | WireChatFileAttachment;
+
+export type WireChatAttachment = WireSendableChatAttachment | WireChatUnknownAttachment;
 
 export type WireUserInputAttachments = Readonly<
   Record<string, ReadonlyArray<WireChatImageAttachment | WireChatFileAttachment>>
@@ -2111,9 +2110,10 @@ export type WireOrchestrationV2NotificationSource =
       readonly taskIds: ReadonlyArray<string>;
       readonly childThreadId?: string;
     }
+  | { readonly kind: "background_task" }
   | {
       readonly kind: "background_task";
-      readonly work?: "subagent";
+      readonly work: "subagent";
       readonly childThreadId?: string;
     }
   | { readonly kind: "background_command" }
@@ -3058,7 +3058,7 @@ export interface WireThreadCreateCommand {
   readonly initialMessage?: {
     readonly messageId: string;
     readonly text: string;
-    readonly attachments: ReadonlyArray<WireChatAttachment>;
+    readonly attachments: ReadonlyArray<WireSendableChatAttachment>;
     readonly context?: WireOrchestrationMessageContext;
     readonly titleSeed?: string;
     readonly scheduledTaskId?: string;
@@ -3094,7 +3094,7 @@ export interface WirePublicMessageDispatchCommand {
   readonly messageId: string;
   readonly text: string;
   readonly context?: WireOrchestrationMessageContext;
-  readonly attachments: ReadonlyArray<WireChatAttachment>;
+  readonly attachments: ReadonlyArray<WireSendableChatAttachment>;
   readonly titleSeed?: string;
   readonly modelSelection?: WireModelSelection;
   readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
@@ -3316,7 +3316,7 @@ export interface WireQueuedRunEditCommand {
   readonly threadId: string;
   readonly runId: string;
   readonly text: string;
-  readonly attachments?: ReadonlyArray<WireChatAttachment>;
+  readonly attachments?: ReadonlyArray<WireSendableChatAttachment>;
 }
 
 export interface WireQueuedMessagePromoteToSteerCommand {
@@ -4209,7 +4209,15 @@ export interface WireClientServerSettingsPatch {
   readonly defaultModelSelection?: WireModelSelection | null;
   readonly defaultRuntimeMode?: WireRuntimeMode;
   readonly fallbackModelSelection?: WireModelSelection | null;
-  readonly projectSettingsOverrides?: Readonly<Record<string, WireProjectSettingsOverrides | null>>;
+  readonly projectSettingsOverrides?: Readonly<
+    Record<
+      string,
+      | (WireProjectSettingsOverrides & {
+          readonly sourceControlWritingStyle?: WireSourceControlWritingStyleSettings;
+        })
+      | null
+    >
+  >;
   readonly enableAgentDeviceAccess?: boolean;
   readonly enableDeviceSupport?: boolean;
   readonly deviceOnboardingCompleted?: boolean;
@@ -4638,7 +4646,7 @@ export interface WireOrchestrationV2ThreadLaunchInput {
     readonly messageId?: string;
     readonly text: string;
     readonly context?: WireOrchestrationMessageContext;
-    readonly attachments: ReadonlyArray<WireChatAttachment>;
+    readonly attachments: ReadonlyArray<WireSendableChatAttachment>;
   };
 }
 
@@ -5050,7 +5058,7 @@ export interface WireWsUnaryRpcMap {
   };
   readonly "pullRequests.runAction": {
     readonly payload: WirePullRequestActionInput;
-    readonly response: WirePullRequestSummary | undefined;
+    readonly response: WirePullRequestSummary | null;
     readonly stream: false;
   };
   readonly "sourceControl.lookupRepository": {

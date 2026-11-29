@@ -6,7 +6,6 @@ import type {
   WireThreadEnvMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-import type { NavTab } from "./shellReducer.ts";
 import type { ScrollAnchor } from "./useFollowBottom.ts";
 
 export interface StorageLike {
@@ -17,7 +16,6 @@ export interface StorageLike {
 
 export interface PersistedNavigationState {
   readonly activeThreadId: string | null;
-  readonly activeNavTab: NavTab;
 }
 
 export interface ComposerDraft {
@@ -149,15 +147,14 @@ function pruneDraftsLru(
 export function readPersistedNavigation(storage?: StorageLike | null): PersistedNavigationState {
   const parsed = safeReadJson(resolveStorage(storage), PERSISTENCE_KEYS.navigation);
   if (typeof parsed !== "object" || parsed === null) {
-    return { activeThreadId: null, activeNavTab: "active" };
+    return { activeThreadId: null };
   }
   const record = parsed as Readonly<Record<string, unknown>>;
   const activeThreadId =
     typeof record.activeThreadId === "string" && record.activeThreadId.length > 0
       ? record.activeThreadId
       : null;
-  const activeNavTab: NavTab = record.activeNavTab === "settled" ? "settled" : "active";
-  return { activeThreadId, activeNavTab };
+  return { activeThreadId };
 }
 
 export function writePersistedNavigation(

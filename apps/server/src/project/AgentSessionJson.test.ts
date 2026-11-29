@@ -25,6 +25,42 @@ describe("transcript JSON projection", () => {
       expect(read(text, size)).toEqual(JSON.parse(text));
   });
 
+  it("projects split UTF-8 and escaped text through EOF without a final newline", () => {
+    const strings: Array<[string, string]> = [];
+    const reader = createTranscriptJsonReader(
+      () => {},
+      (path) => path[0] !== "discard",
+      {
+        onTopLevelString: (key, value) => strings.push([key, value]),
+      },
+    );
+    const decoder = new TextDecoder();
+    const bytes = new TextEncoder().encode(
+      '{"cwd":"/привет/日本語/😀\\u0021","discard":"ignored","amount":-2.3e+4}',
+    );
+    for (let offset = 0; offset < bytes.length - 1; offset++) {
+      reader.write(decoder.decode(bytes.subarray(offset, offset + 1), { stream: true }));
+    }
+    expect(strings).toEqual([["cwd", "/привет/日本語/😀!"]]);
+
+    reader.write(decoder.decode(bytes.subarray(-1), { stream: true }));
+    reader.write(decoder.decode());
+    expect(reader.finish()).toEqual({ cwd: "/привет/日本語/😀!", amount: -23_000 });
+    expect(strings).toEqual([["cwd", "/привет/日本語/😀!"]]);
+  });
+
+  it("rejects a complete record followed by a partial UTF-8 character at EOF", () => {
+    const reader = createTranscriptJsonReader(
+      () => {},
+      () => true,
+    );
+    const decoder = new TextDecoder();
+    reader.write('{"complete":true}');
+    reader.write(decoder.decode(Uint8Array.of(0xf0, 0x9f, 0x98), { stream: true }));
+    reader.write(decoder.decode());
+    expect(reader.finish()).toBeUndefined();
+  });
+
   it("projects siblings and array elements without merging repeated parent objects", () => {
     const text =
       '{"message":{"usage":{"input":100},"content":"large"},"message":{"usage":{"output":5},"content":[1,2]},"rows":[{"keep":1,"drop":2},{"keep":3}],"drop":{"keep":4}}';
@@ -38,12 +74,17 @@ describe("transcript JSON projection", () => {
     });
   });
 
-  it.each(['{"a":', '{"a":1} trailing', '{"a":1}{"a":2}', '{"a":"bad\\x"}', '{"a":[1,]}'])(
-    "rejects malformed input %s",
-    (text) => {
-      expect(read(text, 1)).toBeUndefined();
-    },
-  );
+  it.each([
+    '{"a":',
+    '{"a":1} trailing',
+    '{"a":1}{"a":2}',
+    '{"a":"bad\\x"}',
+    '{"a":[1,]}',
+    '{"a":"\\u00',
+    '{"a":-2.3e+',
+  ])("rejects malformed input %s", (text) => {
+    expect(read(text, 1)).toBeUndefined();
+  });
 
   it("retains the import allocation and depth limits", () => {
     const limited = createTranscriptJsonReader(

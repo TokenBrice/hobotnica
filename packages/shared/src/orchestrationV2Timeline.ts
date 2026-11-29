@@ -1,15 +1,14 @@
 import type {
-  OrchestrationV2Run,
-  OrchestrationV2RunAttempt,
-  OrchestrationV2TurnItem,
-  OrchestrationV2UserMessageInputIntent,
-} from "@hobotnica/contracts";
+  WireOrchestrationV2Run,
+  WireOrchestrationV2RunAttempt,
+  WireOrchestrationV2TurnItem,
+  WireOrchestrationV2UserMessageInputIntent,
+} from "@hobotnica/contracts/cockpitWireTypes";
 
-type TimelineRun = Pick<OrchestrationV2Run, "id" | "status"> &
-  Partial<Pick<OrchestrationV2Run, "startedAt">>;
-type TimelineRunAttempt = Pick<OrchestrationV2RunAttempt, "runId" | "rootNodeId" | "status">;
-type TimelineTurnItem = Pick<OrchestrationV2TurnItem, "type" | "runId" | "nodeId"> & {
-  readonly inputIntent?: OrchestrationV2UserMessageInputIntent;
+type TimelineRun = Pick<WireOrchestrationV2Run, "id" | "status"> & { readonly startedAt?: unknown };
+type TimelineRunAttempt = Pick<WireOrchestrationV2RunAttempt, "runId" | "rootNodeId" | "status">;
+type TimelineTurnItem = Pick<WireOrchestrationV2TurnItem, "type" | "runId" | "nodeId"> & {
+  readonly inputIntent?: WireOrchestrationV2UserMessageInputIntent | undefined;
 };
 
 function isOrchestrationV2SupersededInterrupt(input: {

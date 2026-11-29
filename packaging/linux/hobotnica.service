@@ -7,6 +7,8 @@ Description=Hobotnica Multi-Provider Coding Agent Cockpit
 After=network-online.target graphical-session.target
 Wants=network-online.target
 PartOf=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -20,6 +22,7 @@ Environment="HOBOTNICA_HYPRLAND_FOCUS=1"
 Environment="PATH=@EXTRA_PATH@:/usr/local/bin:/usr/bin:/bin"
 Restart=on-failure
 RestartSec=2
+TimeoutStopSec=15s
 UMask=0077
 NoNewPrivileges=yes
 StandardOutput=journal

@@ -41,7 +41,7 @@ Hobotnica is an independent, unofficial open-source fork of T3 Code, engineered 
 
 ### To run (built artifact)
 
-- **Node.js `^22.16 || ^23.11 || >=24.10`**
+- **Node.js 26.13.1 or newer**
 - **Git** (plus **`gh` `>= 2.81`** for GitHub PR and issue integration)
 - **At least one authenticated coding agent CLI** (`claude`, `codex`, Antigravity, or an ACP agent)
 - **Chrome / Chromium** (needed for headless HTML render previews or the Chrome `--app` launcher fallback)

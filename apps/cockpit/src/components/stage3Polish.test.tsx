@@ -1399,7 +1399,6 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
 
     useCockpitStore.setState({
       shell,
-      activeNavTab: "active",
       selectedProjectFilterId: null,
       providers: [
         makeProvider("codex", "codex", "Codex", "ready"),
@@ -2329,7 +2328,6 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     };
     useCockpitStore.setState({
       shell,
-      activeNavTab: "active",
       activeThreadId: "thread-1",
     });
 

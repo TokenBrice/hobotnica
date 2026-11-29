@@ -3,6 +3,7 @@ import type {
   WireOrchestrationV2DomainEvent,
   WireOrchestrationV2PlanStep,
   WireOrchestrationV2ProjectedTurnItem,
+  WireOrchestrationV2RawThreadSnapshotStreamItem,
   WireOrchestrationV2RawThreadStreamItem,
   WireOrchestrationV2Run,
   WireOrchestrationV2RuntimeRequest,
@@ -18,7 +19,6 @@ import { restoreSnapshotBodies } from "./dedupedBodies.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
   getProjectionTurnItemTypeKey,
-  type ApplyOrchestrationV2ProjectionEventOptions,
 } from "./orchestrationV2Projection.ts";
 
 export interface ActiveThreadState {
@@ -95,81 +95,81 @@ const ACTIVE_RUN_STATUSES = new Set<WireOrchestrationV2Run["status"]>([
   "waiting",
 ]);
 
-const KNOWN_TURN_ITEM_TYPES = new Set<string>([
-  "notification",
-  "user_message",
-  "assistant_message",
-  "reasoning",
-  "proposed_plan",
-  "todo_list",
-  "user_input_request",
-  "file_change",
-  "command_execution",
-  "file_search",
-  "web_search",
-  "approval_request",
-  "run_interrupt_request",
-  "run_interrupt_result",
-  "system_notice",
-  "error",
-  "compaction",
-  "handoff",
-  "fork",
-  "thread_created",
-  "secret_request",
-  "link_request",
-  "feedback_request",
-  "subagent",
-  "dynamic_tool",
-]);
+const KNOWN_TURN_ITEM_TYPES = {
+  notification: true,
+  user_message: true,
+  assistant_message: true,
+  reasoning: true,
+  proposed_plan: true,
+  todo_list: true,
+  user_input_request: true,
+  file_change: true,
+  command_execution: true,
+  file_search: true,
+  web_search: true,
+  approval_request: true,
+  run_interrupt_request: true,
+  run_interrupt_result: true,
+  system_notice: true,
+  error: true,
+  compaction: true,
+  handoff: true,
+  fork: true,
+  thread_created: true,
+  secret_request: true,
+  link_request: true,
+  feedback_request: true,
+  subagent: true,
+  dynamic_tool: true,
+} satisfies Record<WireOrchestrationV2TurnItem["type"], true>;
 
-const KNOWN_DOMAIN_EVENT_TYPES = new Set<string>([
-  "thread.created",
-  "thread.deleted",
-  "thread.settled",
-  "thread.unsettled",
-  "thread.snoozed",
-  "thread.unsnoozed",
-  "thread.pinned",
-  "thread.auto-settle-set",
-  "thread.unpinned",
-  "thread.pin-reordered",
-  "thread.active-reordered",
-  "thread.tags-updated",
-  "thread.visited",
-  "thread.marked-unread",
-  "thread.metadata-updated",
-  "thread.pull-request-synced",
-  "thread.issue-synced",
-  "thread.runtime-mode-updated",
-  "thread.interaction-mode-updated",
-  "thread.model-selection-updated",
-  "thread.provider-switched",
-  "thread.guest-share-updated",
-  "thread.pull-request-link-updated",
-  "thread.visit-recorded",
-  "run.created",
-  "run.updated",
-  "run.background-work-cancelled",
-  "run.output-submitted",
-  "run-attempt.created",
-  "run-attempt.updated",
-  "node.updated",
-  "subagent.updated",
-  "provider-session.attached",
-  "provider-session.updated",
-  "provider-session.detached",
-  "provider-thread.updated",
-  "provider-turn.updated",
-  "runtime-request.updated",
-  "message.updated",
-  "turn-item.updated",
-  "plan.updated",
-  "checkpoint-scope.created",
-  "context-handoff.updated",
-  "context-transfer.created",
-  "context-transfer.updated",
-]);
+const KNOWN_DOMAIN_EVENT_TYPES = {
+  "thread.created": true,
+  "thread.deleted": true,
+  "thread.settled": true,
+  "thread.unsettled": true,
+  "thread.snoozed": true,
+  "thread.unsnoozed": true,
+  "thread.pinned": true,
+  "thread.auto-settle-set": true,
+  "thread.unpinned": true,
+  "thread.pin-reordered": true,
+  "thread.active-reordered": true,
+  "thread.tags-updated": true,
+  "thread.visited": true,
+  "thread.marked-unread": true,
+  "thread.metadata-updated": true,
+  "thread.pull-request-synced": true,
+  "thread.issue-synced": true,
+  "thread.runtime-mode-updated": true,
+  "thread.interaction-mode-updated": true,
+  "thread.model-selection-updated": true,
+  "thread.provider-switched": true,
+  "thread.guest-share-updated": true,
+  "thread.pull-request-link-updated": true,
+  "thread.visit-recorded": true,
+  "run.created": true,
+  "run.updated": true,
+  "run.background-work-cancelled": true,
+  "run.output-submitted": true,
+  "run-attempt.created": true,
+  "run-attempt.updated": true,
+  "node.updated": true,
+  "subagent.updated": true,
+  "provider-session.attached": true,
+  "provider-session.updated": true,
+  "provider-session.detached": true,
+  "provider-thread.updated": true,
+  "provider-turn.updated": true,
+  "runtime-request.updated": true,
+  "message.updated": true,
+  "turn-item.updated": true,
+  "plan.updated": true,
+  "checkpoint-scope.created": true,
+  "context-handoff.updated": true,
+  "context-transfer.created": true,
+  "context-transfer.updated": true,
+} satisfies Record<WireOrchestrationV2DomainEvent["type"], true>;
 
 export function createInitialActiveThreadState(): ActiveThreadState {
   return {
@@ -215,41 +215,27 @@ function isKnownTurnItem(item: unknown): item is WireOrchestrationV2TurnItem {
     typeof item === "object" &&
     item !== null &&
     "type" in item &&
-    typeof (item as { readonly type?: unknown }).type === "string" &&
-    KNOWN_TURN_ITEM_TYPES.has((item as { readonly type: string }).type)
+    typeof item.type === "string" &&
+    Object.hasOwn(KNOWN_TURN_ITEM_TYPES, item.type)
   );
 }
 
-function applyWireProjectionEvent(
-  projection: WireOrchestrationV2ThreadProjection | null,
-  event: WireOrchestrationV2DomainEvent,
-  options?: ApplyOrchestrationV2ProjectionEventOptions,
-): WireOrchestrationV2ThreadProjection | null {
-  type ProjectionArg = Parameters<typeof applyOrchestrationV2ProjectionEvent>[0];
-  type EventArg = Parameters<typeof applyOrchestrationV2ProjectionEvent>[1];
-  return applyOrchestrationV2ProjectionEvent(
-    projection as unknown as ProjectionArg,
-    event as unknown as EventArg,
-    options,
-  ) as unknown as WireOrchestrationV2ThreadProjection | null;
-}
-
-function restoreWireSnapshotBodies(
-  projection: WireOrchestrationV2ThreadProjection,
-): WireOrchestrationV2ThreadProjection {
-  type ProjectionArg = Parameters<typeof restoreSnapshotBodies>[0];
-  return restoreSnapshotBodies(
-    projection as unknown as ProjectionArg,
-  ) as unknown as WireOrchestrationV2ThreadProjection;
+function isKnownDomainEvent(
+  event: Extract<WireOrchestrationV2RawThreadStreamItem, { kind: "event" }>["event"],
+): event is WireOrchestrationV2DomainEvent {
+  return (
+    Object.hasOwn(KNOWN_DOMAIN_EVENT_TYPES, event.type) &&
+    (event.type !== "turn-item.updated" || isKnownTurnItem(event.payload))
+  );
 }
 
 function normalizeSnapshotProjection(
-  rawProjection: WireOrchestrationV2ThreadProjection,
+  rawProjection: WireOrchestrationV2RawThreadSnapshotStreamItem["projection"],
   turnItemsOmitLocalVisible?: true,
 ): WireOrchestrationV2ThreadProjection {
   const rawTurnItems = (rawProjection.turnItems ?? []).filter(isKnownTurnItem);
-  const rawVisible = (rawProjection.visibleTurnItems ?? []).filter((row) =>
-    isKnownTurnItem(row.item),
+  const rawVisible = (rawProjection.visibleTurnItems ?? []).filter(
+    (row): row is WireOrchestrationV2ProjectedTurnItem => isKnownTurnItem(row.item),
   );
   let turnItems = rawTurnItems;
   if (turnItemsOmitLocalVisible === true) {
@@ -273,7 +259,7 @@ function normalizeSnapshotProjection(
       row.position === position ? row : { ...row, position },
     ),
   };
-  return restoreWireSnapshotBodies(normalized);
+  return restoreSnapshotBodies(normalized);
 }
 
 function rowIdentity(
@@ -324,6 +310,9 @@ function mergeSubagents(
   return [...byId.values()];
 }
 
+const UNEXPECTED_COMPACTED_SNAPSHOT =
+  "Protocol error: received an unexpected compacted thread snapshot.";
+
 export function applyThreadStreamItem(
   state: ActiveThreadState,
   threadId: string,
@@ -332,6 +321,7 @@ export function applyThreadStreamItem(
   if (state.threadId !== threadId) return state;
 
   if (item.kind === "synchronized") {
+    if (state.error === UNEXPECTED_COMPACTED_SNAPSHOT) return state;
     return { ...state, synchronized: true, error: null };
   }
 
@@ -341,8 +331,10 @@ export function applyThreadStreamItem(
   }
 
   if (item.kind === "snapshot") {
-    const rawProjection = item.projection as unknown as WireOrchestrationV2ThreadProjection;
-    const projection = normalizeSnapshotProjection(rawProjection, item.turnItemsOmitLocalVisible);
+    if ("ids" in item) {
+      return { ...state, synchronized: false, error: UNEXPECTED_COMPACTED_SNAPSHOT };
+    }
+    const projection = normalizeSnapshotProjection(item.projection, item.turnItemsOmitLocalVisible);
     const next = {
       ...state,
       snapshotGeneration: state.snapshotGeneration + 1,
@@ -421,24 +413,13 @@ export function applyThreadStreamItem(
     if (state.lastSequence !== null && item.sequence <= state.lastSequence) {
       return state;
     }
-    const eventType = item.event.type;
-    if (!KNOWN_DOMAIN_EVENT_TYPES.has(eventType)) {
+    if (!isKnownDomainEvent(item.event)) {
       return { ...state, lastSequence: item.sequence };
     }
-    if (
-      eventType === "turn-item.updated" &&
-      !isKnownTurnItem((item.event as { readonly payload?: unknown }).payload)
-    ) {
-      return { ...state, lastSequence: item.sequence };
-    }
-    const nextProjection = applyWireProjectionEvent(
-      state.projection,
-      item.event as WireOrchestrationV2DomainEvent,
-      {
-        partialTimeline: state.hasMoreHistory,
-        latestLocalTurnOrdinal: state.latestLocalTurnOrdinal,
-      },
-    );
+    const nextProjection = applyOrchestrationV2ProjectionEvent(state.projection, item.event, {
+      partialTimeline: state.hasMoreHistory,
+      latestLocalTurnOrdinal: state.latestLocalTurnOrdinal,
+    });
     return {
       ...state,
       lastSequence: item.sequence,

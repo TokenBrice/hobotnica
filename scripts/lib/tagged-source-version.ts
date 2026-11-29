@@ -8,16 +8,16 @@ export const releasePackageFiles = [
 ] as const;
 
 /**
- * A release is tagged on the commit it was built from, and the manifest bump lands on main
- * afterwards, so source at `vX.Y.Z` still carries the previous version. Server and cockpit
- * builds must all resolve through here, or the client reports a different version than its server.
+ * Releases bump the manifests before tagging, and the release workflow verifies they match.
+ * Older stable tags may predate the manifest bump. Resolve those tags consistently in both
+ * the server and cockpit builds so they report the same version.
  */
 export function resolveTaggedSourceVersion(repoRoot: string, manifestVersion: string): string {
   const git = (...args: ReadonlyArray<string>) =>
     NodeChildProcess.execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: "pipe" });
 
   try {
-    // Release jobs write the version they build into the manifests.
+    // Explicit manifest edits take precedence over a tag.
     git("diff", "--quiet", "HEAD", "--", ...releasePackageFiles);
     const stableTags = git("tag", "--points-at", "HEAD")
       .split("\n")

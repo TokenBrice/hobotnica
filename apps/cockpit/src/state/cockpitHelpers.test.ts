@@ -451,6 +451,17 @@ describe("cockpitHelpers", () => {
     expect(selectNextNeedsYouThreadId(shell, null)).toBe("t-1");
     expect(selectNextNeedsYouThreadId(shell, "t-1")).toBe("t-3");
     expect(selectNextNeedsYouThreadId(shell, "t-3")).toBe("t-1");
+
+    const orderedShell = {
+      ...shell,
+      threadsById: {
+        ...shell.threadsById,
+        "t-3": { ...shell.threadsById["t-3"]!, activeOrderKey: "0n" },
+      },
+    };
+    expect(selectNextNeedsYouThreadId(orderedShell, null)).toBe("t-3");
+    expect(selectNextNeedsYouThreadId(orderedShell, "t-3")).toBe("t-1");
+    expect(selectNextNeedsYouThreadId(orderedShell, "t-1")).toBe("t-3");
   });
 
   it("skips disabled providers during default model fallback even when they have cached models", () => {

@@ -10,7 +10,6 @@ import * as CliError from "effect/cli/CliError";
 import * as NetService from "@hobotnica/shared/Net";
 import packageJson from "../package.json" with { type: "json" };
 import { acpMcpBridgeCommand, acpMcpCallCommand } from "./cli/acpMcpBridge.ts";
-import { appCommand } from "./cli/app.ts";
 import { browserCommand } from "./cli/browser.ts";
 import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
 import { sharedServerCommandFlags } from "./cli/config.ts";
@@ -38,7 +37,6 @@ export const makeCli = () =>
       startCommand,
       serveCommand,
       openCommand,
-      appCommand,
       browserCommand,
       projectCommand,
       threadCommand,

@@ -1,5 +1,6 @@
 /// <reference types="vite-plus/client" />
 import type * as Brand from "effect/Brand";
+import type * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
@@ -8,25 +9,12 @@ import { describe, expect, it } from "vite-plus/test";
 import goldenFixture from "./__fixtures__/orchestrationV2.golden.json" with { type: "json" };
 import cockpitWireTypesSource from "./cockpitWireTypes.ts?raw";
 import {
-  AssetCreateUrlInput,
-  AssetCreateUrlResult,
-  AttachmentCreateUploadUrlInput,
-  AttachmentCreateUploadUrlResult,
-  AttachmentDeleteInput,
-} from "./assets.ts";
-import {
   LocalAuthCreateSessionRequest,
   LocalAuthCreateSessionResult,
   LocalAuthDeleteSessionResult,
   LocalAuthSessionState,
 } from "./auth.ts";
-import {
-  ClaudeVilleFocusInput,
-  ClaudeVilleFocusResult,
-  CockpitFocusRequest,
-  CockpitSubscribeUiCommandsInput,
-  CockpitUiCommand,
-} from "./cockpitUi.ts";
+import { ClaudeVilleFocusResult, CockpitFocusRequest, CockpitUiCommand } from "./cockpitUi.ts";
 import type {
   RpcAckFrame,
   RpcChunkFrame,
@@ -36,64 +24,43 @@ import type {
   RpcPingFrame,
   RpcPongFrame,
   RpcRequestFrame,
-  WireAssetCreateUrlInput,
   WireAssetCreateUrlResult,
-  WireAttachmentCreateUploadUrlInput,
   WireAttachmentCreateUploadUrlResult,
-  WireAttachmentDeleteInput,
-  WireClaudeVilleFocusInput,
   WireClaudeVilleFocusResult,
   WireCockpitFocusRequest,
-  WireCockpitSubscribeUiCommandsInput,
   WireCockpitUiCommand,
   WireCommandOutputFrame,
   WireEnvironmentHttpError,
   WireExecutionEnvironmentDescriptor,
   WireFilesystemBrowseInput,
   WireFilesystemBrowseResult,
-  WireLaunchEditorInput,
   WireLocalAuthCreateSessionRequest,
   WireLocalAuthCreateSessionResult,
   WireLocalAuthDeleteSessionResult,
   WireLocalAuthLaunchNonceResult,
   WireLocalAuthSessionState,
-  WireOpenExternalUrlInput,
   WireOrchestrationV2CompactedThreadHistoryPage,
   WireOrchestrationV2CompactedThreadSnapshotStreamItem,
   WireOrchestrationV2DispatchCommandResult,
-  WireOrchestrationV2ForceStopThreadInput,
-  WireOrchestrationV2ForceStopThreadResult,
-  WireOrchestrationV2GetNativeChildWorkInput,
+  WireOrchestrationV2DomainEvent,
+  WireOrchestrationV2TurnItem,
   WireOrchestrationV2GetNativeChildWorkResult,
-  WireOrchestrationV2GetOlderSettledThreadsInput,
-  WireOrchestrationV2GetThreadFamilyInput,
-  WireOrchestrationV2GetThreadSubagentsInput,
   WireOrchestrationV2GetThreadSubagentsResult,
-  WireOrchestrationV2GetTurnItemInput,
   WireOrchestrationV2GetTurnItemResult,
-  WireOrchestrationV2OlderSettledThreadsPage,
   WireOrchestrationV2RawThreadSnapshotStreamItem,
-  WireOrchestrationV2RawThreadStreamItem,
   WireOrchestrationV2RawUnknownEventStreamItem,
-  WireOrchestrationV2SearchThreadsInput,
   WireOrchestrationV2SearchThreadsResult,
   WireOrchestrationV2ShellHttpSnapshot,
   WireOrchestrationV2ShellResumable,
   WireOrchestrationV2ShellStreamItem,
   WireOrchestrationV2SubagentTelemetryFrame,
-  WireOrchestrationV2SubscribeCommandOutputInput,
-  WireOrchestrationV2SubscribeShellInput,
-  WireOrchestrationV2SubscribeSubagentTelemetryInput,
   WireOrchestrationV2SubscribeThreadInput,
   WireOrchestrationV2ThreadEventStreamItem,
   WireOrchestrationV2ThreadFamily,
   WireOrchestrationV2ThreadHistoryPage,
-  WireOrchestrationV2ThreadLaunchInput,
-  WireOrchestrationV2ThreadLaunchResult,
   WireOrchestrationV2ThreadShell,
   WireOrchestrationV2ThreadSnapshotStreamItem,
   WireOrchestrationV2ThreadStreamItem,
-  WireProject,
   WireProjectCloneActionInput,
   WireProjectCloneActionResult,
   WireProjectCloneListEvent,
@@ -102,81 +69,47 @@ import type {
   WireProjectCloneSubscribeInput,
   WireProjectCreateNewInput,
   WireProjectCreateNewResult,
-  WireProjectEnsureScratchResult,
-  WireProjectMutation,
   WireProjectSnapshot,
   WireProviderAuthCancelInput,
   WireProviderAuthRespondInput,
   WireProviderAuthStartInput,
   WireProviderAuthState,
   WireProviderSetupInput,
-  WireProviderStatus,
-  WireProviderStatusDelta,
   WirePublicOrchestrationV2Command,
   WirePublicOrchestrationV2CommandType,
-  WirePullRequestActionInput,
   WirePullRequestChecks,
-  WirePullRequestRef,
   WirePullRequestSummary,
   WireSecretRequestAnswerInput,
   WireServerConfigStreamEvent,
-  WireServerProviderUpdatedPayload,
-  WireServerRefreshProvidersInput,
   WireServerSettings,
-  WireServerUpdateSettingsInput,
   WireSourceControlRepositoryInfo,
   WireSourceControlRepositoryLookupInput,
-  WireSubscribeServerConfigInput,
-  WireVcsListRefsInput,
-  WireVcsListRefsResult,
-  WireVcsRemoveWorktreeInput,
-  WireWorktreeSetupCancelInput,
-  WireWorktreeSetupCancelResult,
   WireWorktreeSetupEvent,
-  WireWorktreeSetupSubscribeInput,
+  WireWsRpcMap,
   WireWsRpcTag,
 } from "./cockpitWireTypes.ts";
-import { LaunchEditorInput, OpenExternalUrlInput } from "./editor.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import { EnvironmentHttpCommonError, LocalAuthLaunchNonceResult } from "./environmentHttp.ts";
 import { FilesystemBrowseInput, FilesystemBrowseResult } from "./filesystem.ts";
-import { VcsListRefsInput, VcsListRefsResult, VcsRemoveWorktreeInput } from "./git.ts";
+import type { ModelSelection } from "./modelSelection.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CommandOutputFrame,
-  OrchestrationV2DispatchCommandResult,
-  OrchestrationV2ForceStopThreadInput,
-  OrchestrationV2ForceStopThreadResult,
-  OrchestrationV2GetNativeChildWorkInput,
-  OrchestrationV2GetNativeChildWorkResult,
-  OrchestrationV2GetOlderSettledThreadsInput,
-  OrchestrationV2GetThreadFamilyInput,
-  OrchestrationV2GetTurnItemInput,
-  OrchestrationV2GetTurnItemResult,
-  OrchestrationV2OlderSettledThreadsPage,
-  OrchestrationV2SearchThreadsInput,
-  OrchestrationV2SearchThreadsResult,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2NotificationSource,
+  type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2TurnItem,
   OrchestrationV2ShellHttpSnapshot,
   OrchestrationV2ShellResumable,
-  OrchestrationV2ShellStreamItem,
-  OrchestrationV2SubscribeCommandOutputInput,
-  OrchestrationV2SubscribeShellInput,
-  OrchestrationV2SubscribeThreadInput,
-  OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadHistoryPage,
-  OrchestrationV2ThreadLaunchInput,
-  OrchestrationV2ThreadLaunchResult,
   OrchestrationV2ThreadShell,
-  OrchestrationV2ThreadStreamItem,
   PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES,
   PublicOrchestrationV2Command,
 } from "./orchestrationV2.ts";
 import {
-  Project,
   ProjectCreateNewInput,
   ProjectCreateNewResult,
-  ProjectEnsureScratchResult,
-  ProjectMutation,
+  type ProjectIconOverride,
   ProjectSnapshot,
 } from "./project.ts";
 import {
@@ -194,112 +127,310 @@ import {
   ProviderAuthState,
   ProviderSetupInput,
 } from "./providerSetup.ts";
-import {
-  PullRequestActionInput,
-  PullRequestChecks,
-  PullRequestRef,
-  PullRequestSummary,
-} from "./pullRequest.ts";
-import {
-  WS_METHODS,
-  WsRpcGroup,
-  WsServerRefreshProvidersRpc,
-  WsSubscribeServerConfigRpc,
-} from "./rpc.ts";
+import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 import { SecretRequestAnswerInput } from "./secretRequest.ts";
-import {
-  ServerConfigStreamEvent,
-  ServerProvider,
-  ServerProviderDelta,
-  ServerProviderUpdatedPayload,
-} from "./server.ts";
-import { ClientServerSettingsPatch, ServerSettings } from "./settings.ts";
+import { ServerSettings } from "./settings.ts";
 import {
   SourceControlRepositoryInfo,
   SourceControlRepositoryLookupInput,
 } from "./sourceControl.ts";
 import {
-  ProviderInstanceEnvironmentVariable,
-  ProviderInstanceMutation,
-} from "./providerInstance.ts";
-import {
-  OrchestrationV2GetThreadSubagentsInput,
   OrchestrationV2GetThreadSubagentsResult,
   OrchestrationV2SubagentTelemetryFrame,
-  OrchestrationV2SubscribeSubagentTelemetryInput,
 } from "./subagentTelemetry.ts";
-import {
-  WorktreeSetupCancelInput,
-  WorktreeSetupCancelResult,
-  WorktreeSetupStreamEvent,
-  WorktreeSetupSubscribeInput,
-} from "./worktreeSetup.ts";
 
 type AssertTrue<T extends true> = T;
-type AssertFalse<T extends false> = T;
 type AssertExtends<From extends To, To> = [From, To];
-type IsAssignable<From, To> = [From] extends [To] ? true : false;
 type IsExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
-type OptionalKeys<T> = {
-  [K in keyof T]-?: {} extends Pick<T, K> ? K : never;
-}[keyof T];
-type RequiredKeys<T> = Exclude<keyof T, OptionalKeys<T>>;
+type IsIdentical<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type UnbrandKey<K> = K extends Brand.Brand<string> ? string : K;
-type NormalizeWireType<T> = T extends string | number | boolean | null | undefined | bigint | symbol
-  ? T
-  : T extends Date | DateTime.Utc
-    ? string
-    : T extends Duration.Duration
-      ? number
-      : T extends ProviderInstanceEnvironmentVariable
-        ? NormalizeWireInput<typeof ProviderInstanceEnvironmentVariable.Encoded>
-        : T extends Array<infer U>
-          ? Array<NormalizeWireType<U>>
-          : T extends ReadonlyArray<infer U>
-            ? ReadonlyArray<NormalizeWireType<U>>
-            : T extends object
-              ? string extends UnbrandKey<keyof T>
-                ? { readonly [K in keyof T as UnbrandKey<K> & string]: NormalizeWireType<T[K]> }
-                : { readonly [K in RequiredKeys<T>]: NormalizeWireType<T[K]> } & {
-                    readonly [K in OptionalKeys<T>]?: NormalizeWireType<Exclude<T[K], undefined>>;
-                  }
-              : T;
-type JsonEncoded<S extends Schema.Top> = NormalizeWireType<S["Type"]>;
-type NormalizeWireInput<T> =
-  T extends Brand.Brand<string>
-    ? T extends string
+type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[keyof T];
+type RequiredKeys<T> = Exclude<keyof T, OptionalKeys<T>>;
+
+type Discriminants = "type" | "_tag" | "kind" | "operation";
+type MatchingVariant<E, D> = D extends object
+  ? D extends Pick<E, Extract<Discriminants, keyof E>>
+    ? D
+    : never
+  : never;
+type PresentAt<D, K> = D extends unknown ? (K extends keyof D ? D[K] : never) : never;
+type ValueAt<D, K> = [PresentAt<D, K>] extends [never] ? unknown : PresentAt<D, K>;
+type ArrayItem<T> = T extends ReadonlyArray<infer Item> ? Item : never;
+type RecordValue<T> = T extends object ? T[keyof T] : never;
+type EmittedRequiredKeys<E, D> =
+  | RequiredKeys<E>
+  | ([D] extends [never] ? never : Exclude<keyof E & RequiredKeys<D>, "defaultThreadEnvMode">);
+type OpenDiscriminant<E, D> = [D] extends [never]
+  ? never
+  : {
+      [K in Extract<Discriminants, keyof E & keyof D>]-?: string extends E[K]
+        ? string extends UnbrandKey<D[K]>
+          ? never
+          : K
+        : never;
+    }[Extract<Discriminants, keyof E & keyof D>];
+// These encoders write canonical fields for legacy model selections, icons, and kind fallbacks.
+type HasCanonicalEncoding<E, D> = [D] extends [never]
+  ? false
+  : IsExact<E, typeof ModelSelection.Encoded> extends true
+    ? unknown extends D
+      ? false
+      : true
+    : IsExact<NonNullable<D>, ProjectIconOverride> extends true
+      ? true
+      : "kind" extends OpenDiscriminant<E, D>
+        ? IsExact<D, OrchestrationV2NotificationSource> extends true
+          ? true
+          : IsExact<D, OrchestrationV2PendingBackgroundTask>
+        : false;
+type CompatibilityDiscriminant<E, D> =
+  HasCanonicalEncoding<E, D> extends true ? never : OpenDiscriminant<E, D>;
+
+// Compare encoded fields. Decoded types refine open compatibility transforms and keys that
+// the server always emits from decoding defaults. OmittedWhenNull can leave defaultThreadEnvMode absent.
+type NormalizeWire<E, D = unknown> =
+  IsExact<E, Schema.Json> extends true ? Schema.Json : NormalizeWireValue<E, D>;
+
+type NormalizeWireValue<E, D> = unknown extends E
+  ? [D] extends [never]
+    ? unknown
+    : IsExact<unknown, D> extends true
+      ? unknown
+      : NormalizeWire<D>
+  : E extends Brand.Brand<string>
+    ? E extends string
       ? string
-      : T extends number
+      : E extends number
         ? number
-        : T
-    : T extends string | number | boolean | null | undefined | bigint | symbol
-      ? T
-      : T extends Date | DateTime.Utc
-        ? string
-        : T extends Duration.Duration
-          ? number
-          : T extends Array<infer U>
-            ? Array<NormalizeWireInput<U>>
-            : T extends ReadonlyArray<infer U>
-              ? ReadonlyArray<NormalizeWireInput<U>>
-              : T extends object
-                ? string extends UnbrandKey<keyof T>
-                  ? { readonly [K in keyof T as UnbrandKey<K> & string]: NormalizeWireInput<T[K]> }
-                  : { readonly [K in RequiredKeys<T>]: NormalizeWireInput<T[K]> } & {
-                      readonly [K in OptionalKeys<T>]?: NormalizeWireInput<
-                        Exclude<T[K], undefined>
+        : E
+    : E extends Date | DateTime.Utc
+      ? string
+      : E extends Duration.Duration
+        ? number
+        : E extends string | number | boolean | null | undefined | void
+          ? E
+          : E extends ReadonlyArray<infer Item>
+            ? number extends E["length"]
+              ? E extends unknown[]
+                ? Array<NormalizeWire<Item, ArrayItem<D>>>
+                : ReadonlyArray<NormalizeWire<Item, ArrayItem<D>>>
+              : { [K in keyof E]: NormalizeWire<E[K], ValueAt<D, K>> }
+            : E extends object
+              ? string extends UnbrandKey<keyof E>
+                ? { readonly [K in keyof E as UnbrandKey<K>]: NormalizeWire<E[K], RecordValue<D>> }
+                : CompatibilityDiscriminant<E, D> extends never
+                  ? HasCanonicalEncoding<E, D> extends true
+                    ? NormalizeWire<NonNullable<D>>
+                    : NormalizeObject<E, MatchingVariant<E, D>>
+                  : never
+              : E;
+
+type NormalizeObject<E, D> = {
+  readonly [K in EmittedRequiredKeys<E, D> as UnbrandKey<K>]-?: NormalizeWire<
+    K extends RequiredKeys<E> ? E[K] : Exclude<E[K], undefined>,
+    ValueAt<D, K>
+  >;
+} & {
+  readonly [K in Exclude<keyof E, EmittedRequiredKeys<E, D>> as UnbrandKey<K>]?: Exclude<
+    NormalizeWire<Exclude<E[K], undefined>, ValueAt<D, K>>,
+    undefined
+  >;
+};
+
+type JsonEncoded<S extends Schema.Constraint> = NormalizeWire<S["Encoded"]>;
+type JsonEmitted<S extends Schema.Constraint> = S extends {
+  readonly to: { readonly schema: infer Inner extends Schema.Constraint };
+}
+  ? JsonEmitted<Inner>
+  : NormalizeWire<S["Encoded"], S["Type"]>;
+
+type CompatibilityExclusions<E, D, Path extends string> =
+  IsExact<E, D> extends true
+    ? never
+    : IsExact<E, Schema.Json> extends true
+      ? never
+      : unknown extends D
+        ? never
+        : E extends ReadonlyArray<infer Item>
+          ? CompatibilityExclusions<Item, ArrayItem<D>, `${Path}[]`>
+          : E extends object
+            ? string extends UnbrandKey<keyof E>
+              ? CompatibilityExclusions<RecordValue<E>, RecordValue<D>, `${Path}.${string}`>
+              : CompatibilityDiscriminant<E, D> extends never
+                ? HasCanonicalEncoding<E, D> extends true
+                  ? never
+                  : {
+                      [K in keyof E & string]-?: CompatibilityExclusions<
+                        E[K],
+                        ValueAt<MatchingVariant<E, D>, K>,
+                        `${Path}.${K}`
                       >;
-                    }
-                : T;
-type JsonEncodedInput<S extends Schema.Top> = NormalizeWireInput<S["Encoded"]>;
+                    }[keyof E & string]
+                : [Path, [CompatibilityDiscriminant<E, D>, E]]
+            : never;
 
-const ServerUpdateSettingsInputSchema = Schema.Struct({
-  patch: ClientServerSettingsPatch,
-  providerInstanceMutation: Schema.optionalKey(ProviderInstanceMutation),
-});
+type EmittedCompatibilityExclusions<S extends Schema.Constraint, Path extends string> = S extends {
+  readonly to: { readonly schema: infer Inner extends Schema.Constraint };
+}
+  ? EmittedCompatibilityExclusions<Inner, Path>
+  : CompatibilityExclusions<S["Encoded"], S["Type"], Path>;
 
-// Sanity check that JsonEncoded produces structured types rather than never/any.
-type _SanityNotNeverOrAny = AssertFalse<IsAssignable<JsonEncoded<typeof ServerSettings>, number>>;
+type SeenKeyPair<Seen, A, B> = Seen extends [infer PreviousA, infer PreviousB]
+  ? IsIdentical<[A, B], [PreviousA, PreviousB]>
+  : never;
+
+type VariantsWithExactKeys<A, B, Seen> = B extends unknown
+  ? [A] extends [B]
+    ? A extends ReadonlyArray<infer AItem>
+      ? B extends ReadonlyArray<infer BItem>
+        ? HaveExactKeys<AItem, BItem, Seen>
+        : false
+      : A extends object
+        ? B extends object
+          ? string extends keyof A
+            ? string extends keyof B
+              ? HaveExactKeys<A[string], B[string], Seen>
+              : false
+            : IsExact<keyof A, keyof B> extends true
+              ? false extends {
+                  [K in keyof A & keyof B]-?: HaveExactKeys<A[K], B[K], Seen>;
+                }[keyof A & keyof B]
+                ? false
+                : true
+              : false
+          : false
+        : true
+    : false
+  : never;
+
+type HaveExactKeys<A, B, Seen = never> =
+  true extends SeenKeyPair<Seen, A, B>
+    ? true
+    : IsExact<A, Schema.Json> extends true
+      ? IsExact<A, B>
+      : false extends (
+            A extends unknown
+              ? true extends VariantsWithExactKeys<A, B, Seen | [A, B]>
+                ? true
+                : false
+              : never
+          )
+        ? false
+        : true;
+type HaveSameKeys<A, B> = HaveExactKeys<A, B> extends true ? HaveExactKeys<B, A> : false;
+
+type MountedRpc = RpcGroup.Rpcs<typeof WsRpcGroup>;
+type EmittedResponseSchema<Rpc extends MountedRpc> = Rpc["successSchema"] extends {
+  readonly success: infer Item extends Schema.Constraint;
+}
+  ? Item
+  : Rpc["successSchema"];
+type RpcResponse<Rpc extends MountedRpc> = Rpc["successSchema"] extends {
+  readonly success: Schema.Constraint;
+}
+  ? JsonEmitted<EmittedResponseSchema<Rpc>>
+  : JsonUnaryResponse<JsonEmitted<EmittedResponseSchema<Rpc>>>;
+// Effect's JSON codec encodes undefined success values as null. Void RPCs keep their caller type.
+type JsonUnaryResponse<T> = [T] extends [void]
+  ? T
+  : undefined extends T
+    ? Exclude<T, undefined> | null
+    : T;
+
+type EncodedWsRpcMap = {
+  [Rpc in MountedRpc as Rpc["_tag"]]: {
+    readonly payload: JsonEncoded<Rpc["payloadSchema"]>;
+    readonly response: RpcResponse<Rpc>;
+    readonly stream: Rpc["successSchema"] extends { readonly success: Schema.Constraint }
+      ? true
+      : false;
+  };
+};
+type _CheckCompatibilityExclusions = AssertTrue<
+  IsIdentical<
+    {
+      [Rpc in MountedRpc as Rpc["_tag"]]: EmittedCompatibilityExclusions<
+        EmittedResponseSchema<Rpc>,
+        `${Rpc["_tag"]}.response`
+      >;
+    }[WireWsRpcTag],
+    [
+      "orchestration.subscribeThread.response.event",
+      ["type", { readonly type: string; readonly payload?: unknown }],
+    ]
+  >
+>;
+type _CheckTurnItemTags = AssertTrue<
+  IsExact<WireOrchestrationV2TurnItem["type"], OrchestrationV2TurnItem["type"]>
+>;
+type _CheckDomainEventTags = AssertTrue<
+  IsExact<WireOrchestrationV2DomainEvent["type"], OrchestrationV2DomainEvent["type"]>
+>;
+type _CheckMountedRpcTags = AssertTrue<IsExact<keyof EncodedWsRpcMap, WireWsRpcTag>>;
+type _CheckMountedRpcFields = AssertExtends<
+  {
+    [Tag in WireWsRpcTag]: [
+      IsExact<keyof WireWsRpcMap[Tag]["payload"], keyof EncodedWsRpcMap[Tag]["payload"]>,
+      IsExact<keyof WireWsRpcMap[Tag]["response"], keyof EncodedWsRpcMap[Tag]["response"]>,
+    ];
+  },
+  Record<WireWsRpcTag, [true, true]>
+>;
+type _CheckMountedRpcPayloads = AssertExtends<
+  WireWsRpcMap,
+  { [Tag in WireWsRpcTag]: Pick<EncodedWsRpcMap[Tag], "payload" | "stream"> }
+>;
+type _CheckMountedRpcResponses = AssertExtends<
+  EncodedWsRpcMap,
+  { [Tag in WireWsRpcTag]: Pick<WireWsRpcMap[Tag], "response"> }
+>;
+
+// These payloads use canonical cockpit shapes while the server decodes legacy inputs.
+type CanonicalPayloadTag = Exclude<
+  WireWsRpcTag,
+  | "server.updateSettings"
+  | "projects.mutate"
+  | "orchestration.dispatchCommand"
+  | "orchestration.launchThread"
+>;
+type _CheckCanonicalPayloads = AssertExtends<
+  EncodedWsRpcMap,
+  { [Tag in CanonicalPayloadTag]: Pick<WireWsRpcMap[Tag], "payload"> }
+>;
+
+// Settings and keybindings are compatible with other server versions. Thread streams also
+// accept unknown events and compacted snapshots beyond the underlying non-compacted schema.
+type CanonicalResponseTag = Exclude<
+  WireWsRpcTag,
+  "server.updateSettings" | "subscribeServerConfig" | "orchestration.subscribeThread"
+>;
+type _CheckCanonicalResponses = AssertExtends<
+  WireWsRpcMap,
+  { [Tag in CanonicalResponseTag]: Pick<EncodedWsRpcMap[Tag], "response"> }
+>;
+type _CheckCanonicalPayloadKeys = AssertExtends<
+  {
+    [Tag in CanonicalPayloadTag]: HaveSameKeys<
+      EncodedWsRpcMap[Tag]["payload"],
+      WireWsRpcMap[Tag]["payload"]
+    >;
+  },
+  Record<CanonicalPayloadTag, true>
+>;
+type _CheckCanonicalResponseKeys = AssertExtends<
+  {
+    [Tag in CanonicalResponseTag]: HaveExactKeys<
+      EncodedWsRpcMap[Tag]["response"],
+      WireWsRpcMap[Tag]["response"]
+    >;
+  },
+  Record<CanonicalResponseTag, true>
+>;
+type _CheckOmittedSettingsKey = AssertExtends<
+  Pick<JsonEmitted<typeof ServerSettings>, "defaultThreadEnvMode">,
+  Pick<WireServerSettings, "defaultThreadEnvMode">
+>;
 
 const decodeTelemetryFrame = Schema.decodeSync(
   Schema.toCodecJson(OrchestrationV2SubagentTelemetryFrame),
@@ -354,679 +485,126 @@ type ContractWsRpcTag =
   | (typeof WS_METHODS)[keyof typeof WS_METHODS]
   | (typeof ORCHESTRATION_V2_WS_METHODS)[keyof typeof ORCHESTRATION_V2_WS_METHODS];
 
-// 1. Exact 45 WS RPC tags & 25 public orchestration commands
 type _CheckWsRpcTagsExact = AssertTrue<IsExact<WireWsRpcTag, ContractWsRpcTag>>;
 type _CheckPublicCommandTypesExact = AssertTrue<
   IsExact<WirePublicOrchestrationV2CommandType, PublicOrchestrationV2Command["type"]>
 >;
 
-// 2. Server-to-client JSON-encoded schema assignability into cockpitWireTypes
-type _CheckServerConfigStream = AssertExtends<
-  JsonEncoded<typeof ServerConfigStreamEvent>,
-  WireServerConfigStreamEvent
->;
-type _CheckServerProvider = AssertExtends<JsonEncoded<typeof ServerProvider>, WireProviderStatus>;
-type _CheckServerProviderDelta = AssertExtends<
-  JsonEncoded<typeof ServerProviderDelta>,
-  WireProviderStatusDelta
->;
-type _CheckServerProviderUpdated = AssertExtends<
-  JsonEncoded<typeof ServerProviderUpdatedPayload>,
-  WireServerProviderUpdatedPayload
->;
-type _CheckServerSettings = AssertExtends<JsonEncoded<typeof ServerSettings>, WireServerSettings>;
+// HTTP responses and request bodies outside the mounted WebSocket group.
 type _CheckShellHttpSnapshot = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ShellHttpSnapshot>,
+  JsonEmitted<typeof OrchestrationV2ShellHttpSnapshot>,
   WireOrchestrationV2ShellHttpSnapshot
 >;
 type _CheckShellResumable = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ShellResumable>,
+  JsonEmitted<typeof OrchestrationV2ShellResumable>,
   WireOrchestrationV2ShellResumable
 >;
-type _CheckShellStreamItem = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ShellStreamItem>,
-  WireOrchestrationV2ShellStreamItem
->;
 type _CheckThreadShell = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ThreadShell>,
+  JsonEmitted<typeof OrchestrationV2ThreadShell>,
   WireOrchestrationV2ThreadShell
 >;
-type _CheckThreadStreamItem = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ThreadStreamItem>,
-  WireOrchestrationV2RawThreadStreamItem
->;
 type _CheckThreadHistoryPage = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ThreadHistoryPage>,
+  JsonEmitted<typeof OrchestrationV2ThreadHistoryPage>,
   WireOrchestrationV2ThreadHistoryPage | WireOrchestrationV2CompactedThreadHistoryPage
 >;
-type _CheckCommandOutputFrame = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2CommandOutputFrame>,
-  WireCommandOutputFrame
->;
-type _CheckWorktreeSetupEvent = AssertExtends<
-  JsonEncoded<typeof WorktreeSetupStreamEvent>,
-  WireWorktreeSetupEvent
->;
-type _CheckWorktreeSetupCancelResult = AssertExtends<
-  JsonEncoded<typeof WorktreeSetupCancelResult>,
-  WireWorktreeSetupCancelResult
->;
-type _CheckThreadFamily = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ThreadFamily>,
-  WireOrchestrationV2ThreadFamily
->;
-type _CheckOlderSettledPage = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2OlderSettledThreadsPage>,
-  WireOrchestrationV2OlderSettledThreadsPage
->;
-type _CheckForceStopResult = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ForceStopThreadResult>,
-  WireOrchestrationV2ForceStopThreadResult
->;
-type _CheckNativeChildWorkResult = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2GetNativeChildWorkResult>,
-  WireOrchestrationV2GetNativeChildWorkResult
->;
-type _CheckGetTurnItemResult = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2GetTurnItemResult>,
-  WireOrchestrationV2GetTurnItemResult
->;
-type _CheckSearchThreadsResult = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2SearchThreadsResult>,
-  WireOrchestrationV2SearchThreadsResult
->;
-type _CheckThreadLaunchResult = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ThreadLaunchResult>,
-  WireOrchestrationV2ThreadLaunchResult
->;
-type _CheckDispatchCommandResult = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2DispatchCommandResult>,
-  WireOrchestrationV2DispatchCommandResult
->;
-type _CheckSubagentTelemetryFrame = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2SubagentTelemetryFrame>,
-  WireOrchestrationV2SubagentTelemetryFrame
->;
-type _CheckGetThreadSubagentsResult = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2GetThreadSubagentsResult>,
-  WireOrchestrationV2GetThreadSubagentsResult
->;
-type _CheckClaudeVilleFocusResult = AssertExtends<
-  JsonEncoded<typeof ClaudeVilleFocusResult>,
-  WireClaudeVilleFocusResult
->;
-type _CheckCockpitUiCommand = AssertExtends<
-  JsonEncoded<typeof CockpitUiCommand>,
-  WireCockpitUiCommand
->;
-type _CheckPullRequestSummary = AssertExtends<
-  JsonEncoded<typeof PullRequestSummary>,
-  WirePullRequestSummary
->;
-type _CheckPullRequestChecks = AssertExtends<
-  JsonEncoded<typeof PullRequestChecks>,
-  WirePullRequestChecks
->;
-type _CheckProject = AssertExtends<JsonEncoded<typeof Project>, WireProject>;
 type _CheckProjectSnapshot = AssertExtends<
-  JsonEncoded<typeof ProjectSnapshot>,
+  JsonEmitted<typeof ProjectSnapshot>,
   WireProjectSnapshot
 >;
-type _CheckProjectEnsureScratchResult = AssertExtends<
-  JsonEncoded<typeof ProjectEnsureScratchResult>,
-  WireProjectEnsureScratchResult
->;
-type _CheckProjectCreateNewResult = AssertExtends<
-  JsonEncoded<typeof ProjectCreateNewResult>,
-  WireProjectCreateNewResult
->;
-type _CheckProjectCloneStartResult = AssertExtends<
-  JsonEncoded<typeof ProjectCloneStartResult>,
-  WireProjectCloneStartResult
->;
-type _CheckProjectCloneActionResult = AssertExtends<
-  JsonEncoded<typeof ProjectCloneActionResult>,
-  WireProjectCloneActionResult
->;
-type _CheckProjectCloneListEvent = AssertExtends<
-  JsonEncoded<typeof ProjectCloneListEvent>,
-  WireProjectCloneListEvent
->;
-type _CheckSourceControlRepositoryInfo = AssertExtends<
-  JsonEncoded<typeof SourceControlRepositoryInfo>,
-  WireSourceControlRepositoryInfo
->;
-type _CheckProviderAuthState = AssertExtends<
-  JsonEncoded<typeof ProviderAuthState>,
-  WireProviderAuthState
->;
-type _CheckFilesystemBrowseResult = AssertExtends<
-  JsonEncoded<typeof FilesystemBrowseResult>,
-  WireFilesystemBrowseResult
->;
-type _CheckVcsListRefsResult = AssertExtends<
-  JsonEncoded<typeof VcsListRefsResult>,
-  WireVcsListRefsResult
->;
-type _CheckAttachmentUploadResult = AssertExtends<
-  JsonEncoded<typeof AttachmentCreateUploadUrlResult>,
-  WireAttachmentCreateUploadUrlResult
->;
-type _CheckAssetCreateUrlResult = AssertExtends<
-  JsonEncoded<typeof AssetCreateUrlResult>,
-  WireAssetCreateUrlResult
->;
 type _CheckEnvironmentDescriptor = AssertExtends<
-  JsonEncoded<typeof ExecutionEnvironmentDescriptor>,
+  JsonEmitted<typeof ExecutionEnvironmentDescriptor>,
   WireExecutionEnvironmentDescriptor
 >;
 type _CheckLocalAuthSessionState = AssertExtends<
-  JsonEncoded<typeof LocalAuthSessionState>,
+  JsonEmitted<typeof LocalAuthSessionState>,
   WireLocalAuthSessionState
 >;
 type _CheckLocalAuthCreateSessionResult = AssertExtends<
-  JsonEncoded<typeof LocalAuthCreateSessionResult>,
+  JsonEmitted<typeof LocalAuthCreateSessionResult>,
   WireLocalAuthCreateSessionResult
 >;
 type _CheckLocalAuthLaunchNonceResult = AssertExtends<
-  JsonEncoded<typeof LocalAuthLaunchNonceResult>,
+  JsonEmitted<typeof LocalAuthLaunchNonceResult>,
   WireLocalAuthLaunchNonceResult
 >;
 type _CheckLocalAuthDeleteSessionResult = AssertExtends<
-  JsonEncoded<typeof LocalAuthDeleteSessionResult>,
+  JsonEmitted<typeof LocalAuthDeleteSessionResult>,
   WireLocalAuthDeleteSessionResult
 >;
 type _CheckEnvironmentHttpError = AssertExtends<
-  JsonEncoded<typeof EnvironmentHttpCommonError>,
+  JsonEmitted<typeof EnvironmentHttpCommonError>,
   WireEnvironmentHttpError
->;
-
-// 3. Client-to-server input payloads parity
-type _CheckPublicCommandInput = AssertExtends<
-  JsonEncoded<typeof PublicOrchestrationV2Command>,
-  WirePublicOrchestrationV2Command
->;
-type _CheckSecretRequestAnswerInput = AssertExtends<
-  JsonEncoded<typeof SecretRequestAnswerInput>,
-  WireSecretRequestAnswerInput
->;
-type _CheckProjectMutationInput = AssertExtends<
-  JsonEncoded<typeof ProjectMutation>,
-  WireProjectMutation
->;
-type _CheckProjectCreateNewInput = AssertExtends<
-  JsonEncoded<typeof ProjectCreateNewInput>,
-  WireProjectCreateNewInput
->;
-type _CheckProjectCloneStartInput = AssertExtends<
-  JsonEncoded<typeof ProjectCloneStartInput>,
-  WireProjectCloneStartInput
->;
-type _CheckProjectCloneActionInput = AssertExtends<
-  JsonEncoded<typeof ProjectCloneActionInput>,
-  WireProjectCloneActionInput
->;
-type _CheckProjectCloneSubscribeInput = AssertExtends<
-  JsonEncoded<typeof ProjectCloneSubscribeInput>,
-  WireProjectCloneSubscribeInput
->;
-type _CheckSourceControlRepositoryLookupInput = AssertExtends<
-  JsonEncoded<typeof SourceControlRepositoryLookupInput>,
-  WireSourceControlRepositoryLookupInput
->;
-type _CheckProviderAuthStartInput = AssertExtends<
-  JsonEncoded<typeof ProviderAuthStartInput>,
-  WireProviderAuthStartInput
->;
-type _CheckProviderAuthRespondInput = AssertExtends<
-  JsonEncoded<typeof ProviderAuthRespondInput>,
-  WireProviderAuthRespondInput
->;
-type _CheckProviderAuthCancelInput = AssertExtends<
-  JsonEncoded<typeof ProviderAuthCancelInput>,
-  WireProviderAuthCancelInput
->;
-type _CheckProviderSetupInput = AssertExtends<
-  JsonEncoded<typeof ProviderSetupInput>,
-  WireProviderSetupInput
->;
-type _CheckPullRequestRefInput = AssertExtends<
-  JsonEncoded<typeof PullRequestRef>,
-  WirePullRequestRef
->;
-type _CheckPullRequestActionInput = AssertExtends<
-  JsonEncoded<typeof PullRequestActionInput>,
-  WirePullRequestActionInput
->;
-type _CheckLaunchEditorInput = AssertExtends<
-  JsonEncoded<typeof LaunchEditorInput>,
-  WireLaunchEditorInput
->;
-type _CheckOpenExternalUrlInput = AssertExtends<
-  JsonEncoded<typeof OpenExternalUrlInput>,
-  WireOpenExternalUrlInput
->;
-type _CheckFilesystemBrowseInput = AssertExtends<
-  JsonEncoded<typeof FilesystemBrowseInput>,
-  WireFilesystemBrowseInput
->;
-type _CheckVcsListRefsInput = AssertExtends<
-  JsonEncoded<typeof VcsListRefsInput>,
-  WireVcsListRefsInput
->;
-type _CheckVcsRemoveWorktreeInput = AssertExtends<
-  JsonEncoded<typeof VcsRemoveWorktreeInput>,
-  WireVcsRemoveWorktreeInput
->;
-type _CheckAssetCreateUrlInput = AssertExtends<
-  JsonEncoded<typeof AssetCreateUrlInput>,
-  WireAssetCreateUrlInput
->;
-type _CheckAttachmentUploadInput = AssertExtends<
-  JsonEncoded<typeof AttachmentCreateUploadUrlInput>,
-  WireAttachmentCreateUploadUrlInput
->;
-type _CheckAttachmentDeleteInput = AssertExtends<
-  JsonEncoded<typeof AttachmentDeleteInput>,
-  WireAttachmentDeleteInput
->;
-type _CheckWorktreeSetupSubscribeInput = AssertExtends<
-  JsonEncoded<typeof WorktreeSetupSubscribeInput>,
-  WireWorktreeSetupSubscribeInput
->;
-type _CheckWorktreeSetupCancelInput = AssertExtends<
-  JsonEncoded<typeof WorktreeSetupCancelInput>,
-  WireWorktreeSetupCancelInput
->;
-type _CheckThreadLaunchInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ThreadLaunchInput>,
-  WireOrchestrationV2ThreadLaunchInput
->;
-type _CheckSubscribeShellInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2SubscribeShellInput>,
-  WireOrchestrationV2SubscribeShellInput
->;
-type _CheckSubscribeThreadInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2SubscribeThreadInput>,
-  WireOrchestrationV2SubscribeThreadInput
->;
-type _CheckSubscribeCommandOutputInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2SubscribeCommandOutputInput>,
-  WireOrchestrationV2SubscribeCommandOutputInput
->;
-type _CheckSubscribeSubagentTelemetryInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2SubscribeSubagentTelemetryInput>,
-  WireOrchestrationV2SubscribeSubagentTelemetryInput
->;
-type _CheckGetThreadSubagentsInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2GetThreadSubagentsInput>,
-  WireOrchestrationV2GetThreadSubagentsInput
->;
-type _CheckSearchThreadsInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2SearchThreadsInput>,
-  WireOrchestrationV2SearchThreadsInput
->;
-type _CheckGetThreadFamilyInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2GetThreadFamilyInput>,
-  WireOrchestrationV2GetThreadFamilyInput
->;
-type _CheckGetOlderSettledInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2GetOlderSettledThreadsInput>,
-  WireOrchestrationV2GetOlderSettledThreadsInput
->;
-type _CheckForceStopInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2ForceStopThreadInput>,
-  WireOrchestrationV2ForceStopThreadInput
->;
-type _CheckNativeChildWorkInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2GetNativeChildWorkInput>,
-  WireOrchestrationV2GetNativeChildWorkInput
->;
-type _CheckGetTurnItemInput = AssertExtends<
-  JsonEncoded<typeof OrchestrationV2GetTurnItemInput>,
-  WireOrchestrationV2GetTurnItemInput
->;
-type _CheckClaudeVilleFocusInput = AssertExtends<
-  JsonEncoded<typeof ClaudeVilleFocusInput>,
-  WireClaudeVilleFocusInput
 >;
 type _CheckCockpitFocusRequest = AssertExtends<
   JsonEncoded<typeof CockpitFocusRequest>,
   WireCockpitFocusRequest
 >;
-type _CheckCockpitSubscribeUiCommandsInput = AssertExtends<
-  JsonEncoded<typeof CockpitSubscribeUiCommandsInput>,
-  WireCockpitSubscribeUiCommandsInput
->;
-type _CheckLocalAuthCreateSessionRequest = AssertExtends<
-  JsonEncoded<typeof LocalAuthCreateSessionRequest>,
-  WireLocalAuthCreateSessionRequest
->;
-type _CheckServerRefreshProvidersInput = AssertExtends<
-  JsonEncoded<typeof WsServerRefreshProvidersRpc.payloadSchema>,
-  WireServerRefreshProvidersInput
->;
-type _CheckServerUpdateSettingsInput = AssertExtends<
-  JsonEncoded<typeof ServerUpdateSettingsInputSchema>,
-  WireServerUpdateSettingsInput
->;
-type _CheckSubscribeServerConfigInput = AssertExtends<
-  JsonEncoded<typeof WsSubscribeServerConfigRpc.payloadSchema>,
-  WireSubscribeServerConfigInput
->;
-
-// 4. Reverse client-to-server input assignability (cockpit wire type -> server schema encoded input)
-// Ensures cockpit outbound payload types can never silently widen beyond what the server schema accepts.
-type _CheckReversePublicCommandInput = AssertExtends<
-  WirePublicOrchestrationV2Command,
-  JsonEncodedInput<typeof PublicOrchestrationV2Command>
->;
-type _CheckReverseSecretRequestAnswerInput = AssertExtends<
-  WireSecretRequestAnswerInput,
-  JsonEncodedInput<typeof SecretRequestAnswerInput>
->;
-type _CheckReverseServerRefreshProvidersInput = AssertExtends<
-  WireServerRefreshProvidersInput,
-  JsonEncodedInput<typeof WsServerRefreshProvidersRpc.payloadSchema>
->;
-type _CheckReverseServerUpdateSettingsInput = AssertExtends<
-  WireServerUpdateSettingsInput,
-  JsonEncodedInput<typeof ServerUpdateSettingsInputSchema>
->;
-type _CheckReverseSubscribeServerConfigInput = AssertExtends<
-  WireSubscribeServerConfigInput,
-  JsonEncodedInput<typeof WsSubscribeServerConfigRpc.payloadSchema>
->;
-type _CheckReverseProjectMutationInput = AssertExtends<
-  WireProjectMutation,
-  JsonEncodedInput<typeof ProjectMutation>
->;
-type _CheckReverseProjectCreateNewInput = AssertExtends<
-  WireProjectCreateNewInput,
-  JsonEncodedInput<typeof ProjectCreateNewInput>
->;
-type _CheckReverseProjectCloneStartInput = AssertExtends<
-  WireProjectCloneStartInput,
-  JsonEncodedInput<typeof ProjectCloneStartInput>
->;
-type _CheckReverseProjectCloneActionInput = AssertExtends<
-  WireProjectCloneActionInput,
-  JsonEncodedInput<typeof ProjectCloneActionInput>
->;
-type _CheckReverseProjectCloneSubscribeInput = AssertExtends<
-  WireProjectCloneSubscribeInput,
-  JsonEncodedInput<typeof ProjectCloneSubscribeInput>
->;
-type _CheckReverseSourceControlRepositoryLookupInput = AssertExtends<
-  WireSourceControlRepositoryLookupInput,
-  JsonEncodedInput<typeof SourceControlRepositoryLookupInput>
->;
-type _CheckReverseProviderAuthStartInput = AssertExtends<
-  WireProviderAuthStartInput,
-  JsonEncodedInput<typeof ProviderAuthStartInput>
->;
-type _CheckReverseProviderAuthRespondInput = AssertExtends<
-  WireProviderAuthRespondInput,
-  JsonEncodedInput<typeof ProviderAuthRespondInput>
->;
-type _CheckReverseProviderAuthCancelInput = AssertExtends<
-  WireProviderAuthCancelInput,
-  JsonEncodedInput<typeof ProviderAuthCancelInput>
->;
-type _CheckReverseProviderSetupInput = AssertExtends<
-  WireProviderSetupInput,
-  JsonEncodedInput<typeof ProviderSetupInput>
->;
-type _CheckReversePullRequestRefInput = AssertExtends<
-  WirePullRequestRef,
-  JsonEncodedInput<typeof PullRequestRef>
->;
-type _CheckReversePullRequestActionInput = AssertExtends<
-  WirePullRequestActionInput,
-  JsonEncodedInput<typeof PullRequestActionInput>
->;
-type _CheckReverseLaunchEditorInput = AssertExtends<
-  WireLaunchEditorInput,
-  JsonEncodedInput<typeof LaunchEditorInput>
->;
-type _CheckReverseOpenExternalUrlInput = AssertExtends<
-  WireOpenExternalUrlInput,
-  JsonEncodedInput<typeof OpenExternalUrlInput>
->;
-type _CheckReverseFilesystemBrowseInput = AssertExtends<
-  WireFilesystemBrowseInput,
-  JsonEncodedInput<typeof FilesystemBrowseInput>
->;
-type _CheckReverseVcsListRefsInput = AssertExtends<
-  WireVcsListRefsInput,
-  JsonEncodedInput<typeof VcsListRefsInput>
->;
-type _CheckReverseVcsRemoveWorktreeInput = AssertExtends<
-  WireVcsRemoveWorktreeInput,
-  JsonEncodedInput<typeof VcsRemoveWorktreeInput>
->;
-type _CheckReverseAssetCreateUrlInput = AssertExtends<
-  WireAssetCreateUrlInput,
-  JsonEncodedInput<typeof AssetCreateUrlInput>
->;
-type _CheckReverseAttachmentUploadInput = AssertExtends<
-  WireAttachmentCreateUploadUrlInput,
-  JsonEncodedInput<typeof AttachmentCreateUploadUrlInput>
->;
-type _CheckReverseAttachmentDeleteInput = AssertExtends<
-  WireAttachmentDeleteInput,
-  JsonEncodedInput<typeof AttachmentDeleteInput>
->;
-type _CheckReverseWorktreeSetupSubscribeInput = AssertExtends<
-  WireWorktreeSetupSubscribeInput,
-  JsonEncodedInput<typeof WorktreeSetupSubscribeInput>
->;
-type _CheckReverseWorktreeSetupCancelInput = AssertExtends<
-  WireWorktreeSetupCancelInput,
-  JsonEncodedInput<typeof WorktreeSetupCancelInput>
->;
-type _CheckReverseThreadLaunchInput = AssertExtends<
-  WireOrchestrationV2ThreadLaunchInput,
-  JsonEncodedInput<typeof OrchestrationV2ThreadLaunchInput>
->;
-type _CheckReverseSubscribeShellInput = AssertExtends<
-  WireOrchestrationV2SubscribeShellInput,
-  JsonEncodedInput<typeof OrchestrationV2SubscribeShellInput>
->;
-type _CheckReverseSubscribeThreadInput = AssertExtends<
-  WireOrchestrationV2SubscribeThreadInput,
-  JsonEncodedInput<typeof OrchestrationV2SubscribeThreadInput>
->;
-type _CheckReverseSubscribeCommandOutputInput = AssertExtends<
-  WireOrchestrationV2SubscribeCommandOutputInput,
-  JsonEncodedInput<typeof OrchestrationV2SubscribeCommandOutputInput>
->;
-type _CheckReverseSubscribeSubagentTelemetryInput = AssertExtends<
-  WireOrchestrationV2SubscribeSubagentTelemetryInput,
-  JsonEncodedInput<typeof OrchestrationV2SubscribeSubagentTelemetryInput>
->;
-type _CheckReverseGetThreadSubagentsInput = AssertExtends<
-  WireOrchestrationV2GetThreadSubagentsInput,
-  JsonEncodedInput<typeof OrchestrationV2GetThreadSubagentsInput>
->;
-type _CheckReverseSearchThreadsInput = AssertExtends<
-  WireOrchestrationV2SearchThreadsInput,
-  JsonEncodedInput<typeof OrchestrationV2SearchThreadsInput>
->;
-type _CheckReverseGetThreadFamilyInput = AssertExtends<
-  WireOrchestrationV2GetThreadFamilyInput,
-  JsonEncodedInput<typeof OrchestrationV2GetThreadFamilyInput>
->;
-type _CheckReverseGetOlderSettledInput = AssertExtends<
-  WireOrchestrationV2GetOlderSettledThreadsInput,
-  JsonEncodedInput<typeof OrchestrationV2GetOlderSettledThreadsInput>
->;
-type _CheckReverseForceStopInput = AssertExtends<
-  WireOrchestrationV2ForceStopThreadInput,
-  JsonEncodedInput<typeof OrchestrationV2ForceStopThreadInput>
->;
-type _CheckReverseNativeChildWorkInput = AssertExtends<
-  WireOrchestrationV2GetNativeChildWorkInput,
-  JsonEncodedInput<typeof OrchestrationV2GetNativeChildWorkInput>
->;
-type _CheckReverseGetTurnItemInput = AssertExtends<
-  WireOrchestrationV2GetTurnItemInput,
-  JsonEncodedInput<typeof OrchestrationV2GetTurnItemInput>
->;
-type _CheckReverseClaudeVilleFocusInput = AssertExtends<
-  WireClaudeVilleFocusInput,
-  JsonEncodedInput<typeof ClaudeVilleFocusInput>
->;
 type _CheckReverseCockpitFocusRequest = AssertExtends<
   WireCockpitFocusRequest,
-  JsonEncodedInput<typeof CockpitFocusRequest>
->;
-type _CheckReverseCockpitSubscribeUiCommandsInput = AssertExtends<
-  WireCockpitSubscribeUiCommandsInput,
-  JsonEncodedInput<typeof CockpitSubscribeUiCommandsInput>
+  JsonEncoded<typeof CockpitFocusRequest>
 >;
 type _CheckReverseLocalAuthCreateSessionRequest = AssertExtends<
   WireLocalAuthCreateSessionRequest,
-  JsonEncodedInput<typeof LocalAuthCreateSessionRequest>
+  JsonEncoded<typeof LocalAuthCreateSessionRequest>
+>;
+type CanonicalHttpShapes = {
+  shellSnapshot: _CheckShellHttpSnapshot;
+  shellResumable: _CheckShellResumable;
+  threadShell: _CheckThreadShell;
+  threadHistory: [
+    JsonEmitted<typeof OrchestrationV2ThreadHistoryPage>,
+    WireOrchestrationV2ThreadHistoryPage,
+  ];
+  projectSnapshot: _CheckProjectSnapshot;
+  environment: _CheckEnvironmentDescriptor;
+  sessionState: _CheckLocalAuthSessionState;
+  createSession: _CheckLocalAuthCreateSessionResult;
+  launchNonce: _CheckLocalAuthLaunchNonceResult;
+  deleteSession: _CheckLocalAuthDeleteSessionResult;
+  environmentError: _CheckEnvironmentHttpError;
+  focus: _CheckCockpitFocusRequest;
+  sessionRequest: _CheckReverseLocalAuthCreateSessionRequest;
+};
+type _CheckCanonicalHttpKeys = AssertExtends<
+  {
+    [Shape in keyof CanonicalHttpShapes]: HaveExactKeys<
+      CanonicalHttpShapes[Shape][0],
+      CanonicalHttpShapes[Shape][1]
+    >;
+  },
+  Record<keyof CanonicalHttpShapes, true>
 >;
 
 // Keep compile-time checks referenced without emitting runtime overhead.
 type _AllCompileTimeChecks = [
-  _SanityNotNeverOrAny,
+  _CheckMountedRpcTags,
+  _CheckMountedRpcFields,
+  _CheckCompatibilityExclusions,
+  _CheckCanonicalPayloads,
+  _CheckCanonicalResponses,
+  _CheckCanonicalPayloadKeys,
+  _CheckCanonicalResponseKeys,
+  _CheckCanonicalHttpKeys,
+  _CheckOmittedSettingsKey,
+  _CheckTurnItemTags,
+  _CheckDomainEventTags,
+  _CheckMountedRpcPayloads,
+  _CheckMountedRpcResponses,
   _CheckWsRpcTagsExact,
   _CheckPublicCommandTypesExact,
-  _CheckServerConfigStream,
-  _CheckServerProvider,
-  _CheckServerProviderDelta,
-  _CheckServerProviderUpdated,
-  _CheckServerSettings,
   _CheckShellHttpSnapshot,
   _CheckShellResumable,
-  _CheckShellStreamItem,
   _CheckThreadShell,
-  _CheckThreadStreamItem,
   _CheckThreadHistoryPage,
-  _CheckCommandOutputFrame,
-  _CheckWorktreeSetupEvent,
-  _CheckWorktreeSetupCancelResult,
-  _CheckThreadFamily,
-  _CheckOlderSettledPage,
-  _CheckForceStopResult,
-  _CheckNativeChildWorkResult,
-  _CheckGetTurnItemResult,
-  _CheckSearchThreadsResult,
-  _CheckThreadLaunchResult,
-  _CheckDispatchCommandResult,
-  _CheckSubagentTelemetryFrame,
-  _CheckGetThreadSubagentsResult,
-  _CheckClaudeVilleFocusResult,
-  _CheckCockpitUiCommand,
-  _CheckPullRequestSummary,
-  _CheckPullRequestChecks,
-  _CheckProject,
   _CheckProjectSnapshot,
-  _CheckProjectEnsureScratchResult,
-  _CheckProjectCreateNewResult,
-  _CheckProjectCloneStartResult,
-  _CheckProjectCloneActionResult,
-  _CheckProjectCloneListEvent,
-  _CheckSourceControlRepositoryInfo,
-  _CheckProviderAuthState,
-  _CheckFilesystemBrowseResult,
-  _CheckVcsListRefsResult,
-  _CheckAttachmentUploadResult,
-  _CheckAssetCreateUrlResult,
   _CheckEnvironmentDescriptor,
   _CheckLocalAuthSessionState,
   _CheckLocalAuthCreateSessionResult,
   _CheckLocalAuthLaunchNonceResult,
   _CheckLocalAuthDeleteSessionResult,
   _CheckEnvironmentHttpError,
-  _CheckPublicCommandInput,
-  _CheckSecretRequestAnswerInput,
-  _CheckProjectMutationInput,
-  _CheckProjectCreateNewInput,
-  _CheckProjectCloneStartInput,
-  _CheckProjectCloneActionInput,
-  _CheckProjectCloneSubscribeInput,
-  _CheckSourceControlRepositoryLookupInput,
-  _CheckProviderAuthStartInput,
-  _CheckProviderAuthRespondInput,
-  _CheckProviderAuthCancelInput,
-  _CheckProviderSetupInput,
-  _CheckPullRequestRefInput,
-  _CheckPullRequestActionInput,
-  _CheckLaunchEditorInput,
-  _CheckOpenExternalUrlInput,
-  _CheckFilesystemBrowseInput,
-  _CheckVcsListRefsInput,
-  _CheckVcsRemoveWorktreeInput,
-  _CheckAssetCreateUrlInput,
-  _CheckAttachmentUploadInput,
-  _CheckAttachmentDeleteInput,
-  _CheckWorktreeSetupSubscribeInput,
-  _CheckWorktreeSetupCancelInput,
-  _CheckThreadLaunchInput,
-  _CheckSubscribeShellInput,
-  _CheckSubscribeThreadInput,
-  _CheckSubscribeCommandOutputInput,
-  _CheckSubscribeSubagentTelemetryInput,
-  _CheckGetThreadSubagentsInput,
-  _CheckSearchThreadsInput,
-  _CheckGetThreadFamilyInput,
-  _CheckGetOlderSettledInput,
-  _CheckForceStopInput,
-  _CheckNativeChildWorkInput,
-  _CheckGetTurnItemInput,
-  _CheckClaudeVilleFocusInput,
   _CheckCockpitFocusRequest,
-  _CheckCockpitSubscribeUiCommandsInput,
-  _CheckLocalAuthCreateSessionRequest,
-  _CheckServerRefreshProvidersInput,
-  _CheckServerUpdateSettingsInput,
-  _CheckSubscribeServerConfigInput,
-  _CheckReversePublicCommandInput,
-  _CheckReverseSecretRequestAnswerInput,
-  _CheckReverseServerRefreshProvidersInput,
-  _CheckReverseServerUpdateSettingsInput,
-  _CheckReverseSubscribeServerConfigInput,
-  _CheckReverseProjectMutationInput,
-  _CheckReverseProjectCreateNewInput,
-  _CheckReverseProjectCloneStartInput,
-  _CheckReverseProjectCloneActionInput,
-  _CheckReverseProjectCloneSubscribeInput,
-  _CheckReverseSourceControlRepositoryLookupInput,
-  _CheckReverseProviderAuthStartInput,
-  _CheckReverseProviderAuthRespondInput,
-  _CheckReverseProviderAuthCancelInput,
-  _CheckReverseProviderSetupInput,
-  _CheckReversePullRequestRefInput,
-  _CheckReversePullRequestActionInput,
-  _CheckReverseLaunchEditorInput,
-  _CheckReverseOpenExternalUrlInput,
-  _CheckReverseFilesystemBrowseInput,
-  _CheckReverseVcsListRefsInput,
-  _CheckReverseVcsRemoveWorktreeInput,
-  _CheckReverseAssetCreateUrlInput,
-  _CheckReverseAttachmentUploadInput,
-  _CheckReverseAttachmentDeleteInput,
-  _CheckReverseWorktreeSetupSubscribeInput,
-  _CheckReverseWorktreeSetupCancelInput,
-  _CheckReverseThreadLaunchInput,
-  _CheckReverseSubscribeShellInput,
-  _CheckReverseSubscribeThreadInput,
-  _CheckReverseSubscribeCommandOutputInput,
-  _CheckReverseSubscribeSubagentTelemetryInput,
-  _CheckReverseGetThreadSubagentsInput,
-  _CheckReverseSearchThreadsInput,
-  _CheckReverseGetThreadFamilyInput,
-  _CheckReverseGetOlderSettledInput,
-  _CheckReverseForceStopInput,
-  _CheckReverseNativeChildWorkInput,
-  _CheckReverseGetTurnItemInput,
-  _CheckReverseClaudeVilleFocusInput,
   _CheckReverseCockpitFocusRequest,
-  _CheckReverseCockpitSubscribeUiCommandsInput,
   _CheckReverseLocalAuthCreateSessionRequest,
 ];
 

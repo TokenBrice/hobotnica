@@ -84,6 +84,7 @@ import { AgentScope } from "@hobotnica/shared/AgentScope";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { formatUnifiedDiffHeaderPath } from "@hobotnica/shared/git";
 import { applyClaudePromptEffortPrefix } from "@hobotnica/shared/model";
 import { compareSemverVersions } from "@hobotnica/shared/semver";
 import {
@@ -139,7 +140,7 @@ import {
   isDelegatedAppThread,
 } from "@hobotnica/contracts";
 
-import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
+import { OMIT_HEADERS, formatPatch, structuredPatch } from "diff";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure note filter.
 import * as NodeCrypto from "node:crypto";
 import * as Cause from "effect/Cause";
@@ -4446,17 +4447,20 @@ function claudeFileChangeText(output: ClaudeNativeToolOutput): string {
       ? Option.getOrUndefined(decodeClaudeFileEditResult(output.value))
       : undefined;
   if (result === undefined) return claudeNativeToolOutputText(output);
+  const path = result.filePath;
   const patch =
     result.structuredPatch.length === 0 && result.type === "create" && result.content !== undefined
-      ? structuredPatch("/dev/null", result.filePath, "", result.content)
+      ? structuredPatch("/dev/null", path, "", result.content)
       : {
-          oldFileName: result.filePath,
-          newFileName: result.filePath,
+          oldFileName: path,
+          newFileName: path,
           oldHeader: undefined,
           newHeader: undefined,
           hunks: result.structuredPatch,
         };
-  return patch.hunks.length === 0 ? "" : formatPatch(patch, FILE_HEADERS_ONLY);
+  return patch.hunks.length === 0
+    ? ""
+    : `--- ${formatUnifiedDiffHeaderPath(patch.oldFileName ?? path)}\n+++ ${formatUnifiedDiffHeaderPath(path)}\n${formatPatch(patch, OMIT_HEADERS)}`;
 }
 
 function claudeCommandOutputText(output: ClaudeNativeToolOutput): string {

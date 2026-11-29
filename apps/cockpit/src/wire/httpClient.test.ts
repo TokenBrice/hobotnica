@@ -29,6 +29,26 @@ describe("httpClient", () => {
     expect(extractNonceFromHash("")).toBeNull();
   });
 
+  it("rejects an unexpected compacted thread history page", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({
+        snapshotSequence: 50,
+        items: [],
+        nextCursor: null,
+        hasMoreHistory: false,
+        ids: [],
+      }),
+    );
+    const params = { cursor: "cur-1", compactIds: "1" };
+    await expect(fetchThreadHistory("thread-1", params, { fetchImpl })).rejects.toThrow(
+      "Unexpected compacted thread history page.",
+    );
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "/api/orchestration/threads/thread-1/history?cursor=cur-1",
+      expect.anything(),
+    );
+  });
+
   it("scrubs #nonce immediately via history.replaceState before POST /api/auth/session and then queries GET /api/auth/session", async () => {
     const events: string[] = [];
     const locationObj = {

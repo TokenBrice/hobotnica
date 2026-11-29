@@ -35,6 +35,7 @@ import {
   type TurnTokenUsage,
 } from "@hobotnica/contracts";
 import { AgentScope, AgentScopeThreadId } from "@hobotnica/shared/AgentScope";
+import { formatUnifiedDiffHeaderPath } from "@hobotnica/shared/git";
 import { parseGrepOutput } from "@hobotnica/shared/grepOutput";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@hobotnica/shared/htmlRender";
@@ -56,7 +57,7 @@ import {
   htmlRenderFromToolItem,
   mcpToolResultOutput,
 } from "@hobotnica/shared/toolOutput";
-import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
+import { OMIT_HEADERS, formatPatch, structuredPatch } from "diff";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1533,12 +1534,13 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
         typeof change?.path === "string"
       ) {
         const oldPath = typeof change.oldPath === "string" ? change.oldPath : change.path;
-        const before = change.operation === "add" ? "/dev/null" : JSON.stringify(`a/${oldPath}`);
-        const after =
-          change.operation === "delete" ? "/dev/null" : JSON.stringify(`b/${change.path}`);
+        const gitOldPath = formatUnifiedDiffHeaderPath("a/" + oldPath, true);
+        const gitNewPath = formatUnifiedDiffHeaderPath("b/" + change.path, true);
+        const before = change.operation === "add" ? "/dev/null" : gitOldPath;
+        const after = change.operation === "delete" ? "/dev/null" : gitNewPath;
         return [
           {
-            text: `diff --git ${JSON.stringify(`a/${oldPath}`)} ${JSON.stringify(`b/${change.path}`)}\n--- ${before}\n+++ ${after}\n${patch.text.trimStart()}`,
+            text: `diff --git ${gitOldPath} ${gitNewPath}\n--- ${before}\n+++ ${after}\n${patch.text.trimStart()}`,
           },
         ];
       }
@@ -1546,9 +1548,11 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
     }
     if (typeof diff.path !== "string" || typeof diff.newText !== "string") return [];
     const oldText = typeof diff.oldText === "string" ? diff.oldText : undefined;
+    const path = diff.path;
+    const oldPath = oldText === undefined ? "/dev/null" : path;
     const structured = structuredPatch(
-      oldText === undefined ? "/dev/null" : diff.path,
-      diff.path,
+      oldPath,
+      path,
       oldText ?? "",
       diff.newText,
       undefined,
@@ -1560,7 +1564,12 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
     );
     return structured === undefined || structured.hunks.length === 0
       ? []
-      : [{ text: formatPatch(structured, FILE_HEADERS_ONLY), path: diff.path }];
+      : [
+          {
+            text: `--- ${formatUnifiedDiffHeaderPath(oldPath)}\n+++ ${formatUnifiedDiffHeaderPath(path)}\n${formatPatch(structured, OMIT_HEADERS)}`,
+            path,
+          },
+        ];
   });
   // Diff parsers split at Git headers once one exists, so every section then needs its own.
   const hasGitHeader = patches.some(({ text }) => /^diff --git /m.test(text));
@@ -1569,7 +1578,7 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
     : patches
         .map(({ text, path }) =>
           hasGitHeader && path !== undefined
-            ? `diff --git ${JSON.stringify(`a/${path}`)} ${JSON.stringify(`b/${path}`)}\n${text}`
+            ? `diff --git ${formatUnifiedDiffHeaderPath("a/" + path, true)} ${formatUnifiedDiffHeaderPath("b/" + path, true)}\n${text}`
             : text,
         )
         .join("\n");

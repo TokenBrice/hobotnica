@@ -14,8 +14,6 @@ import type {
 
 import { activeOrderTier, compareOrderKey, type ThreadOrderKeyOverride } from "./threadOrder.ts";
 
-export type NavTab = "active" | "settled";
-
 export interface ShellState {
   readonly cursor: number | null;
   readonly synchronized: boolean;
@@ -40,12 +38,6 @@ export interface NavThreadSummary {
   readonly pendingOperatorActionCount: number;
   readonly primaryPullRequest: WireThreadPullRequestLink | null;
   readonly pullRequestCount: number;
-}
-
-export interface NavProjectGroup {
-  readonly project: WireOrchestrationProjectShell;
-  readonly threads: ReadonlyArray<NavThreadSummary>;
-  readonly olderSettledCount: number;
 }
 
 export function createInitialShellState(): ShellState {
@@ -676,93 +668,6 @@ function resolvePrimaryPullRequest(thread: WireOrchestrationV2ThreadShell): {
     },
     count: 1,
   };
-}
-
-function compareProjects(
-  left: WireOrchestrationProjectShell,
-  right: WireOrchestrationProjectShell,
-): number {
-  const leftPinned = left.pinnedAt != null ? 1 : 0;
-  const rightPinned = right.pinnedAt != null ? 1 : 0;
-  if (leftPinned !== rightPinned) return rightPinned - leftPinned;
-  return left.title.localeCompare(right.title);
-}
-
-function compareNavThreads(left: NavThreadSummary, right: NavThreadSummary): number {
-  const leftNeeds = left.pendingOperatorActionCount > 0 ? 1 : 0;
-  const rightNeeds = right.pendingOperatorActionCount > 0 ? 1 : 0;
-  if (leftNeeds !== rightNeeds) return rightNeeds - leftNeeds;
-
-  const leftPinned = left.thread.pinnedAt != null ? 1 : 0;
-  const rightPinned = right.thread.pinnedAt != null ? 1 : 0;
-  if (leftPinned !== rightPinned) return rightPinned - leftPinned;
-
-  if (leftPinned === 1 && left.thread.pinOrderKey && right.thread.pinOrderKey) {
-    const orderCmp = left.thread.pinOrderKey.localeCompare(right.thread.pinOrderKey);
-    if (orderCmp !== 0) return orderCmp;
-  }
-
-  const leftTime = left.settled
-    ? (left.thread.settledAt ?? left.thread.updatedAt)
-    : left.thread.updatedAt;
-  const rightTime = right.settled
-    ? (right.thread.settledAt ?? right.thread.updatedAt)
-    : right.thread.updatedAt;
-  const timeCmp = rightTime.localeCompare(leftTime);
-  if (timeCmp !== 0) return timeCmp;
-  return left.thread.id.localeCompare(right.thread.id);
-}
-
-export function selectNavProjectsWithThreads(
-  state: ShellState,
-  tab: NavTab,
-): ReadonlyArray<NavProjectGroup> {
-  const allThreads = Object.values(state.threadsById);
-  const childPendingByRootId = new Map<string, number>();
-
-  for (const thread of allThreads) {
-    if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
-    if (thread.lineage.relationshipToParent !== "subagent") continue;
-    const pending = ownPendingOperatorActionCount(thread);
-    if (pending <= 0) continue;
-    const rootId = thread.lineage.rootThreadId;
-    childPendingByRootId.set(rootId, (childPendingByRootId.get(rootId) ?? 0) + pending);
-  }
-
-  const threadsByProject = new Map<string, NavThreadSummary[]>();
-  for (const thread of allThreads) {
-    if (!isListedOrchestratorThread(thread)) continue;
-    const settled = isThreadSettled(thread);
-    if ((tab === "settled") !== settled) continue;
-    const pr = resolvePrimaryPullRequest(thread);
-    const summary: NavThreadSummary = {
-      thread,
-      settled,
-      activeSubagentCount: thread.activeSubagentCount ?? 0,
-      pendingOperatorActionCount:
-        ownPendingOperatorActionCount(thread) + (childPendingByRootId.get(thread.id) ?? 0),
-      primaryPullRequest: pr.primary,
-      pullRequestCount: pr.count,
-    };
-    const list = threadsByProject.get(thread.projectId) ?? [];
-    list.push(summary);
-    threadsByProject.set(thread.projectId, list);
-  }
-
-  const olderCountsByProject = new Map<string, number>();
-  for (const entry of state.olderSettled?.counts ?? []) {
-    olderCountsByProject.set(entry.projectId, entry.count);
-  }
-
-  const projects = Object.values(state.projectsById)
-    .filter((project) => project.archivedAt == null)
-    .toSorted(compareProjects);
-
-  return projects.map((project) => ({
-    project,
-    threads: (threadsByProject.get(project.id) ?? []).toSorted(compareNavThreads),
-    olderSettledCount: tab === "settled" ? (olderCountsByProject.get(project.id) ?? 0) : 0,
-  }));
 }
 
 export type ThreadCardStatusKind =
