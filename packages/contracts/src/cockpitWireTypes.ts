@@ -1487,12 +1487,23 @@ export interface WireOrchestrationV2ProviderGoal {
   readonly lastCheck?: string;
 }
 
-interface WireCheckpointOperation {
+export interface WireCheckpointOperation {
   readonly requestId: string;
-  readonly kind: "rollback" | "restore";
-  readonly phase: "pending" | "running" | "completed" | "failed";
+  readonly kind: "rollback" | "restore" | "rewind" | "fork" | "restore_green";
+  readonly phase:
+    | "pending"
+    | "running"
+    | "requested"
+    | "prepared"
+    | "provider_in_flight"
+    | "provider_applied"
+    | "restoring"
+    | "completed"
+    | "failed"
+    | "repair_required";
   readonly targetId: string;
-  readonly failureCode?: "unavailable" | "conflict" | "failed";
+  readonly failureCode?: "unavailable" | "conflict" | "failed" | "fork_available";
+  readonly detail?: string;
 }
 
 export interface WireOrchestrationV2ThreadShell {
@@ -1970,7 +1981,8 @@ export type WireOrchestrationV2SubagentStatus =
   | "completed"
   | "failed"
   | "cancelled"
-  | "interrupted";
+  | "interrupted"
+  | "rolled_back";
 
 export interface WireOrchestrationV2Subagent {
   readonly structuredResult?: WireDelegatedStructuredResult;
@@ -5531,6 +5543,19 @@ export interface WireWsUnaryRpcMap {
   readonly "threads.verifyGateStatus": {
     readonly payload: { readonly threadId: string };
     readonly response: WireVerifyGateStatusResult;
+    readonly stream: false;
+  };
+  readonly "threads.applyCheckpoint": {
+    readonly payload: {
+      readonly commandId: string;
+      readonly threadId: string;
+      readonly operation:
+        | { readonly type: "rewind"; readonly runId: string; readonly expectedLatestRunId: string }
+        | { readonly type: "fork"; readonly runId: string; readonly targetThreadId: string }
+        | { readonly type: "resume"; readonly requestId: string }
+        | { readonly type: "restore_green"; readonly expectedResultId: string };
+    };
+    readonly response: { readonly requestId: string; readonly sequence: number };
     readonly stream: false;
   };
   readonly "threads.turnDiff": {

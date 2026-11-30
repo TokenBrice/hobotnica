@@ -1,4 +1,5 @@
 import {
+  type CheckpointWorkspaceOverride,
   ContextTransferId,
   OrchestrationV2Actor,
   OrchestrationV2AppThread,
@@ -59,6 +60,7 @@ export interface ThreadForkServiceV2Shape {
     readonly transferId: ContextTransferId;
     readonly targetThreadId: ThreadId;
     readonly title?: string;
+    readonly workspaceOverride?: CheckpointWorkspaceOverride;
     readonly sideChat?: boolean;
     readonly createdBy: OrchestrationV2Actor;
     readonly creationSource: OrchestrationV2CreationSource;
@@ -104,10 +106,12 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const {
         delegatedFrom: _delegatedFrom,
         workflowRun: _workflowRun,
+        checkpointOperation: _checkpointOperation,
         ...inherited
       } = input.sourceProjection.thread;
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
+        ...input.workspaceOverride,
         // PR context follows the conversation; watching remains the source thread's responsibility.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(
           ({ watch: _watch, ...link }) => link,

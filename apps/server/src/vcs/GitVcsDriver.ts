@@ -2293,7 +2293,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         ),
       );
       const resetIndex = Effect.gen(function* () {
-        // On Windows clean can remove './' and exit 0.
         yield* recreateWorkspace;
         yield* execute({
           operation,
@@ -2396,90 +2395,118 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
       }
       yield* recreateWorkspace;
-      const clean = execute({
+      const untracked = execute({
         operation,
         cwd: input.cwd,
-        args: [...longPaths, "clean", "-fd", "--", ...scope],
-        env: { LC_ALL: "C" },
-        allowNonZeroExit: true,
-        onSpawn,
+        args: ["ls-files", "--others", "--exclude-standard", "-z", "--", ...scope],
+        outputMode: "error",
+      }).pipe(
+        Effect.flatMap((result) =>
+          result.stdoutInvalidUtf8
+            ? Effect.fail(
+                new VcsCheckpointStorageError({
+                  operation,
+                  cwd: input.cwd,
+                  stage: "isolate",
+                  cause: "Invalid untracked filename",
+                }),
+              )
+            : Effect.succeed(
+                result.stdout.split("\0").filter((file) => file !== "" && !file.endsWith("/")),
+              ),
+        ),
+      );
+      const canonical = yield* fileSystem
+        .realPath(input.cwd)
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new VcsCheckpointStorageError({ operation, cwd: input.cwd, stage: "isolate", cause }),
+          ),
+        );
+      const fingerprint = Effect.fnUntraced(function* (absolute: string) {
+        if ((yield* fileSystem.realPath(path.dirname(absolute))) !== path.dirname(absolute))
+          return null;
+        const stat = yield* fileSystem.lstat(absolute);
+        return stat.type === "SymbolicLink"
+          ? ([stat.type, yield* fileSystem.readLink(absolute)] as const)
+          : stat.type === "File"
+            ? ([
+                stat.type,
+                (yield* execute({
+                  operation,
+                  cwd: canonical,
+                  args: ["hash-object", "--no-filters", "--", absolute],
+                })).stdout,
+              ] as const)
+            : null;
       });
-      let cleaned = yield* clean;
-      // Removing a new .gitignore exposes the files it hid; clean again until nothing is left.
-      for (
-        let pass = 1;
-        pass < 4 && cleaned.exitCode === 0 && /^Removing /m.test(cleaned.stdout);
-        pass++
-      ) {
-        yield* recreateWorkspace;
-        cleaned = yield* clean;
-      }
-      if (cleaned.exitCode === 0 && /^Removing /m.test(cleaned.stdout)) {
-        yield* recreateWorkspace;
-        const remaining = yield* execute({
-          operation,
-          cwd: input.cwd,
-          args: [...longPaths, "clean", "-dn", "--", ...scope],
-          env: { LC_ALL: "C" },
+      const clean = Effect.fnUntraced(function* () {
+        const files = yield* untracked;
+        const candidates = files.flatMap((file) => {
+          const absolute = path.join(canonical, file);
+          const relative = path.relative(canonical, absolute);
+          return relative === "" ||
+            relative === ".." ||
+            relative.startsWith(`..${path.sep}`) ||
+            path.isAbsolute(relative)
+            ? []
+            : [absolute];
         });
-        if (/^Would remove /m.test(remaining.stdout)) {
-          yield* resetIndex;
-          return yield* new VcsProcessExitError({
-            operation,
-            command: "git clean",
-            cwd: input.cwd,
-            exitCode: 0,
-            detail: "Could not clean the checkpoint workspace: untracked files remain.",
-          });
-        }
+        yield* Effect.gen(function* () {
+          const preimages = yield* Effect.forEach(candidates, fingerprint);
+          for (const [index, absolute] of candidates.entries()) {
+            const expected = preimages[index];
+            if (expected == null) continue;
+            const actual = yield* fingerprint(absolute);
+            if (actual?.[0] !== expected[0] || actual[1] !== expected[1]) {
+              return yield* new VcsCheckpointStorageError({
+                operation,
+                cwd: input.cwd,
+                stage: "isolate",
+                cause: "Untracked file changed during restore",
+              });
+            }
+            yield* fileSystem.remove(absolute);
+          }
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new VcsCheckpointStorageError({
+                operation,
+                cwd: input.cwd,
+                stage: "isolate",
+                cause,
+              }),
+          ),
+        );
+        return files.length;
+      });
+      let removed = 1;
+      for (let pass = 0; pass < 4 && removed > 0; pass++) {
+        removed = yield* clean();
       }
-      if (cleaned.exitCode !== 0) {
-        // Git can remove every child, then fail trying to remove './' itself.
-        const emptiedWorkspace =
-          cleaned.exitCode === 1 &&
-          /^warning: failed to remove \.\/: [^\n]+$/.test(cleaned.stderr.trim()) &&
-          (yield* fileSystem.readDirectory(input.cwd).pipe(
-            Effect.map((entries) => entries.length === 0),
-            Effect.orElseSucceed(() => false),
-          ));
-        if (!emptiedWorkspace) {
-          yield* resetIndex;
-          return yield* new VcsProcessExitError({
-            operation,
-            command: "git clean",
-            cwd: input.cwd,
-            exitCode: cleaned.exitCode,
-            detail: cleaned.stderr.trim() || "Could not clean the checkpoint workspace.",
-          });
-        }
+      if (removed > 0 && (yield* untracked).length > 0) {
+        yield* resetIndex;
+        return yield* new VcsProcessExitError({
+          operation,
+          command: "git ls-files",
+          cwd: input.cwd,
+          exitCode: 0,
+          detail: "Could not clean the checkpoint workspace: untracked files remain.",
+        });
       }
       yield* resetIndex;
 
       // A submodule without this ref was not captured, and restoring it to HEAD would lose edits.
       // The root is already restored, so a failing submodule must not hide that from the caller.
-      yield* listSubmodules(input.cwd).pipe(
-        Effect.flatMap((submodules) =>
-          Effect.forEach(
-            submodules,
-            (cwd) =>
-              checkpoints
-                .restoreCheckpoint({
-                  cwd,
-                  checkpointRef: input.checkpointRef,
-                  fallbackToHead: false,
-                })
-                .pipe(
-                  Effect.catch((cause) =>
-                    Effect.logWarning("submodule checkpoint restore failed", { cwd, cause }),
-                  ),
-                ),
-            { discard: true },
-          ),
-        ),
-        Effect.catch((cause) =>
-          Effect.logWarning("submodule checkpoint restore failed", { cwd: input.cwd, cause }),
-        ),
-      );
+      for (const cwd of yield* listSubmodules(input.cwd)) {
+        yield* checkpoints.restoreCheckpoint({
+          cwd,
+          checkpointRef: input.checkpointRef,
+          fallbackToHead: false,
+        });
+      }
 
       return true;
     }, Effect.scoped),

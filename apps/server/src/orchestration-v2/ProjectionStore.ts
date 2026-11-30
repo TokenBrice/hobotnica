@@ -4527,6 +4527,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                           INDEXED BY orchestration_v2_projection_runs_last_executed_idx
                         WHERE thread_id = ${threadId}
                           AND status <> 'queued'
+                          AND status <> 'rolled_back'
                           -- SQLite satisfies this exact predicate from the forced partial index.
                           AND NOT (
                             status = 'cancelled'
@@ -5309,6 +5310,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               INDEXED BY orchestration_v2_projection_runs_last_executed_idx
             WHERE latest.thread_id = t.thread_id
               AND latest.status <> 'queued'
+              AND latest.status <> 'rolled_back'
               -- SQLite satisfies this exact predicate from the forced partial index.
               AND NOT (
                 latest.status = 'cancelled'
@@ -6927,6 +6929,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             const rows = yield* sql<{ readonly ready: number }>`
           SELECT 1 AS ready FROM orchestration_v2_projection_threads AS thread
           WHERE thread.thread_id = ${threadId} AND thread.archived_at IS NULL AND thread.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_checkpoint_operations
+              WHERE thread_id = ${threadId} AND phase NOT IN ('completed', 'failed'))
             AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId} AND status = 'queued'
                 AND (json_extract(payload_json, '$.queueHeld') IS NOT 1
@@ -9515,6 +9519,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       SELECT candidate.run_id
       FROM orchestration_v2_projection_runs candidate
       WHERE candidate.thread_id = ${threadId}
+        AND candidate.status <> 'rolled_back'
         AND NOT (
           candidate.status = 'queued'
           AND ${displayJsonField("candidate.payload_json", "$.queueHeld")} IS 1
@@ -9527,7 +9532,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             SELECT 1 FROM orchestration_v2_projection_runs earlier
             WHERE earlier.thread_id = candidate.thread_id
               AND earlier.ordinal < candidate.ordinal
-              AND earlier.status <> 'queued'
+              AND earlier.status NOT IN ('queued', 'rolled_back')
               AND NOT ${isSilentShellRun("earlier")}
               AND (
                 earlier.completed_at IS NULL
@@ -9752,6 +9757,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 INDEXED BY orchestration_v2_projection_runs_last_executed_idx
               WHERE candidate.thread_id = t.thread_id
                 AND candidate.status <> 'queued'
+                AND candidate.status <> 'rolled_back'
                 -- SQLite satisfies this exact predicate from the forced index.
                 AND NOT (candidate.status = 'cancelled' AND json_extract(candidate.payload_json, '$.startedAt') IS NULL)
                 AND NOT (

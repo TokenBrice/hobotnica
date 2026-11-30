@@ -60,10 +60,7 @@ import { isNonRepositoryGitStderr, worktreeOperationMarkers } from "./vcs/GitVcs
 import * as VerificationGit from "./vcs/verificationGit.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
-import {
-  withCheckpointRestoreReservation,
-  withWorkspaceLease,
-} from "./workspace/workspaceLease.ts";
+import { withWorkspaceCleanupReservation, withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import { isNetworkPath } from "@hobotnica/shared/path";
@@ -346,7 +343,7 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const withRemovalLease = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
-    withCheckpointRestoreReservation(fs, path, cwd, withWorkspaceLease(cwd, effect));
+    withWorkspaceCleanupReservation(fs, path, cwd, withWorkspaceLease(cwd, effect));
   const taskFolders = yield* TaskFolders.TaskFolders;
   const orphanSizes = new Map<string, number | null>();
 

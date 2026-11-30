@@ -39,6 +39,7 @@ import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import * as CheckpointOperations from "./CheckpointOperations.ts";
 import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
@@ -95,6 +96,20 @@ const layerTurnCheckpointServiceProvided = TurnCheckpointService.layer.pipe(
       IdAllocator.layer,
       ProjectStore.layer,
       TaskFolderStore.layer,
+      GitVcsDriver.layerVcs,
+    ),
+  ),
+);
+const layerCheckpointOperationsProvided = CheckpointOperations.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerEventSink,
+      ProjectionStore.layer,
+      IdAllocator.layer,
+      ThreadCommandExecutor.layer,
+      TaskFolderStore.layer,
+      layerCommandReceiptStoreProvided,
+      layerRuntimePolicyProvided,
       GitVcsDriver.layerVcs,
     ),
   ),
@@ -181,6 +196,7 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
       layerRunExecutionServiceProvided,
       layerRuntimePolicyProvided,
       TurnItemPositionStore.layer,
+      TaskFolderStore.layer,
       // The same instance as thread management's, which hands over send-time recreations.
       layerThreadWorktreeRestore,
     ),
@@ -344,6 +360,7 @@ export const layerProduction = Layer.mergeAll(
   layerProviderContinuationWorkerProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
+  Layer.provideMerge(layerCheckpointOperationsProvided),
   Layer.provideMerge(layerTurnCheckpointServiceProvided),
   Layer.provide(ResourceCleanupService.layer),
   Layer.provide(

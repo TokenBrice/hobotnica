@@ -15818,6 +15818,41 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 cause: "Claude V2 adapter does not implement snapshots.",
               }),
             ),
+          prepareRollback: Effect.fn("ClaudeAdapterV2.prepareRollback")(
+            function* (rollbackInput) {
+              const nativeThreadId = yield* getNativeThreadId(rollbackInput.providerThread);
+              const expectedRetainedHead =
+                yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
+              if (rollbackInput.target.type === "provider_turn" && expectedRetainedHead === null) {
+                return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
+                  driver: CLAUDE_PROVIDER,
+                  providerThreadId: rollbackInput.providerThread.id,
+                  cause: "The retained Claude turn has no saved resume marker.",
+                });
+              }
+              return {
+                checkpointId: rollbackInput.target.checkpointId,
+                nativeThreadId,
+                originalHead: rollbackInput.expectedOriginalHead,
+                firstRemovedTurn: rollbackInput.firstRemovedTurn,
+                expectedRetainedHead,
+                ...(rollbackInput.target.type === "thread_start" && expectedRetainedHead === null
+                  ? { replacementSessionId: yield* queryRunner.allocateSessionId }
+                  : {}),
+              };
+            },
+            (effect, rollbackInput) =>
+              effect.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterRollbackThreadError({
+                      driver: CLAUDE_PROVIDER,
+                      providerThreadId: rollbackInput.providerThread.id,
+                      cause,
+                    }),
+                ),
+              ),
+          ),
           rollbackThread: Effect.fn("ClaudeAdapterV2.rollbackThread")(
             function* (rollbackInput) {
               const currentTurn = yield* Ref.get(activeTurn);
@@ -15833,10 +15868,26 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               // The rewound history may no longer hold the turns that carried app notes.
               deliveredAppContext.set(nativeThreadId, new Map());
               const now = yield* DateTime.now;
-              const resumeSessionAt = yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
+              const boundary = rollbackInput.boundary;
+              if (
+                boundary !== undefined &&
+                (boundary.nativeThreadId !== nativeThreadId ||
+                  boundary.checkpointId !== rollbackInput.target.checkpointId)
+              ) {
+                return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
+                  driver: CLAUDE_PROVIDER,
+                  providerThreadId: rollbackInput.providerThread.id,
+                  cause: "The saved Claude rollback boundary is invalid.",
+                });
+              }
+              const resumeSessionAt =
+                boundary === undefined
+                  ? yield* resolveClaudeRollbackResumeSessionAt(rollbackInput)
+                  : boundary.expectedRetainedHead;
 
               if (rollbackInput.target.type === "thread_start" && resumeSessionAt === null) {
-                const resetNativeThreadId = yield* queryRunner.allocateSessionId;
+                const resetNativeThreadId =
+                  boundary?.replacementSessionId ?? (yield* queryRunner.allocateSessionId);
                 return {
                   providerThread: {
                     ...makeProviderThread({
@@ -15878,7 +15929,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                           strength: "weak" as const,
                         },
                   status: "idle" as const,
-                  lastRunOrdinal: rollbackInput.target.appRunOrdinal,
+                  lastRunOrdinal: rollbackInput.target.appRunOrdinal || null,
+                  ...(rollbackInput.target.type === "thread_start"
+                    ? { firstRunOrdinal: null }
+                    : {}),
                   updatedAt: now,
                 },
                 messages: [],

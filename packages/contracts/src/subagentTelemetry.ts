@@ -221,6 +221,7 @@ export const OrchestrationV2SubagentSummary = Schema.Struct({
     "failed",
     "cancelled",
     "interrupted",
+    "rolled_back",
   ]),
   phase: SubagentActivityPhase,
   workState: Schema.optionalKey(Schema.Literal("paused")),

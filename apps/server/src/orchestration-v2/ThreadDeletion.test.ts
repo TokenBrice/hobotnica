@@ -298,6 +298,7 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
         },
         { type: "preview.cleanup" },
         { type: "attachment.cleanup", attachmentIds: ["shared_file"] },
+        { type: "checkpoint.cleanup" },
         { type: "thread-content.purge" },
       ],
     );

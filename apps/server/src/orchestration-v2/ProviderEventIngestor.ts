@@ -436,7 +436,7 @@ export const layer: Layer.Layer<
             }
             case "provider_turn.updated":
               return [
-                ...(["completed", "interrupted", "failed", "cancelled"].includes(
+                ...(["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
                   input.event.providerTurn.status,
                 )
                   ? yield* dismissNativeUserInputs(

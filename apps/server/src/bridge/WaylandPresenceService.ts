@@ -47,7 +47,13 @@ const encodePresence = Schema.encodeEffect(
   ),
 );
 
-const runTerminalStatuses = new Set(["completed", "failed", "interrupted", "cancelled"]);
+const runTerminalStatuses = new Set([
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
 const defaultExecFile: HyprlandExecFile = (command, args, options, complete) => {
   NodeChildProcess.execFile(command, [...args], options, (error) => complete?.(error));
 };

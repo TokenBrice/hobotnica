@@ -52,6 +52,7 @@ export const operations = [
   "unloadThread",
   "readThreadSnapshot",
   "uploadFeedback",
+  "prepareRollback",
   "rollbackThread",
   "forkThread",
   "nativeTurnKept",

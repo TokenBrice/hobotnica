@@ -471,6 +471,10 @@ const checkpointFixture = (
       repository: (cwd) => Effect.succeed({ cwd, gitDir: cwd + "/.git", commonDir: cwd + "/.git" }),
       submodules,
       capture,
+      removePin: () => Effect.void,
+      restore: () => Effect.die("restore unused"),
+      forkWorktree: () => Effect.die("forkWorktree unused"),
+      removeForkWorktree: () => Effect.die("removeForkWorktree unused"),
       removeUnsealed: (_repository, ref) =>
         Effect.sync(() => {
           removed.push(ref);
@@ -527,7 +531,7 @@ it.effect("bounds checkpoint capture before releasing the finalizer and display 
       Layer.provideMerge(
         checkpointFixture(
           ({ ref }) =>
-            ref.endsWith("/before")
+            ref?.endsWith("/before")
               ? Effect.succeed(snapshot("a"))
               : Deferred.succeed(capturing, undefined).pipe(Effect.andThen(Effect.never)),
           summaries,
@@ -623,7 +627,7 @@ it.effect("lists recorded repositories and accepts only literal recorded file se
   }).pipe(
     Effect.provide(
       checkpointFixture(
-        ({ ref }) => Effect.succeed(snapshot(ref.endsWith("/before") ? "a" : "b")),
+        ({ ref }) => Effect.succeed(snapshot(ref?.endsWith("/before") ? "a" : "b")),
         summaries,
       ),
     ),
@@ -684,7 +688,7 @@ it.effect(
                     cause: "unreadable",
                   }),
                 )
-              : Effect.succeed(snapshot(ref.endsWith("/before") ? "a" : "b")),
+              : Effect.succeed(snapshot(ref?.endsWith("/before") ? "a" : "b")),
           summaries,
           [],
           (cwd) => Effect.succeed(cwd === "/repo" ? ["/repo/child"] : []),

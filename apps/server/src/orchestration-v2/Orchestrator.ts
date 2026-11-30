@@ -695,6 +695,8 @@ export function threadHasUnfinishedWork(records: {
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   switch (command.type) {
+    case "thread.checkpoint.request":
+    case "thread.checkpoint.advance":
     case "thread.create":
     case "thread.delete":
     case "thread.guest-share.open":
@@ -2519,7 +2521,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const childThreadId = task.childThreadId;
     if (
       childThreadId === null ||
-      ["completed", "failed", "cancelled", "interrupted"].includes(task.status)
+      ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(task.status)
     )
       return true;
     const child = yield* projectionStore
@@ -6118,6 +6120,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
+    if (
+      command.workspaceOverride === undefined &&
+      sourceProjection.thread.checkpointOperation != null &&
+      !["completed", "failed"].includes(sourceProjection.thread.checkpointOperation.phase)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Wait for the checkpoint operation to finish before forking this thread.",
+      });
+    }
     const sourceRun = runForSourcePoint(sourceProjection, command.sourcePoint);
 
     // A side chat may open during the parent's first turn; it starts from a digest instead.
@@ -6165,6 +6178,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         transferId,
         targetThreadId: command.targetThreadId,
         ...(command.title === undefined ? {} : { title: command.title }),
+        ...(command.workspaceOverride === undefined
+          ? {}
+          : { workspaceOverride: command.workspaceOverride }),
         ...(command.sideChat ? { sideChat: true } : {}),
         createdBy: command.createdBy,
         creationSource: command.creationSource,
@@ -11495,7 +11511,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       parentNodeId: owner.rootNodeId,
       rootNodeId: owner.rootNodeId,
       kind: "subagent",
-      status: task.status,
+      status: task.status === "rolled_back" ? "interrupted" : task.status,
       countsForRun: false,
       providerThreadId: run.providerThreadId,
       providerTurnId: null,
@@ -11515,7 +11531,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       nativeItemRef: null,
       parentItemId: null,
       ordinal: yield* nextTurnItemOrdinal(parent),
-      status: task.status,
+      status: task.status === "rolled_back" ? "interrupted" : task.status,
       title: child.title,
       startedAt: now,
       completedAt: null,
@@ -15621,7 +15637,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: {
           ...item,
-          status: task.status,
+          status: task.status === "rolled_back" ? "interrupted" : task.status,
           completedAt: task.completedAt,
           updatedAt: now,
           ...(task.structuredResult === undefined ? {} : delegatedVerdict(task.structuredResult)),
@@ -17106,6 +17122,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
     switch (command.type) {
+      case "thread.checkpoint.request":
+      case "thread.checkpoint.advance":
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Checkpoint commands must use the checkpoint operation service.",
+        });
       case "thread.create": {
         yield* dispatchThreadCreate(command, events);
         const initialMessage = threadCreateInitialMessage(command);
@@ -17755,6 +17778,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Effect.andThen(startNextQueuedRun(command.threadId, { latestRunEnded: true })),
         ),
       );
+    }
+
+    if (
+      command.type === "thread.delete" ||
+      command.type === "message.dispatch" ||
+      command.type === "queued-run.start" ||
+      command.type === "queue.resume" ||
+      command.type === "provider.switch" ||
+      command.type === "thread.metadata.update" ||
+      command.type === "thread.quota.switch"
+    ) {
+      const thread = yield* findThread(command.threadId);
+      const checkpoint = thread?.checkpointOperation;
+      if (checkpoint != null && checkpoint.phase !== "completed" && checkpoint.phase !== "failed") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Wait for the checkpoint operation to finish before changing this thread.",
+        });
+      }
     }
 
     const plan = yield* dispatchOnce(command, sideChatIds).pipe(

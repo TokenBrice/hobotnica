@@ -138,7 +138,7 @@ export interface VcsTurnCheckpointOps {
   readonly submodules: (cwd: string) => Effect.Effect<ReadonlyArray<string>, VcsError>;
   readonly capture: (input: {
     readonly repository: VcsTurnRepository;
-    readonly ref: string;
+    readonly ref?: string;
     readonly cacheRef: string;
     readonly excludePaths: ReadonlyArray<string>;
   }) => Effect.Effect<VcsTurnTreeSnapshot, VcsError>;
@@ -146,6 +146,27 @@ export interface VcsTurnCheckpointOps {
     repository: VcsTurnRepository,
     ref: string,
   ) => Effect.Effect<void, VcsError>;
+  readonly removePin: (
+    repository: VcsTurnRepository,
+    ref: string,
+    snapshot: VcsTurnTreeSnapshot,
+  ) => Effect.Effect<void, VcsError>;
+  readonly forkWorktree: (
+    repository: VcsTurnRepository,
+    cwd: string,
+    commit: string,
+  ) => Effect.Effect<VcsTurnRepository, VcsError>;
+  readonly removeForkWorktree: (
+    repository: VcsTurnRepository,
+    cwd: string,
+    commit: string,
+  ) => Effect.Effect<void, VcsError>;
+  readonly restore: (input: {
+    readonly repository: VcsTurnRepository;
+    readonly preimage: VcsTurnTreeSnapshot;
+    readonly target: VcsTurnTreeSnapshot;
+    readonly checkOnly?: boolean;
+  }) => Effect.Effect<void, VcsError>;
   readonly files: (
     input: VcsTurnDiffTrees,
   ) => Effect.Effect<Pick<TurnDiffResult, "files" | "truncated">, VcsError>;

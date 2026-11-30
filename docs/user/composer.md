@@ -44,7 +44,7 @@ Type `/` at the start of the composer to filter built-in Cockpit commands and pr
 
 Provider-specific slash commands (such as `/compact` or Claude/Antigravity skills) also appear in the `/` menu when advertised by the active provider.
 
-> Note: `/clear` resets provider conversation context without modifying repository files; checkpoint rollback is currently a server-side capability and is not yet exposed as a Cockpit rewind button.
+> `/clear` resets provider conversation context and preserves repository files. Open a turn diff to rewind the conversation and workspace to before that turn, or fork at the checkpoint when the provider cannot rewind.
 
 ## Goals
 

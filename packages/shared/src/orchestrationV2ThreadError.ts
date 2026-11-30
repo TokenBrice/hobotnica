@@ -59,12 +59,16 @@ export function threadErrorSummary(
   };
 }
 
+export function isActiveHistoryRun(run: Pick<OrchestrationV2Run, "status">): boolean {
+  return run.status !== "rolled_back";
+}
+
 export function latestExecutedRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
 ): OrchestrationV2Run | null {
   let latest: OrchestrationV2Run | null = null;
   for (const run of runs) {
-    if (run.status === "queued") continue;
+    if (!isActiveHistoryRun(run) || run.status === "queued") continue;
     if (run.status === "cancelled" && run.startedAt === null) continue;
     if (latest === null || runRanAfter(run, latest)) latest = run;
   }
@@ -121,7 +125,10 @@ export function usageLimitRunPresentedAsLatest(
   sessionError: string | null,
 ): OrchestrationV2Run | null {
   const blocked = usageLimitBlockedRun(runs, turnItems, sessionError);
-  return blocked !== null && runs.some((run) => run.ordinal > blocked.ordinal) ? blocked : null;
+  return blocked !== null &&
+    runs.some((run) => isActiveHistoryRun(run) && run.ordinal > blocked.ordinal)
+    ? blocked
+    : null;
 }
 
 export function latestUnheldRun(
@@ -129,7 +136,7 @@ export function latestUnheldRun(
 ): OrchestrationV2Run | null {
   let latest: OrchestrationV2Run | null = null;
   for (const run of runs) {
-    if (run.status === "queued" && run.queueHeld === true) continue;
+    if (!isActiveHistoryRun(run) || (run.status === "queued" && run.queueHeld === true)) continue;
     if (outlivedBeforeStart(run, runs)) continue;
     if (latest === null || run.ordinal > latest.ordinal) latest = run;
   }
@@ -146,6 +153,7 @@ function outlivedBeforeStart(
   const cancelledAt = DateTime.toEpochMillis(run.completedAt);
   return runs.some(
     (earlier) =>
+      isActiveHistoryRun(earlier) &&
       earlier.ordinal < run.ordinal &&
       earlier.status !== "queued" &&
       (!earlier.completedAt || DateTime.toEpochMillis(earlier.completedAt) >= cancelledAt),

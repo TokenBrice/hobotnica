@@ -23,8 +23,9 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
+import { CheckpointOperations } from "./orchestration-v2/CheckpointOperations.ts";
 import * as TurnCheckpointService from "./orchestration-v2/TurnCheckpointService.ts";
-import { TurnDiffError } from "@hobotnica/contracts";
+import { ApplyCheckpointError, TurnDiffError } from "@hobotnica/contracts";
 import { VerificationOracleService } from "./vcs/VerificationOracleService.ts";
 import * as DrainService from "./orchestration-v2/DrainService.ts";
 import * as Stream from "effect/Stream";
@@ -458,6 +459,7 @@ function phaseFromSubagentStatus(status: OrchestrationV2Subagent["status"]): Sub
     case "failed":
       return "failed";
     case "cancelled":
+    case "rolled_back":
     case "interrupted":
       return "interrupted";
   }
@@ -1496,6 +1498,9 @@ export const layerWsRpc = (
 
       const localOwner =
         currentSession.subject === "local-owner" || currentSession.subject === "local-browser";
+      const checkpointOperations = Option.getOrUndefined(
+        yield* Effect.serviceOption(CheckpointOperations),
+      );
       const turnCheckpoints = Option.getOrUndefined(
         yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
       );
@@ -1543,6 +1548,17 @@ export const layerWsRpc = (
             : verification === undefined
               ? Effect.fail(new VerifyGateError({ code: "workspace_unavailable" }))
               : verification.status(input.threadId),
+        [WS_METHODS.threadsApplyCheckpoint]: (input) =>
+          !localOwner
+            ? Effect.fail(new ApplyCheckpointError({ code: "owner_required" }))
+            : checkpointOperations === undefined
+              ? Effect.fail(new ApplyCheckpointError({ code: "unavailable" }))
+              : startup.enqueueCommand(checkpointOperations.request(input)).pipe(
+                  Effect.catchTags({
+                    ServerRuntimeStartupError: () =>
+                      new ApplyCheckpointError({ code: "unavailable" }),
+                  }),
+                ),
         [WS_METHODS.threadsTurnDiff]: (input) =>
           !localOwner
             ? Effect.fail(new TurnDiffError({ code: "owner_required" }))

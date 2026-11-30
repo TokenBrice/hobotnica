@@ -264,12 +264,18 @@ export function describeAgentStatus(
       });
     }
 
-    if (agent.status === "cancelled") {
-      return buildStatus("stopped", "muted", "Stopped", null, {
-        isTerminal: true,
-        isActive: false,
-        needsOperatorAttention: false,
-      });
+    if (agent.status === "cancelled" || agent.status === "rolled_back") {
+      return buildStatus(
+        "stopped",
+        "muted",
+        agent.status === "rolled_back" ? "Rolled back" : "Stopped",
+        null,
+        {
+          isTerminal: true,
+          isActive: false,
+          needsOperatorAttention: false,
+        },
+      );
     }
 
     if (agent.status === "interrupted" || agent.phase === "interrupted" || agent.isStopped) {

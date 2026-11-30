@@ -35,6 +35,8 @@ import { forkParked } from "../serverActivation.ts";
 import { AdoptedWork } from "../provider/worker/AdoptedWork.ts";
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("checkpoint.apply"), requestId: CommandId }),
+  Schema.Struct({ type: Schema.Literal("checkpoint.cleanup") }),
   Schema.Struct({
     type: Schema.Literal("wave.member.launch"),
     waveId: Schema.String,
@@ -142,6 +144,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated-tasks.stop"),
+    ownerRunIds: Schema.optional(Schema.Array(RunId)),
     waveId: Schema.optional(Schema.String),
     reason: Schema.optional(Schema.String),
   }),
@@ -149,6 +152,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
 
 export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
+  "checkpoint.apply",
+  "checkpoint.cleanup",
   "wave.member.launch",
   "wave.member.prepare",
   "run.workspace.prepare",
@@ -452,7 +457,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         'provider-turn.start', 'provider-turn.restart', 'provider-turn.steer',
         'provider-runtime.continue', 'run.workspace.prepare', 'wave.member.prepare'
       )
-      AND ${pendingCheckpoint}
+      AND (${pendingCheckpoint} OR EXISTS (
+        SELECT 1 FROM orchestration_v2_checkpoint_operations AS checkpoint
+        WHERE checkpoint.thread_id = candidate.thread_id AND checkpoint.phase NOT IN ('completed', 'failed')
+      ))
     `;
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
@@ -480,6 +488,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 AND active.rowid < candidate.rowid
                 AND ${drainEligible("active")}
                 AND NOT (candidate.effect_type = 'run.finalize' AND ${pendingCheckpoint})
+                AND NOT (candidate.effect_type = 'checkpoint.apply' AND active.effect_type IN (
+                  'provider-turn.start', 'provider-turn.restart', 'provider-turn.steer',
+                  'provider-runtime.continue', 'run.workspace.prepare', 'wave.member.prepare'
+                ))
                 AND ${
                   excludeRestartContinuations
                     ? sql`active.effect_type != 'provider-runtime.continue'`

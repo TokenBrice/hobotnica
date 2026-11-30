@@ -452,6 +452,9 @@ export interface CockpitStoreState {
   readonly fetchVerifyGateHistory: (
     threadIds: ReadonlyArray<string>,
   ) => Promise<Readonly<Record<string, boolean>>>;
+  readonly applyCheckpoint: (
+    input: WireWsUnaryRpcMap["threads.applyCheckpoint"]["payload"],
+  ) => Promise<WireWsUnaryRpcMap["threads.applyCheckpoint"]["response"]>;
   readonly fetchTurnDiff: (input: WireTurnDiffInput) => Promise<WireTurnDiffResult>;
   readonly openTurnDiff: (target: Pick<WireTurnDiffInput, "threadId" | "runId"> | null) => void;
   readonly fetchVerifyGateDiff: (
@@ -2852,6 +2855,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           (await Promise.all(batches)).flat().map(({ threadId, green }) => [threadId, green]),
         );
       },
+      applyCheckpoint: (input) =>
+        requireConnectedClient().callUnary("threads.applyCheckpoint", input),
       fetchTurnDiff: (input) => requireConnectedClient().callUnary("threads.turnDiff", input),
       openTurnDiff: (turnDiffTarget) => set({ turnDiffTarget }),
       fetchVerifyGateDiff: (input) =>

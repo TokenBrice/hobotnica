@@ -887,7 +887,7 @@ function LiveChildInspectorBody({
         case "failed":
           return { label: "Failed", tone: "failed" };
         case "stopped":
-          return { label: "Stopped", tone: "muted" };
+          return { label: status.label, tone: "muted" };
         case "interrupted":
           return { label: "Interrupted", tone: "muted" };
         case "tool":

@@ -520,6 +520,7 @@ export interface ThreadManagementServiceShape {
     readonly commandId: CommandId;
     readonly reason?: string | undefined;
     readonly waveId?: string | undefined;
+    readonly ownerRunIds?: ReadonlyArray<RunId> | undefined;
   }) => Effect.Effect<
     void,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -1723,12 +1724,25 @@ const make = Effect.gen(function* () {
     const { subagents: allTasks } = yield* orchestrator.getThreadRecords(input.threadId, [
       "subagents",
     ]);
-    const subagents =
-      input.waveId === undefined
-        ? allTasks
-        : allTasks.filter(
-            (task) => task.waveId === input.waveId && isOrchestrationV2WorkActive(task.status),
-          );
+    const ownerRunIds = input.ownerRunIds === undefined ? null : new Set(input.ownerRunIds);
+    const otherActiveChildren = new Set(
+      allTasks.flatMap((task) =>
+        task.childThreadId !== null &&
+        (task.runId === null || !ownerRunIds?.has(task.runId)) &&
+        isOrchestrationV2WorkActive(task.status)
+          ? [task.childThreadId]
+          : [],
+      ),
+    );
+    const subagents = allTasks.filter(
+      (task) =>
+        (input.waveId === undefined ||
+          (task.waveId === input.waveId && isOrchestrationV2WorkActive(task.status))) &&
+        (ownerRunIds === null ||
+          (task.runId !== null &&
+            ownerRunIds.has(task.runId) &&
+            (task.childThreadId === null || !otherActiveChildren.has(task.childThreadId)))),
+    );
     const failures: Array<
       Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
     > = [];

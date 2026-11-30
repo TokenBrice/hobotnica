@@ -251,6 +251,7 @@ export const runtime = Effect.fn("ProviderWorker.Client.runtime")(function* (
         connection.respond(input).pipe(Effect.mapError(transportError)),
       readThreadSnapshot: (input) => invoke("readThreadSnapshot", input),
       uploadFeedback: (input) => invoke("uploadFeedback", input),
+      prepareRollback: (input) => invoke("prepareRollback", input),
       rollbackThread: (input) => invoke("rollbackThread", input),
       forkThread: (input) => invoke("forkThread", input),
       nativeTurnKept: (input) => invoke("nativeTurnKept", input),

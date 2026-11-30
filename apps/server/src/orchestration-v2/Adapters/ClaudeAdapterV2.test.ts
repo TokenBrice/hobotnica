@@ -10143,7 +10143,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       if (completed?.type !== "provider_thread.updated") return;
       assert.equal(completed.providerThread.firstRunOrdinal, 1);
 
-      const rolledBack = yield* harness.runtime.rollbackThread({
+      const rollbackInput = {
         providerThread: completed.providerThread,
         target: {
           type: "thread_start",
@@ -10151,7 +10151,25 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           appRunOrdinal: 0,
         },
         providerThreadTurns: [lastProviderTurn(harness.events)],
+      } as const;
+      const checkpoint = yield* harness.runtime.prepareRollback!({
+        ...rollbackInput,
+        firstRemovedTurn: "own-run-message",
+        expectedOriginalHead: "own-run-message",
       });
+      const first = yield* harness.runtime.rollbackThread({
+        ...rollbackInput,
+        boundary: checkpoint,
+      });
+      const rolledBack = yield* harness.runtime.rollbackThread({
+        ...rollbackInput,
+        boundary: checkpoint,
+      });
+      assert.equal(
+        rolledBack.providerThread.nativeThreadRef?.nativeId,
+        first.providerThread.nativeThreadRef?.nativeId,
+      );
+      assert.equal(allocations, headMessageId === undefined ? 2 : 1);
       assert.equal(
         rolledBack.providerThread.forkedFrom?.providerThreadId,
         providerThread.forkedFrom?.providerThreadId,

@@ -63,7 +63,13 @@ const RETAINED_EVENT_HISTORY = Duration.hours(2);
 const SETTLED_SUBAGENT_COMPACTION_AGE = Duration.hours(24);
 const SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES = 8 * 1024;
 const SETTLED_SUBAGENT_PROMPT_MAX_BYTES = 2 * 1024;
-const TERMINAL_SUBAGENT_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
+const TERMINAL_SUBAGENT_STATUSES = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "rolled_back",
+]);
 // Small pages bound work on the reader worker and synchronous fallback.
 const PAGE_SIZE = 50;
 const REFERENCE_SCAN_WINDOW = 1000;

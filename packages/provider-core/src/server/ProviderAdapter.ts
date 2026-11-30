@@ -683,9 +683,20 @@ export type ProviderAdapterV2RollbackTarget =
       readonly message?: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "attachments">;
     };
 
+export interface ProviderRollbackBoundary {
+  readonly checkpointId: CheckpointId;
+  readonly nativeThreadId: string;
+  readonly originalHead: string | null;
+  readonly firstRemovedTurn: string;
+  readonly expectedRetainedHead: string | null;
+  readonly originalTurns?: ReadonlyArray<string> | undefined;
+  readonly replacementSessionId?: string | undefined;
+}
+
 export interface ProviderAdapterV2RollbackThreadInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly target: ProviderAdapterV2RollbackTarget;
+  readonly boundary?: ProviderRollbackBoundary;
   readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
 }
 
@@ -886,6 +897,12 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly mcpApps?: ProviderAdapterV2McpApps;
   /** Absent when the agent has no way to sign an MCP server in. */
   readonly mcpSignIn?: ProviderAdapterV2McpSignIn;
+  readonly prepareRollback?: (
+    input: ProviderAdapterV2RollbackThreadInput & {
+      readonly firstRemovedTurn: string;
+      readonly expectedOriginalHead: string;
+    },
+  ) => Effect.Effect<ProviderRollbackBoundary, ProviderAdapterV2Error>;
   readonly rollbackThread: (
     input: ProviderAdapterV2RollbackThreadInput,
   ) => Effect.Effect<ProviderAdapterV2ThreadSnapshot, ProviderAdapterV2Error>;

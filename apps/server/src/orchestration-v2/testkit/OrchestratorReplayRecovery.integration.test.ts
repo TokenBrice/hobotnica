@@ -2,6 +2,10 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
+import * as TestClock from "effect/testing/TestClock";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -10,8 +14,15 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as CodexReplay from "effect-codex-app-server/replay";
 import {
   type OrchestrationV2ThreadProjection,
+  CommandId,
+  EventId,
+  MessageId,
+  ProjectId,
+  ProviderThreadId,
+  RunId,
+  OrchestrationV2ProviderThreadJson,
   ProviderDriverKind,
-  type ThreadId,
+  ThreadId,
 } from "@hobotnica/contracts";
 
 import {
@@ -50,11 +61,33 @@ import {
   layerProviderReplay,
   runOrchestratorV2ProviderReplayScenario,
 } from "./ProviderReplayHarness.ts";
+import * as ServerConfig from "../../config.ts";
+import {
+  VcsDriver,
+  type VcsCheckpointOps,
+  type VcsTurnCheckpointOps,
+  type VcsTurnTreeSnapshot,
+} from "../../vcs/VcsDriver.ts";
+import {
+  withTurnStartReservation,
+  withWorkspaceCleanupReservation,
+} from "../../workspace/workspaceLease.ts";
+import * as CheckpointOperations from "../CheckpointOperations.ts";
+import * as CommandReceiptStore from "../CommandReceiptStore.ts";
+import * as EventSink from "../EventSink.ts";
+import * as EventStore from "../EventStore.ts";
+import { ProviderSessionManagerV2 } from "../ProviderSessionManager.ts";
+import * as ProjectionStore from "../ProjectionStore.ts";
+import * as RuntimePolicy from "../RuntimePolicy.ts";
+import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
+import * as TurnCheckpointService from "../TurnCheckpointService.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import {
   materializeReplayTranscriptWorkspace,
   readProviderReplayTranscript,
 } from "@hobotnica/provider-testing/replayTranscript";
+
+const encodeProviderThread = Schema.encodeEffect(OrchestrationV2ProviderThreadJson);
 
 const FIRST_FINAL = "provider thread resume fixture first turn complete";
 const SECOND_FINAL = "provider thread resume fixture second turn complete";
@@ -488,3 +521,311 @@ describe("orchestrator replay recovery", () => {
     ),
   );
 });
+
+it.effect("hydrates a checkpoint repair fence for both startup and overlapping cleanup", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const nested = path.join(root, "nested");
+    yield* fs.makeDirectory(nested);
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO orchestration_v2_checkpoint_operations
+        (request_id, thread_id, kind, phase, journal_json)
+      VALUES ('pending-rewind', 'thread', 'rewind', 'repair_required', ${JSON.stringify({
+        request: { type: "rewind", runId: "run", expectedLatestRunId: "run" },
+        roots: [root, nested],
+        cwd: root,
+        checkpointId: "checkpoint",
+        repositories: [],
+        affectedRunIds: ["run"],
+        repairFrom: "restoring",
+      })})
+    `;
+    const entering = yield* Deferred.make<void>();
+    const cleaning = yield* Deferred.make<void>();
+    const [start, cleanup] = yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* Layer.build(
+          CheckpointOperations.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                ServerConfig.layerTest(root, { prefix: "hobotnica-repair-fence-" }),
+                Layer.mock(VcsDriver)({
+                  checkpoints: {} as VcsCheckpointOps,
+                  turnCheckpoints: {} as VcsTurnCheckpointOps,
+                }),
+                Layer.mock(EventSink.EventSinkV2)({}),
+                Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+                Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({}),
+                Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
+                Layer.mock(TurnCheckpointService.TurnCheckpointService)({}),
+                IdAllocator.layer,
+                ThreadCommandExecutor.layer,
+              ),
+            ),
+          ),
+        );
+        const start = yield* withTurnStartReservation(
+          fs,
+          path,
+          nested,
+          Deferred.succeed(entering, undefined),
+        ).pipe(Effect.forkDetach({ startImmediately: true }));
+        const cleanup = yield* withWorkspaceCleanupReservation(
+          fs,
+          path,
+          root,
+          Deferred.succeed(cleaning, undefined),
+        ).pipe(Effect.forkDetach({ startImmediately: true }));
+        const unrelated = yield* fs.makeTempDirectoryScoped();
+        yield* withTurnStartReservation(fs, path, unrelated, Effect.void);
+        assert.isFalse(yield* Deferred.isDone(entering));
+        assert.isFalse(yield* Deferred.isDone(cleaning));
+        return [start, cleanup] as const;
+      }),
+    );
+    yield* Fiber.join(start);
+    yield* Fiber.join(cleanup);
+  }).pipe(
+    Effect.provide(
+      SqlitePersistence.layerMemory.pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.effect(
+  "keeps a partially restored submodule fenced and audits the explicit rewind suffix after repair",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const nested = path.join(root, "module");
+      yield* fs.makeDirectory(nested);
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const providerSessions = yield* ProviderSessionManagerV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const midway = yield* Deferred.make<void>();
+      const oid = (digit: string) => digit.repeat(40);
+      const target = {
+        headOid: oid("a"),
+        headRef: "refs/heads/main",
+        indexTreeOid: oid("b"),
+        worktreeTreeOid: oid("c"),
+      };
+      const preimage = { ...target, indexTreeOid: oid("d"), worktreeTreeOid: oid("e") };
+      const snapshots = new Map<string, VcsTurnTreeSnapshot>([
+        [root, preimage],
+        [nested, preimage],
+      ]);
+      const inventory = [root, nested].map((cwd, index) => ({
+        id: `repository-${index + 1}`,
+        checkout: { cwd, gitDir: path.join(cwd, ".git"), commonDir: path.join(cwd, ".git") },
+        target,
+        preimage,
+      }));
+      let releasedPins = 0;
+      const turnCheckpoints = {
+        repository: (cwd) =>
+          Effect.succeed(inventory.find(({ checkout }) => checkout.cwd === cwd)?.checkout ?? null),
+        submodules: (cwd) => Effect.succeed(cwd === root ? [nested] : []),
+        capture: ({ repository }) => Effect.succeed(snapshots.get(repository.cwd)!),
+        restore: ({ repository }) =>
+          repository.cwd === root
+            ? Effect.sync(() => {
+                snapshots.set(root, target);
+              })
+            : Effect.sync(() => {
+                snapshots.set(nested, { ...preimage, worktreeTreeOid: target.worktreeTreeOid });
+              }).pipe(
+                Effect.andThen(Deferred.succeed(midway, undefined)),
+                Effect.andThen(Effect.never),
+              ),
+        removePin: () =>
+          Effect.sync(() => {
+            releasedPins++;
+          }),
+        removeUnsealed: () => Effect.die("preparation already completed"),
+        forkWorktree: () => Effect.die("no fork"),
+        removeForkWorktree: () => Effect.die("no fork cleanup"),
+        files: () => Effect.die("no diff"),
+        patch: () => Effect.die("no diff"),
+      } satisfies VcsTurnCheckpointOps;
+      const checkpoints = yield* CheckpointOperations.CheckpointOperations.pipe(
+        Effect.provide(
+          CheckpointOperations.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                ServerConfig.layerTest(root, { prefix: "hobotnica-repair-journal-" }),
+                Layer.mock(VcsDriver)({
+                  checkpoints: {} as VcsCheckpointOps,
+                  turnCheckpoints,
+                }),
+                Layer.mock(RuntimePolicy.RuntimePolicyV2)({
+                  resolve: () =>
+                    Effect.succeed({
+                      cwd: root,
+                      runtimeMode: "full-access",
+                      interactionMode: "default",
+                    }),
+                }),
+                Layer.mock(TurnCheckpointService.TurnCheckpointService)({}),
+                ThreadCommandExecutor.layer,
+                CommandReceiptStore.layer,
+                IdAllocator.layer,
+              ),
+            ),
+          ),
+        ),
+      );
+      const threadId = ThreadId.make("repair-rewind-thread");
+      const requestId = CommandId.make("repair-rewind");
+      const modelSelection = CODEX_MODEL_SELECTION;
+      const providerThreadId = ProviderThreadId.make("rewound-native-thread");
+      const now = yield* DateTime.now;
+      const recordedRun = (ordinal: number, ended: number) => ({
+        id: RunId.make(`run-${ordinal}`),
+        threadId,
+        ordinal: ordinal,
+        providerInstanceId: modelSelection.instanceId,
+        modelSelection,
+        providerThreadId,
+        userMessageId: MessageId.make(`message-${ordinal}`),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "completed" as const,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: DateTime.add(now, { seconds: ended }),
+        contextHandoffId: null,
+      });
+      const old = recordedRun(3, 1);
+      const selected = recordedRun(2, 2);
+      const queued = recordedRun(1, 3);
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("repair-thread"),
+            threadId,
+            occurredAt: now,
+            type: "thread.created",
+            payload: {
+              id: threadId,
+              projectId: ProjectId.make("repair-project"),
+              title: "Repair a checkpoint",
+              createdBy: "user",
+              creationSource: "web",
+              providerInstanceId: modelSelection.instanceId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: root,
+              activeProviderThreadId: providerThreadId,
+              forkedFrom: null,
+              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              deletedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              snoozedUntil: null,
+              snoozedAt: null,
+              lastVisitedAt: null,
+            },
+          },
+          ...[old, selected, queued].map((run) => ({
+            id: EventId.make(`event-${run.id}`),
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            type: "run.created" as const,
+            payload: run,
+          })),
+        ],
+      });
+      const driver = ProviderDriverKind.make("codex");
+      const pointer = yield* encodeProviderThread({
+        id: providerThreadId,
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        providerSessionId: null,
+        appThreadId: threadId,
+        ownerNodeId: null,
+        status: "idle",
+        nativeThreadRef: { driver, nativeId: "native", strength: "strong" },
+        nativeConversationHeadRef: null,
+        firstRunOrdinal: old.ordinal,
+        lastRunOrdinal: old.ordinal,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      yield* sql`INSERT INTO orchestration_v2_checkpoint_operations
+      (request_id, thread_id, kind, phase, journal_json)
+      VALUES (${requestId}, ${threadId}, 'rewind', 'restoring', ${JSON.stringify({
+        request: { type: "rewind", runId: selected.id, expectedLatestRunId: queued.id },
+        roots: [root, nested],
+        cwd: root,
+        checkpointId: "rewind-checkpoint",
+        repositories: inventory,
+        affectedRunIds: [selected.id, queued.id],
+        retainedRunId: old.id,
+        providerThread: pointer,
+      })})
+    `;
+      const apply = checkpoints.apply(requestId, {
+        providerSessions,
+        dispatch: () => Effect.die("unexpected fork"),
+      });
+      const running = yield* apply.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(midway);
+      yield* Fiber.interrupt(running);
+      assert.deepEqual(snapshots.get(root), target);
+      yield* apply;
+      assert.equal(
+        (yield* projections.getThread(threadId)).checkpointOperation?.phase,
+        "repair_required",
+      );
+      assert.equal(releasedPins, 0);
+      snapshots.set(nested, target);
+      yield* checkpoints.request({
+        threadId,
+        commandId: CommandId.make("resume-rewind"),
+        operation: { type: "resume", requestId },
+      });
+      yield* TestClock.adjust("4 seconds");
+      yield* apply;
+      const final = yield* projections.getThreadRecords(threadId, ["runs"]);
+      assert.equal(final.thread.checkpointOperation?.phase, "completed");
+      assert.deepEqual(
+        final.runs.filter(({ status }) => status === "rolled_back").map(({ id }) => id),
+        [queued.id, selected.id],
+      );
+      for (const original of [selected, queued]) {
+        const rolled = final.runs.find(({ id }) => id === original.id);
+        assert.deepEqual(rolled?.completedAt, original.completedAt);
+        assert.exists(rolled?.rolledBackAt);
+      }
+      assert.equal(releasedPins, 2);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          EventSink.layer.pipe(
+            Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+          ),
+          Layer.mock(ProviderSessionManagerV2)({ shutdown: Effect.void }),
+        ).pipe(
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);

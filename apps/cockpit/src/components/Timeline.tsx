@@ -1610,18 +1610,21 @@ export const Timeline = memo(function Timeline({
         const { run } = entry;
         const checkpoint = run.checkpoint!;
         const label =
-          checkpoint.state === "pending"
-            ? "Capturing turn changes"
-            : checkpoint.state === "unavailable"
-              ? "Turn diff unavailable"
-              : checkpoint.state === "partial"
-                ? "Partial turn diff"
-                : checkpoint.changedRepositoryCount === 0
-                  ? "No turn changes"
-                  : "View turn diff";
+          run.status === "rolled_back"
+            ? "Rolled back"
+            : checkpoint.state === "pending"
+              ? "Capturing turn changes"
+              : checkpoint.state === "unavailable"
+                ? "Turn diff unavailable"
+                : checkpoint.state === "partial"
+                  ? "Partial turn diff"
+                  : checkpoint.changedRepositoryCount === 0
+                    ? "No turn changes"
+                    : "View turn diff";
         const canOpen =
           checkpoint.state === "partial" ||
-          (checkpoint.state === "ready" && checkpoint.changedRepositoryCount > 0);
+          (checkpoint.state === "ready" &&
+            (checkpoint.changedRepositoryCount > 0 || run.status !== "rolled_back"));
         return (
           <div data-scroll-anchor={entry.key} className={spacingClass}>
             <button

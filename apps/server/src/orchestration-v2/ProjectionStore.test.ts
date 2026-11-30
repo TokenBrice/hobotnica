@@ -6106,9 +6106,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const latestRunId = (yield* projectionStore.getShellSnapshot()).threads.find(
         (thread) => thread.id === threadId,
       )?.latestRunId;
-      assert.equal(latestRunId, hiddenRunId);
+      assert.equal(latestRunId, RunId.make("run:bounded-sql-history:1000"));
       assert.isFalse(
-        steeredSnapshot.projection.turnItems.some((item) => item.runId === latestRunId),
+        steeredSnapshot.projection.turnItems.some((item) => item.runId === hiddenRunId),
       );
       assert.isTrue(steeredSnapshot.projection.runs.some((run) => run.id === latestRunId));
       yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${steeredItemId}`;

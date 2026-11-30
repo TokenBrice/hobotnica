@@ -92,6 +92,12 @@ export class TurnCheckpointError extends Schema.TaggedError<TurnCheckpointError>
 export class TurnCheckpointService extends Context.Service<
   TurnCheckpointService,
   {
+    readonly readManifest: (
+      input: RunKey,
+    ) => Effect.Effect<
+      { readonly checkpointId: CheckpointId; readonly manifest: Manifest } | undefined,
+      TurnCheckpointError
+    >;
     readonly before: (input: BeforeInput) => Effect.Effect<void>;
     readonly providerRequested: (input: RunKey) => Effect.Effect<void>;
     readonly pending: (input: RunKey) => Effect.Effect<TurnCheckpointSummary | undefined>;
@@ -127,6 +133,17 @@ const make = Effect.gen(function* () {
       SELECT * FROM orchestration_v2_turn_checkpoints
       WHERE thread_id = ${threadId} AND run_id = ${runId}
     `.pipe(Effect.map((rows) => rows[0]));
+  const readManifest = Effect.fn("TurnCheckpointService.readManifest")(
+    function* (input: RunKey) {
+      const row = yield* load(input);
+      if (row === undefined || row.state !== "ready") return undefined;
+      return {
+        checkpointId: row.checkpoint_id,
+        manifest: yield* decodeManifest(row.manifest_json),
+      };
+    },
+    Effect.mapError((cause) => new TurnCheckpointError({ cause })),
+  );
   const saveManifest = ({ threadId, runId }: RunKey, manifest: Manifest) =>
     sql`
       UPDATE orchestration_v2_turn_checkpoints SET manifest_json = ${encodeManifest(manifest)}
@@ -551,6 +568,7 @@ const make = Effect.gen(function* () {
   });
 
   return TurnCheckpointService.of({
+    readManifest,
     before,
     providerRequested,
     pending,

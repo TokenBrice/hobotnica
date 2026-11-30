@@ -2,7 +2,11 @@ import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChild
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
-import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
+import {
+  applyCodexRollback,
+  codexTurnHistory,
+  revertCodexThread,
+} from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@hobotnica/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import {
@@ -3496,7 +3500,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 nativeItemRef: task.nativeTaskRef,
                 parentItemId: null,
                 ordinal: input.subagent.turnItemOrdinal,
-                status: task.status,
+                status: task.status === "rolled_back" ? "interrupted" : task.status,
                 title: task.title,
                 startedAt: task.startedAt,
                 completedAt: task.completedAt,
@@ -9565,10 +9569,68 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ),
               ),
           ),
+          prepareRollback: Effect.fn("CodexAdapterV2.prepareRollback")(
+            function* (threadInput) {
+              const threadId = yield* getNativeThreadId(threadInput.providerThread);
+              yield* ensureInitialized;
+              const metadata = yield* readCodexThreadHistoryMetadata(client.raw, threadId);
+              const fail = (cause: string) =>
+                new ProviderAdapter.ProviderAdapterRollbackThreadError({
+                  driver: CODEX_PROVIDER,
+                  providerThreadId: threadInput.providerThread.id,
+                  cause,
+                });
+              if (metadata.historyMode !== "paginated") {
+                return yield* fail("Codex history does not support an exact rollback.");
+              }
+              const originalTurns = yield* codexTurnHistory(client, threadId);
+              const removedIndex = originalTurns.indexOf(threadInput.firstRemovedTurn);
+              const expectedRetainedHead =
+                threadInput.target.type === "thread_start"
+                  ? null
+                  : threadInput.target.providerTurn.nativeTurnRef?.nativeId;
+              const originalHead = originalTurns.at(-1) ?? null;
+              if (
+                expectedRetainedHead === undefined ||
+                removedIndex < 0 ||
+                new Set(originalTurns).size !== originalTurns.length ||
+                (removedIndex === 0 ? null : originalTurns[removedIndex - 1]) !==
+                  expectedRetainedHead ||
+                threadInput.expectedOriginalHead !== originalHead
+              ) {
+                return yield* fail(
+                  "Codex history no longer matches the selected rollback boundary.",
+                );
+              }
+              return {
+                checkpointId: threadInput.target.checkpointId,
+                nativeThreadId: threadId,
+                originalHead,
+                firstRemovedTurn: threadInput.firstRemovedTurn,
+                expectedRetainedHead,
+                originalTurns,
+              };
+            },
+            (effect, threadInput) =>
+              effect.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterRollbackThreadError({
+                      driver: CODEX_PROVIDER,
+                      providerThreadId: threadInput.providerThread.id,
+                      cause,
+                    }),
+                ),
+              ),
+          ),
           rollbackThread: Effect.fn("CodexAdapterV2.rollbackThread")(
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.providerThread);
-              const numTurns = yield* resolveCodexRollbackTurnCount(threadInput);
+              const boundary = threadInput.boundary;
+              const numTurns =
+                boundary === undefined
+                  ? yield* resolveCodexRollbackTurnCount(threadInput)
+                  : undefined;
               const nativeConversationHeadRef =
                 threadInput.target.type === "provider_turn"
                   ? threadInput.target.providerTurn.nativeTurnRef
@@ -9606,9 +9668,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   }),
                 });
               }
-              const response = yield* ensureInitialized.pipe(
-                Effect.andThen(revertCodexThread(client, threadId, numTurns)),
-              );
+              const response = yield* Effect.gen(function* () {
+                if (boundary === undefined)
+                  return yield* revertCodexThread(client, threadId, numTurns!);
+                if (
+                  boundary.nativeThreadId !== threadId ||
+                  boundary.checkpointId !== threadInput.target.checkpointId
+                ) {
+                  return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
+                    driver: CODEX_PROVIDER,
+                    providerThreadId: threadInput.providerThread.id,
+                    cause: "The saved Codex rollback boundary is invalid.",
+                  });
+                }
+                return yield* applyCodexRollback(client, boundary);
+              });
               turnTokenUsageByThread.delete(threadId);
               return {
                 providerThread: {
@@ -9619,6 +9693,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     strength: "strong" as const,
                   },
                   nativeConversationHeadRef,
+                  ...(boundary === undefined
+                    ? {}
+                    : {
+                        lastRunOrdinal: threadInput.target.appRunOrdinal || null,
+                        ...(threadInput.target.type === "thread_start"
+                          ? { firstRunOrdinal: null }
+                          : {}),
+                      }),
                   status: "idle" as const,
                   updatedAt: codexTimestamp(response.thread.updatedAt),
                 },

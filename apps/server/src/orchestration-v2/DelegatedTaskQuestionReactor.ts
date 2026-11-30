@@ -106,7 +106,7 @@ const make = Effect.gen(function* () {
             task.completionWake !== "settled_only" ||
             task.completionDelivery?.state === "disposed" ||
             task.childThreadId === null ||
-            ["completed", "failed", "cancelled", "interrupted"].includes(task.status)
+            ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(task.status)
           ) {
             continue;
           }
@@ -139,7 +139,7 @@ const make = Effect.gen(function* () {
         if (
           task.origin !== "app_owned" ||
           task.childThreadId === null ||
-          !["completed", "failed", "cancelled", "interrupted"].includes(task.status)
+          !["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(task.status)
         ) {
           return;
         }

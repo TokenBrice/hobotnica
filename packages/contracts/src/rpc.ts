@@ -12,7 +12,13 @@ import {
   AttachmentUploadSigningKeyError,
 } from "./assets.ts";
 import { EnvironmentAuthorizationError } from "./auth.ts";
-import { NonNegativeInt, RunId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  CommandId,
+  NonNegativeInt,
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import {
   ClaudeVilleFocusInput,
   ClaudeVilleFocusResult,
@@ -37,6 +43,7 @@ import { KeybindingsConfigError } from "./keybindings.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  CheckpointRequest,
   OrchestrationV2CommandOutputError,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2ForceStopThreadError,
@@ -124,6 +131,7 @@ export const WS_METHODS = {
   threadsRunVerifyGate: "threads.runVerifyGate",
   threadsVerifyGateStatus: "threads.verifyGateStatus",
   threadsTurnDiff: "threads.turnDiff",
+  threadsApplyCheckpoint: "threads.applyCheckpoint",
   threadsVerifyGateDiff: "threads.verifyGateDiff",
   projectsMutate: "projects.mutate",
   projectsEnsureScratch: "projects.ensureScratch",
@@ -605,6 +613,30 @@ const TurnDiffResult = Schema.Struct({
 });
 export type TurnDiffResult = typeof TurnDiffResult.Type;
 
+export const ApplyCheckpointInput = Schema.Struct({
+  commandId: CommandId,
+  threadId: ThreadId,
+  operation: Schema.Union([
+    CheckpointRequest,
+    Schema.Struct({ type: Schema.Literal("resume"), requestId: CommandId }),
+  ]),
+});
+export type ApplyCheckpointInput = typeof ApplyCheckpointInput.Type;
+
+export class ApplyCheckpointError extends Schema.TaggedError<ApplyCheckpointError>()(
+  "ApplyCheckpointError",
+  {
+    code: Schema.Literals(["owner_required", "unavailable", "conflict", "fork_available"]),
+    detail: Schema.optional(Schema.String),
+  },
+) {}
+
+const WsApplyCheckpointRpc = Rpc.make(WS_METHODS.threadsApplyCheckpoint, {
+  payload: ApplyCheckpointInput,
+  success: Schema.Struct({ requestId: CommandId, sequence: NonNegativeInt }),
+  error: ApplyCheckpointError,
+});
+
 const WsThreadsTurnDiffRpc = Rpc.make(WS_METHODS.threadsTurnDiff, {
   payload: TurnDiffInput,
   success: TurnDiffResult,
@@ -640,6 +672,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsVerifyGateStatusRpc,
   WsThreadsVerifyGateDiffRpc,
   WsThreadsTurnDiffRpc,
+  WsApplyCheckpointRpc,
   WsServerRefreshProvidersRpc,
   WsServerUpdateSettingsRpc,
   WsSubscribeServerConfigRpc,

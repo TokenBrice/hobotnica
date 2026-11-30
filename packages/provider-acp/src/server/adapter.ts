@@ -7768,7 +7768,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               nativeItemRef,
               parentItemId: null,
               ordinal: subagent.turnItemOrdinal,
-              status,
+              status: status === "rolled_back" ? "interrupted" : status,
               title: subagent.task.title,
               startedAt: subagent.task.startedAt,
               completedAt,

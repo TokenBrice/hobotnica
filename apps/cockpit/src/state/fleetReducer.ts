@@ -111,13 +111,14 @@ const FAILED_STATUSES = new Set<string>(["failed", "error"]);
 
 const STOPPED_PHASES = new Set<WireSubagentActivityPhase>(["interrupted"]);
 
-const STOPPED_STATUSES = new Set<string>(["cancelled", "interrupted"]);
+const STOPPED_STATUSES = new Set<string>(["cancelled", "interrupted", "rolled_back"]);
 
 const TERMINAL_STATUSES = new Set<WireOrchestrationV2SubagentStatus>([
   "completed",
   "failed",
   "cancelled",
   "interrupted",
+  "rolled_back",
 ]);
 
 const PREVIEW_MAX_CHARS = 240;
@@ -159,6 +160,7 @@ function phaseFromStatus(status: WireOrchestrationV2SubagentStatus): WireSubagen
     case "failed":
       return "failed";
     case "cancelled":
+    case "rolled_back":
     case "interrupted":
       return "interrupted";
   }
@@ -638,7 +640,10 @@ function deriveFleetAgents(
     let phase: WireSubagentActivityPhase;
     let status: WireOrchestrationV2SubagentStatus;
 
-    if (telemetry !== null) {
+    if (durableStatus === "rolled_back") {
+      status = durableStatus;
+      phase = phaseFromStatus(status);
+    } else if (telemetry !== null) {
       if (
         durableStatus !== null &&
         durableUpdatedAtMs > telemetry.updatedAtMs &&

@@ -86,7 +86,11 @@ worktree and index alone, and disables external diff drivers and filters.
 Local owner WebSocket sessions can read recorded turn diffs through `threads.turnDiff`. The server
 resolves file selections against the recorded tree comparison and sends a bounded patch and
 repository-relative paths. Automatic turn checkpoint capture disables Git hooks, filters, and
-transport protocols. Checkpoint inventory and Git object identifiers stay on the server.
+transport protocols. Checkpoint inventory and Git object identifiers stay on the server. Only a local
+owner WebSocket session can request coordinated rewind, checkpoint fork, or
+repair. The durable operation fences the recorded checkouts across restarts.
+The server verifies the expected preimages and native rollback boundary before
+changing workspace files.
 
 ## Codex provider worker pilot safeguards
 

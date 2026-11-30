@@ -160,7 +160,11 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
       ? null
       : new Set(yield* projectionStore.getForkSourceRunIds(fork.id));
     const throughRuns = source.runs
-      .filter((run) => run.ordinal <= throughRun.ordinal && (inheritedRunIds?.has(run.id) ?? true))
+      .filter(
+        (run) =>
+          run.ordinal <= throughRun.ordinal &&
+          (inheritedRunIds?.has(run.id) ?? run.status !== "rolled_back"),
+      )
       .map((run) =>
         run.status === "rolled_back" && inheritedRunIds !== null
           ? {
@@ -175,7 +179,13 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
         ...(source.thread.historyOrigin === "v1_import" ? [null] : []),
       ],
     });
-    const bounded = turnItemsSinceContextBoundary({ runs: throughRuns, turnItems });
+    const sourceRuns = new Set(throughRuns.map(({ id }) => id));
+    const bounded = turnItemsSinceContextBoundary({
+      runs: throughRuns,
+      turnItems: turnItems.filter(({ runId }) =>
+        runId === null ? source.thread.historyOrigin === "v1_import" : sourceRuns.has(runId),
+      ),
+    });
     return {
       items: visibleConversationItems(
         { runs: throughRuns, attempts: source.attempts },

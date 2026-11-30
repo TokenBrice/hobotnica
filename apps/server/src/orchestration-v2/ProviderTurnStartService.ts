@@ -41,6 +41,7 @@ import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
 } from "./Adapters/ClaudeAdapterV2.ts";
+import { TaskFolderStore } from "../workspace/TaskFolderStore.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -364,6 +365,7 @@ export const layer: Layer.Layer<
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const projects = yield* ProjectService.ProjectService;
+    const taskFolders = Option.getOrUndefined(yield* Effect.serviceOption(TaskFolderStore));
     const matchedRosterContext = yield* makeMatchedRosterContext;
     const setupScripts = yield* WorktreeSetupRunner.WorktreeSetupRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
@@ -2588,11 +2590,26 @@ export const layer: Layer.Layer<
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
           const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
-          const cwd =
-            thread.worktreePath ??
-            (yield* projects
-              .getById(thread.projectId, { includeDeleted: true })
-              .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
+          const project =
+            thread.worktreePath !== null && taskFolders === undefined
+              ? undefined
+              : Option.getOrUndefined(
+                  yield* projects.getById(thread.projectId, { includeDeleted: true }),
+                );
+          const cwd = thread.worktreePath ?? project?.workspaceRoot;
+          const taskFolder =
+            cwd === undefined || thread.worktreePath === null || taskFolders === undefined
+              ? null
+              : yield* taskFolders.findContaining(cwd);
+          const roots =
+            cwd === undefined
+              ? []
+              : [
+                  path.resolve(cwd),
+                  ...(taskFolder === null
+                    ? (project?.trackedFolders?.map(({ path }) => path) ?? [])
+                    : taskFolder.repositories.map(({ worktreePath }) => worktreePath)),
+                ];
           // Settling a turn a restart cut off changes what a start reads, so it starts once more.
           const startSettled = start(input, captureStartingRun).pipe(
             Effect.filterOrElse(
@@ -2606,7 +2623,7 @@ export const layer: Layer.Layer<
             : withTurnStartReservation(
                 fileSystem,
                 path,
-                path.resolve(cwd),
+                roots,
                 thread.worktreePath === null
                   ? startSettled
                   : withWorkspaceLease(path.resolve(thread.worktreePath), startSettled),

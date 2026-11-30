@@ -693,7 +693,7 @@ it.effect.each(["failure", "interrupt"] as const)(
 
 it.effect.each([
   { stop: "before git restore spawns", gate: "restore", index: "staged", file: "later\n" },
-  { stop: "after git restore ran", gate: "clean", index: "head", file: "unstaged\n" },
+  { stop: "after git restore ran", gate: "--others", index: "head", file: "unstaged\n" },
 ] as const)(
   "checkpoint restore interrupted $stop leaves the $index index",
   ({ gate, index, file }) =>
@@ -2681,7 +2681,7 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
         yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }),
       );
       assert.strictEqual(yield* fileSystem.readFileString(path.join(cwd, "ignored.txt")), "keep\n");
-      assert.isFalse(yield* fileSystem.exists(path.join(cwd, "untracked")));
+      assert.deepEqual(yield* fileSystem.readDirectory(path.join(cwd, "untracked")), []);
       if (nested) {
         assert.strictEqual(
           yield* fileSystem.readFileString(path.join(root, "outside.txt")),
@@ -3531,5 +3531,69 @@ it.effect("finds populated submodules as separate repositories", () =>
     assert.include(yield* lsTree(root.cwd, snapshots[0].indexTreeOid), "modules/child");
     assert.notInclude(yield* lsTree(root.cwd, snapshots[0].worktreeTreeOid), "modules/child");
     assert.include(yield* lsTree(child.cwd, snapshots[1].worktreeTreeOid), "edited");
+  }).pipe(Effect.provide(layerGitContract)),
+);
+
+it.effect("restores a recorded index and working tree while checking each changed preimage", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-managed-restore-" });
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { turnCheckpoints } = driver;
+    const put = (file: string, text: string) => fs.writeFileString(path.join(cwd, file), text);
+    const git = (args: ReadonlyArray<string>) => runGit(cwd, args);
+    yield* git(["init", "-b", "turn"]);
+    yield* put(".gitignore", "*.ignored\n");
+    yield* put("file", "base\n");
+    yield* git(["add", "."]);
+    yield* git([
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "base",
+    ]);
+    yield* put("file", "saved index\n");
+    yield* git(["add", "file"]);
+    yield* put("file", "saved working\n");
+    yield* put("saved", "saved untracked\n");
+    const repository = (yield* turnCheckpoints.repository(cwd))!;
+    const capture = () => turnCheckpoints.capture({ repository, cacheRef: "", excludePaths: [] });
+    const target = yield* capture();
+    yield* put("file", "later index\n");
+    yield* git(["add", "file"]);
+    yield* put("file", "later working\n");
+    yield* put("extra", "remove this file\n");
+    yield* put("keep.ignored", "keep this file\n");
+    const preimage = yield* capture();
+    yield* put("extra", "edited since the backup\n");
+    assert.isTrue(
+      yield* turnCheckpoints.restore({ repository, preimage, target }).pipe(Effect.isFailure),
+    );
+    assert.equal(yield* fs.readFileString(path.join(cwd, "file")), "later working\n");
+    yield* put("extra", "remove this file\n");
+    yield* turnCheckpoints.restore({ repository, preimage, target });
+    assert.deepEqual(yield* capture(), target);
+    assert.isFalse(yield* fs.exists(path.join(cwd, "extra")));
+    assert.equal(yield* fs.readFileString(path.join(cwd, "keep.ignored")), "keep this file\n");
+    const base = yield* fs.makeTempDirectoryScoped();
+    const fork = path.join(base, "isolated");
+    const checkout = yield* turnCheckpoints.forkWorktree(repository, fork, target.headOid!);
+    const forkCapture = () =>
+      turnCheckpoints.capture({ repository: checkout, cacheRef: "", excludePaths: [] });
+    const detachedTarget = { ...target, headRef: null };
+    yield* turnCheckpoints.restore({
+      repository: checkout,
+      preimage: yield* forkCapture(),
+      target: detachedTarget,
+    });
+    assert.deepEqual(yield* forkCapture(), detachedTarget);
+    yield* fs.writeFileString(path.join(fork, "file"), "fork edit\n");
+    assert.deepEqual(yield* capture(), target);
+    yield* turnCheckpoints.removeForkWorktree(repository, fork, target.headOid!);
+    assert.isFalse(yield* fs.exists(fork));
   }).pipe(Effect.provide(layerGitContract)),
 );

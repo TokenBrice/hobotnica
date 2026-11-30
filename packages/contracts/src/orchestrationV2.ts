@@ -518,12 +518,34 @@ export const TurnCheckpointSummary = Schema.Struct({
 });
 export type TurnCheckpointSummary = typeof TurnCheckpointSummary.Type;
 
-const CheckpointOperation = Schema.Struct({
+export const CheckpointPhase = Schema.Literals([
+  "requested",
+  "prepared",
+  "provider_in_flight",
+  "provider_applied",
+  "restoring",
+  "completed",
+  "failed",
+  "repair_required",
+]);
+export type CheckpointPhase = typeof CheckpointPhase.Type;
+
+export const CheckpointRequest = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("rewind"), runId: RunId, expectedLatestRunId: RunId }),
+  Schema.Struct({ type: Schema.Literal("fork"), runId: RunId, targetThreadId: ThreadId }),
+  Schema.Struct({ type: Schema.Literal("restore_green"), expectedResultId: TrimmedNonEmptyString }),
+]);
+export type CheckpointRequest = typeof CheckpointRequest.Type;
+
+export const CheckpointOperation = Schema.Struct({
   requestId: Schema.String,
-  kind: Schema.Literals(["rollback", "restore"]),
-  phase: Schema.Literals(["pending", "running", "completed", "failed"]),
+  kind: Schema.Literals(["rollback", "restore", "rewind", "fork", "restore_green"]),
+  phase: Schema.Union([CheckpointPhase, Schema.Literals(["pending", "running"])]),
   targetId: Schema.String,
-  failureCode: Schema.optional(Schema.Literals(["unavailable", "conflict", "failed"])),
+  failureCode: Schema.optional(
+    Schema.Literals(["unavailable", "conflict", "failed", "fork_available"]),
+  ),
+  detail: Schema.optional(Schema.String),
 });
 
 const RunCheckpointUpdated = Schema.Struct({ runId: RunId, checkpoint: TurnCheckpointSummary });
@@ -1166,6 +1188,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "failed",
     "cancelled",
     "interrupted",
+    "rolled_back",
   ]),
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
@@ -3950,7 +3973,17 @@ export function isPublicOrchestrationV2CommandType(
   return PUBLIC_ORCHESTRATION_V2_COMMAND_TYPE_SET.has(type);
 }
 
+export const CheckpointWorkspaceOverride = Schema.Struct({
+  worktreePath: TrimmedNonEmptyString,
+  branch: Schema.NullOr(GitRefName),
+});
+export type CheckpointWorkspaceOverride = typeof CheckpointWorkspaceOverride.Type;
+
 export const OrchestrationV2Command = Schema.Union([
+  ThreadForkCommand.mapFields((fields) => ({
+    ...fields,
+    workspaceOverride: Schema.optional(CheckpointWorkspaceOverride),
+  })),
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
     commandId: CommandId,
@@ -4141,7 +4174,6 @@ export const OrchestrationV2Command = Schema.Union([
   QueuedRunEditCommand,
   RuntimeRequestRespondCommand,
   ThreadUserInputDismissCommand,
-  ThreadForkCommand,
   Schema.Struct({
     type: Schema.Literal("thread.merge_back"),
     ...OrchestrationV2CreationFields,
@@ -4220,6 +4252,23 @@ export type QuotaSwitchInput = typeof QuotaSwitchInput.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("thread.checkpoint.request"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    operation: Schema.Union([
+      CheckpointRequest,
+      Schema.Struct({ type: Schema.Literal("resume"), requestId: CommandId }),
+    ]),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.checkpoint.advance"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: CommandId,
+    expectedPhase: CheckpointPhase,
+    phase: CheckpointPhase,
+  }),
   InternalMessageDispatchCommand,
   Schema.Struct({
     type: Schema.Literal("thread.quota.switch"),

@@ -220,6 +220,7 @@ function subagentStatusRank(status: OrchestrationV2Subagent["status"]): number {
     case "completed":
     case "failed":
     case "cancelled":
+    case "rolled_back":
     case "interrupted":
       return 2;
   }
@@ -262,6 +263,7 @@ function mapSubagentStatusToPhase(
     case "failed":
       return "failed";
     case "cancelled":
+    case "rolled_back":
     case "interrupted":
       return "interrupted";
   }

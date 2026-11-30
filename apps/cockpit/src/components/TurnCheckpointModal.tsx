@@ -1,7 +1,13 @@
-import type { WireTurnDiffInput, WireTurnDiffResult } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireTurnDiffInput,
+  WireTurnDiffResult,
+  WireWsUnaryRpcMap,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { X } from "lucide-react";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 
+import { newClientId } from "../state/cockpitHelpers.ts";
+import { CockpitRpcError } from "../wire/rpcClient.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { retryableLazy } from "./PanelErrorBoundary.tsx";
@@ -37,6 +43,131 @@ function useTurnDiff(input: WireTurnDiffInput | null) {
   }, [fetchTurnDiff, input]);
 
   return load?.input === input ? load : null;
+}
+
+type CheckpointAction = WireWsUnaryRpcMap["threads.applyCheckpoint"]["payload"]["operation"];
+
+function CheckpointControls({
+  target,
+}: {
+  readonly target: Pick<WireTurnDiffInput, "threadId" | "runId">;
+}) {
+  const shell = useCockpitStore((state) => state.shell.threadsById[target.threadId]);
+  const projection = useCockpitStore((state) =>
+    state.activeThread.threadId === target.threadId ? state.activeThread.projection : null,
+  );
+  const operation = projection?.thread.checkpointOperation ?? shell?.checkpointOperation;
+  const selected = projection?.runs.find((run) => run.id === target.runId);
+  const latest = projection?.runs
+    .filter(
+      (run) =>
+        run.status !== "queued" &&
+        run.status !== "rolled_back" &&
+        (run.status !== "cancelled" || run.startedAt !== null),
+    )
+    .reduce<typeof selected>(
+      (newest, run) =>
+        newest === undefined ||
+        (run.completedAt ?? "") > (newest.completedAt ?? "") ||
+        (run.completedAt === newest.completedAt && run.ordinal > newest.ordinal)
+          ? run
+          : newest,
+      undefined,
+    );
+  const session = projection?.providerSessions.find(
+    ({ providerInstanceId }) => providerInstanceId === projection.thread.providerInstanceId,
+  );
+  const [pending, setPending] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [refusal, setRefusal] = useState<{ readonly message: string; readonly fork: boolean }>();
+  const current = operation?.targetId === target.runId ? operation : undefined;
+  const running =
+    operation != null && operation.phase !== "completed" && operation.phase !== "failed";
+  const canFork =
+    refusal?.fork ||
+    current?.failureCode === "fork_available" ||
+    session?.capabilities.checkpointing.providerCanRollbackConversation === false;
+  const latestRunId = latest?.id ?? shell?.latestRunId;
+  const busy =
+    shell?.activeRunId != null ||
+    projection?.runs.some((run) => run.completedAt === null || run.checkpoint?.state === "pending");
+  const run = (action: CheckpointAction) => {
+    setPending(true);
+    setConfirming(false);
+    setRefusal(undefined);
+    void useCockpitStore
+      .getState()
+      .applyCheckpoint({
+        ...target,
+        commandId: newClientId("checkpoint"),
+        operation: action,
+      })
+      .catch((cause: unknown) => {
+        const raw =
+          cause instanceof CockpitRpcError
+            ? (cause.rawError as { readonly detail?: string; readonly code?: string } | undefined)
+            : undefined;
+        setRefusal({
+          message:
+            raw?.detail ?? (cause instanceof Error ? cause.message : "Checkpoint request failed."),
+          fork: raw?.code === "fork_available",
+        });
+      })
+      .finally(() => setPending(false));
+  };
+
+  return (
+    <div className="space-y-2">
+      {current !== undefined ? (
+        <p role="status">
+          {current.detail ??
+            (current.phase === "completed"
+              ? "Checkpoint operation completed."
+              : current.phase === "failed"
+                ? "Checkpoint operation failed."
+                : current.phase === "repair_required"
+                  ? "Checkout repair required."
+                  : "Applying checkpoint...")}
+        </p>
+      ) : null}
+      {refusal ? <p role="alert">{refusal.message}</p> : null}
+      {confirming ? (
+        <p role="note">
+          Rewind restores the workspace and conversation to before this turn.
+          {selected?.checkpoint?.sharedCheckoutOverlap
+            ? " This shared checkout was used by other threads. Their workspace changes may be included."
+            : ""}
+        </p>
+      ) : null}
+      {current?.phase === "repair_required" ? (
+        <button
+          type="button"
+          disabled={pending}
+          className="rounded-full bg-[var(--surface-hover)] px-2 py-0.5"
+          onClick={() => run({ type: "resume", requestId: current.requestId })}
+        >
+          Resume checkpoint repair
+        </button>
+      ) : selected?.checkpoint?.state === "ready" &&
+        selected.status !== "rolled_back" &&
+        !running ? (
+        <button
+          type="button"
+          disabled={pending || (!canFork && (busy || latestRunId == null))}
+          className="rounded-full bg-[var(--surface-hover)] px-2 py-0.5"
+          onClick={() => {
+            if (canFork)
+              run({ type: "fork", runId: target.runId, targetThreadId: newClientId("thread") });
+            else if (confirming && latestRunId != null)
+              run({ type: "rewind", runId: target.runId, expectedLatestRunId: latestRunId });
+            else setConfirming(true);
+          }}
+        >
+          {canFork ? "Fork thread at checkpoint" : confirming ? "Confirm rewind" : "Rewind to here"}
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 export function TurnCheckpointModal({
@@ -103,6 +234,7 @@ export function TurnCheckpointModal({
           </button>
         </header>
         <div className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto p-4 text-xs">
+          <CheckpointControls key={`${target.threadId}:${target.runId}`} target={target} />
           {overview?.result ? (
             <label className="flex items-center gap-2">
               Repository
