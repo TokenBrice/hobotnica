@@ -5,7 +5,7 @@ import {
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION,
   bootstrapLocalAuth,
-  extractNonceFromHash,
+  consumeLaunchFragment,
   fetchAuthSession,
   fetchShellSnapshot,
   fetchThreadHistory,
@@ -22,11 +22,14 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("httpClient", () => {
-  it("extracts launch nonce from hash fragments", () => {
-    expect(extractNonceFromHash("#nonce=abc_123-XYZ")).toBe("abc_123-XYZ");
-    expect(extractNonceFromHash("#foo=1&nonce=tok99")).toBe("tok99");
-    expect(extractNonceFromHash("#other=1")).toBeNull();
-    expect(extractNonceFromHash("")).toBeNull();
+  it("consumes a nonce-free warm link and preserves unrelated fragment fields", () => {
+    const replaceState = vi.fn();
+    const launch = consumeLaunchFragment({
+      locationObj: { pathname: "/", search: "", hash: "#section&thread=task%3Achild&foo=a%20b" },
+      historyObj: { replaceState },
+    });
+    expect(launch).toEqual({ nonce: null, threadId: "task:child" });
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/#section&foo=a%20b");
   });
 
   it("rejects an unexpected compacted thread history page", async () => {
@@ -54,12 +57,12 @@ describe("httpClient", () => {
     const locationObj = {
       pathname: "/threads/t-1",
       search: "?tab=active",
-      hash: "#nonce=secret-launch-nonce",
+      hash: "#nonce=secret-launch-nonce&thread=delegated%3Achild%253Aencoded&section",
     };
     const historyObj = {
       replaceState: vi.fn((_data: unknown, _unused: string, url?: string | URL | null) => {
         events.push(`replaceState:${String(url)}`);
-        locationObj.hash = "";
+        locationObj.hash = "#section";
       }),
     };
 
@@ -70,7 +73,7 @@ describe("httpClient", () => {
       calls.push({ url, init });
       if (init?.method === "POST") {
         // Hash must already be cleared before the POST even executes.
-        expect(locationObj.hash).toBe("");
+        expect(locationObj.hash).toBe("#section");
         return jsonResponse({ authenticated: true, mode: "local", environmentId: "env-1" });
       }
       return jsonResponse({ authenticated: true, mode: "local", environmentId: "env-1" });
@@ -78,9 +81,14 @@ describe("httpClient", () => {
 
     const session = await bootstrapLocalAuth({ fetchImpl, locationObj, historyObj });
 
-    expect(session).toEqual({ authenticated: true, mode: "local", environmentId: "env-1" });
+    expect(session).toEqual({
+      authenticated: true,
+      mode: "local",
+      environmentId: "env-1",
+      pendingThreadId: "delegated:child%3Aencoded",
+    });
     expect(events).toEqual([
-      "replaceState:/threads/t-1?tab=active",
+      "replaceState:/threads/t-1?tab=active#section",
       "fetch:POST:/api/auth/session",
       "fetch:GET:/api/auth/session",
     ]);

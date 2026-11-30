@@ -1,4 +1,5 @@
 import * as Console from "effect/Console";
+import { ThreadId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -42,11 +43,12 @@ const printFlag = Flag.Boolean("print").pipe(
 export const openCommand = Command.make("open", {
   ...authLocationFlags,
   print: printFlag,
+  thread: Flag.String("thread").pipe(Flag.withSchema(ThreadId), Flag.optional),
 }).pipe(
   Command.withDescription(
     "Mint a fresh single-use launch URL for the running Hobotnica server and open it in your browser.",
   ),
-  Command.withHandler(({ baseDir, devUrl, print }) =>
+  Command.withHandler(({ baseDir, devUrl, print, thread }) =>
     Effect.gen(function* () {
       const logLevel = yield* GlobalFlag.LogLevel;
       const config = yield* resolveCliAuthConfig({ baseDir, devUrl }, logLevel, {
@@ -62,9 +64,16 @@ export const openCommand = Command.make("open", {
 
         const origin = runtimeState.value.origin;
         const client = yield* serverClient(runtimeState.value, config.serverRuntimeStatePath);
-        const { launchUrl } = yield* client.auth
+        const result = yield* client.auth
           .createLaunchNonce({ headers: {} })
           .pipe(Effect.mapError((cause) => new OpenLaunchNonceError({ origin, cause })));
+        const url = new URL(result.launchUrl);
+        if (Option.isSome(thread)) {
+          const fragment = new URLSearchParams(url.hash.slice(1));
+          fragment.set("thread", thread.value);
+          url.hash = fragment.toString();
+        }
+        const launchUrl = url.href;
 
         if (print) {
           yield* Console.log(launchUrl);

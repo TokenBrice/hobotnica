@@ -239,13 +239,17 @@ function makeCmd(
   };
 }
 
-function makeLaunchHarness() {
+function makeLaunchHarness(pendingThreadId?: string) {
   const storage = makeMemoryStorage();
   const sockets: FakeWebSocket[] = [];
   const createStore = () =>
     createCockpitStore({
       storage,
-      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+      bootstrapLocalAuth: async () => ({
+        authenticated: true,
+        mode: "local",
+        ...(pendingThreadId === undefined ? {} : { pendingThreadId }),
+      }),
       fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
       setDocumentTitle: vi.fn(),
       createRpcClient: (options) =>
@@ -3884,6 +3888,57 @@ describe("cockpitStore", () => {
     ).toBe(true);
     expect(store.getState().projectClonesById).toEqual({});
     expect(store.getState().providerAuthByInstanceId).toEqual({});
+  });
+
+  it("waits for the authenticated shell and opens the oldest attention card on a warm link", async () => {
+    const { createStore, initialize } = makeLaunchHarness("cold");
+    const store = createStore();
+    const ws = await initialize(store);
+    expect(store.getState().activeThreadId).toBeNull();
+    const request = ws.findRequests("orchestration.subscribeShell")[0]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: request.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 10,
+            projects: [],
+            threads: [
+              makeThreadShell("cold"),
+              makeThreadShell("review:seat", {
+                pendingOperatorActions: [
+                  {
+                    id: "new",
+                    kind: "approval",
+                    summary: "New",
+                    createdAt: "2026-04-11T12:00:00Z",
+                  },
+                  {
+                    id: "old",
+                    kind: "approval",
+                    summary: "Old",
+                    createdAt: "2026-04-11T11:00:00Z",
+                  },
+                ],
+              }),
+            ],
+            archivedThreads: [],
+          },
+        },
+        { kind: "synchronized" },
+      ],
+    });
+    expect(store.getState().activeThreadId).toBe("cold");
+    expect(store.getState().attentionReturnPoint).toBeNull();
+
+    store.getState().openThreadLink("review:seat");
+    expect(store.getState().activeThreadId).toBe("review:seat");
+    expect(store.getState().focusNeedsYouTarget.requestId).toBe("old");
+    expect(store.getState().attentionReturnPoint?.threadId).toBe("cold");
+    store.getState().reset();
   });
 
   it("keeps a primary approval actionable after eight older questions fill the shell summaries", () => {

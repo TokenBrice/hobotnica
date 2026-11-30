@@ -2,7 +2,7 @@ mod config;
 
 use config::{
     encode_uri_component, is_local_fallback, is_loopback_host, is_same_app_origin, needs_launch,
-    recovery_target, url_origin_root, DesktopConfig, EnvSnapshot,
+    recovery_target, url_origin_root, with_thread_fragment, DesktopConfig, EnvSnapshot,
 };
 use std::fs;
 use std::io::Read;
@@ -232,10 +232,36 @@ struct LaunchRecovery {
     config: DesktopConfig,
     env: EnvSnapshot,
     initial_launch: Mutex<Option<Url>>,
+    pending_thread: Arc<Mutex<Option<String>>>,
+    verified_origin: Mutex<Option<url::Origin>>,
     server: Mutex<ServerRecovery>,
     pending: AtomicBool,
     #[cfg(target_os = "linux")]
     replacement: Arc<Mutex<Option<Command>>>,
+}
+
+fn thread_argument(mut args: impl Iterator<Item = String>) -> Option<String> {
+    args.find(|arg| arg == "--thread")?;
+    args.next()
+        .filter(|arg| !arg.trim().is_empty() && !arg.starts_with("--"))
+}
+
+#[cfg(target_os = "linux")]
+fn instance_bus_id(config: &DesktopConfig) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut hash = DefaultHasher::new();
+    for path in [&config.hobotnica_home, &config.webview_data_dir] {
+        fs::canonicalize(path)
+            .unwrap_or_else(|_| path.clone())
+            .hash(&mut hash);
+    }
+    let mut origin = url_origin_root(&config.base_url);
+    if matches!(origin.host_str(), Some("localhost" | "[::1]")) {
+        origin.set_host(Some("127.0.0.1")).unwrap();
+    }
+    origin.origin().hash(&mut hash);
+    format!("io.hobotnica.desktop.Profile{:016x}", hash.finish())
 }
 
 fn monitors_server_restart(url: &Url) -> bool {
@@ -291,6 +317,33 @@ impl LaunchRecovery {
                                 || boot.is_some()),
                         boot,
                     );
+                }
+                drop(server);
+                if ready && recovery.pending_thread.lock().unwrap().is_some() {
+                    let main_window = window.clone();
+                    let main_recovery = Arc::clone(&recovery);
+                    if window
+                        .run_on_main_thread(move || {
+                            let mut pending = main_recovery.pending_thread.lock().unwrap();
+                            if let (Some(thread), Ok(current)) =
+                                (pending.as_ref(), main_window.url())
+                            {
+                                if main_recovery.verified_origin.lock().unwrap().as_ref()
+                                    == Some(&current.origin())
+                                    && config::launch_nonce(&current).is_none()
+                                {
+                                    let target = with_thread_fragment(current, thread, false);
+                                    if main_window.navigate(target).is_ok() {
+                                        pending.take();
+                                    }
+                                }
+                            }
+                            main_recovery.pending.store(false, Ordering::Release);
+                        })
+                        .is_ok()
+                    {
+                        return;
+                    }
                 }
                 recovery.pending.store(false, Ordering::Release);
                 return;
@@ -354,12 +407,20 @@ impl LaunchRecovery {
                             target.set_fragment(route.fragment());
                             #[cfg(target_os = "linux")]
                             if let Some(path) = replacement {
-                                *main_recovery.replacement.lock().unwrap() =
-                                    Some(replacement_command(&path, &target));
+                                let mut command = replacement_command(&path, &target);
+                                if let Some(thread) = main_recovery.pending_thread.lock().unwrap().as_ref() {
+                                    command.args(["--thread", thread]);
+                                }
+                                *main_recovery.replacement.lock().unwrap() = Some(command);
                                 main_window.app_handle().exit(0);
                                 return;
                             }
                             target.set_fragment(launch.fragment());
+                            let mut pending = main_recovery.pending_thread.lock().unwrap();
+                            if let Some(thread) = pending.as_ref() {
+                                target = with_thread_fragment(target, thread, true);
+                            }
+                            let origin = target.origin();
                             let navigation = if restarted
                                 && current.as_ref().is_some_and(|url| {
                                     url.scheme() == target.scheme() && url.origin() == target.origin()
@@ -375,6 +436,8 @@ impl LaunchRecovery {
                                 main_window.navigate(target)
                             };
                             if navigation.is_ok() {
+                                *main_recovery.verified_origin.lock().unwrap() = Some(origin);
+                                pending.take();
                                 main_recovery.initial_launch.lock().unwrap().take();
                             }
                         } else if let Some(mut url) = current.filter(is_connecting_fallback) {
@@ -854,8 +917,16 @@ fn main() {
     #[cfg(target_os = "linux")]
     let setup_replacement = Arc::clone(&replacement);
 
-    let app_result = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let pending_thread = Arc::new(Mutex::new(thread_argument(std::env::args().skip(1))));
+    #[cfg(target_os = "linux")]
+    let forwarded_thread = Arc::clone(&pending_thread);
+    let single_instance =
+        tauri_plugin_single_instance::Builder::new().callback(move |app, _args, _cwd| {
+            // Linux forwards on the bus name bound to this profile and origin.
+            #[cfg(target_os = "linux")]
+            if let Some(thread) = thread_argument(_args.into_iter().skip(1)) {
+                *forwarded_thread.lock().unwrap() = Some(thread);
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
@@ -864,7 +935,12 @@ fn main() {
                     recovery.inner().try_launch(&window, true);
                 }
             }
-        }))
+        });
+    #[cfg(target_os = "linux")]
+    let single_instance = single_instance.dbus_id(instance_bus_id(&config));
+
+    let app_result = tauri::Builder::default()
+        .plugin(single_instance.build())
         .setup(move |app| {
             let mut config = config;
             ensure_private_dir(&config.webview_data_dir)?;
@@ -876,6 +952,8 @@ fn main() {
                 WebviewUrl::App(format!("index.html?reason=connecting&target={encoded}").into());
             let recovery = Arc::new(LaunchRecovery {
                 initial_launch: Mutex::new(config.initial_launch_url.take()),
+                pending_thread,
+                verified_origin: Mutex::new(None),
                 server: Mutex::new(ServerRecovery::default()),
                 pending: AtomicBool::new(false),
                 #[cfg(target_os = "linux")]
@@ -956,6 +1034,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cold_and_warm_thread_launches_encode_the_same_id() {
+        let id = "delegate:parent%3Achild + detail";
+        assert_eq!(
+            thread_argument(["--thread".to_string(), id.to_string()].into_iter()).as_deref(),
+            Some(id)
+        );
+        assert!(thread_argument(["--thread".to_string()].into_iter()).is_none());
+        let cold = Url::parse("http://127.0.0.1:3873/?tab=active#nonce=secret").unwrap();
+        let cold_target = with_thread_fragment(cold.clone(), id, true);
+        assert_eq!(
+            cold_target.fragment().unwrap(),
+            "nonce=secret&thread=delegate%3Aparent%253Achild+%2B+detail"
+        );
+        let warm_target = with_thread_fragment(cold.clone(), id, false);
+        assert_eq!(warm_target.origin(), cold.origin());
+        assert_eq!(warm_target.query(), cold.query());
+        assert_eq!(
+            warm_target.fragment().unwrap(),
+            "thread=delegate%3Aparent%253Achild+%2B+detail"
+        );
+    }
+
+    #[test]
     fn detects_restart_only_after_http_is_ready() {
         let mut recovery = ServerRecovery::default();
         let boot = |pid| Some((pid, format!("start-{pid}")));
@@ -1026,6 +1127,34 @@ mod tests {
 
         fn test_dir() -> PathBuf {
             glib::mkdtemp(std::env::temp_dir().join("hobotnica-desktop-XXXXXX")).unwrap()
+        }
+
+        #[test]
+        fn single_instance_bus_is_bound_to_profile_and_origin() {
+            let home = test_dir();
+            let mut env = EnvSnapshot {
+                home: Some(home.as_os_str().to_owned()),
+                hobotnica_url: Some("http://127.0.0.1:3873/".into()),
+                ..EnvSnapshot::default()
+            };
+            let installed = instance_bus_id(&DesktopConfig::from_snapshot(&env).unwrap());
+            env.hobotnica_url = Some("http://localhost:3873/?tab=active".into());
+            assert_eq!(
+                installed,
+                instance_bus_id(&DesktopConfig::from_snapshot(&env).unwrap())
+            );
+            env.hobotnica_url = Some("http://127.0.0.1:5833/".into());
+            assert_ne!(
+                installed,
+                instance_bus_id(&DesktopConfig::from_snapshot(&env).unwrap())
+            );
+            env.hobotnica_url = Some("http://127.0.0.1:3873/".into());
+            env.hobotnica_home = Some(home.join("dev").to_string_lossy().into_owned());
+            assert_ne!(
+                installed,
+                instance_bus_id(&DesktopConfig::from_snapshot(&env).unwrap())
+            );
+            fs::remove_dir_all(home).unwrap();
         }
 
         #[test]

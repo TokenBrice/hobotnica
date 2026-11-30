@@ -6,6 +6,7 @@ import type {
   WireLocalAuthSessionState,
   WireOrchestrationV2CompactedThreadHistoryPage,
   WireOrchestrationV2ShellHttpResponse,
+  WireOrchestrationV2ThreadBoundedSnapshot,
   WireOrchestrationV2ThreadHistoryPage,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
@@ -121,12 +122,24 @@ async function fetchJson<T>(
   return (await response.json()) as T;
 }
 
-export function extractNonceFromHash(hash: string): string | null {
-  if (!hash || hash.length <= 1) return null;
-  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
-  const params = new URLSearchParams(raw);
-  const nonce = params.get("nonce")?.trim();
-  return nonce && nonce.length > 0 ? nonce : null;
+export function consumeLaunchFragment(options?: BootstrapLocalAuthOptions) {
+  const loc = options?.locationObj ?? globalThis.window?.location;
+  const hist = options?.historyObj ?? globalThis.window?.history;
+  const parts = (loc?.hash ?? "").slice(1).split("&");
+  const params = new URLSearchParams(loc?.hash.slice(1));
+  if (loc && (params.has("nonce") || params.has("thread"))) {
+    const remaining = parts
+      .filter((part) => {
+        const entry = new URLSearchParams(part);
+        return !entry.has("nonce") && !entry.has("thread");
+      })
+      .join("&");
+    hist?.replaceState(null, "", `${loc.pathname}${loc.search}${remaining ? `#${remaining}` : ""}`);
+  }
+  return {
+    nonce: params.get("nonce")?.trim() || null,
+    threadId: params.get("thread")?.trim() || null,
+  };
 }
 
 export async function fetchAuthSession(
@@ -141,14 +154,10 @@ export async function fetchAuthSession(
 
 export async function bootstrapLocalAuth(
   options?: BootstrapLocalAuthOptions,
-): Promise<WireLocalAuthSessionState> {
-  const loc = options?.locationObj ?? globalThis.window?.location;
-  const hist = options?.historyObj ?? globalThis.window?.history;
-  const nonce = loc ? extractNonceFromHash(loc.hash) : null;
+): Promise<WireLocalAuthSessionState & { readonly pendingThreadId?: string }> {
+  const { nonce, threadId } = consumeLaunchFragment(options);
 
-  if (nonce !== null && loc) {
-    // Scrub the launch nonce synchronously before awaiting network I/O so it never lingers in URL/history.
-    hist?.replaceState(null, "", `${loc.pathname}${loc.search}`);
+  if (nonce !== null) {
     try {
       await fetchJson<WireLocalAuthCreateSessionResult>(
         "/api/auth/session",
@@ -166,7 +175,8 @@ export async function bootstrapLocalAuth(
     }
   }
 
-  return await fetchAuthSession(options);
+  const session = await fetchAuthSession(options);
+  return threadId === null ? session : { ...session, pendingThreadId: threadId };
 }
 
 export async function signInWithToken(
@@ -219,6 +229,13 @@ export async function fetchShellSnapshot(
       },
     },
     options,
+  );
+}
+
+export function fetchBoundedThreadSnapshot(threadId: string) {
+  return fetchJson<WireOrchestrationV2ThreadBoundedSnapshot>(
+    `/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded?deferWork=1`,
+    { method: "GET", headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION } },
   );
 }
 

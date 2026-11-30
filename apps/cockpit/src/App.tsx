@@ -17,6 +17,7 @@ import {
   type RefObject,
 } from "react";
 
+import { consumeLaunchFragment } from "./wire/httpClient.ts";
 import { AppStatusBanner } from "./components/AppStatusBanner.tsx";
 import { AuthGate } from "./components/AuthGate.tsx";
 import type { ComposerSubmitPayload } from "./components/Composer.tsx";
@@ -320,6 +321,16 @@ function CockpitWorkspace() {
         textarea.focus();
       }
     }, 0);
+  }, []);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribes to warm desktop launch fragments while the Cockpit is mounted
+  useEffect(() => {
+    const onHashChange = () => {
+      const { nonce, threadId } = consumeLaunchFragment();
+      if (nonce === null && threadId !== null) useCockpitStore.getState().openThreadLink(threadId);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prefetches the lazy stream column once authenticated with an active thread so it overlaps WS hydration

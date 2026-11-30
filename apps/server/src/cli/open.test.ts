@@ -160,8 +160,11 @@ describe("hobotnica open", () => {
             launchBrowser: (target) => Effect.sync(() => void launchedUrls.push(target)),
           });
 
+          const threadId = "delegated:" + "parent:wave:child%3A".repeat(20);
           yield* Command.runWith(openCommand, { version: "0.0.0" })([
             "--print",
+            "--thread",
+            threadId,
             "--base-dir",
             baseDir,
           ]).pipe(
@@ -178,12 +181,14 @@ describe("hobotnica open", () => {
           const printedLines = yield* TestConsole.logLines;
           const printedUrl = String(printedLines.at(-1));
           expect(printedUrl).toMatch(
-            new RegExp(`^http://127\\.0\\.0\\.1:${port}/#nonce=[A-Za-z0-9_-]+$`),
+            new RegExp(`^http://127\\.0\\.0\\.1:${port}/#nonce=[A-Za-z0-9_-]+&thread=delegated%3A`),
           );
           expect(launchedUrls).toEqual([]);
 
           // Verify the minted nonce exchanges cleanly for a browser session cookie.
-          const nonce = new URLSearchParams(new URL(printedUrl).hash.slice(1)).get("nonce");
+          const fragment = new URLSearchParams(new URL(printedUrl).hash.slice(1));
+          expect(fragment.get("thread")).toBe(threadId);
+          const nonce = fragment.get("nonce");
           expect(nonce).toBeTruthy();
           const httpClient = yield* HttpClient.HttpClient.pipe(
             Effect.provide(FetchHttpClient.layer),

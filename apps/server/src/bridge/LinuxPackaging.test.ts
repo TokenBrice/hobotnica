@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- validates Linux shell scripts with bash -n and dry-run execution in an isolated temp HOME.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -163,7 +164,9 @@ describe("Linux production cutover packaging", () => {
             "const idx = args.indexOf('--base-dir');",
             "const baseDir = idx >= 0 ? args[idx + 1] : '';",
             `if (args[0] === 'open' && args.includes('--print') && baseDir === ${JSON.stringify(customDataHome)}) {`,
-            "  console.log('http://127.0.0.1:3873/#nonce=TESTNONCE');",
+            "  const params = new URLSearchParams({ nonce: 'TESTNONCE' });",
+            "  if (args.includes('--thread')) params.set('thread', args[args.indexOf('--thread') + 1]);",
+            "  console.log('http://127.0.0.1:3873/#' + params);",
             "} else {",
             "  process.exit(2);",
             "}",
@@ -268,6 +271,45 @@ describe("Linux production cutover packaging", () => {
         expect(noWaylandArgs).toContain("--new-window");
         expect(noWaylandArgs).not.toContain("--ozone-platform=wayland");
         expect(noWaylandArgs).not.toContain("--ozone-platform=x11");
+
+        const runtimeDir = NodePath.join(tempRoot, "runtime");
+        const presenceDir = NodePath.join(runtimeDir, "hobotnica");
+        const stateDir = NodePath.join(customDataHome, "userdata");
+        NodeFS.mkdirSync(runtimeDir, { mode: 0o700 });
+        NodeFS.mkdirSync(presenceDir, { mode: 0o700 });
+        NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+        NodeFS.writeFileSync(
+          NodePath.join(stateDir, "server-runtime.json"),
+          JSON.stringify({ port: 3873, origin: "http://127.0.0.1:3873" }),
+          { mode: 0o600 },
+        );
+        const instanceId = NodeCrypto.createHash("sha256")
+          .update(stateDir)
+          .digest("hex")
+          .slice(0, 24);
+        const threadId = "delegated:child%3Aseat";
+        NodeFS.writeFileSync(
+          NodePath.join(presenceDir, `status-${instanceId}.json`),
+          JSON.stringify({ version: 1, instanceId, needsYouThreadId: threadId }),
+          { mode: 0o600 },
+        );
+        const clicked = NodeChildProcess.spawnSync(openBinPath, ["--needs-you"], {
+          cwd: tempHome,
+          env: {
+            HOME: tempHome,
+            PATH: "/usr/bin:/bin",
+            XDG_RUNTIME_DIR: runtimeDir,
+            HOBOTNICA_BROWSER_EXECUTABLE: stubBrowser,
+          },
+          encoding: "utf8",
+        });
+        expect(clicked.status, clicked.stderr).toBe(0);
+        const clickedArgs = NodeFS.readFileSync(browserArgsLog, "utf8").trim().split("\n");
+        expect(clickedArgs).toContain(
+          "--app=http://127.0.0.1:3873/#nonce=TESTNONCE&thread=delegated%3Achild%253Aseat",
+        );
+        expect(clickedArgs).not.toContain("--thread");
+        expect(clickedArgs).not.toContain("--needs-you");
 
         // 2. auto + WAYLAND_DISPLAY -> appends native Wayland flags AFTER wrapper flags.
         const launchAutoWayland = NodeChildProcess.spawnSync(openBinPath, ["--extra-flag"], {

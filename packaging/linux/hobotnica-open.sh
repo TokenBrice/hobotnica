@@ -21,6 +21,26 @@ fi
 HOBOTNICA_NODE_BIN="${HOBOTNICA_NODE_BIN:-$_default_node_bin}"
 HOBOTNICA_BIN="${HOBOTNICA_BIN:-$_default_hobotnica_bin}"
 
+THREAD_ID=""
+NEEDS_YOU=0
+PASSTHROUGH=()
+while (($#)); do
+  case "$1" in
+    --thread)
+      if [[ -z "${2:-}" || "$2" == --* ]]; then
+        printf 'Error: --thread requires a thread ID.\n' >&2
+        exit 1
+      fi
+      THREAD_ID="$2"
+      shift
+      ;;
+    --needs-you) NEEDS_YOU=1 ;;
+    *) PASSTHROUGH+=("$1") ;;
+  esac
+  shift
+done
+set -- "${PASSTHROUGH[@]}"
+
 if [[ "$HOBOTNICA_HOME" == "~" ]]; then
   HOBOTNICA_HOME="$HOME"
 elif [[ "$HOBOTNICA_HOME" == "~/"* ]]; then
@@ -140,9 +160,9 @@ mint_launch_url() {
   resolve_node_and_cli_bins
 
   if [[ -n "$RESOLVED_NODE_BIN" && -x "$RESOLVED_NODE_BIN" && -n "$RESOLVED_CLI_BIN" && -f "$RESOLVED_CLI_BIN" ]]; then
-    minted="$("$RESOLVED_NODE_BIN" "$RESOLVED_CLI_BIN" open --print --base-dir "$HOBOTNICA_HOME" 2>/dev/null | tail -n 1 || true)"
+    minted="$("$RESOLVED_NODE_BIN" "$RESOLVED_CLI_BIN" open --print --base-dir "$HOBOTNICA_HOME" "${THREAD_ARGS[@]}" 2>/dev/null | tail -n 1 || true)"
   elif command -v hobotnica >/dev/null 2>&1; then
-    minted="$(hobotnica open --print --base-dir "$HOBOTNICA_HOME" 2>/dev/null | tail -n 1 || true)"
+    minted="$(hobotnica open --print --base-dir "$HOBOTNICA_HOME" "${THREAD_ARGS[@]}" 2>/dev/null | tail -n 1 || true)"
   fi
 
   if [[ "$minted" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):([0-9]+)([/?#].*)?$ ]]; then
@@ -171,6 +191,61 @@ if ! [[ "$HOBOTNICA_PORT" =~ ^[1-9][0-9]*$ ]] || ((10#$HOBOTNICA_PORT < 1 || 10#
   printf 'Error: invalid HOBOTNICA_PORT=%s (expected 1-65535).\n' "$HOBOTNICA_PORT" >&2
   exit 1
 fi
+
+if [[ "$NEEDS_YOU" == 1 && -z "$THREAD_ID" && "${XDG_RUNTIME_DIR:-}" == /* ]]; then
+  reject_stock_t3_path XDG_RUNTIME_DIR "$XDG_RUNTIME_DIR" "$(resolve_canonical_path "$XDG_RUNTIME_DIR")"
+  resolve_node_and_cli_bins
+  if [[ -n "$RESOLVED_NODE_BIN" ]]; then
+    THREAD_ID="$("$RESOLVED_NODE_BIN" --input-type=module - "$CANONICAL_HOME" "$XDG_RUNTIME_DIR" "$HOBOTNICA_PORT" "${HOBOTNICA_URL:-}" <<'JS' || true
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+
+const [home, runtime, port, configuredUrl] = process.argv.slice(2);
+const uid = process.geteuid();
+const directory = join(runtime, "hobotnica");
+function readPrivateJson(path) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o077) !== 0) return null;
+    const bytes = Buffer.alloc(64 * 1024 + 1);
+    const size = readSync(fd, bytes);
+    return size < bytes.length ? JSON.parse(bytes.toString("utf8", 0, size)) : null;
+  } finally {
+    closeSync(fd);
+  }
+}
+try {
+  for (const path of [runtime, directory]) {
+    const stat = lstatSync(path);
+    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o777) !== 0o700) process.exit(0);
+  }
+  const origin = configuredUrl ? new URL(configuredUrl).origin : null;
+  for (const kind of ["userdata", "dev"]) {
+    try {
+      const state = realpathSync(join(home, kind));
+      if (!state.startsWith(home + "/")) continue;
+      const record = readPrivateJson(join(state, "server-runtime.json"));
+      if (!record || (origin ? new URL(record.devUrl ?? record.origin).origin !== origin
+                             : record.devUrl || String(record.port) !== port)) continue;
+      const id = createHash("sha256").update(state).digest("hex").slice(0, 24);
+      const status = readPrivateJson(join(directory, `status-${id}.json`));
+      const thread = status?.needsYouThreadId;
+      if (status?.version === 1 && status.instanceId === id &&
+          typeof thread === "string" && thread.trim() && !thread.startsWith("--") && !/[\u0000-\u001f\u007f]/u.test(thread)) {
+        process.stdout.write(thread);
+      }
+      break;
+    } catch {}
+  }
+} catch {}
+JS
+)"
+  fi
+fi
+THREAD_ARGS=()
+if [[ -n "$THREAD_ID" ]]; then THREAD_ARGS=(--thread "$THREAD_ID"); fi
 
 DESKTOP_BIN=""
 case "$HOBOTNICA_LAUNCHER" in
@@ -209,7 +284,7 @@ if [[ -n "$DESKTOP_BIN" ]]; then
   else
     unset HOBOTNICA_BIN || true
   fi
-  exec "$DESKTOP_BIN" "$@"
+  exec "$DESKTOP_BIN" "${THREAD_ARGS[@]}" "$@"
 fi
 
 for arg in "$@"; do
@@ -241,6 +316,8 @@ LAUNCH_URL="$BASE_URL"
 MINTED_URL="$(mint_launch_url || true)"
 if [[ -n "$MINTED_URL" ]]; then
   LAUNCH_URL="$MINTED_URL"
+elif [[ -n "$THREAD_ID" && -n "$RESOLVED_NODE_BIN" ]]; then
+  LAUNCH_URL="$BASE_URL#$("$RESOLVED_NODE_BIN" -p 'new URLSearchParams({thread: process.argv[1]}).toString()' -- "$THREAD_ID")"
 fi
 
 CHROME_ARGS=(

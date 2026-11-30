@@ -242,7 +242,7 @@ pub struct DesktopConfig {
     stock_homes: [PathBuf; 2],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct EnvSnapshot {
     pub home: Option<OsString>,
     pub hobotnica_home: Option<String>,
@@ -476,7 +476,7 @@ pub fn resolve_base_url(env: &EnvSnapshot, allow_non_loopback: bool) -> Result<U
     Ok(parsed)
 }
 
-fn launch_nonce(url: &Url) -> Option<String> {
+pub(crate) fn launch_nonce(url: &Url) -> Option<String> {
     url.fragment()
         .and_then(|fragment| {
             url::form_urlencoded::parse(fragment.as_bytes()).find(|(key, _)| key == "nonce")
@@ -506,6 +506,18 @@ pub fn url_origin_root(url: &Url) -> Url {
     Url::parse(&url.origin().ascii_serialization()).expect("configured HTTP(S) origin")
 }
 
+pub fn with_thread_fragment(mut url: Url, thread: &str, preserve_fragment: bool) -> Url {
+    let thread = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("thread", thread)
+        .finish();
+    let fragment = url
+        .fragment()
+        .filter(|_| preserve_fragment)
+        .map_or_else(|| thread.clone(), |existing| format!("{existing}&{thread}"));
+    url.set_fragment(Some(&fragment));
+    url
+}
+
 fn sanitize_launch_target(mut url: Url) -> Url {
     let _ = url.set_username("");
     let _ = url.set_password(None);
@@ -514,7 +526,7 @@ fn sanitize_launch_target(mut url: Url) -> Url {
             .split('&')
             .filter(|part| {
                 !url::form_urlencoded::parse(part.as_bytes())
-                    .any(|(key, _)| key == "nonce" || key == "token")
+                    .any(|(key, _)| matches!(key.as_ref(), "nonce" | "token" | "thread"))
             })
             .collect::<Vec<_>>()
             .join("&");
@@ -1330,12 +1342,12 @@ mod tests {
         let base = Url::parse("http://127.0.0.1:5833/").unwrap();
         let nonce = "a".repeat(43);
         let current = Url::parse(&format!(
-            "http://user:pass@127.0.0.1:5833/thread/123?foo=1&nonce=stale&token=secret#nonce={nonce}"
+            "http://user:pass@127.0.0.1:5833/thread/123?foo=1&nonce=stale&token=secret#nonce={nonce}&thread=parent%3Achild&section"
         ))
         .unwrap();
         assert_eq!(
             recovery_target(&base, Some(&current)).as_str(),
-            "http://127.0.0.1:5833/thread/123?foo=1"
+            "http://127.0.0.1:5833/thread/123?foo=1#section"
         );
         for url in [
             "http://localhost:5833/thread/123",
