@@ -118,8 +118,13 @@ mod linux {
 
         #[test]
         fn wrong_pid_or_uid_cannot_receive_credential_bytes() {
-            let dir =
-                std::env::temp_dir().join(format!("hobotnica-peer-test-{}", std::process::id()));
+            let base = if std::env::temp_dir().as_os_str().len() > 32 {
+                std::path::PathBuf::from("/tmp")
+            } else {
+                std::env::temp_dir()
+            };
+            let dir = base.join(format!("hbt-peer-test-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
             std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
             let socket = dir.join("test.sock");
             let listener = UnixListener::bind(&socket).unwrap();
