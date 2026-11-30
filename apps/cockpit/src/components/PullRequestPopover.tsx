@@ -1,3 +1,4 @@
+import { CockpitRpcError } from "../wire/rpcClient.ts";
 import type {
   WirePullRequestChecks,
   WirePullRequestChecksState,
@@ -9,6 +10,8 @@ import type {
   WirePullRequestState,
   WirePullRequestSummary,
   WireThreadPullRequestLink,
+  WireVerifyGateRequiredError,
+  WireVerifyGateStatusResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   ArrowRight,
@@ -52,6 +55,7 @@ export interface PullRequestPopoverProps {
   readonly projectId: string;
   readonly links: ReadonlyArray<WireThreadPullRequestLink>;
   readonly threadId?: string | undefined;
+  readonly verificationStatus?: WireVerifyGateStatusResult | null;
   readonly worktreePath?: string | null | undefined;
   readonly branch?: string | null | undefined;
   readonly onClose: (options?: { readonly restoreFocus?: boolean }) => void;
@@ -157,6 +161,7 @@ export function PullRequestPopover({
   projectId,
   links,
   threadId,
+  verificationStatus,
   worktreePath,
   branch,
   onClose,
@@ -216,6 +221,15 @@ export function PullRequestPopover({
       ? loadedSummary.summary
       : null;
   const headSha = verifiedSummary?.headSha?.trim() || null;
+  const requiredGates =
+    verificationStatus?.gates.filter((gate) => gate.requireBefore.includes("pr_merge")) ?? [];
+  const matchesVerifiedHead =
+    verificationStatus?.matchesCommit === true && verificationStatus.headSha === headSha;
+  const blockedByGates = requiredGates.some(
+    (gate) =>
+      !matchesVerifiedHead ||
+      (gate.status !== "green" && !(gate.canRun && gate.autoRunOn.includes("pre_pr"))),
+  );
 
   const loadPullRequestData = useCallback(
     async (ref: WirePullRequestRef, targetPrKey: string, _refreshGeneration?: number) => {
@@ -344,6 +358,7 @@ export function PullRequestPopover({
       const updated = await runPullRequestAction({
         ...ref,
         action,
+        ...(action === "merge" && threadId !== undefined ? { threadId } : {}),
         ...(extra?.mergeMethod ? { mergeMethod: extra.mergeMethod } : {}),
         ...(extra?.expectedHeadSha ? { expectedHeadSha: extra.expectedHeadSha } : {}),
         replyWithSummary: true,
@@ -372,7 +387,13 @@ export function PullRequestPopover({
       await loadPullRequestData(ref, targetPrKey);
     } catch (error: unknown) {
       if (activePrKeyRef.current !== targetPrKey) return;
-      setActionError(error instanceof Error ? error.message : String(error));
+      if (error instanceof CockpitRpcError && error.tag === "VerifyGateRequiredError") {
+        const refusal = error.rawError as WireVerifyGateRequiredError;
+        setConfirmingMerge(null);
+        setActionError(refusal.gates.map(({ gate, reason }) => `${gate}: ${reason}`).join(" · "));
+      } else {
+        setActionError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       if (actionSeqRef.current === actionSeq) {
         setBusyAction(null);
@@ -381,7 +402,7 @@ export function PullRequestPopover({
   };
 
   const handleRequestConfirmMerge = () => {
-    if (busyAction !== null || headSha === null) return;
+    if (busyAction !== null || headSha === null || blockedByGates) return;
     setConfirmingMerge({
       prKey: activePrKey,
       mergeMethod,
@@ -614,6 +635,22 @@ export function PullRequestPopover({
           ) : null}
         </div>
 
+        {requiredGates.length > 0 ? (
+          <div
+            aria-label="Required verification gates"
+            className="space-y-1 text-2xs text-[var(--ink-secondary)]"
+          >
+            {!matchesVerifiedHead ? (
+              <p>Check out the PR head with a clean working tree to verify it.</p>
+            ) : null}
+            {requiredGates.map((gate) => (
+              <p key={gate.gate} title={gate.refusalReason}>
+                {gate.gate} · {matchesVerifiedHead ? gate.status : "unverified for this head"}
+              </p>
+            ))}
+          </div>
+        ) : null}
+
         {actionError ? (
           <p role="alert" className="text-2xs text-[var(--status-failed)]">
             {actionError}
@@ -734,7 +771,7 @@ export function PullRequestPopover({
                   </button>
                   <button
                     type="button"
-                    disabled={busyAction !== null || headSha === null}
+                    disabled={busyAction !== null || headSha === null || blockedByGates}
                     onClick={handleConfirmMerge}
                     className="h-7 cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-2.5 text-2xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
                   >
@@ -746,7 +783,7 @@ export function PullRequestPopover({
               ) : (
                 <button
                   type="button"
-                  disabled={busyAction !== null || headSha === null}
+                  disabled={busyAction !== null || headSha === null || blockedByGates}
                   onClick={handleRequestConfirmMerge}
                   className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-2.5 text-2xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:opacity-40"
                 >

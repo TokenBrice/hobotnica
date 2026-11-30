@@ -714,6 +714,9 @@ it.live.skipIf(!posix)("requires the latest approved receipt for the exact commi
     assert.isTrue(
       (yield* projections.getVerifiedTree({ threadId, treeOid: green.treeOid! }))?.verifiedGreen,
     );
+    assert.deepEqual(yield* service.history([threadId, ThreadId.make("missing")]), [
+      { threadId, green: false },
+    ]);
     yield* setGates([{ ...gate, approvedAt: "2026-10-18T00:00:00.000Z" }]);
     assert.equal((yield* service.status(threadId)).gates[0]?.status, "unrun");
   }).pipe(Effect.provide(layerTest)),

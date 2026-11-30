@@ -33,6 +33,7 @@ import type {
   WireServerDrainState,
   WireVerifyGateDiffInput,
   WireVerifyGateDiffResult,
+  WireVerifyGateStatusResult,
   WireProjectCloneStartResult,
   WireProjectCreateNewInput,
   WireProjectCreateNewResult,
@@ -433,6 +434,11 @@ export interface CockpitStoreState {
     readonly stagedRelease?: string;
   }) => Promise<WireServerDrainState>;
   readonly cancelDrain: () => Promise<WireServerDrainState>;
+  readonly fetchVerifyGateStatus: (threadId: string) => Promise<WireVerifyGateStatusResult>;
+  readonly runVerifyGate: (threadId: string, gate: string) => Promise<void>;
+  readonly fetchVerifyGateHistory: (
+    threadIds: ReadonlyArray<string>,
+  ) => Promise<Readonly<Record<string, boolean>>>;
   readonly fetchVerifyGateDiff: (
     input: WireVerifyGateDiffInput,
   ) => Promise<WireVerifyGateDiffResult>;
@@ -2805,6 +2811,17 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         return drainState;
       },
 
+      fetchVerifyGateStatus: (threadId) =>
+        requireConnectedClient().callUnary("threads.verifyGateStatus", { threadId }),
+      runVerifyGate: async (threadId, gate) => {
+        await requireConnectedClient().callUnary("threads.runVerifyGate", { threadId, gate });
+      },
+      fetchVerifyGateHistory: async (threadIds) =>
+        Object.fromEntries(
+          (
+            await requireConnectedClient().callUnary("threads.verifyGateHistory", { threadIds })
+          ).map(({ threadId, green }) => [threadId, green]),
+        ),
       fetchVerifyGateDiff: (input) =>
         requireConnectedClient().callUnary("threads.verifyGateDiff", input),
 

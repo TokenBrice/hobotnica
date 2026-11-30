@@ -100,6 +100,24 @@ describe("verification gate timeline item", () => {
     });
   }
 
+  it("copies the owning thread and verification item as a receipt reference", async () => {
+    const writeText = vi.fn(async () => undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      renderRow(greenResult);
+      await act(async () => {
+        findButton(container, "Copy receipt reference")!.click();
+      });
+      expect(writeText).toHaveBeenCalledWith(
+        JSON.stringify({ threadId: "thread-1", itemId: "item-gate" }),
+      );
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("badges a verified green run with metadata, output and the read-only diff entry point", () => {
     renderRow(greenResult);
     const card = container.querySelector('[data-verify-gate="check"]')!;

@@ -582,7 +582,7 @@ export function VerifyGatesSection({
                   />
                 </Fragment>
               ))}
-              <label htmlFor="verify-gate-pre-pr">Auto-run before PR actions</label>
+              <label htmlFor="verify-gate-pre-pr">Auto-run required gates before PR actions</label>
               <input
                 id="verify-gate-pre-pr"
                 type="checkbox"

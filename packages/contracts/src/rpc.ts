@@ -110,6 +110,8 @@ import {
   VerifyGateDiffResult,
   VerifyGateError,
   VerifyGateFailure,
+  VerifyGateHistoryInput,
+  VerifyGateHistoryResult,
   VerifyGateRequiredError,
   VerifyGateStatusInput,
   VerifyGateStatusResult,
@@ -118,6 +120,7 @@ import {
 import { OrchestratorMcpFailure } from "./orchestratorMcp.ts";
 
 export const WS_METHODS = {
+  threadsVerifyGateHistory: "threads.verifyGateHistory",
   threadsRunVerifyGate: "threads.runVerifyGate",
   threadsVerifyGateStatus: "threads.verifyGateStatus",
   threadsVerifyGateDiff: "threads.verifyGateDiff",
@@ -562,7 +565,14 @@ const WsThreadsVerifyGateStatusRpc = Rpc.make(WS_METHODS.threadsVerifyGateStatus
   error: Schema.Union([VerifyGateError, OrchestratorMcpFailure]),
 });
 
+const WsThreadsVerifyGateHistoryRpc = Rpc.make(WS_METHODS.threadsVerifyGateHistory, {
+  payload: VerifyGateHistoryInput,
+  success: VerifyGateHistoryResult,
+  error: VerifyGateError,
+});
+
 export const WsRpcGroup = RpcGroup.make(
+  WsThreadsVerifyGateHistoryRpc,
   WsThreadsRunVerifyGateRpc,
   WsThreadsVerifyGateStatusRpc,
   WsThreadsVerifyGateDiffRpc,

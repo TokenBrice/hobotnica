@@ -756,7 +756,15 @@ const make = Effect.gen(function* () {
     return { headSha: final.headSha!, gates: final.gates.map(({ gate }) => gate) };
   });
 
-  return { run, list, diff, status, operatorRun, requirePolicy };
+  return {
+    run,
+    list,
+    diff,
+    status,
+    operatorRun,
+    requirePolicy,
+    history: projection.getVerificationHistory,
+  };
 });
 
 export class VerificationOracleService extends Context.Service<

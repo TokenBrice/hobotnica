@@ -981,12 +981,15 @@ const VERIFY_BADGE_BASE =
 
 function VerifyGateCard({
   threadId,
+  itemId,
   result,
 }: {
   readonly threadId: string;
+  readonly itemId: string;
   readonly result: WireVerifyGateResult;
 }) {
   const [outputOpen, setOutputOpen] = useState(false);
+  const { copied, copy } = useCopyState();
   const reason = result.verificationReason
     ? (VERIFICATION_REASON_LABELS[result.verificationReason] ?? result.verificationReason)
     : null;
@@ -1046,6 +1049,15 @@ function VerifyGateCard({
         ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          aria-label="Copy receipt reference"
+          onClick={() => copy(JSON.stringify({ threadId, itemId }))}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        >
+          <Copy className="h-3 w-3" aria-hidden="true" />
+          {copied ? "Copied" : "Copy receipt reference"}
+        </button>
         {result.tailOutput.length > 0 ? (
           <button
             type="button"
@@ -1228,7 +1240,7 @@ export const CommandRow = memo(function CommandRow({
         ) : null}
 
         {item.verifyGate ? (
-          <VerifyGateCard threadId={owningThreadId} result={item.verifyGate} />
+          <VerifyGateCard threadId={owningThreadId} itemId={item.id} result={item.verifyGate} />
         ) : null}
 
         {sentMessage ? (

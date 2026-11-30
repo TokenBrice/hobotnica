@@ -831,6 +831,16 @@ export interface WireVerifyGateResult {
   readonly maxConsecutiveFailures: number;
 }
 
+export interface WireVerifyGateRequiredError {
+  readonly _tag: "VerifyGateRequiredError";
+  readonly action: "pr_create" | "pr_merge";
+  readonly gates: ReadonlyArray<{
+    readonly gate: string;
+    readonly status: "green" | "stale" | "failed" | "unrun";
+    readonly reason: string;
+  }>;
+}
+
 export interface WireVerifyGateStatusResult {
   readonly snapshotUnavailable: boolean;
   readonly headSha: string | null;
@@ -5420,6 +5430,11 @@ export interface WireEmptyObject {}
 
 /** All mounted unary WS RPC endpoints. */
 export interface WireWsUnaryRpcMap {
+  readonly "threads.verifyGateHistory": {
+    readonly payload: { readonly threadIds: ReadonlyArray<string> };
+    readonly response: ReadonlyArray<{ readonly threadId: string; readonly green: boolean }>;
+    readonly stream: false;
+  };
   readonly "threads.runVerifyGate": {
     readonly payload: { readonly threadId: string; readonly gate: string };
     readonly response: WireVerifyGateResult & {

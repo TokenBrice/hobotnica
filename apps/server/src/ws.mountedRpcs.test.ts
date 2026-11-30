@@ -138,6 +138,7 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "system.requestDrainAndRestart",
   "threads.runVerifyGate",
   "threads.verifyGateDiff",
+  "threads.verifyGateHistory",
   "threads.verifyGateStatus",
   "vcs.listRefs",
   "vcs.removeWorktree",
@@ -194,12 +195,12 @@ function makeMockHandle() {
 }
 
 describe("mounted WS RPC surface", () => {
-  it("mounts the exact set of 51 WS RPC tags", () => {
+  it("mounts the exact set of 52 WS RPC tags", () => {
     const serverTags = [...ServerWsRpcGroup.requests.keys()].toSorted();
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(51);
+    expect(serverTags).toHaveLength(52);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);

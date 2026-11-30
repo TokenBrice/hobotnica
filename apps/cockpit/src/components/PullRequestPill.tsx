@@ -6,6 +6,7 @@ import type {
   WirePullRequestRef,
   WirePullRequestState,
   WireThreadPullRequestLink,
+  WireVerifyGateStatusResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { GitMerge, GitPullRequest } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -18,6 +19,7 @@ const PullRequestPopover = retryableLazy(() =>
 );
 
 export interface PullRequestPillProps {
+  readonly verificationStatus?: WireVerifyGateStatusResult | null;
   readonly thread: Pick<
     WireOrchestrationV2AppThread | WireOrchestrationV2ThreadShell,
     "projectId" | "updatedAt" | "pullRequests" | "linkedPullRequest" | "branchPullRequest"
@@ -153,7 +155,7 @@ export function aggregateOpenChecksState(
   return hasOpenLink ? worst : primaryChecks;
 }
 
-export function PullRequestPill({ thread }: PullRequestPillProps) {
+export function PullRequestPill({ thread, verificationStatus }: PullRequestPillProps) {
   const links = useMemo(() => resolveThreadPullRequests(thread), [thread]);
   const [open, setOpen] = useState(false);
   const [livePrimary, setLivePrimary] = useState<PullRequestPrimarySnapshotUpdate | null>(null);
@@ -254,6 +256,7 @@ export function PullRequestPill({ thread }: PullRequestPillProps) {
               projectId={thread.projectId}
               links={links}
               threadId={thread.id}
+              {...(verificationStatus === undefined ? {} : { verificationStatus })}
               worktreePath={thread.worktreePath}
               branch={thread.branch}
               onClose={handleClose}

@@ -1523,6 +1523,14 @@ export const layerWsRpc = (
             : verification === undefined
               ? Effect.fail(new VerifyGateError({ code: "workspace_unavailable" }))
               : verification.operatorRun(input.threadId, input.gate),
+        [WS_METHODS.threadsVerifyGateHistory]: ({ threadIds }) =>
+          !localOwner
+            ? Effect.fail(new VerifyGateError({ code: "owner_required" }))
+            : verification === undefined
+              ? Effect.fail(new VerifyGateError({ code: "workspace_unavailable" }))
+              : verification
+                  .history(threadIds)
+                  .pipe(Effect.mapError(() => new VerifyGateError({ code: "not_recorded" }))),
         [WS_METHODS.threadsVerifyGateStatus]: (input) =>
           !localOwner
             ? Effect.fail(new VerifyGateError({ code: "owner_required" }))

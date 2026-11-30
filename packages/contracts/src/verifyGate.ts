@@ -220,3 +220,10 @@ export class VerifyGateRequiredError extends Schema.TaggedError<VerifyGateRequir
     return this.gates.map(({ gate, reason }) => gate + ": " + reason).join("; ");
   }
 }
+
+export const VerifyGateHistoryInput = Schema.Struct({
+  threadIds: Schema.Array(ThreadId).check(Schema.isMaxLength(64)),
+});
+export const VerifyGateHistoryResult = Schema.Array(
+  Schema.Struct({ threadId: ThreadId, green: Schema.Boolean }),
+);

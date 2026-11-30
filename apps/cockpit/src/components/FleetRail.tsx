@@ -163,6 +163,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   threadId,
   agent,
   childShell,
+  lastGate,
   hasSeparateWorktree,
   collisions,
   isInspected,
@@ -177,6 +178,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   readonly threadId: string;
   readonly agent: FleetAgentEntry;
   readonly childShell: WireOrchestrationV2ThreadShell | null;
+  readonly lastGate: boolean | undefined;
   readonly hasSeparateWorktree: boolean;
   readonly collisions: ReadonlyArray<WorkingSetCollision>;
   readonly isInspected: boolean;
@@ -519,6 +521,11 @@ const FleetAgentRow = memo(function FleetAgentRow({
               Native
             </span>
           ) : null}
+          {lastGate !== undefined ? (
+            <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 text-[var(--ink-secondary)]">
+              {lastGate ? "Last gate passed" : "Last gate failed"}
+            </span>
+          ) : null}
           {hasSeparateWorktree ? (
             <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 text-[var(--ink-secondary)]">
               WT
@@ -828,6 +835,66 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const filter: FleetFilterMode = revealHighlightedWave ? "all" : filterSelection.mode;
   const waves = revealHighlightedWave ? allWaves : rawWaves;
 
+  const expandedWaves = waves.map((wave, index) => {
+    const isHighlighted = highlightedWaveId === wave.waveId;
+    const override = expandedOverrides[wave.waveId];
+    const defaultExpanded =
+      filter !== "all" ||
+      index === 0 ||
+      wave.synthesis?.agent?.isActive === true ||
+      wave.activeCount > 0 ||
+      wave.needsYouCount > 0 ||
+      wave.pausedCount > 0;
+    const isExpanded =
+      isHighlighted && override?.forHighlightId !== highlightedWaveId
+        ? true
+        : (override?.expanded ?? defaultExpanded);
+    return { wave, isHighlighted, isExpanded };
+  });
+  const verificationChildren = JSON.stringify(
+    [
+      ...new Set(
+        expandedWaves.flatMap(({ wave, isExpanded }) => {
+          if (!isExpanded) return [];
+          const agents =
+            wave.synthesis?.agent === undefined
+              ? wave.agents
+              : [...wave.agents, wave.synthesis.agent];
+          return agents.flatMap(({ childThreadId }) =>
+            childThreadId === null ? [] : [childThreadId],
+          );
+        }),
+      ),
+    ]
+      .slice(0, 64)
+      .map((id) => [id, shellThreadsById[id]?.updatedAt]),
+  );
+  const [gateHistory, setGateHistory] = useState<Readonly<Record<string, boolean>>>({});
+  const connection = useCockpitStore((state) => state.connectionState);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads persisted receipts for the expanded children through one bounded RPC
+  useEffect(() => {
+    if (connection !== "connected") return;
+    const ids = (
+      JSON.parse(verificationChildren) as ReadonlyArray<readonly [string, string | null]>
+    ).map(([id]) => id);
+    if (ids.length === 0) return;
+    let current = true;
+    const load = () =>
+      void useCockpitStore
+        .getState()
+        .fetchVerifyGateHistory(ids)
+        .then((history) => {
+          if (current) setGateHistory(history);
+        })
+        .catch(() => undefined);
+    load();
+    window.addEventListener("focus", load);
+    return () => {
+      current = false;
+      window.removeEventListener("focus", load);
+    };
+  }, [verificationChildren, connection]);
+
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
   const validPinnedCount = useMemo(() => {
     const validKeys = new Set(allAgents.map((agent) => agent.key));
@@ -1124,20 +1191,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
             No {filter} agents in current waves.
           </p>
         ) : (
-          waves.map((wave, index) => {
-            const isHighlighted = highlightedWaveId === wave.waveId;
-            const override = expandedOverrides[wave.waveId];
-            const defaultExpanded =
-              filter !== "all" ||
-              index === 0 ||
-              wave.synthesis?.agent?.isActive === true ||
-              wave.activeCount > 0 ||
-              wave.needsYouCount > 0 ||
-              wave.pausedCount > 0;
-            const isExpanded =
-              isHighlighted && override?.forHighlightId !== highlightedWaveId
-                ? true
-                : (override?.expanded ?? defaultExpanded);
+          expandedWaves.map(({ wave, isHighlighted, isExpanded }) => {
             const failureBanner = waveFailuresById[wave.waveId] ?? null;
             const isStoppingWave = stoppingWaveIds[wave.waveId] === true;
             const waveAllAgentKeys =
@@ -1330,6 +1384,11 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                           threadId={threadId}
                           agent={agent}
                           childShell={childShell}
+                          lastGate={
+                            agent.childThreadId === null
+                              ? undefined
+                              : gateHistory[agent.childThreadId]
+                          }
                           hasSeparateWorktree={hasSeparateWorktree}
                           collisions={collisionsByAgentKey.get(agent.key) ?? EMPTY_COLLISIONS}
                           isInspected={inspectedKey === agent.key}

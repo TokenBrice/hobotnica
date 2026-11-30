@@ -583,6 +583,12 @@ export interface ProjectionStoreV2Shape {
   readonly hasPendingDelegatedCompletion: (
     childThreadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly getVerificationHistory: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly threadId: ThreadId; readonly green: boolean }>,
+    ProjectionStoreV2Error
+  >;
   readonly getLatestVerification: (input: {
     readonly threadId: ThreadId;
     readonly gate: string;
@@ -6290,6 +6296,34 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       return item?.type === "dynamic_tool" ? (item.verifyGate ?? null) : null;
     });
 
+    const getVerificationHistory: ProjectionStoreV2Shape["getVerificationHistory"] = (threadIds) =>
+      threadIds.length === 0
+        ? Effect.succeed([])
+        : sql<{ readonly thread_id: string; readonly green: number | null }>`
+        SELECT t.thread_id, (
+          SELECT json_extract(item.payload_json, '$.verifyGate.verifiedGreen')
+          FROM orchestration_v2_projection_turn_items AS item
+          WHERE item.thread_id = t.thread_id AND item.type = 'dynamic_tool'
+            AND item.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+            AND CASE WHEN json_valid(item.payload_json) THEN
+              json_extract(item.payload_json, '$.toolName') = 'hobotnica_verify_gate'
+              AND json_type(item.payload_json, '$.verifyGate.verifiedGreen') IN ('true', 'false')
+            END
+          ORDER BY item.ordinal DESC, item.turn_item_id DESC LIMIT 1
+        ) AS green
+        FROM orchestration_v2_projection_threads AS t
+        WHERE t.thread_id IN ${sql.in(threadIds)} AND t.deleted_at IS NULL
+      `.pipe(
+            Effect.map((rows) =>
+              rows.flatMap((row) =>
+                row.green === null
+                  ? []
+                  : [{ threadId: ThreadId.make(row.thread_id), green: row.green === 1 }],
+              ),
+            ),
+            Effect.mapError(controlReadError(threadIds[0]!)),
+          );
+
     const getVerifiedTree: ProjectionStoreV2Shape["getVerifiedTree"] = (input) => {
       const policy = input.policy;
       if (policy !== undefined) {
@@ -11247,6 +11281,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
+      getVerificationHistory: readOnReader(getVerificationHistory),
       getLatestVerification: readOnReader(getLatestVerification),
       getVerificationFailures: readOnReader(getVerificationFailures),
       getVerifiedTree: readOnReader(getVerifiedTree),
