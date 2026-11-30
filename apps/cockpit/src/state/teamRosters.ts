@@ -79,7 +79,6 @@ export function rosterFromDraft(draft: RosterDraft): WireTeamRoster {
       const { count, target, ...rest } = seat;
       return {
         ...rest,
-        id: seat.id,
         ...(count === undefined ? {} : { count }),
         ...(target === undefined ? {} : { target }),
       };

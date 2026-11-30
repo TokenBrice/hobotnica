@@ -194,19 +194,48 @@ describe("notificationTurnItem", () => {
       },
     });
 
-    const partialItem = notificationTurnItem(
+    const unrelatedWaveItem = notificationTurnItem(
       {
         ...userMessage,
         text: "Wave Light Council settled (2 members):\nServer & MCP Contracts Review: completed\n\nCockpit Roster UI & UX Review: completed",
       },
       waveDelivery,
-      [...waveTasks, task("other", "Unrelated task", "running")],
+      [
+        ...waveTasks,
+        {
+          ...task("other-0", "Other Wave 1", "completed"),
+          waveId: "wave:other",
+          seatIndex: 0,
+        },
+        {
+          ...task("other-1", "Other Wave 2", "completed"),
+          waveId: "wave:other",
+          seatIndex: 1,
+        },
+      ],
     );
-    assert.deepInclude(partialItem, {
+    assert.deepInclude(unrelatedWaveItem, {
       type: "notification",
       outcome: "completed",
       summary:
-        "2 of 3 delegated tasks finished: Server & MCP Contracts Review, Cockpit Roster UI & UX Review",
+        "2 delegated tasks finished: Server & MCP Contracts Review, Cockpit Roster UI & UX Review",
+    });
+
+    const mixedOutcomeItem = notificationTurnItem(
+      {
+        ...userMessage,
+        text: "Wave Light Council settled (2 members):\nServer & MCP Contracts Review: completed\n\nCockpit Roster UI & UX Review: failed",
+      },
+      waveDelivery,
+      [
+        { ...task("seat-0", "Server & MCP Contracts Review", "completed"), waveId, seatIndex: 0 },
+        { ...task("seat-1", "Cockpit Roster UI & UX Review", "failed"), waveId, seatIndex: 1 },
+      ],
+    );
+    assert.deepInclude(mixedOutcomeItem, {
+      type: "notification",
+      outcome: "failed",
+      summary: "1 delegated task failed and 1 finished",
     });
 
     const perSeatItem = notificationTurnItem(
@@ -293,6 +322,31 @@ describe("notificationTurnItem", () => {
       source: {
         kind: "delegated_task",
         taskIds: [],
+      },
+    });
+
+    const multilineFailedLaunch = notificationTurnItem(
+      {
+        ...userMessage,
+        text: "Wave Multi\nLine Council settled (2 members):\nSeat 1 (<hobotnica-thread://v1/thread:seat-0>): completed\nAll good\n\nFailed\nSeat 2: failed",
+      },
+      {
+        delegatedCompletion: {
+          parentRunId,
+          generation: 1,
+          taskIds: [],
+          waveNoticeId: `${waveId}:final`,
+        },
+      },
+      [launched],
+    );
+    assert.deepInclude(multilineFailedLaunch, {
+      type: "notification",
+      outcome: "failed",
+      summary: "Wave Multi Line Council settled (2 members)",
+      source: {
+        kind: "delegated_task",
+        taskIds: [NodeId.make("seat-0")],
       },
     });
   });

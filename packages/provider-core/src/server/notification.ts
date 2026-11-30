@@ -200,35 +200,59 @@ function parseWaveNoticeId(
   return { waveId: match[1], seatIndex: Number(match[2]) };
 }
 
+const WAVE_NOTICE_HEADER_PATTERN =
+  /^Wave [\s\S]+?(?: settled \(\d+ members?\)| reported its first failure| member settled):/u;
+const WAVE_SETTLED_COUNT_PATTERN = /^Wave [\s\S]+? settled \((\d+) members?\):/u;
+const WAVE_LINKED_STATUS_PATTERN =
+  /<hobotnica-thread:\/\/[^>]+>\): (failed|cancelled|interrupted|completed)(?:\n|$)/u;
+
+function parseWaveBlockOutcome(block: string): NotificationOutcome | undefined {
+  const linked = WAVE_LINKED_STATUS_PATTERN.exec(block);
+  if (linked !== null) {
+    const status = linked[1];
+    return status === "failed"
+      ? "failed"
+      : status === "cancelled" || status === "interrupted"
+        ? "cancelled"
+        : "completed";
+  }
+  const trimmed = block.trimEnd();
+  if (trimmed.endsWith(": failed")) return "failed";
+  if (trimmed.endsWith(": cancelled") || trimmed.endsWith(": interrupted")) return "cancelled";
+  if (trimmed.endsWith(": completed")) return "completed";
+  return undefined;
+}
+
 function waveNoticeFallbackNotification(
   noticeText: string,
   matched: ReadonlyArray<OrchestrationV2Subagent>,
 ): OrchestrationV2Notification {
-  const lines = noticeText.trim().split("\n");
-  const header = lines[0]?.trim().replace(/:$/u, "") ?? "";
-  const body = lines.slice(1).join("\n");
-  const headerOutcomes: NotificationOutcome[] = [];
-  if (header.endsWith("reported its first failure")) {
-    headerOutcomes.push("failed");
+  const trimmed = noticeText.trim();
+  const headerMatch = WAVE_NOTICE_HEADER_PATTERN.exec(trimmed);
+  const rawHeader =
+    headerMatch !== null
+      ? headerMatch[0].slice(0, -1).replace(/\s+/gu, " ").trim()
+      : (trimmed.split("\n")[0]?.trim().replace(/:$/u, "") ?? "");
+  const body =
+    headerMatch !== null
+      ? trimmed.slice(headerMatch[0].length).trimStart()
+      : trimmed.split("\n").slice(1).join("\n");
+  const parsedOutcomes: NotificationOutcome[] = [];
+  if (rawHeader.endsWith("reported its first failure")) {
+    parsedOutcomes.push("failed");
   }
   for (const block of body.split("\n\n")) {
-    const statusLine = block.split("\n")[0]?.trim();
-    if (statusLine === undefined) continue;
-    if (statusLine.endsWith(": failed")) headerOutcomes.push("failed");
-    else if (statusLine.endsWith(": cancelled") || statusLine.endsWith(": interrupted")) {
-      headerOutcomes.push("cancelled");
-    } else if (statusLine.endsWith(": completed")) {
-      headerOutcomes.push("completed");
-    }
+    const blockOutcome = parseWaveBlockOutcome(block);
+    if (blockOutcome !== undefined) parsedOutcomes.push(blockOutcome);
   }
   const outcome = combinedOutcome([
     ...matched.map((task) => delegatedTaskReport(task).outcome),
-    ...headerOutcomes,
+    ...parsedOutcomes,
   ]);
   return {
     source: { kind: "delegated_task", taskIds: matched.map((task) => task.id) },
     outcome,
-    summary: reportLabel(header) ?? "Delegated wave settled",
+    summary: reportLabel(rawHeader) ?? "Delegated wave settled",
   };
 }
 
@@ -238,7 +262,8 @@ function delegatedCompletionNotification(
   noticeText: string,
 ): OrchestrationV2Notification {
   let taskIds = completion.taskIds;
-  if (taskIds.length === 0 && completion.waveNoticeId !== undefined) {
+  const isWaveNotice = taskIds.length === 0 && completion.waveNoticeId !== undefined;
+  if (isWaveNotice && completion.waveNoticeId !== undefined) {
     const parsed = parseWaveNoticeId(completion.waveNoticeId);
     const waveTasks =
       parsed === undefined
@@ -259,7 +284,7 @@ function delegatedCompletionNotification(
       parsed?.seatIndex === undefined
         ? waveTasks
         : waveTasks.filter((task) => task.seatIndex === parsed.seatIndex);
-    const settledMatch = /^Wave .+ settled \((\d+) members?\):/u.exec(noticeText.trim());
+    const settledMatch = WAVE_SETTLED_COUNT_PATTERN.exec(noticeText.trim());
     const expectedMembers =
       parsed?.seatIndex !== undefined
         ? 1
@@ -295,9 +320,29 @@ function delegatedCompletionNotification(
       summary: `Delegated task${label === undefined ? "" : ` "${label}"`} ${verb}`,
     };
   }
+  if (isWaveNotice) {
+    const groups = OUTCOME_GROUPS.flatMap((group) => {
+      const groupCount = reports.filter(
+        (report) => (report.outcome === "unknown" ? "completed" : report.outcome) === group,
+      ).length;
+      return groupCount === 0 ? [] : [{ group, count: groupCount }];
+    });
+    if (groups.length > 1) {
+      return {
+        source: { kind: "delegated_task", taskIds },
+        outcome,
+        summary: joinNames(
+          groups.map(
+            ({ group, count: groupCount }, index) =>
+              `${groupCount}${index === 0 ? ` delegated ${groupCount === 1 ? "task" : "tasks"}` : ""} ${groupVerb(group, groupCount)}`,
+          ),
+        ),
+      };
+    }
+  }
   const labels = reports.flatMap((report) => reportLabel(report.label) ?? []);
   const count =
-    delegatedByRun > taskIds.length
+    !isWaveNotice && delegatedByRun > taskIds.length
       ? `${taskIds.length} of ${delegatedByRun}`
       : `${taskIds.length}`;
   return {

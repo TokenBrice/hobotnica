@@ -855,19 +855,38 @@ function stablePart(value: string): string {
 function mergeRosterSeatTarget(
   seatTarget: TeamRoster["seats"][number]["target"],
   overrideTarget: OrchestratorMcpTarget | undefined,
-): OrchestratorMcpTarget | undefined {
-  if (overrideTarget === undefined) return seatTarget;
-  if (seatTarget === undefined) return overrideTarget;
+  parentInstanceId: ModelSelection["instanceId"],
+  providers: ReadonlyArray<ServerProvider>,
+): {
+  readonly target: OrchestratorMcpTarget | undefined;
+  readonly inheritParentOptions: boolean;
+} {
+  if (overrideTarget === undefined) {
+    return { target: seatTarget, inheritParentOptions: seatTarget?.options?.length !== 0 };
+  }
+  if (seatTarget === undefined) {
+    return { target: overrideTarget, inheritParentOptions: true };
+  }
+  const effectiveSeatInstanceId =
+    seatTarget.providerInstanceId ??
+    (seatTarget.driverKind === undefined ? parentInstanceId : undefined);
+  const effectiveSeatDriver =
+    seatTarget.driverKind ??
+    (effectiveSeatInstanceId === undefined
+      ? undefined
+      : providers.find((provider) => provider.instanceId === effectiveSeatInstanceId)?.driver);
   const switchedInstance =
     overrideTarget.providerInstanceId !== undefined &&
-    overrideTarget.providerInstanceId !== seatTarget.providerInstanceId;
+    overrideTarget.providerInstanceId !== effectiveSeatInstanceId;
   const switchedDriver =
-    overrideTarget.driverKind !== undefined && overrideTarget.driverKind !== seatTarget.driverKind;
+    overrideTarget.driverKind !== undefined && overrideTarget.driverKind !== effectiveSeatDriver;
   if (switchedInstance || (switchedDriver && overrideTarget.providerInstanceId === undefined)) {
-    return overrideTarget;
+    return { target: overrideTarget, inheritParentOptions: true };
   }
   const modelChanged =
     overrideTarget.model !== undefined && overrideTarget.model !== seatTarget.model;
+  const clearedBySeat =
+    !modelChanged && seatTarget.options !== undefined && seatTarget.options.length === 0;
   let options: ReadonlyArray<ProviderOptionSelection> | undefined;
   if (overrideTarget.options === undefined) {
     options = modelChanged ? undefined : seatTarget.options;
@@ -886,14 +905,17 @@ function mergeRosterSeatTarget(
   const driverKind = overrideTarget.driverKind ?? seatTarget.driverKind;
   const model = overrideTarget.model ?? seatTarget.model;
   return {
-    ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
-    ...(driverKind === undefined ? {} : { driverKind }),
-    ...(model === undefined ? {} : { model }),
-    ...(options === undefined ? {} : { options }),
-    ...(overrideTarget.environmentId === undefined
-      ? {}
-      : { environmentId: overrideTarget.environmentId }),
-    ...(overrideTarget.projectId === undefined ? {} : { projectId: overrideTarget.projectId }),
+    target: {
+      ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
+      ...(driverKind === undefined ? {} : { driverKind }),
+      ...(model === undefined ? {} : { model }),
+      ...(options === undefined ? {} : { options }),
+      ...(overrideTarget.environmentId === undefined
+        ? {}
+        : { environmentId: overrideTarget.environmentId }),
+      ...(overrideTarget.projectId === undefined ? {} : { projectId: overrideTarget.projectId }),
+    },
+    inheritParentOptions: !clearedBySeat,
   };
 }
 
@@ -1746,6 +1768,7 @@ const make = Effect.gen(function* () {
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly requireAvailableModel?: boolean;
+    readonly inheritParentOptions?: boolean;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
@@ -1860,6 +1883,7 @@ const make = Effect.gen(function* () {
     }
 
     const inheritsOptions =
+      input.inheritParentOptions !== false &&
       instanceId === inheritedSelection.instanceId &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
@@ -2844,7 +2868,12 @@ const make = Effect.gen(function* () {
       }
       const expandedRosterSeats =
         roster?.seats.flatMap((seat) => Array.from({ length: seat.count ?? 1 }, () => seat)) ?? [];
-      const tasks: ReadonlyArray<NonNullable<OrchestratorMcpDelegateWaveInput["tasks"]>[number]> =
+      const providers = yield* loadProviders;
+      const tasks: ReadonlyArray<
+        NonNullable<OrchestratorMcpDelegateWaveInput["tasks"]>[number] & {
+          readonly inheritParentOptions?: boolean;
+        }
+      > =
         roster === undefined
           ? (input.tasks ?? [])
           : expandedRosterSeats.map((seat, seatIndex) => {
@@ -2868,7 +2897,12 @@ const make = Effect.gen(function* () {
                         ordinal: seatIndex + 1,
                       })
                     : undefined;
-              const target = mergeRosterSeatTarget(seat.target, override?.target);
+              const { target, inheritParentOptions } = mergeRosterSeatTarget(
+                seat.target,
+                override?.target,
+                parent.thread.modelSelection.instanceId,
+                providers,
+              );
               const isolation = override?.isolation ?? seat.isolation;
               const runtimeMode = override?.runtimeMode ?? seat.runtimeMode;
               const interactionMode = override?.interactionMode ?? seat.interactionMode;
@@ -2877,12 +2911,12 @@ const make = Effect.gen(function* () {
                 ...(title === undefined ? {} : { title }),
                 ...(override?.role === undefined ? {} : { role: override.role }),
                 ...(target === undefined ? {} : { target }),
+                ...(inheritParentOptions ? {} : { inheritParentOptions: false }),
                 ...(isolation === undefined ? {} : { isolation }),
                 ...(runtimeMode === undefined ? {} : { runtimeMode }),
                 ...(interactionMode === undefined ? {} : { interactionMode }),
               };
             });
-      const providers = yield* loadProviders;
       const cwd = yield* parentWorkspaceCwd(parent);
       const worktreeStrategy = yield* Effect.cached(delegatedWorkspaceStrategy(parent, true));
       const seats = yield* Effect.forEach(tasks, (task, seatIndex) =>
@@ -2910,6 +2944,9 @@ const make = Effect.gen(function* () {
             providers,
             cwd,
             requireAvailableModel: true,
+            ...(task.inheritParentOptions === undefined
+              ? {}
+              : { inheritParentOptions: task.inheritParentOptions }),
           });
           yield* threadManagement
             .assertProviderInstanceEnabled({

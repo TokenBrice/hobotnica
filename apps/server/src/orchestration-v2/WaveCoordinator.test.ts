@@ -1116,6 +1116,34 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 ],
               },
             },
+            {
+              slug: "pinned-model",
+              name: "pinned-model",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "reasoningEffort",
+                    label: "Reasoning",
+                    type: "select",
+                    role: "reasoning",
+                    options: [
+                      { id: "high", label: "High" },
+                      { id: "xhigh", label: "Extra High" },
+                    ],
+                  },
+                  {
+                    id: "serviceTier",
+                    label: "Service Tier",
+                    type: "select",
+                    options: [
+                      { id: "default", label: "Default" },
+                      { id: "priority", label: "Priority" },
+                    ],
+                  },
+                ],
+              },
+            },
           ],
           slashCommands: [],
           skills: [],
@@ -1144,7 +1172,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               type: "thread.metadata-updated",
               threadId: parent.threadId,
               occurredAt: yield* DateTime.now,
-              payload: { ...parentThread, branch: "main" },
+              payload: {
+                ...parentThread,
+                branch: "main",
+                modelSelection: {
+                  ...parentThread.modelSelection,
+                  options: [{ id: "serviceTier", value: "priority" }],
+                },
+              },
             },
           ],
         });
@@ -1206,6 +1241,28 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               {
                 id: "seat-2",
                 label: "Cleared",
+                target: {
+                  providerInstanceId: instanceId,
+                  model: modelSelection.model,
+                  options: [],
+                },
+              },
+            ],
+          },
+          {
+            id: "inherited-provider",
+            name: "Inherited Provider",
+            keywords: ["inherited provider"],
+            seats: [
+              {
+                id: "seat-1",
+                target: {
+                  model: "pinned-model",
+                  options: [{ id: "reasoningEffort", value: "high" }],
+                },
+              },
+              {
+                id: "seat-2",
                 target: {
                   providerInstanceId: instanceId,
                   model: modelSelection.model,
@@ -1437,6 +1494,40 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           ]);
           assert.equal(councilFirstRecord.runs[0]?.workspacePreparation?.type, "worktree");
           yield* finish(councilFirst);
+          const inheritedProviderWave = yield* mcp.delegateWave(scope, {
+            clientRequestId: "inherited-provider-merge",
+            roster: "inherited-provider",
+            tasks: [
+              {
+                task: "Keep pinned model when restating effective provider",
+                target: { providerInstanceId: instanceId },
+              },
+              {
+                task: "Keep roster option reset when overriding effort",
+                target: { options: [{ id: "reasoningEffort", value: "xhigh" }] },
+              },
+            ],
+          });
+          const inheritedFirst = childId(
+            yield* launch(parent.threadId, inheritedProviderWave.waveId, 0),
+          );
+          const inheritedFirstRecord = yield* orchestrator.getThreadRecords(inheritedFirst, []);
+          assert.equal(inheritedFirstRecord.thread.modelSelection.instanceId, instanceId);
+          assert.equal(inheritedFirstRecord.thread.modelSelection.model, "pinned-model");
+          assert.deepEqual(inheritedFirstRecord.thread.modelSelection.options, [
+            { id: "reasoningEffort", value: "high" },
+          ]);
+          yield* finish(inheritedFirst);
+          const inheritedSecond = childId(
+            yield* launch(parent.threadId, inheritedProviderWave.waveId, 1),
+          );
+          const inheritedSecondRecord = yield* orchestrator.getThreadRecords(inheritedSecond, []);
+          assert.equal(inheritedSecondRecord.thread.modelSelection.instanceId, instanceId);
+          assert.equal(inheritedSecondRecord.thread.modelSelection.model, modelSelection.model);
+          assert.deepEqual(inheritedSecondRecord.thread.modelSelection.options, [
+            { id: "reasoningEffort", value: "xhigh" },
+          ]);
+          yield* finish(inheritedSecond);
           const decodeWaveInput = Schema.decodeUnknownEffect(OrchestratorMcpDelegateWaveInput);
           const reorderedFirst = yield* mcp.delegateWave(
             scope,
@@ -1507,6 +1598,23 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 seatCount: 2,
                 seats: [
                   { count: 1 },
+                  {
+                    count: 1,
+                    providerInstanceId: instanceId,
+                    model: modelSelection.model,
+                    options: [],
+                  },
+                ],
+              },
+              {
+                id: "inherited-provider",
+                seatCount: 2,
+                seats: [
+                  {
+                    count: 1,
+                    model: "pinned-model",
+                    options: [{ id: "reasoningEffort", value: "high" }],
+                  },
                   {
                     count: 1,
                     providerInstanceId: instanceId,

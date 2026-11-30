@@ -2110,6 +2110,8 @@ describe("SettingsModal", () => {
     });
     const input = (label: string) =>
       container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+    const select = (label: string) =>
+      container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
     expect(input("Roster ID").value).toBe("repo-review");
     expect(input("Seat 1 count").value).toBe("2");
     expect(useCockpitStore.getState().settingsDirty).toBe(false);
@@ -2123,6 +2125,11 @@ describe("SettingsModal", () => {
     });
     act(() => {
       setInputValue(input("Roster keywords"), "repo review, deep review");
+      setInputValue(input("Seat 1 count"), "3");
+      setSelectValue(select("Seat 1 provider"), "codex");
+    });
+    act(() => {
+      setSelectValue(select("Seat 1 model"), "gpt-5.4");
     });
     expect(useCockpitStore.getState().settingsDirty).toBe(true);
     await act(async () => {
@@ -2135,6 +2142,16 @@ describe("SettingsModal", () => {
           {
             ...repoReview,
             keywords: ["repo review", "deep review"],
+            seats: [
+              {
+                ...repoReview.seats[0],
+                count: 3,
+                target: {
+                  providerInstanceId: "codex",
+                  model: "gpt-5.4",
+                },
+              },
+            ],
           },
         ],
       },
