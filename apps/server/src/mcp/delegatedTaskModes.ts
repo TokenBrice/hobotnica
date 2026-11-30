@@ -9,8 +9,8 @@ import {
   type ProviderOptionSelection,
   type RuntimeMode,
 } from "@hobotnica/contracts";
-import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
 import * as Effect from "effect/Effect";
+import { isAgentModePick } from "../provider/modelSupport.ts";
 
 /** How much a runtime mode allows, narrowest first. */
 export function runtimeModeRank(mode: RuntimeMode): number {
@@ -89,15 +89,6 @@ export function resolveInteractionMode(
       )
     : Effect.succeed(resolved);
 }
-
-/** True for the option that sets an agent's own session mode. */
-const isAgentModePick = (
-  selection: ProviderOptionSelection,
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-) =>
-  // The adapter applies the synthetic mode id whether or not the probe advertised it.
-  selection.id === ACP_SESSION_MODE_OPTION_ID ||
-  descriptors.some((descriptor) => descriptor.id === selection.id && descriptor.role === "mode");
 
 /**
  * An agent's own session mode can skip the approvals a runtime mode asks for, and T3 cannot rank

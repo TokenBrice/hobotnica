@@ -112,6 +112,66 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("validates quota routing against the full settings patch", () =>
+    Effect.gen(function* () {
+      const codex = ProviderInstanceId.make("codex");
+      const claude = ProviderInstanceId.make("claudeAgent");
+      const personal = ProviderInstanceId.make("codex-personal");
+      const fallback = { instanceId: claude, model: "claude-model" };
+      const fromLegacy = yield* decodeServerSettings({
+        fallbackModelSelection: { provider: claude, model: fallback.model },
+        autoResumeLimitedThreads: true,
+        snoozeLimitedThreads: true,
+      });
+      assert.deepInclude(fromLegacy, {
+        quotaFailoverMode: "manual",
+        quotaFailoverChains: {},
+        quotaAccountPools: {},
+        fallbackModelSelection: fallback,
+        autoResumeLimitedThreads: true,
+        snoozeLimitedThreads: true,
+      });
+
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const poolCandidate = { poolId: "personal", model: "codex-model" };
+      const valid = yield* settings.updateSettings({
+        providerInstances: { [personal]: { driver: ProviderDriverKind.make("codex") } },
+        quotaFailoverMode: "same-driver",
+        quotaAccountPools: {
+          personal: [personal, codex],
+          antigravity: [ProviderInstanceId.make("antigravity")],
+        },
+        quotaFailoverChains: { [codex]: [poolCandidate] },
+        fallbackModelSelection: fallback,
+      });
+      assert.deepEqual(valid.quotaFailoverChains[codex], [poolCandidate]);
+
+      for (const patch of [
+        { quotaAccountPools: { personal: [personal, personal] } },
+        { quotaAccountPools: { personal: [personal, claude] } },
+        { quotaAccountPools: {} },
+        { quotaFailoverChains: { [codex]: [poolCandidate, poolCandidate] } },
+        {
+          quotaFailoverChains: {
+            [codex]: [poolCandidate, { instanceId: personal, model: poolCandidate.model }],
+          },
+        },
+      ]) {
+        const error = yield* settings.updateSettings(patch).pipe(Effect.flip);
+        assert.equal(error.operation, "validate-quota-failover");
+        assert.deepEqual((yield* settings.getSettings).quotaFailoverChains[codex], [poolCandidate]);
+      }
+      const tooLong = yield* decodeServerSettingsPatch({
+        quotaFailoverChains: { [codex]: Array.from({ length: 17 }, () => ({ ...poolCandidate })) },
+      }).pipe(Effect.flip);
+      assert.equal(tooLong._tag, "SchemaError");
+
+      const cleared = yield* settings.updateSettings({ quotaFailoverChains: { [codex]: [] } });
+      assert.deepEqual(cleared.quotaFailoverChains[codex], []);
+      assert.deepEqual(cleared.fallbackModelSelection, fallback);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("serializes concurrent model preference edits without cancelling duplicate adds", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

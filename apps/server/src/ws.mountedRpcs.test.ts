@@ -541,6 +541,8 @@ describe("server.refreshProviders", () => {
     readonly providerRegistry: Layer.Layer<ProviderRegistry.ProviderRegistry>;
     readonly providerInstances: Layer.Layer<ProviderInstanceRegistry.ProviderInstanceRegistry>;
     readonly providerInstanceMutator?: Layer.Layer<ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator>;
+    readonly threadLaunch?: Layer.Layer<ThreadLaunchService.ThreadLaunchService>;
+    readonly startup?: Layer.Layer<ServerRuntimeStartup.ServerRuntimeStartup>;
     readonly serverSettings?: Layer.Layer<ServerSettings.ServerSettingsService>;
   }) =>
     Layer.mergeAll(
@@ -563,8 +565,8 @@ describe("server.refreshProviders", () => {
       Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
       Layer.mock(SecretRequests.SecretRequests)({}),
       Layer.mock(SecretResolver.SecretResolver)({}),
-      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
-      Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+      options.startup ?? Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
+      options.threadLaunch ?? Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(ThreadManagementService.ThreadManagementService)({}),
       Layer.mock(ThreadSearch.ThreadSearch)({}),
       Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
@@ -592,6 +594,80 @@ describe("server.refreshProviders", () => {
       ),
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
+
+  it.effect(
+    "passes default, explicit, and legacy selection sources through the WebSocket launch",
+    () =>
+      Effect.gen(function* () {
+        const launches: ThreadLaunchService.ThreadLaunchInput[] = [];
+        const rpc = WsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.launchThread);
+        if (rpc === undefined) return yield* Effect.die("Launch RPC is missing.");
+        const services = makeUnusedWsServices({
+          providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+          startup: Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+            enqueueCommand: (effect) => effect,
+          }),
+          threadLaunch: Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            checkWorktreeBase: () => Effect.void,
+            launch: (input) =>
+              Effect.sync(() => launches.push(input)).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new ThreadLaunchService.ThreadLaunchError({
+                      commandId: input.commandId,
+                      projectId: input.projectId,
+                      operation: "create-thread",
+                      cause: "Launch captured.",
+                    }),
+                  ),
+                ),
+              ),
+          }),
+        });
+        const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+        const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(rpc), {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+        }).pipe(
+          Effect.provide(
+            layerWsRpc(
+              {
+                sessionId: AuthSessionId.make("quota-launch"),
+                subject: "local-owner",
+                method: "browser-session-cookie",
+                scopes: [],
+              },
+              { secretReferences: true },
+            ).pipe(Layer.provide(services)),
+          ),
+        );
+        for (const selectionSource of ["default", "explicit", undefined] as const) {
+          yield* server.write(0, {
+            _tag: "Request",
+            id: RpcMessage.RequestId(`quota-launch:${selectionSource}`),
+            tag: ORCHESTRATION_V2_WS_METHODS.launchThread,
+            payload: {
+              commandId: CommandId.make(`command:quota:${selectionSource}`),
+              projectId: ProjectId.make("project:quota"),
+              title: "Quota test",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+              runtimeMode: "approval-required",
+              workspaceStrategy: { type: "root" },
+              ...(selectionSource === undefined ? {} : { selectionSource }),
+            },
+            headers: Headers.empty,
+          });
+          const exit = yield* Queue.take(exits);
+          expect(Exit.findErrorOption(exit)).toMatchObject({
+            _tag: "Some",
+            value: { operation: "create-thread" },
+          });
+          expect(launches.at(-1)?.selectionSource).toBe(selectionSource);
+        }
+      }).pipe(Effect.scoped),
+  );
 
   it.effect.each([
     ["local-owner", "not_recorded"],

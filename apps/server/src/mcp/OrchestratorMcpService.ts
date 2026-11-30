@@ -1,3 +1,8 @@
+import {
+  advertisedModel,
+  invalidOptionSelections,
+  withWorkspaceModels,
+} from "../provider/modelSupport.ts";
 import { resolveRosters } from "@hobotnica/shared/rosterMatch";
 import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -422,12 +427,6 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
   };
 }
 
-const advertisedModel = (provider: ServerProvider, model: string) =>
-  provider.models.find((candidate) => candidate.slug === model) ??
-  provider.models.find((candidate) =>
-    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-  );
-
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
 function antigravitySuffixedModel(provider: ServerProvider, model: string) {
   if (provider.driver !== "antigravity" || advertisedModel(provider, model)) return;
@@ -444,20 +443,6 @@ function antigravitySuffixedModel(provider: ServerProvider, model: string) {
     return { model: family, thinking: { id: thinking.id, value } };
   }
 }
-
-/** A folder's own provider config can add models that only its workspace snapshot lists. */
-export const withWorkspaceModels = (
-  providers: ReadonlyArray<ServerProvider>,
-  cwd: string | undefined,
-): ReadonlyArray<ServerProvider> =>
-  cwd === undefined
-    ? providers
-    : providers.map((provider) => {
-        const models = provider.workspaceSnapshots?.find(
-          (snapshot) => snapshot.cwd === cwd,
-        )?.models;
-        return models === undefined ? provider : { ...provider, models };
-      });
 
 const withV = (version: string) => (version.startsWith("v") ? version : `v${version}`);
 
@@ -514,41 +499,6 @@ function knownOptions(
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
   if (options === undefined || descriptors === undefined) return options;
   return options.filter((option) => descriptors.some((descriptor) => descriptor.id === option.id));
-}
-
-/** Skip checks without descriptors; reject duplicate IDs because consumers disagree on precedence. */
-function invalidOptionSelections(
-  selections: ReadonlyArray<ProviderOptionSelection>,
-  descriptors: ReadonlyArray<ProviderOptionDescriptor> | undefined,
-): ReadonlyArray<string> {
-  const problems: Array<string> = [];
-  const seen = new Set<string>();
-  for (const selection of selections) {
-    if (seen.has(selection.id)) {
-      problems.push(`Option ${selection.id} was specified more than once.`);
-      continue;
-    }
-    seen.add(selection.id);
-    if (descriptors === undefined) continue;
-    const descriptor = descriptors.find((candidate) => candidate.id === selection.id);
-    if (descriptor === undefined) {
-      const known = descriptors.map((candidate) => candidate.id).join(", ");
-      problems.push(`Unknown option ${selection.id}; supported options: ${known || "none"}.`);
-      continue;
-    }
-    if (descriptor.type === "boolean" && typeof selection.value !== "boolean") {
-      problems.push(`Option ${selection.id} expects a boolean value.`);
-      continue;
-    }
-    if (
-      descriptor.type === "select" &&
-      !descriptor.options.some((choice) => choice.id === selection.value)
-    ) {
-      const choices = descriptor.options.map((choice) => choice.id).join(", ");
-      problems.push(`Option ${selection.id} must be one of: ${choices}.`);
-    }
-  }
-  return problems;
 }
 
 /** Validate and normalize requested options against the model's advertised option descriptors. */

@@ -83,6 +83,10 @@ export function applyUsageLimitsUpdate(input: {
     previous === undefined ? { reason: "probeFailed" as const } : previous.unavailable;
   return {
     ...makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() }),
+    ...(previous?.lastProbeFailed ? { lastProbeFailed: true as const } : {}),
+    ...(previous?.credentialFingerprint === undefined
+      ? {}
+      : { credentialFingerprint: previous.credentialFingerprint }),
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
     ...(previous?.zeroSpendCap ? { zeroSpendCap: true } : {}),
     ...(unavailable !== undefined ? { unavailable } : {}),
@@ -116,12 +120,13 @@ export function resolveUsageLimitsAfterProbe(input: {
 }): ServerProviderUsageLimits | undefined {
   const { published, probed } = input;
   if (probed?.unavailable?.reason === "probeFailed" && published && !published.unavailable) {
-    return published;
+    return published.lastProbeFailed ? published : { ...published, lastProbeFailed: true };
   }
   if (
     published &&
     probed &&
     !published.unavailable &&
+    !published.lastProbeFailed &&
     !probed.unavailable &&
     Date.parse(published.checkedAt) > Date.parse(probed.checkedAt)
   ) {

@@ -1691,6 +1691,9 @@ export const layerWsRpc = (
                             ? {}
                             : { generateTitle: input.generateTitle }),
                           modelSelection: input.modelSelection,
+                          ...(input.selectionSource === undefined
+                            ? {}
+                            : { selectionSource: input.selectionSource }),
                           runtimeMode: input.runtimeMode,
                           ...(input.interactionMode === undefined
                             ? {}

@@ -520,6 +520,7 @@ export function NewThreadDraft({
         title,
         generateTitle: true,
         modelSelection: payload.modelSelection,
+        selectionSource: modelSelectionOverride === null ? "default" : "explicit",
         runtimeMode: effectiveRuntimeMode,
         ...(launchInteractionMode === undefined ? {} : { interactionMode: launchInteractionMode }),
         workspaceStrategy,

@@ -1,4 +1,10 @@
-import { CommandId, NonNegativeInt, ProjectId, ThreadId } from "@hobotnica/contracts";
+import {
+  CommandId,
+  ModelSelection,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+} from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -48,6 +54,7 @@ export const CommandReceiptV2 = Schema.Struct({
   resultSequence: NonNegativeInt,
   status: CommandReceiptV2Status,
   error: Schema.NullOr(Schema.String),
+  launchSelection: Schema.optionalKey(ModelSelection),
 });
 export type CommandReceiptV2 = typeof CommandReceiptV2.Type;
 
@@ -99,17 +106,29 @@ const decodeProjectReceipt = Schema.decodeUnknownEffect(
   })),
 );
 
-function fromApplicationReceipt(receipt: OrchestrationCommandReceipts.OrchestrationCommandReceipt) {
-  return decodeReceipt({
+const decodeLaunchSelection = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelSelection));
+
+const fromApplicationReceipt = Effect.fn("CommandReceiptStore.fromApplicationReceipt")(function* (
+  receipt: OrchestrationCommandReceipts.OrchestrationCommandReceipt,
+) {
+  // The existing detail column holds rejection text or the accepted create's launch selection.
+  const launchSelection =
+    receipt.status === "accepted" &&
+    receipt.commandType === "thread.create" &&
+    receipt.error !== null
+      ? yield* decodeLaunchSelection(receipt.error)
+      : undefined;
+  return yield* decodeReceipt({
     commandId: receipt.commandId,
     threadId: receipt.aggregateId,
     commandType: receipt.commandType,
     acceptedAt: receipt.acceptedAt,
     resultSequence: receipt.resultSequence,
     status: receipt.status,
-    error: receipt.error,
+    error: launchSelection === undefined ? receipt.error : null,
+    ...(launchSelection === undefined ? {} : { launchSelection }),
   });
-}
+});
 
 function toApplicationReceipt(
   receipt: AnyCommandReceiptV2,
@@ -123,7 +142,10 @@ function toApplicationReceipt(
     acceptedAt: DateTime.formatIso(receipt.acceptedAt),
     resultSequence: receipt.resultSequence,
     status: receipt.status,
-    error: receipt.error,
+    error:
+      "launchSelection" in receipt && receipt.launchSelection !== undefined
+        ? JSON.stringify(receipt.launchSelection)
+        : receipt.error,
   };
 }
 

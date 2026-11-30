@@ -906,6 +906,7 @@ function launchFingerprint(input: LaunchInput): string {
       input.workspaceStrategy,
       input.runtimeMode,
       input.interactionMode,
+      ...(input.selectionSource === undefined ? [] : [input.selectionSource]),
     ],
     (_key, value: unknown) =>
       value !== null && typeof value === "object" && !Array.isArray(value)

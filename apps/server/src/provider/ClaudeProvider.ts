@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 
 import { resolveProviderProbeTimeoutMs } from "@hobotnica/provider-core/server/snapshotProbe";
 import {
+  RuntimeMode,
   type ClaudeSettings,
   type ModelCapabilities,
   type ServerProvider,
@@ -99,6 +100,7 @@ function claudeProviderModels(
 const CLAUDE_PRESENTATION = {
   displayName: "Claude",
   showInteractionModeToggle: true,
+  supportedRuntimeModes: RuntimeMode.literals,
   reportsContextWindow: true,
 } as const;
 function toTitleCaseWords(value: string): string {

@@ -1,5 +1,4 @@
 import {
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -20,10 +19,10 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  usageHeadroom,
   paceOf,
   paceRemainingPercent,
   usesChatGptSharing,
-  resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
@@ -54,63 +53,14 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
   };
 }
 
-describe("new thread model fallback", () => {
-  const selection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" };
-  const fallback = { instanceId: ProviderInstanceId.make("claude"), model: "claude-fable-5-1" };
+describe("exhausted usage windows", () => {
   const limited = provider({
     usageLimits: {
       checkedAt: "2026-09-03T11:00:00.000Z",
       windows: [{ ...window, usedPercent: 100 }],
     },
   });
-  const available = provider({
-    instanceId: fallback.instanceId,
-    driver: ProviderDriverKind.make("claudeAgent"),
-  });
 
-  const defaults = {
-    defaultSelection: selection,
-    fallbackSelection: fallback,
-    providers: [limited, available],
-    now,
-  };
-  it.each([
-    ["exhausted default", {}, fallback],
-    ["explicit selection", { explicitSelection: selection }, selection],
-    ["missing default", { defaultSelection: null }, null],
-    ["no fallback", { fallbackSelection: null }, selection],
-    ["expired window", { now: Date.parse("2026-09-04T00:00:00Z") }, selection],
-    [
-      "environment disabled",
-      {
-        settings: {
-          ...DEFAULT_SERVER_SETTINGS,
-          providerInstances: {
-            [fallback.instanceId]: { driver: available.driver, enabled: false, config: {} },
-          },
-        },
-      },
-      selection,
-    ],
-  ] as const)("resolves %s", (_name, overrides, expected) => {
-    expect(resolveNewThreadModelSelection({ ...defaults, ...overrides }).selection).toEqual(
-      expected,
-    );
-  });
-  it.each([
-    { enabled: false },
-    { installed: false },
-    { auth: { status: "unauthenticated" as const } },
-    { availability: "unavailable" as const },
-    { usageLimits: limited.usageLimits },
-  ])("rejects an unusable fallback: %j", (overrides) => {
-    expect(
-      resolveNewThreadModelSelection({
-        ...defaults,
-        providers: [limited, { ...available, ...overrides }],
-      }).selection,
-    ).toEqual(selection);
-  });
   it.each([undefined, "invalid"])("treats an unknown reset as exhausted: %s", (resetsAt) => {
     expect(
       exhaustedUsageWindow(
@@ -179,31 +129,31 @@ describe("new thread model fallback", () => {
   ] as const)(
     "matches %s pools %s to %s",
     (driver, ids, model, usesFallback, modelIds, providerIds) => {
-      const defaultSelection = { ...selection, model };
-      expect(
-        resolveNewThreadModelSelection({
-          ...defaults,
-          defaultSelection,
-          providers: [
-            provider({
-              driver: ProviderDriverKind.make(driver),
-              usageLimits: {
-                checkedAt: limited.checkedAt,
-                windows: ids.map((id) => ({
-                  ...window,
-                  id,
-                  usedPercent: 100,
-                  ...(modelIds === undefined ? {} : { modelIds }),
-                  ...(providerIds === undefined ? {} : { providerIds }),
-                })),
-              },
-            }),
-            available,
-          ],
-        }).selection,
-      ).toEqual(usesFallback ? fallback : defaultSelection);
+      const snapshot = provider({
+        driver: ProviderDriverKind.make(driver),
+        usageLimits: {
+          checkedAt: limited.checkedAt,
+          windows: ids.map((id) => ({
+            ...window,
+            id,
+            usedPercent: 100,
+            ...(modelIds === undefined ? {} : { modelIds }),
+            ...(providerIds === undefined ? {} : { providerIds }),
+          })),
+        },
+      });
+      expect(exhaustedUsageWindow(snapshot, now, model) !== undefined).toBe(usesFallback);
     },
   );
+});
+
+it("requires a relevant Cursor allowance to confirm headroom", () => {
+  const cursor = provider({
+    driver: ProviderDriverKind.make("cursor"),
+    usageLimits: { checkedAt: window.resetsAt, windows: [{ ...window, id: "autoPercentUsed" }] },
+  });
+  expect(usageHeadroom(cursor, now, "claude-opus-5-5")).toBe("unknown");
+  expect(usageHeadroom(cursor, now, "composer-2.5")).toBe("available");
 });
 
 describe("pace", () => {

@@ -596,6 +596,12 @@ export function applyServerSettingsPatch(
     ...(patch.fallbackModelSelection !== undefined
       ? { fallbackModelSelection: patch.fallbackModelSelection }
       : {}),
+    ...(patch.quotaFailoverChains !== undefined
+      ? { quotaFailoverChains: patch.quotaFailoverChains }
+      : {}),
+    ...(patch.quotaAccountPools !== undefined
+      ? { quotaAccountPools: patch.quotaAccountPools }
+      : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
       : {}),

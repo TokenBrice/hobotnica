@@ -3737,6 +3737,7 @@ export interface WireServerProviderUsageLimits {
   readonly windows: ReadonlyArray<WireServerProviderUsageWindow>;
   readonly zeroSpendCap?: boolean;
   readonly credentialFingerprint?: string;
+  readonly lastProbeFailed?: true;
   readonly resetCredits?: WireServerProviderResetCredits;
   readonly externalUsage?: { readonly label: string; readonly url: string };
   readonly unavailable?: {
@@ -4344,6 +4345,20 @@ export interface WireTeamRoster {
   readonly wakePolicy?: WireWaveWakePolicy;
 }
 
+type WireQuotaFailoverMode = "manual" | "same-driver" | "cross-provider";
+type WireQuotaFailoverChains = Readonly<
+  Record<
+    string,
+    ReadonlyArray<
+      | WireModelSelection
+      | (Omit<WireModelSelection, "instanceId"> & {
+          readonly poolId: string;
+        })
+    >
+  >
+>;
+type WireQuotaAccountPools = Readonly<Record<string, readonly string[]>>;
+
 export interface WireServerSettings {
   readonly teamRosters?: ReadonlyArray<WireTeamRoster>;
   readonly favorites: ReadonlyArray<WireModelFavorite> | null;
@@ -4370,6 +4385,9 @@ export interface WireServerSettings {
   readonly projectAutoPullOverrides: Readonly<Record<string, boolean>>;
   readonly defaultModelSelection: WireModelSelection | null;
   readonly fallbackModelSelection: WireModelSelection | null;
+  readonly quotaFailoverMode: WireQuotaFailoverMode;
+  readonly quotaFailoverChains: WireQuotaFailoverChains;
+  readonly quotaAccountPools: WireQuotaAccountPools;
   readonly defaultRuntimeMode: WireRuntimeMode;
   readonly defaultInteractionMode?: WireProviderInteractionMode;
   readonly projectSettingsOverrides: Readonly<Record<string, WireProjectSettingsOverrides>>;
@@ -4498,6 +4516,9 @@ export interface WireClientServerSettingsPatch {
   readonly defaultRuntimeMode?: WireRuntimeMode;
   readonly defaultInteractionMode?: WireProviderInteractionMode;
   readonly fallbackModelSelection?: WireModelSelection | null;
+  readonly quotaFailoverMode?: WireQuotaFailoverMode;
+  readonly quotaFailoverChains?: WireQuotaFailoverChains;
+  readonly quotaAccountPools?: WireQuotaAccountPools;
   readonly projectSettingsOverrides?: Readonly<
     Record<
       string,
@@ -4968,6 +4989,7 @@ export interface WireOrchestrationV2ThreadLaunchInput {
   readonly title: string;
   readonly generateTitle?: boolean;
   readonly modelSelection: WireModelSelection;
+  readonly selectionSource?: "default" | "explicit";
   readonly runtimeMode: WireRuntimeMode;
   readonly interactionMode?: WireProviderInteractionMode;
   readonly workspaceStrategy: WireOrchestrationV2ThreadLaunchWorkspaceStrategy;

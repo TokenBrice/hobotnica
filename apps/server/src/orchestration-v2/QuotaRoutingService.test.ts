@@ -1,0 +1,290 @@
+import { assert, it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+  type ServerSettings,
+} from "@hobotnica/contracts";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
+import { selectQuotaFailoverCandidates } from "./QuotaRoutingService.ts";
+import { providerRuntimeMode } from "./RuntimePolicy.ts";
+
+const codex = ProviderInstanceId.make("codex");
+const personal = ProviderInstanceId.make("personal");
+const alias = ProviderInstanceId.make("alias");
+const backupAlias = ProviderInstanceId.make("backup-alias");
+const claude = ProviderInstanceId.make("claudeAgent");
+const projectId = ProjectId.make("project:quota-routing");
+const sourceSelection = { instanceId: codex, model: "model" };
+const fallback = { instanceId: claude, model: "model" };
+const driver = ProviderDriverKind.make("codex");
+const start = "2026-10-01T00:00:00.000Z";
+const reset = "2026-10-01T01:00:00.000Z";
+
+function provider(
+  instanceId: ProviderInstanceId,
+  usedPercent: number,
+  overrides?: Partial<ServerProvider>,
+): ServerProvider {
+  return {
+    instanceId,
+    driver: instanceId === claude ? ProviderDriverKind.make("claudeAgent") : driver,
+    enabled: true,
+    installed: true,
+    status: "ready",
+    version: null,
+    auth: { status: "authenticated" },
+    checkedAt: start,
+    models: [{ slug: "model", name: "Model", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+    supportedRuntimeModes: ["approval-required"],
+    usageLimits: {
+      checkedAt: start,
+      windows: [{ id: "session", kind: "session", label: "Session", usedPercent }],
+    },
+    ...overrides,
+  };
+}
+
+const settings: ServerSettings = {
+  ...DEFAULT_SERVER_SETTINGS,
+  fallbackModelSelection: fallback,
+  providerInstances: {
+    [personal]: { driver },
+    [alias]: { driver },
+    [backupAlias]: { driver },
+  },
+};
+const select = (overrides: Partial<Parameters<typeof selectQuotaFailoverCandidates>[0]> = {}) =>
+  selectQuotaFailoverCandidates({
+    sourceSelection,
+    effectivePolicy: {
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: "/repo",
+    },
+    settings,
+    providers: [provider(codex, 100), provider(claude, 0)],
+    projectId,
+    purpose: "implicit-launch",
+    now: Date.parse(start),
+    ...overrides,
+  });
+
+it.effect("only offers expired and failed quota observations for manual routing", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(start));
+    const providers = [
+      provider(codex, 100),
+      provider(personal, 30, {
+        usageLimits: {
+          checkedAt: start,
+          windows: [
+            { id: "session", kind: "session", label: "Session", usedPercent: 30, resetsAt: reset },
+          ],
+        },
+      }),
+    ];
+    const policy = {
+      settings: {
+        ...settings,
+        quotaFailoverMode: "same-driver" as const,
+        quotaFailoverChains: { [codex]: [{ poolId: "backup", model: "model" }] },
+        quotaAccountPools: { backup: [personal] },
+      },
+    };
+    assert.deepEqual(
+      (yield* select({ ...policy, providers, now: yield* Clock.currentTimeMillis })).map(
+        ({ quota }) => quota,
+      ),
+      ["available"],
+    );
+    yield* TestClock.adjust("1 hour");
+    const now = yield* Clock.currentTimeMillis;
+    assert.isEmpty(yield* select({ ...policy, providers, now }));
+    assert.deepEqual(
+      (yield* select({ ...policy, providers, now, purpose: "manual" })).map(({ quota }) => quota),
+      ["unknown"],
+    );
+
+    const failed = provider(personal, 10);
+    const failedProviders = [
+      provider(codex, 100),
+      { ...failed, usageLimits: { ...failed.usageLimits!, lastProbeFailed: true as const } },
+    ];
+    assert.isEmpty(
+      yield* select({ ...policy, providers: failedProviders, now: Date.parse(start) }),
+    );
+    assert.deepEqual(
+      (yield* select({ ...policy, providers: failedProviders, now, purpose: "manual" })).map(
+        ({ quota }) => quota,
+      ),
+      ["unknown"],
+    );
+  }),
+);
+
+it.effect("honors the legacy launch fallback, explicit empty chains and zero spend caps", () =>
+  Effect.gen(function* () {
+    assert.deepEqual(
+      (yield* select()).map(({ selection }) => selection),
+      [fallback],
+    );
+    assert.isEmpty(yield* select({ purpose: "automatic" }));
+    assert.isEmpty(
+      yield* select({ settings: { ...settings, quotaFailoverChains: { [codex]: [] } } }),
+    );
+    const capped = { checkedAt: start, windows: [], zeroSpendCap: true };
+    const source = provider(codex, 0, { usageLimits: capped });
+    assert.deepEqual(
+      (yield* select({ providers: [source, provider(claude, 0)] })).map(
+        ({ selection }) => selection,
+      ),
+      [fallback],
+    );
+    assert.isEmpty(
+      yield* select({
+        providers: [provider(codex, 100), provider(claude, 0, { usageLimits: capped })],
+      }),
+    );
+  }),
+);
+
+it.effect("skips aliases of the source and deduplicates target quota buckets in pool order", () =>
+  Effect.gen(function* () {
+    const source = provider(codex, 100, {
+      auth: { status: "authenticated", email: "User@example.com" },
+    });
+    const aliasedSource = provider(alias, 10, {
+      auth: { status: "authenticated", email: "user@example.com" },
+    });
+    const first = provider(personal, 20);
+    const fingerprint = "credential-fingerprint";
+    const providers = [
+      source,
+      aliasedSource,
+      { ...first, usageLimits: { ...first.usageLimits!, credentialFingerprint: fingerprint } },
+      provider(backupAlias, 5, {
+        usageLimits: { ...first.usageLimits!, credentialFingerprint: fingerprint },
+      }),
+    ];
+    const poolSettings: ServerSettings = {
+      ...settings,
+      quotaFailoverMode: "same-driver",
+      quotaFailoverChains: { [codex]: [{ poolId: "backup", model: "model" }] },
+      quotaAccountPools: { backup: [alias, personal, backupAlias] },
+    };
+    const result = yield* select({ settings: poolSettings, providers });
+    assert.deepEqual(
+      result.map(({ selection }) => selection.instanceId),
+      [personal],
+    );
+    assert.isEmpty(
+      yield* select({
+        settings: poolSettings,
+        providers,
+        visitedBuckets: new Set(result.map(({ bucket }) => bucket)),
+      }),
+    );
+  }),
+);
+
+it.effect("requires affirmative support for the source's effective policy", () =>
+  Effect.gen(function* () {
+    const source = provider(codex, 100);
+    const onlyFullAccess = provider(claude, 0, { supportedRuntimeModes: ["full-access"] });
+    const effectivePolicy = {
+      runtimeMode: providerRuntimeMode("full-access", source.supportedRuntimeModes),
+      interactionMode: "plan" as const,
+      cwd: "/repo",
+    };
+    assert.equal(effectivePolicy.runtimeMode, "approval-required");
+    assert.isEmpty(yield* select({ providers: [source, onlyFullAccess], effectivePolicy }));
+    const supervised = provider(claude, 0);
+    assert.isEmpty(yield* select({ providers: [source, supervised], effectivePolicy }));
+    assert.deepEqual(
+      (yield* select({
+        providers: [source, { ...supervised, showInteractionModeToggle: true }],
+        effectivePolicy,
+      })).map(({ selection }) => selection),
+      [fallback],
+    );
+    assert.isEmpty(
+      yield* select({
+        effectivePolicy: { ...effectivePolicy, runtimeMode: "full-access", maxRuntimeMode: "auto" },
+        providers: [source, { ...onlyFullAccess, showInteractionModeToggle: true }],
+      }),
+    );
+  }),
+);
+
+it.effect(
+  "checks target enablement, workspace options, and local runtime restrictions in order",
+  () =>
+    Effect.gen(function* () {
+      const candidate = {
+        instanceId: personal,
+        model: "workspace-model",
+        options: [{ id: "think", value: true }],
+      };
+      const available = provider(personal, 20, {
+        workspaceSnapshots: [
+          {
+            cwd: "/repo",
+            checkedAt: start,
+            models: [
+              {
+                slug: "workspace-model",
+                name: "Workspace model",
+                isCustom: true,
+                capabilities: null,
+              },
+            ],
+            skills: [],
+            slashCommands: [],
+            optionDescriptors: [{ id: "think", label: "Think", type: "boolean" }],
+          },
+        ],
+      });
+      const routingSettings: ServerSettings = {
+        ...settings,
+        quotaFailoverMode: "cross-provider",
+        quotaFailoverChains: { [codex]: [candidate, fallback] },
+      };
+      const input = {
+        providers: [provider(codex, 100), available, provider(claude, 10)],
+        settings: routingSettings,
+      };
+      assert.deepEqual(
+        (yield* select(input)).map(({ selection }) => selection),
+        [candidate, fallback],
+      );
+      assert.deepEqual(
+        (yield* select({
+          ...input,
+          runtimeModeAvailable: (id) => Effect.succeed(id !== personal),
+        })).map(({ selection }) => selection),
+        [fallback],
+      );
+      assert.isEmpty(
+        yield* select({ ...input, runtimeModeAvailable: (id) => Effect.succeed(id !== codex) }),
+      );
+      assert.deepEqual(
+        (yield* select({
+          ...input,
+          settings: {
+            ...routingSettings,
+            projectSettingsOverrides: {
+              [projectId]: { providerInstances: { [personal]: { enabled: false } } },
+            },
+          },
+        })).map(({ selection }) => selection),
+        [fallback],
+      );
+    }),
+);

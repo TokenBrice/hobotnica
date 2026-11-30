@@ -54,7 +54,6 @@ const clientLaunchHarness = (input: {
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly defaultThreadEnvMode?: "local" | "worktree";
-  readonly fallbackModel?: ModelSelection;
   readonly providers?: readonly ServerProvider[];
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
@@ -81,7 +80,6 @@ const clientLaunchHarness = (input: {
       refreshWorkspaceSnapshot: () => Effect.succeed(input.providers ?? []),
     }),
     ServerSettings.layerTest({
-      fallbackModelSelection: input.fallbackModel ?? null,
       ...(input.defaultRuntimeMode === undefined
         ? {}
         : { defaultRuntimeMode: input.defaultRuntimeMode }),
@@ -1197,53 +1195,33 @@ it.effect("a retried worktree launch replays after its base ref is gone", () =>
   }),
 );
 
-it.effect("a client launches with the fallback for an exhausted default", () =>
-  Effect.gen(function* () {
-    const launched: ThreadLaunch.ThreadLaunchInput[] = [];
-    const fallbackModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" };
-    const providers: ServerProvider[] = ["claudeAgent", "codex"].map((driver) => ({
-      instanceId: ProviderInstanceId.make(driver),
-      driver: ProviderDriverKind.make(driver),
-      enabled: true,
-      installed: true,
-      status: "ready",
-      version: null,
-      auth: { status: "authenticated" },
-      checkedAt: "2026-01-01T00:00:00Z",
-      models: [],
-      slashCommands: [],
-      skills: [],
-      ...(driver === "claudeAgent"
-        ? {
-            usageLimits: {
-              checkedAt: "2026-01-01T00:00:00Z",
-              windows: [{ id: "session", kind: "session", label: "Session", usedPercent: 100 }],
-            },
-          }
-        : {}),
-    }));
-    const { projectId, dependencies } = clientLaunchHarness({
-      runtimeModeCeiling: "full-access",
-      launched,
-      fallbackModel,
-      providers,
-    });
-    const toolkit = yield* ProjectToolkit.pipe(
-      Effect.provide(
-        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
-      ),
-    );
-    const result = yield* toolkit
-      .handle("hobotnica_thread_launch", {
-        projectId,
-        title: "Fallback",
-      })
-      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
-    expect(result.at(-1)?.result).toMatchObject({
-      modelSelection: fallbackModel,
-    });
-    expect(launched[0]?.modelSelection).toEqual(fallbackModel);
-  }),
+it.effect(
+  "passes project defaults and explicit model picks to launch with their selection source",
+  () =>
+    Effect.gen(function* () {
+      const launched: ThreadLaunch.ThreadLaunchInput[] = [];
+      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      for (const selectionSource of ["default", "explicit"] as const) {
+        yield* toolkit
+          .handle("hobotnica_thread_launch", {
+            projectId,
+            title: selectionSource,
+            ...(selectionSource === "explicit" ? { modelSelection } : {}),
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+        expect(launched.at(-1)).toMatchObject({ modelSelection, selectionSource });
+      }
+    }),
 );
 
 it.effect("creating a project through MCP refuses a model default instead of dropping it", () =>

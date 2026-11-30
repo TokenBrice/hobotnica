@@ -999,6 +999,10 @@ const layerBase: Layer.Layer<
           }
           const prepared = yield* applyStoredEvents(storedEvents);
           yield* effectOutbox.enqueue(input.effects);
+          const created =
+            input.commandType === "thread.create"
+              ? storedEvents.find(({ event }) => event.type === "thread.created")?.event
+              : undefined;
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
             threadId: input.threadId,
@@ -1007,6 +1011,9 @@ const layerBase: Layer.Layer<
             resultSequence: sequence,
             status: "accepted",
             error: null,
+            ...(created?.type === "thread.created"
+              ? { launchSelection: created.payload.modelSelection }
+              : {}),
           };
           yield* commandReceipts.upsert(receipt);
           const cancelledEffectIds =

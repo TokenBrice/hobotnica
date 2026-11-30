@@ -4461,6 +4461,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   title: TrimmedNonEmptyString,
   generateTitle: Schema.optional(Schema.Boolean),
   modelSelection: ModelSelection,
+  selectionSource: Schema.optional(Schema.Literals(["default", "explicit"])),
   runtimeMode: RuntimeMode,
   interactionMode: Schema.optional(ProviderInteractionMode),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,

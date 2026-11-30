@@ -10,6 +10,8 @@ import {
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
   isProviderDriverKind,
+  unconfiguredDefaultInstanceDriver,
+  type ProviderInstanceId,
   ProviderDriverKind,
   resolveProviderInstanceEnabled,
   ResponseStreamingMode,
@@ -159,6 +161,60 @@ const stripUnknownSettingsSecrets = (settings: ServerSettings): ServerSettings =
       : {}),
   };
 };
+
+function quotaFailoverSettingsIssue(settings: ServerSettings): string | undefined {
+  const driverFor = (id: ProviderInstanceId) =>
+    Object.hasOwn(settings.providerInstances, id)
+      ? settings.providerInstances[id]?.driver
+      : unconfiguredDefaultInstanceDriver(id);
+
+  for (const [poolId, members] of Object.entries(settings.quotaAccountPools)) {
+    if (new Set(members).size !== members.length) {
+      return `Quota account pool "${poolId}" has duplicate members.`;
+    }
+    const drivers = new Set(members.map(driverFor));
+    if (drivers.has(undefined) || drivers.size !== 1) {
+      return `Quota account pool "${poolId}" must contain configured instances of one driver.`;
+    }
+  }
+  for (const [source, chain] of Object.entries(settings.quotaFailoverChains)) {
+    const seen = new Set<string>();
+    for (const candidate of chain) {
+      const members =
+        "poolId" in candidate
+          ? Object.hasOwn(settings.quotaAccountPools, candidate.poolId)
+            ? settings.quotaAccountPools[candidate.poolId]
+            : undefined
+          : [candidate.instanceId];
+      if (members === undefined) {
+        return `Quota failover chain "${source}" references an unknown account pool.`;
+      }
+      const options = candidate.options ?? [];
+      if (new Set(options.map(({ id }) => id)).size !== options.length) {
+        return `Quota failover chain "${source}" has duplicate option IDs.`;
+      }
+      const sortedOptions = options.map(({ id, value }) => [id, value]).toSorted();
+      for (const instanceId of members) {
+        const key = JSON.stringify([instanceId, candidate.model, sortedOptions]);
+        if (seen.has(key)) return `Quota failover chain "${source}" has duplicate candidates.`;
+        seen.add(key);
+      }
+    }
+  }
+}
+
+const validateQuotaFailoverSettings = Effect.fn("ServerSettings.validateQuotaFailoverSettings")(
+  function* (settings: ServerSettings, settingsPath: string) {
+    const issue = quotaFailoverSettingsIssue(settings);
+    if (issue !== undefined) {
+      return yield* new ServerSettingsError({
+        settingsPath,
+        operation: "validate-quota-failover",
+        cause: issue,
+      });
+    }
+  },
+);
 
 const validateVerifyGateApprovals = Effect.fn("ServerSettings.validateVerifyGateApprovals")(
   function* (patch: ServerSettingsPatch, settingsPath: string) {
@@ -419,6 +475,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         Effect.flatMap((current) =>
           update(current).pipe(
             Effect.flatMap(normalizeServerSettings),
+            Effect.tap((next) => validateQuotaFailoverSettings(next, "test settings")),
             Effect.tap((next) =>
               guardVerifyGateApprovals(current, next, "test settings", localOwner),
             ),
@@ -449,6 +506,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           if (patch === undefined) return false;
           yield* validateVerifyGateApprovals(patch, "test settings");
           const next = yield* normalizeServerSettings(applyServerSettingsPatch(current, patch));
+          yield* validateQuotaFailoverSettings(next, "test settings");
           yield* Ref.set(currentSettingsRef, next);
           return true;
         }),
@@ -1278,6 +1336,7 @@ const make = Effect.gen(function* () {
           withEchoedSecretReferences(current, yield* update(current, patch)),
         );
         const normalizedUpdated = yield* normalizeServerSettings(updated);
+        yield* validateQuotaFailoverSettings(normalizedUpdated, settingsPath);
         yield* guardVerifyGateApprovals(current, normalizedUpdated, settingsPath, localOwner);
         const persisted = yield* persistSettingsSecrets(
           current,

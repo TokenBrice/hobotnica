@@ -1,9 +1,5 @@
 import {
   type EnvironmentId,
-  type ModelSelection,
-  type ServerSettings,
-  type ProjectId,
-  resolveProjectProviderInstanceEnabled,
   type UsageLimitsReport,
   type ProviderInstanceId,
   type ProviderConsumeResetCreditInput,
@@ -24,83 +20,63 @@ import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
 
+function usageWindowsForModel(provider: ServerProvider | undefined, model?: string) {
+  const windows = provider?.usageLimits?.windows ?? [];
+  if (model === undefined) return windows;
+  const hasCodexPlanWindows =
+    provider?.driver === "codex" &&
+    windows.some((window) => window.id === "primary" || window.id === "secondary");
+  return windows.filter(
+    (window) =>
+      (window.modelIds === undefined || window.modelIds.includes(model)) &&
+      (window.providerIds === undefined ||
+        window.providerIds.includes(model.split("/")[0] ?? "")) &&
+      (!hasCodexPlanWindows || window.id !== "individual") &&
+      (provider?.driver !== "opencode" ||
+        !window.id.startsWith("go_") ||
+        model.startsWith("opencode-go/")),
+  );
+}
+
+const isCursorAutoModel = (model: string) => /^(auto|default|grok|composer)/.test(model);
+
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
   model?: string,
 ) {
-  const windows = provider?.usageLimits?.windows ?? [];
-  const exhausted = windows.filter(
+  const exhausted = usageWindowsForModel(provider, model).filter(
     (window) =>
-      (window.usedPercent ?? 0) >= 100 &&
-      (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
-      (model === undefined ||
-        window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
+      window.usedPercent >= 100 &&
       (!window.resetsAt ||
         !Number.isFinite(Date.parse(window.resetsAt)) ||
         Date.parse(window.resetsAt) > now),
   );
-  if (model === undefined) return exhausted[0];
-  switch (provider?.driver) {
-    case "cursor": {
-      const api = exhausted.find((window) => window.id === "apiPercentUsed");
-      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
-    }
-    case "codex": {
-      // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
-      const hasPlanWindows = windows.some(
-        (window) => window.id === "primary" || window.id === "secondary",
-      );
-      return exhausted.find((window) => window.id !== "individual" || !hasPlanWindows);
-    }
-    case "opencode":
-      return exhausted.find(
-        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
-      );
-    default:
-      return exhausted[0];
+  if (provider?.driver === "cursor" && model !== undefined) {
+    const api = exhausted.find((window) => window.id === "apiPercentUsed");
+    const auto = exhausted.find((window) => window.id === "autoPercentUsed");
+    return isCursorAutoModel(model) ? auto && api : api;
   }
+  return exhausted[0];
 }
 
-export function resolveNewThreadModelSelection(input: {
-  readonly defaultSelection: ModelSelection | null;
-  readonly explicitSelection?: ModelSelection | null;
-  readonly fallbackSelection: ModelSelection | null;
-  readonly providers: readonly ServerProvider[];
-  readonly now: number;
-  readonly settings?: ServerSettings;
-  readonly projectId?: ProjectId | null;
-}) {
-  const selection = input.explicitSelection ?? input.defaultSelection;
-  const unchanged = { selection, fallback: null };
-  if (input.explicitSelection || !selection || !input.fallbackSelection) return unchanged;
-  const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
-  const window = exhaustedUsageWindow(provider, input.now, selection.model);
-  const fallback = input.providers.find(
-    (entry) => entry.instanceId === input.fallbackSelection?.instanceId,
-  );
-  if (
-    !provider ||
-    !window ||
-    !fallback?.enabled ||
-    !fallback.installed ||
-    fallback.auth.status === "unauthenticated" ||
-    !isProviderAvailable(fallback) ||
-    exhaustedUsageWindow(fallback, input.now, input.fallbackSelection.model) ||
-    (input.settings &&
-      !resolveProjectProviderInstanceEnabled(
-        input.settings,
-        input.projectId ?? null,
-        fallback.instanceId,
-      ))
-  )
-    return unchanged;
-  return {
-    selection: input.fallbackSelection,
-    fallback: { provider, resetsAt: window.resetsAt ?? null },
-  };
+export function usageHeadroom(provider: ServerProvider, now: number, model: string) {
+  const limits = provider.usageLimits;
+  if (!limits || limits.unavailable || limits.lastProbeFailed) return "unknown";
+  if (limits.zeroSpendCap || exhaustedUsageWindow(provider, now, model)) return "exhausted";
+  const applicable = usageWindowsForModel(provider, model);
+  const windows =
+    provider.driver === "cursor"
+      ? applicable.filter(
+          (window) =>
+            window.id === "apiPercentUsed" ||
+            (isCursorAutoModel(model) && window.id === "autoPercentUsed"),
+        )
+      : applicable;
+  return windows.some((window) => window.usedPercent < 100) &&
+    windows.every((window) => window.resetsAt === undefined || Date.parse(window.resetsAt) > now)
+    ? "available"
+    : "unknown";
 }
 
 export const CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage";
@@ -245,6 +221,35 @@ function accountKeyResolver(reports: Iterable<AccountReport>) {
     if (!known) return key;
     return known.size === 1 ? `${key}:${[...known][0]}` : null;
   };
+}
+
+export function resolveProviderQuotaBuckets(providers: readonly ServerProvider[]) {
+  const accountKeyFor = accountKeyResolver(providers.map(nativeReport));
+  const parents = new Map<string, string>();
+  const root = (key: string): string => {
+    let parent = parents.get(key);
+    while (parent !== undefined) {
+      key = parent;
+      parent = parents.get(key);
+    }
+    return key;
+  };
+  const keys = providers.map((provider) => {
+    const key =
+      accountKeyFor(nativeReport(provider)) ??
+      (provider.auth.workspaceId
+        ? `${provider.driver}:workspace:${provider.auth.workspaceId}`
+        : `instance:${provider.instanceId}`);
+    const fingerprint = provider.usageLimits?.credentialFingerprint;
+    if (fingerprint) {
+      const credential = root(`credential:${fingerprint}`);
+      const account = root(key);
+      if (credential < account) parents.set(account, credential);
+      if (account < credential) parents.set(credential, account);
+    }
+    return [provider.instanceId, key] as const;
+  });
+  return new Map(keys.map(([id, key]) => [id, root(key)]));
 }
 
 const hubAccountName = (account: { readonly id: string }) => account.id.replace(/\.json$/i, "");

@@ -440,11 +440,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
           fileSystem,
           path,
         }).pipe(
-          Effect.map((availability) =>
-            availability.autoDisabledBy === undefined
+          Effect.map((availability) => [
+            ...(availability.autoDisabledBy === undefined
               ? []
-              : [{ mode: "auto" as const, reason: availability.autoDisabledBy }],
-          ),
+              : [{ mode: "auto" as const, reason: availability.autoDisabledBy }]),
+            ...(availability.bypassDisabled
+              ? [{ mode: "full-access" as const, reason: "settings" as const }]
+              : []),
+          ]),
           Effect.orElseSucceed(() => []),
           Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
         ),

@@ -36,6 +36,7 @@ import {
   VcsProcessExitError,
 } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -350,6 +351,7 @@ function makeHarness(options: HarnessOptions = {}) {
       layerLaunch,
       layerRegistry,
       layerThreadManagement,
+      layerReceipts,
       layerTitleRegeneration,
       layerOutbox,
       layerDatabase,
@@ -2150,6 +2152,118 @@ it.effect("replays a server-allocated launch", () =>
       assert.equal(settled.projection.runs[0]?.id, first.projection.runs[0]?.id);
       assert.equal(harness.runSetup.mock.calls.length, 1);
     }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("routes web and MCP defaults under the effective policy and pins explicit picks", () =>
+  Effect.gen(function* () {
+    const start = "2026-09-03T12:00:00.000Z";
+    yield* TestClock.setTime(Date.parse(start));
+    const snapshots = [modelSelection, claudeModelSelection].map(
+      (selection, index): ServerProvider => ({
+        instanceId: selection.instanceId,
+        driver: ProviderDriverKind.make(selection.instanceId),
+        enabled: true,
+        installed: true,
+        status: "ready",
+        version: null,
+        auth: { status: "authenticated" },
+        checkedAt: start,
+        models: [
+          { slug: selection.model, name: selection.model, isCustom: false, capabilities: null },
+        ],
+        slashCommands: [],
+        skills: [],
+        supportedRuntimeModes:
+          index === 0 ? ["approval-required"] : ["approval-required", "full-access"],
+        usageLimits: {
+          checkedAt: start,
+          windows: [
+            {
+              id: "session",
+              kind: "session",
+              label: "Session",
+              usedPercent: index === 0 ? 100 : 0,
+              resetsAt: "2026-09-03T13:00:00.000Z",
+            },
+          ],
+        },
+      }),
+    );
+    const harness = makeHarness({
+      adapters: [adapter, claudeAdapter],
+      providers: snapshots,
+      serverSettings: { fallbackModelSelection: claudeModelSelection },
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const web = {
+        ...launchInput({ command: "launch:quota:web", thread: "thread:quota:web" }),
+        selectionSource: "default" as const,
+      };
+      for (const input of [
+        web,
+        {
+          ...web,
+          commandId: CommandId.make("launch:quota:mcp"),
+          threadId: ThreadId.make("thread:quota:mcp"),
+          createdBy: "agent" as const,
+          creationSource: "mcp" as const,
+        },
+      ]) {
+        const result = yield* ThreadMessageIntake.launchThread(input);
+        assert.deepEqual(result.projection.thread.modelSelection, claudeModelSelection);
+        assert.equal(result.projection.thread.runtimeMode, "approval-required");
+      }
+      const { selectionSource: _defaultSource, ...pinned } = web;
+      for (const selectionSource of [undefined, "explicit"] as const) {
+        const result = yield* ThreadMessageIntake.launchThread({
+          ...pinned,
+          commandId: CommandId.make(`launch:quota:${selectionSource}`),
+          threadId: ThreadId.make(`thread:quota:${selectionSource}`),
+          ...(selectionSource === undefined ? {} : { selectionSource }),
+        });
+        assert.deepEqual(result.projection.thread.modelSelection, modelSelection);
+        assert.equal(result.projection.thread.runtimeMode, "full-access");
+      }
+
+      yield* settings.updateSettings({
+        quotaFailoverChains: { [modelSelection.instanceId]: [] },
+      });
+      yield* TestClock.adjust("1 hour");
+      assert.equal(yield* Clock.currentTimeMillis, Date.parse("2026-09-03T13:00:00.000Z"));
+      const receipt = Option.getOrThrow(yield* receipts.getByCommandId(web.commandId));
+      assert.deepEqual(receipt.launchSelection, claudeModelSelection);
+      const replay = yield* launches.launch(web);
+      assert.isTrue(replay.resumed);
+      assert.deepEqual(replay.projection.thread.modelSelection, claudeModelSelection);
+      const retryWithMessage = yield* launches.launch({
+        ...web,
+        initialMessage: { text: "Start", attachments: [] },
+      });
+      assert.equal(
+        retryWithMessage.projection.runs[0]?.providerInstanceId,
+        claudeModelSelection.instanceId,
+      );
+      assert.deepEqual(retryWithMessage.projection.thread.modelSelection, claudeModelSelection);
+      const fresh = yield* launches.launch({
+        ...web,
+        commandId: CommandId.make("launch:quota:cleared"),
+        threadId: ThreadId.make("thread:quota:cleared"),
+      });
+      assert.deepEqual(fresh.projection.thread.modelSelection, modelSelection);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          harness.layer,
+          ServerConfig.layerTest(process.cwd(), { prefix: "quota-launch-" }).pipe(
+            Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+          ),
+        ),
+      ),
+    );
   }),
 );
 

@@ -4,6 +4,7 @@ import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import {
   CommandId,
+  isRuntimeModeAbove,
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
@@ -20,6 +21,7 @@ import {
   ProjectId,
   type RunId,
   type RuntimeMode,
+  type ServerSettings as ServerSettingsSnapshot,
   type ScheduledTaskId,
   type GitCommandError,
   type GitManagerServiceError,
@@ -72,6 +74,8 @@ import { randomUuidV4 } from "@hobotnica/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { selectQuotaFailoverCandidates } from "./QuotaRoutingService.ts";
+import { providerRuntimeMode } from "./RuntimePolicy.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
@@ -115,6 +119,7 @@ export interface ThreadLaunchInput {
   /** The caller chose `title`, so a first message keeps it. */
   readonly titleRenamed?: boolean;
   readonly modelSelection: ModelSelection;
+  readonly selectionSource?: "default" | "explicit";
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
@@ -1563,22 +1568,69 @@ const make = Effect.gen(function* () {
       }
 
       const launchReceipt = yield* readReceipt(input, input.commandId, "read-receipt");
-      const interactionMode =
-        input.interactionMode ??
-        (yield* Effect.gen(function* () {
-          const settings = yield* serverSettings.getSettings.pipe(
-            Effect.mapError(mapError(input, "resolve-project")),
-          );
-          const override =
-            settings.projectSettingsOverrides[input.projectId]?.defaultInteractionMode;
-          if (override !== undefined) return override;
-          const file = Option.getOrUndefined(yield* projectFiles.load(project.workspaceRoot));
-          return file?.defaultInteractionMode ?? settings.defaultInteractionMode;
-        }));
+      const shouldRoute =
+        Option.isNone(launchReceipt) &&
+        input.selectionSource === "default" &&
+        input.reuseExistingThread !== true &&
+        input.importedNativeThread === undefined &&
+        !isRuntimeModeAbove(input.runtimeMode, maxRuntimeMode);
+      const readSettings = serverSettings.getSettings.pipe(
+        Effect.mapError(mapError(input, "resolve-project")),
+      );
+      let settings: ServerSettingsSnapshot | undefined;
+      let interactionMode = input.interactionMode;
+      if (interactionMode === undefined) {
+        settings = yield* readSettings;
+        interactionMode =
+          settings.projectSettingsOverrides[input.projectId]?.defaultInteractionMode ??
+          Option.getOrUndefined(yield* projectFiles.load(project.workspaceRoot))
+            ?.defaultInteractionMode ??
+          settings.defaultInteractionMode;
+      }
+      let modelSelection =
+        Option.getOrUndefined(launchReceipt)?.launchSelection ?? input.modelSelection;
+      let runtimeMode = input.runtimeMode;
+      if (shouldRoute) {
+        const routingSettings = settings ?? (yield* readSettings);
+        const providers = yield* providerRegistry.getProviders;
+        const source = providers.find(({ instanceId }) => instanceId === modelSelection.instanceId);
+        const effectiveRuntimeMode = providerRuntimeMode(
+          runtimeMode,
+          source?.supportedRuntimeModes,
+        );
+        const cwd =
+          input.workspaceStrategy.type === "existing_worktree"
+            ? input.workspaceStrategy.worktreePath
+            : project.workspaceRoot;
+        const [alternate] = yield* selectQuotaFailoverCandidates({
+          sourceSelection: modelSelection,
+          effectivePolicy: {
+            runtimeMode: effectiveRuntimeMode,
+            interactionMode,
+            cwd,
+            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+          },
+          settings: routingSettings,
+          providers,
+          projectId: input.projectId,
+          purpose: "implicit-launch",
+          now: yield* Clock.currentTimeMillis,
+          runtimeModeAvailable: (instanceId) =>
+            providerRegistry
+              .runtimeModeLimits({ instanceId, scanCwd: cwd })
+              .pipe(
+                Effect.map((limits) => !limits.some(({ mode }) => mode === effectiveRuntimeMode)),
+              ),
+        });
+        if (alternate !== undefined) {
+          modelSelection = alternate.selection;
+          runtimeMode = effectiveRuntimeMode;
+        }
+      }
       yield* threads.assertProviderInstanceEnabled({
         projectId: input.projectId,
         commandId: input.commandId,
-        instanceId: input.modelSelection.instanceId,
+        instanceId: modelSelection.instanceId,
       });
       return yield* Effect.gen(function* () {
         // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
@@ -1678,8 +1730,8 @@ const make = Effect.gen(function* () {
                 projectId: input.projectId,
                 title: input.title,
                 ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
-                modelSelection: input.modelSelection,
-                runtimeMode: input.runtimeMode,
+                modelSelection,
+                runtimeMode,
                 interactionMode,
                 branch: initialBranch,
                 worktreePath: initialWorktreePath,
@@ -1735,13 +1787,23 @@ const make = Effect.gen(function* () {
             const messageCommandId = CommandId.make(`${input.commandId}:initial-message`);
             const messageReceipt = yield* readReceipt(input, messageCommandId, "dispatch-message");
             messageWasAlreadyAccepted = Option.isSome(messageReceipt);
+            // The create's committed model also covers a concurrent claim or an older receipt.
+            const created =
+              claimed.replayed === true && input.reuseExistingThread !== true
+                ? claimed.storedEvents.find(({ event }) => event.type === "thread.created")?.event
+                : undefined;
+            const committedSelection =
+              Option.getOrUndefined(launchReceipt)?.launchSelection ??
+              (created?.type === "thread.created"
+                ? created.payload.modelSelection
+                : modelSelection);
             accepted = yield* threads
               .dispatch({
                 ...initialMessage,
                 type: "message.dispatch",
                 commandId: messageCommandId,
                 threadId,
-                modelSelection: input.modelSelection,
+                modelSelection: committedSelection,
                 dispatchMode: { type: "defer_start", workspaceStrategy },
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,

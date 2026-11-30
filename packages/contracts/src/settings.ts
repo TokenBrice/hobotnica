@@ -1382,6 +1382,28 @@ export type TeamRoster = typeof TeamRoster.Type;
 
 export const ThemePreference = Schema.Literals(["obsidian", "caelestia"]);
 
+const QuotaFailoverMode = Schema.Literals(["manual", "same-driver", "cross-provider"]);
+const QuotaAccountPoolId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[a-zA-Z][a-zA-Z0-9_-]*$/),
+);
+const QuotaFailoverModel = {
+  model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  options: Schema.optionalKey(Schema.Array(ProviderOptionSelection).check(Schema.isMaxLength(32))),
+};
+const QuotaFailoverCandidate = Schema.Union([
+  Schema.Struct({ instanceId: ProviderInstanceId, ...QuotaFailoverModel }),
+  Schema.Struct({ poolId: QuotaAccountPoolId, ...QuotaFailoverModel }),
+]);
+const QuotaFailoverChains = Schema.Record(
+  ProviderInstanceId,
+  Schema.Array(QuotaFailoverCandidate).check(Schema.isMaxLength(16)),
+).check(Schema.isMaxProperties(64));
+const QuotaAccountPools = Schema.Record(
+  QuotaAccountPoolId,
+  Schema.Array(ProviderInstanceId).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
+).check(Schema.isMaxProperties(64));
+
 export const ServerSettings = Schema.Struct({
   waylandPresence: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   themePreference: ThemePreference.pipe(Schema.withDecodingDefault(Effect.succeed("obsidian"))),
@@ -1444,6 +1466,11 @@ export const ServerSettings = Schema.Struct({
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  quotaFailoverMode: QuotaFailoverMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("manual" as const)),
+  ),
+  quotaFailoverChains: QuotaFailoverChains.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  quotaAccountPools: QuotaAccountPools.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
   ),
@@ -1642,6 +1669,16 @@ const DEFAULT_ENABLED_DEFAULT_INSTANCES: ReadonlySet<ProviderInstanceId> = new S
 export const isUnconfiguredDefaultInstanceEnabled = (instanceId: ProviderInstanceId): boolean =>
   DEFAULT_ENABLED_DEFAULT_INSTANCES.has(instanceId);
 
+export const unconfiguredDefaultInstanceDriver = (
+  instanceId: ProviderInstanceId,
+): ProviderDriverKind | undefined => {
+  const driver = ProviderDriverKind.make(instanceId);
+  return isUnconfiguredDefaultInstanceEnabled(instanceId) ||
+    DEFAULT_DISABLED_PROVIDER_DRIVERS.has(driver)
+    ? driver
+    : undefined;
+};
+
 const defaultEnabledForDriver = (driver: ProviderDriverKind): boolean =>
   !DEFAULT_DISABLED_PROVIDER_DRIVERS.has(driver);
 
@@ -1746,6 +1783,7 @@ export const resolveIdleCompaction = (
 export const ServerSettingsOperation = Schema.Literals([
   "normalize",
   "validate-verify-gates",
+  "validate-quota-failover",
   "approve-verify-gates",
   "check-exists",
   "create-provider-instance",
@@ -1786,6 +1824,9 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
   override get message(): string {
     if (this.operation === "approve-verify-gates") {
       return "A local owner session is required to change verification gate approvals.";
+    }
+    if (this.operation === "validate-quota-failover") {
+      return typeof this.cause === "string" ? this.cause : "Invalid quota failover settings.";
     }
     if (this.operation === "validate-verify-gates") {
       return "Verification gates need unique names and matching definition hashes.";
@@ -1900,6 +1941,9 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   defaultInteractionMode: Schema.optionalKey(ProviderInteractionMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  quotaFailoverMode: Schema.optionalKey(QuotaFailoverMode),
+  quotaFailoverChains: Schema.optionalKey(QuotaFailoverChains),
+  quotaAccountPools: Schema.optionalKey(QuotaAccountPools),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(
