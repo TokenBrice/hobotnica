@@ -1,5 +1,6 @@
 import type {
   WireModelSelection,
+  WirePublicMessageDispatchCommand,
   WireProviderInteractionMode,
   WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -33,6 +34,43 @@ import { resolveCompareCandidateKeys } from "./state/fleetReducer.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts";
 import { indexChildNeedsYouCounts } from "./state/shellReducer.ts";
 import { hasPendingOperatorActions, selectVisibleStickyTodoPlan } from "./state/threadSync.ts";
+
+export function buildMessageDispatch(
+  threadId: string,
+  activeRunId: string | null,
+  payload: ComposerSubmitPayload,
+): WirePublicMessageDispatchCommand {
+  const common = {
+    type: "message.dispatch",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: newClientId("cmd"),
+    threadId,
+    messageId: newClientId("msg"),
+    text: payload.text,
+    attachments: payload.attachments,
+    ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
+    ...(payload.freshContext ? { freshContext: true } : {}),
+    ...(payload.suppressedRosterIds ? { suppressedRosterIds: payload.suppressedRosterIds } : {}),
+  } as const;
+
+  if (activeRunId !== null && payload.intent === "steer") {
+    return {
+      ...common,
+      deliveryIntent: "steer",
+      dispatchMode: { type: "steer_active", targetRunId: activeRunId },
+    };
+  }
+  if (activeRunId !== null && payload.intent === "queue") {
+    return { ...common, explicitQueue: true, dispatchMode: { type: "queue_after_active" } };
+  }
+  return { ...common, dispatchMode: { type: "start_immediately" } };
+}
+
+function reportCommandFailure(action: string, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  useCockpitStore.getState().setLastError(`Could not ${action}. ${message}`);
+}
 
 const loadStreamColumn = () =>
   import("./components/StreamColumn.tsx").then((mod) => ({ default: mod.StreamColumn }));
@@ -887,67 +925,7 @@ function CockpitWorkspace() {
   const handleActiveThreadSubmit = useCallback(
     async (payload: ComposerSubmitPayload) => {
       if (!activeThreadId) return;
-      const messageId = newClientId("msg");
-      const commandId = newClientId("cmd");
-
-      if (payload.intent === "steer" && activeRunId !== null) {
-        await dispatchCommand({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId,
-          threadId: activeThreadId,
-          messageId,
-          text: payload.text,
-          attachments: payload.attachments,
-          ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
-          ...(payload.freshContext ? { freshContext: true } : {}),
-          ...(payload.suppressedRosterIds
-            ? { suppressedRosterIds: payload.suppressedRosterIds }
-            : {}),
-          deliveryIntent: "steer",
-          dispatchMode: { type: "steer_active", targetRunId: activeRunId },
-        });
-        return;
-      }
-
-      if (payload.intent === "queue" && activeRunId !== null) {
-        await dispatchCommand({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId,
-          threadId: activeThreadId,
-          messageId,
-          text: payload.text,
-          attachments: payload.attachments,
-          ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
-          ...(payload.freshContext ? { freshContext: true } : {}),
-          ...(payload.suppressedRosterIds
-            ? { suppressedRosterIds: payload.suppressedRosterIds }
-            : {}),
-          explicitQueue: true,
-          dispatchMode: { type: "queue_after_active" },
-        });
-        return;
-      }
-
-      await dispatchCommand({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId,
-        threadId: activeThreadId,
-        messageId,
-        text: payload.text,
-        attachments: payload.attachments,
-        ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
-        ...(payload.freshContext ? { freshContext: true } : {}),
-        ...(payload.suppressedRosterIds
-          ? { suppressedRosterIds: payload.suppressedRosterIds }
-          : {}),
-        dispatchMode: { type: "start_immediately" },
-      });
+      await dispatchCommand(buildMessageDispatch(activeThreadId, activeRunId, payload));
     },
     [activeRunId, activeThreadId, dispatchCommand],
   );
@@ -1004,7 +982,7 @@ function CockpitWorkspace() {
         commandId: newClientId("cmd"),
         threadId: activeThreadId,
         modelSelection: next,
-      }).catch(() => undefined);
+      }).catch((error) => reportCommandFailure("change model", error));
     },
     [activeThreadId, dispatchCommand, thread],
   );
@@ -1017,7 +995,7 @@ function CockpitWorkspace() {
         commandId: newClientId("cmd"),
         threadId: activeThreadId,
         interactionMode: mode,
-      }).catch(() => undefined);
+      }).catch((error) => reportCommandFailure("change interaction mode", error));
     },
     [activeThreadId, dispatchCommand],
   );
@@ -1030,7 +1008,7 @@ function CockpitWorkspace() {
         commandId: newClientId("cmd"),
         threadId: activeThreadId,
         runtimeMode: mode,
-      }).catch(() => undefined);
+      }).catch((error) => reportCommandFailure("change permissions", error));
     },
     [activeThreadId, dispatchCommand],
   );
@@ -1054,7 +1032,7 @@ function CockpitWorkspace() {
       commandId: newClientId("cmd"),
       threadId: activeThreadId,
       runId: activeRunId,
-    }).catch(() => undefined);
+    }).catch((error) => reportCommandFailure("stop run", error));
   }, [activeRunId, activeThreadId, dispatchCommand]);
 
   const handleForkThread = useCallback(() => {
@@ -1070,7 +1048,7 @@ function CockpitWorkspace() {
       sourcePoint: { type: "latest_stable" },
     })
       .then(() => selectThread(targetThreadId))
-      .catch(() => undefined);
+      .catch((error) => reportCommandFailure("fork thread", error));
   }, [activeThreadId, dispatchCommand, selectThread]);
 
   const handleSettleThread = useCallback(() => {
@@ -1079,7 +1057,7 @@ function CockpitWorkspace() {
       type: "thread.settle",
       commandId: newClientId("cmd"),
       threadId: activeThreadId,
-    }).catch(() => undefined);
+    }).catch((error) => reportCommandFailure("settle thread", error));
   }, [activeThreadId, dispatchCommand]);
 
   const handleCloseNav = useCallback(() => setNavOverlayOpen(false), [setNavOverlayOpen]);

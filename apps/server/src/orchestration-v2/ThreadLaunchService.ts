@@ -13,6 +13,7 @@ import {
   type OrchestrationV2WorkflowOrigin,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2ProviderThreadNativeMetadata,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   type ProviderDriverKind,
   type ProviderInteractionMode,
@@ -249,6 +250,9 @@ export class ThreadLaunchService extends Context.Service<
       ThreadLaunchResult,
       ThreadLaunchError | ThreadManagement.ThreadManagementProviderInstanceDisabledError
     >;
+    readonly initialMessageWasAccepted: (
+      input: ThreadLaunchInput,
+    ) => Effect.Effect<boolean, ThreadLaunchError>;
     /** Check a new worktree's base ref and branch name before creation for early errors; launch otherwise accepts and reports these failures inside the thread. */
     readonly checkWorktreeBase: (
       input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy"> & {
@@ -282,6 +286,20 @@ export class ThreadLaunchService extends Context.Service<
 >()("hobotnica/orchestration-v2/ThreadLaunchService") {}
 
 const isThreadLaunchError = Schema.is(ThreadLaunchError);
+
+function launchRunId(events: ReadonlyArray<OrchestrationV2StoredEvent>): RunId | null {
+  const created = events.find(({ event }) => event.type === "run.created")?.event;
+  return created?.type === "run.created" ? created.payload.id : null;
+}
+
+function creationIncludedMessage(
+  sequence: number,
+  events: ReadonlyArray<OrchestrationV2StoredEvent>,
+): boolean {
+  const created = events.find(({ event }) => event.type === "thread.created");
+  // Compaction retains thread.created. A create without a message emits at most one more event for a native import.
+  return created !== undefined && sequence > created.sequence + 1;
+}
 
 function failureDetail(error: unknown): string {
   if (isThreadLaunchError(error)) {
@@ -417,6 +435,41 @@ const make = Effect.gen(function* () {
     receipts
       .getByCommandId(commandId)
       .pipe(Effect.mapError(mapError(input, operation, input.threadId)));
+
+  const initialMessageWasAccepted = Effect.fn("ThreadLaunchService.initialMessageWasAccepted")(
+    function* (input: ThreadLaunchInput) {
+      const receipt = Option.getOrUndefined(
+        yield* readReceipt(input, input.commandId, "read-receipt"),
+      );
+      if (receipt?.status !== "accepted" || receipt.threadId !== input.threadId) return false;
+      const commandType =
+        input.reuseExistingThread === true ? "thread.metadata.update" : "thread.create";
+      if (receipt.commandType !== commandType) return false;
+      if (commandType === "thread.create") {
+        const events = yield* eventSink
+          .readByCommandId({ commandId: input.commandId })
+          .pipe(
+            Stream.runCollect,
+            Effect.mapError(mapError(input, "read-receipt", input.threadId)),
+          );
+        if (
+          launchRunId(events) !== null ||
+          creationIncludedMessage(receipt.resultSequence, events)
+        ) {
+          return true;
+        }
+      }
+      const messageCommandId = CommandId.make(`${input.commandId}:initial-message`);
+      const messageReceipt = Option.getOrUndefined(
+        yield* readReceipt(input, messageCommandId, "read-receipt"),
+      );
+      return (
+        messageReceipt?.status === "accepted" &&
+        messageReceipt.threadId === receipt.threadId &&
+        messageReceipt.commandType === "message.dispatch"
+      );
+    },
+  );
 
   const validateReusableThread = Effect.fn("ThreadLaunchService.validateReusableThread")(function* (
     input: ThreadLaunchInput,
@@ -1669,7 +1722,16 @@ const make = Effect.gen(function* () {
           // A new thread's claim carries its first message. A reused thread, or a replayed
           // claim that carried none, takes it in a command of its own.
           let accepted = claimed;
-          if (!claimed.storedEvents.some((stored) => stored.event.type === "run.created")) {
+          runId = launchRunId(claimed.storedEvents);
+          if (
+            runId === null &&
+            claimed.replayed === true &&
+            input.reuseExistingThread !== true &&
+            creationIncludedMessage(claimed.sequence, claimed.storedEvents)
+          ) {
+            runId = ids.derive.run({ threadId, ordinal: 1 });
+          }
+          if (runId === null) {
             const messageCommandId = CommandId.make(`${input.commandId}:initial-message`);
             const messageReceipt = yield* readReceipt(input, messageCommandId, "dispatch-message");
             messageWasAlreadyAccepted = Option.isSome(messageReceipt);
@@ -1697,15 +1759,12 @@ const make = Effect.gen(function* () {
                   : (effect) => effect,
                 Effect.mapError(mapError(input, "dispatch-message", threadId)),
               );
+            runId = launchRunId(accepted.storedEvents);
           }
           // A concurrent retry can read no receipt and still replay the dispatch.
           messageWasAlreadyAccepted ||= accepted.replayed === true;
           messageSequence = accepted.sequence;
-          const runCreated = accepted.storedEvents.find(
-            (stored) => stored.event.type === "run.created",
-          );
-          runId = runCreated?.event.type === "run.created" ? runCreated.event.payload.id : null;
-          if (runId === null) {
+          if (runId === null && accepted.replayed !== true) {
             return yield* mapError(
               input,
               "dispatch-message",
@@ -1715,7 +1774,8 @@ const make = Effect.gen(function* () {
         }
 
         // Fork preparation before the full projection read; it is only part of the reply.
-        const shouldSchedule = runId === null ? Option.isNone(launchReceipt) : true;
+        const shouldSchedule =
+          runId !== null || (initialMessage === undefined && Option.isNone(launchReceipt));
         if (shouldSchedule && (yield* reservePreparation(input.commandId))) {
           yield* Effect.gen(function* () {
             const current =
@@ -1921,6 +1981,7 @@ const make = Effect.gen(function* () {
 
   return ThreadLaunchService.of({
     launch,
+    initialMessageWasAccepted,
     checkWorktreeBase,
     isNonGitProject,
     retryPreparation,

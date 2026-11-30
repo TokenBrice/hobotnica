@@ -73,7 +73,12 @@ export function StreamColumn({
           </Suspense>
         </PanelErrorBoundary>
       ) : null}
-      <Timeline key={threadId} threadId={threadId} fleetVisible={fleetVisible} {...timeline} />
+      <Timeline
+        key={`timeline:${threadId}`}
+        threadId={threadId}
+        fleetVisible={fleetVisible}
+        {...timeline}
+      />
       {hasNeedsYou ? (
         <PanelErrorBoundary panelName="Needs You" inline={true}>
           <Suspense fallback={null}>
@@ -89,7 +94,12 @@ export function StreamColumn({
         </PanelErrorBoundary>
       ) : null}
       {aboveComposer}
-      <Composer draftKey={threadId} threadId={threadId} {...composer} />
+      <Composer
+        key={`composer:${threadId}`}
+        draftKey={threadId}
+        threadId={threadId}
+        {...composer}
+      />
     </>
   );
 }

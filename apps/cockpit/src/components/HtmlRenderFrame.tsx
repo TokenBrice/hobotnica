@@ -269,6 +269,7 @@ export function HtmlRenderFrame({
   const mintAssetUrl = useCockpitStore((state) => state.mintAssetUrl);
   const openExternal = useCockpitStore((state) => state.openExternal);
   const setBoardSelection = useCockpitStore((state) => state.setBoardSelection);
+  const clearBoardOperatorNote = useCockpitStore((state) => state.clearBoardOperatorNote);
   const setBoardOperatorNote = useCockpitStore((state) => state.setBoardOperatorNote);
   const serverTheme = useCockpitStore((state) => state.serverTheme);
   const effectiveThemeVariables = useMemo(
@@ -664,28 +665,28 @@ export function HtmlRenderFrame({
     state.openVisualCompare();
   };
 
-  const buildFeedback = () =>
+  const buildFeedback = (note: string) =>
     formatBoardFeedbackMarkdown({
       title: meta.title,
       attachmentId: meta.attachmentId,
       items: boardItems,
-      operatorNote,
+      operatorNote: note,
     });
 
   const handleInsertFeedback = () => {
     if (guardActive || !routing?.insert) return;
-    routing.insert(buildFeedback());
-    if (boardKey !== null) setBoardOperatorNote(boardKey, "");
+    routing.insert(buildFeedback(operatorNote));
+    if (boardKey !== null) clearBoardOperatorNote(boardKey, operatorNote);
   };
 
   const handleSendFeedback = () => {
     const send = routing?.send;
     if (guardActive || !send || sendingFeedback) return;
-    const targetBoardKey = boardKey;
+    const submittedNote = operatorNote;
     setSendingFeedback(true);
-    void send(buildFeedback())
+    void send(buildFeedback(submittedNote))
       .then(() => {
-        if (targetBoardKey !== null) setBoardOperatorNote(targetBoardKey, "");
+        if (boardKey !== null) clearBoardOperatorNote(boardKey, submittedNote);
       })
       .catch((error: unknown) => {
         useCockpitStore

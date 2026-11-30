@@ -319,6 +319,15 @@ function failLaunch(ws: FakeWebSocket, details: object) {
   });
 }
 
+function finishLaunch(ws: FakeWebSocket, resumed: boolean) {
+  const request = ws.findRequests("orchestration.launchThread").at(-1)!;
+  ws.receiveJson({
+    _tag: "Exit",
+    requestId: request.id,
+    exit: { _tag: "Success", value: { threadId: request.payload.threadId, resumed } },
+  });
+}
+
 describe("cockpitStore", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -472,9 +481,10 @@ describe("cockpitStore", () => {
   });
 
   it("keeps Fleet history and in-flight pagination when an open thread leaves the shell", async () => {
+    const storage = makeMemoryStorage();
     const socket = new FakeWebSocket();
     const store = createCockpitStore({
-      storage: makeMemoryStorage(),
+      storage,
       bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
       createRpcClient: (options) =>
         new CockpitRpcClient({
@@ -555,6 +565,9 @@ describe("cockpitStore", () => {
     });
     expect(store.getState().threadSubagentsByThreadId).not.toHaveProperty("active");
 
+    store.getState().setFreshContext("owner", Symbol());
+    const otherFreshContext = Symbol();
+    store.getState().setFreshContext("other", otherFreshContext);
     const deleteOwner = store.getState().dispatchCommand({
       type: "thread.delete",
       commandId: "delete-owner",
@@ -566,6 +579,12 @@ describe("cockpitStore", () => {
       exit: { _tag: "Success", value: { sequence: 6 } },
     });
     await deleteOwner;
+    expect(store.getState().freshContextByThreadId.get("owner")).toBeUndefined();
+    expect(store.getState().freshContextByThreadId.get("other")).toBe(otherFreshContext);
+    store.getState().setThreadDraft("other", { text: "draft", attachments: [] });
+    store.getState().flushUnsavedWork();
+    expect(readPersistedDrafts(storage).other).toMatchObject({ text: "draft" });
+    expect(readPersistedDrafts(storage).other).not.toHaveProperty("freshContext");
     expect(store.getState().threadSubagentsByThreadId).not.toHaveProperty("owner");
 
     socket.receiveJson({
@@ -755,76 +774,153 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
-  it("refreshes a rejected history cursor with one fresh bounded snapshot", async () => {
-    const socket = new FakeWebSocket();
-    const failure = new CockpitHttpError({
-      status: 400,
-      code: "invalid_request",
-      reason: "invalid_history_cursor",
-      message: "History cursor expired",
-    });
-    const fetchThreadHistory = vi
-      .fn()
-      .mockResolvedValueOnce({
-        snapshotSequence: 10,
-        items: makeProjection("thread-1", [makeCmd("older", 1)]).visibleTurnItems,
-        nextCursor: "expired",
-        hasMoreHistory: true,
-      })
-      .mockRejectedValue(failure);
+  it.each([false, true])("shares pending auth bootstrap (signs out: %s)", async (signOut) => {
+    const session = { authenticated: true, mode: "local" } as const;
+    const bootstrap = Promise.withResolvers<typeof session>();
+    const bootstrapLocalAuth = vi.fn(() => bootstrap.promise);
+    const webSocketFactory = vi.fn(() => new FakeWebSocket());
     const store = createCockpitStore({
       storage: makeMemoryStorage(),
-      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
-      fetchThreadHistory,
+      bootstrapLocalAuth,
+      signOutSession: async () => ({ authenticated: false, mode: "local" }),
       createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws",
-          webSocketFactory: () => socket,
-        }),
+        new CockpitRpcClient({ ...options, url: "ws://127.0.0.1:13873/ws", webSocketFactory }),
     });
 
-    await store.getState().initialize();
-    socket.open();
-    store.getState().selectThread("thread-1");
-    const snapshot = (requestId: string, historyCursor: string) =>
-      socket.receiveJson({
-        _tag: "Chunk",
-        requestId,
-        values: [
-          {
-            kind: "snapshot",
-            snapshotSequence: 10,
-            historyCursor,
-            hasMoreHistory: true,
-            projection: makeProjection("thread-1", [makeCmd("window", 10)]),
-          },
-        ],
-      });
-    snapshot(socket.findRequests("orchestration.subscribeThread")[0]!.id, "window");
+    const first = store.getState().initialize();
+    const second = signOut ? first : store.getState().initialize();
+    expect(second).toBe(first);
+    expect(bootstrapLocalAuth).toHaveBeenCalledOnce();
+    if (signOut) {
+      store.getState().setFreshContext("thread-1", Symbol());
+      await store.getState().signOut();
+      expect(store.getState().freshContextByThreadId.size).toBe(0);
+    }
+    bootstrap.resolve(session);
+    await Promise.all([first, second]);
 
-    await store.getState().loadOlderHistory();
-    await store.getState().loadOlderHistory();
-    expect(store.getState().activeThread).toMatchObject({
-      historyCursor: null,
-      loadingOlderHistory: false,
-      projection: { thread: { id: "thread-1" } },
-    });
-    await store.getState().loadOlderHistory();
-    expect(fetchThreadHistory).toHaveBeenCalledTimes(2);
-    const subscriptions = socket.findRequests("orchestration.subscribeThread");
-    expect(subscriptions).toHaveLength(2);
-    expect(subscriptions[1]!.payload.acceptBoundedSnapshot).toBe(true);
-    expect(subscriptions[1]!.payload).not.toHaveProperty("afterSequence");
-
-    snapshot(subscriptions[1]!.id, "refreshed");
-    expect(store.getState().activeThread.historyCursor).toBe("refreshed");
-    expect(store.getState().activeThread.projection?.visibleTurnItems).toHaveLength(1);
-    await expect(store.getState().loadOlderHistory()).rejects.toBe(failure);
-    expect(store.getState().activeThread.historyCursor).toBeNull();
-    expect(socket.findRequests("orchestration.subscribeThread")).toHaveLength(2);
+    expect(store.getState().authStatus).toBe(signOut ? "unauthenticated" : "authenticated");
+    expect(webSocketFactory).toHaveBeenCalledTimes(signOut ? 0 : 1);
     store.getState().reset();
   });
+
+  it.each(["active", "inspected"])(
+    "refreshes a rejected %s history cursor once",
+    async (loader) => {
+      const socket = new FakeWebSocket();
+      const threadId = loader === "active" ? "root" : "child-1";
+      const otherThreadId = loader === "active" ? "child-1" : "root";
+      const failure = new CockpitHttpError({
+        status: 400,
+        code: "invalid_request",
+        reason: "invalid_history_cursor",
+        message: "History cursor expired",
+      });
+      const fetchThreadHistory = vi
+        .fn()
+        .mockResolvedValueOnce({
+          snapshotSequence: 10,
+          items: makeProjection(threadId, [makeCmd("older", 1)]).visibleTurnItems,
+          nextCursor: "expired",
+          hasMoreHistory: true,
+        })
+        .mockRejectedValue(failure);
+      const store = createCockpitStore({
+        storage: makeMemoryStorage(),
+        bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+        fetchThreadHistory,
+        createRpcClient: (options) =>
+          new CockpitRpcClient({
+            ...options,
+            url: "ws://127.0.0.1:13873/ws",
+            webSocketFactory: () => socket,
+          }),
+      });
+
+      await store.getState().initialize();
+      socket.open();
+      const loadHistory =
+        loader === "active"
+          ? store.getState().loadOlderHistory
+          : store.getState().loadInspectedChildOlderHistory;
+      const history = () =>
+        loader === "active"
+          ? store.getState().activeThread
+          : store.getState().inspectedChild.activeThread;
+      const inspect = (id: string) =>
+        store.getState().inspectSubagent({
+          key: id,
+          subagentId: id,
+          owningThreadId: "root",
+          childThreadId: id,
+          origin: "app_owned",
+        });
+      store.getState().selectThread("root");
+      inspect("child-1");
+      const snapshot = (id: string, requestId: string, historyCursor: string) =>
+        socket.receiveJson({
+          _tag: "Chunk",
+          requestId,
+          values: [
+            {
+              kind: "snapshot",
+              snapshotSequence: 10,
+              historyCursor,
+              hasMoreHistory: true,
+              projection: makeProjection(id, [makeCmd("window", 10)]),
+            },
+          ],
+        });
+      const requests = (id: string) =>
+        socket
+          .findRequests("orchestration.subscribeThread")
+          .filter(({ payload }) => payload.threadId === id);
+      snapshot(threadId, requests(threadId)[0]!.id, "window");
+      snapshot(otherThreadId, requests(otherThreadId)[0]!.id, "other-window");
+
+      await loadHistory();
+      await loadHistory();
+      expect(history()).toMatchObject({
+        historyCursor: null,
+        loadingOlderHistory: false,
+        projection: { thread: { id: threadId } },
+      });
+      await loadHistory();
+      expect(fetchThreadHistory).toHaveBeenCalledTimes(2);
+      const subscriptions = requests(threadId);
+      expect(subscriptions).toHaveLength(2);
+      expect(subscriptions[1]!.payload.acceptBoundedSnapshot).toBe(true);
+      expect(subscriptions[1]!.payload).not.toHaveProperty("afterSequence");
+
+      snapshot(threadId, subscriptions[1]!.id, "refreshed");
+      expect(history().historyCursor).toBe("refreshed");
+      expect(history().projection?.visibleTurnItems).toHaveLength(1);
+      await expect(loadHistory()).rejects.toBe(failure);
+      expect(history().historyCursor).toBeNull();
+      expect(requests(threadId)).toHaveLength(2);
+      const loadOtherHistory =
+        loader === "active"
+          ? store.getState().loadInspectedChildOlderHistory
+          : store.getState().loadOlderHistory;
+      await loadOtherHistory();
+      expect(requests(otherThreadId)).toHaveLength(2);
+      expect(requests(otherThreadId)[1]!.payload).not.toHaveProperty("afterSequence");
+      if (loader === "inspected") {
+        snapshot(threadId, subscriptions[1]!.id, "stale");
+        const stale = Promise.withResolvers<never>();
+        fetchThreadHistory.mockReturnValueOnce(stale.promise);
+        const pending = loadHistory();
+        inspect("child-2");
+        const child = history();
+        stale.reject(failure);
+        await expect(pending).rejects.toBe(failure);
+        expect(history()).toBe(child);
+        expect(requests(threadId)).toHaveLength(2);
+        expect(requests("child-2")).toHaveLength(1);
+      }
+      store.getState().reset();
+    },
+  );
 
   it.each([401, 404])("handles HTTP %i from thread history", async (status) => {
     const socket = new FakeWebSocket();
@@ -867,6 +963,62 @@ describe("cockpitStore", () => {
     expect(socket.readyState).toBe(status === 401 ? 3 : 1);
     store.getState().reset();
   });
+
+  it.each(["active", "inspected"])(
+    "handles a stale %s history 401 after switching threads",
+    async (loader) => {
+      const socket = new FakeWebSocket();
+      const stale = Promise.withResolvers<never>();
+      const fetchThreadHistory = vi.fn(() => stale.promise);
+      const store = createCockpitStore({
+        storage: makeMemoryStorage(),
+        bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+        fetchThreadHistory,
+        createRpcClient: (options) =>
+          new CockpitRpcClient({ ...options, webSocketFactory: () => socket }),
+      });
+      await store.getState().initialize();
+      socket.open();
+      const select =
+        loader === "active"
+          ? store.getState().selectThread
+          : (id: string) =>
+              store.getState().inspectSubagent({
+                key: id,
+                subagentId: id,
+                owningThreadId: "root",
+                childThreadId: id,
+                origin: "app_owned",
+              });
+      select("thread-1");
+      socket.receiveJson({
+        _tag: "Chunk",
+        requestId: socket.findRequests("orchestration.subscribeThread")[0]!.id,
+        values: [
+          {
+            kind: "snapshot",
+            snapshotSequence: 10,
+            historyCursor: "older",
+            hasMoreHistory: true,
+            projection: makeProjection("thread-1", []),
+          },
+        ],
+      });
+      const load =
+        loader === "active"
+          ? store.getState().loadOlderHistory
+          : store.getState().loadInspectedChildOlderHistory;
+      const pending = load();
+      expect(fetchThreadHistory).toHaveBeenCalledOnce();
+      select("thread-2");
+      const failure = new CockpitHttpError({ status: 401, message: "Session ended" });
+      stale.reject(failure);
+      await expect(pending).rejects.toBe(failure);
+      expect(store.getState().authStatus).toBe("unauthenticated");
+      expect(socket.readyState).toBe(3);
+      store.getState().reset();
+    },
+  );
 
   it("bootstraps auth, subscribes config/shell/thread, syncs document.title, and handles view=work + history + command output + worktree setup", async () => {
     const sockets: FakeWebSocket[] = [];
@@ -1241,10 +1393,10 @@ describe("cockpitStore", () => {
       expect(storage.length).toBe(0);
       store.getState().reset();
       store = createStore();
-      expect(store.getState().pendingLaunch).toEqual(pending);
+      expect(store.getState().pendingLaunch).toEqual({ ...pending, mayHaveCommitted: true });
       ws = await initialize(store);
     }
-    expect(store.getState().pendingLaunch).toEqual(pending);
+    expect(store.getState().pendingLaunch).toEqual({ ...pending, mayHaveCommitted: true });
     expect(ws.findRequests("orchestration.launchThread")).toHaveLength(0);
     syncLaunchShell(ws, threadId);
     syncLaunchShell(ws, threadId);
@@ -1264,30 +1416,95 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
-  it.each([{ operation: "provision-worktree" }, { cause: { name: "ThreadLaunchBaseRefError" } }])(
-    "drops launch identity after a definite pre-acceptance failure: %j",
-    async (errorDetails) => {
+  it.each([
+    { operation: "provision-worktree" },
+    { operation: "validate-branch" },
+    { operation: "claim-attachments" },
+    { operation: "read-receipt" },
+    { cause: { name: "ThreadLaunchBaseRefError" } },
+  ])("drops launch identity after a definite pre-acceptance failure: %j", async (errorDetails) => {
+    const { createStore, initialize } = makeLaunchHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    const attempt = store.getState().launchThread(launchInput);
+    const first = store.getState().pendingLaunch!;
+    failLaunch(ws, errorDetails);
+    await expect(attempt).rejects.toMatchObject({ kind: "fail" });
+    expect(store.getState().pendingLaunch).toBeNull();
+
+    const retry = store.getState().launchThread(launchInput);
+    const second = store.getState().pendingLaunch!;
+    expect(second.input.commandId).not.toBe(first.input.commandId);
+    expect(second.input.threadId).not.toBe(first.input.threadId);
+    expect(second.input.initialMessage?.messageId).not.toBe(first.input.initialMessage?.messageId);
+    failLaunch(ws, errorDetails);
+    await expect(retry).rejects.toMatchObject({ kind: "fail" });
+    store.getState().reset();
+  });
+
+  it("does not replay a first launch rejected by a disabled provider on reconnect", async () => {
+    const { createStore, initialize, sockets } = makeLaunchHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    syncLaunchShell(ws);
+    const attempt = store.getState().launchThread(launchInput);
+    failLaunch(ws, {
+      operation: "validate-provider",
+      cause: { _tag: "ThreadManagementProviderInstanceDisabledError" },
+    });
+    await expect(attempt).rejects.toMatchObject({ kind: "fail" });
+    expect(store.getState().pendingLaunch).toBeNull();
+    ws.drop();
+    await vi.advanceTimersByTimeAsync(15_000);
+    const reconnected = sockets.at(-1)!;
+    expect(reconnected).not.toBe(ws);
+    reconnected.open();
+    syncLaunchShell(reconnected);
+    expect(reconnected.findRequests("orchestration.launchThread")).toHaveLength(0);
+    store.getState().reset();
+  });
+
+  it.each(["read-receipt", "resolve-project"])(
+    "keeps the original IDs when a retry fails at %s",
+    async (operation) => {
       const { createStore, initialize } = makeLaunchHarness();
       const store = createStore();
       const ws = await initialize(store);
       const attempt = store.getState().launchThread(launchInput);
-      const first = store.getState().pendingLaunch!;
-      failLaunch(ws, errorDetails);
-      await expect(attempt).rejects.toMatchObject({ kind: "fail" });
-      expect(store.getState().pendingLaunch).toBeNull();
-
+      const timedOut = expect(attempt).rejects.toMatchObject({ kind: "timeout" });
+      const original = store.getState().pendingLaunch!;
+      expect(original.mayHaveCommitted).toBe(false);
+      await vi.advanceTimersByTimeAsync(90_000);
+      await timedOut;
       const retry = store.getState().launchThread(launchInput);
-      const second = store.getState().pendingLaunch!;
-      expect(second.input.commandId).not.toBe(first.input.commandId);
-      expect(second.input.threadId).not.toBe(first.input.threadId);
-      expect(second.input.initialMessage?.messageId).not.toBe(
-        first.input.initialMessage?.messageId,
-      );
-      failLaunch(ws, errorDetails);
+      expect(ws.findRequests("orchestration.launchThread").at(-1)?.payload).toEqual(original.input);
+      failLaunch(ws, { operation });
       await expect(retry).rejects.toMatchObject({ kind: "fail" });
+      expect(store.getState().pendingLaunch).toEqual({ ...original, mayHaveCommitted: true });
+      const third = store.getState().launchThread(launchInput);
+      expect(ws.findRequests("orchestration.launchThread").at(-1)?.payload).toEqual(original.input);
+      finishLaunch(ws, true);
+      await third;
       store.getState().reset();
     },
   );
+
+  it("remembers an ambiguous transport attempt before the RPC client retries internally", async () => {
+    const { createStore, initialize } = makeLaunchHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    const attempt = store.getState().launchThread(launchInput);
+    const original = store.getState().pendingLaunch!;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(ws.findRequests("orchestration.launchThread")).toHaveLength(2);
+    failLaunch(ws, { operation: "read-receipt" });
+    await expect(attempt).rejects.toMatchObject({ kind: "fail" });
+    expect(store.getState().pendingLaunch).toEqual({ ...original, mayHaveCommitted: true });
+    const replay = store.getState().launchThread(launchInput);
+    finishLaunch(ws, true);
+    await replay;
+    store.getState().reset();
+  });
 
   it("resubmits the original input for a matching draft after an ambiguous failure", async () => {
     const { createStore, initialize } = makeLaunchHarness();
@@ -1317,47 +1534,136 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
-  it.each([true, false])(
-    "reconciles an edited launch with the synchronized shell: existing=%s",
-    async (exists) => {
+  it.each(["visible", "accepted", "unsent"])(
+    "reconciles an edited launch when the original is %s",
+    async (original) => {
       const { createStore, initialize } = makeLaunchHarness();
       const store = createStore();
       const ws = await initialize(store);
       syncLaunchShell(ws);
+      store.getState().setNewThreadDraftProjectId(launchInput.projectId);
+      store.getState().setThreadDraft("__draft__", launchInput.initialMessage);
       const attempt = store.getState().launchThread(launchInput);
+      const timedOut = expect(attempt).rejects.toMatchObject({ kind: "timeout" });
       const prior = store.getState().pendingLaunch!;
-      failLaunch(ws, { operation: "dispatch-message" });
-      await expect(attempt).rejects.toMatchObject({ kind: "fail" });
-      expect(store.getState().pendingLaunch).toEqual(prior);
-      if (exists) syncLaunchShell(ws, prior.input.threadId);
+      const accepted = new Map<string, unknown>();
+      if (original !== "unsent") accepted.set(prior.input.commandId, prior.input.initialMessage);
+      await vi.advanceTimersByTimeAsync(90_000);
+      await timedOut;
+      expect(store.getState().pendingLaunch).toEqual({ ...prior, mayHaveCommitted: true });
+      if (original === "visible") syncLaunchShell(ws, prior.input.threadId);
 
       const editedInput = {
         ...launchInput,
         initialMessage: { ...launchInput.initialMessage, text: "Edited task" },
       };
-      if (exists) {
-        await expect(store.getState().launchThread(editedInput)).rejects.toThrow(
-          "An earlier launch of this draft already started.",
-        );
-        expect(ws.findRequests("orchestration.launchThread")).toHaveLength(1);
-        expect(store.getState().activeThreadId).toBe(prior.input.threadId);
-        expect(store.getState().lastError).toBe("An earlier launch of this draft already started.");
-        expect(store.getState().pendingLaunch).toBeNull();
-      }
+      store.getState().setThreadDraft("__draft__", editedInput.initialMessage);
       const next = store.getState().launchThread(editedInput);
-      const request = ws.findRequests("orchestration.launchThread")[1]!;
-      expect(request.payload.commandId).not.toBe(prior.input.commandId);
-      expect(request.payload.threadId).not.toBe(prior.input.threadId);
-      ws.receiveJson({
-        _tag: "Exit",
-        requestId: request.id,
-        exit: { _tag: "Success", value: { threadId: request.payload.threadId, resumed: false } },
+      const notice = "An earlier launch of this draft already started.";
+      if (original === "visible") {
+        await expect(next).rejects.toThrow(notice);
+        expect(ws.findRequests("orchestration.launchThread")).toHaveLength(3);
+      } else {
+        const request = ws.findRequests("orchestration.launchThread")[3]!;
+        expect(request.payload).toEqual({
+          ...prior.input,
+          initialMessage: { ...prior.input.initialMessage, text: "Edited task" },
+        });
+        const resumed = accepted.has(String(request.payload.commandId));
+        if (!resumed)
+          accepted.set(String(request.payload.commandId), request.payload.initialMessage);
+        ws.receiveJson({
+          _tag: "Exit",
+          requestId: request.id,
+          exit: { _tag: "Success", value: { threadId: request.payload.threadId, resumed } },
+        });
+        if (resumed) await expect(next).rejects.toThrow(notice);
+        else await next;
+      }
+      expect(accepted.size).toBe(1);
+      expect(accepted.get(prior.input.commandId)).toMatchObject({
+        text: original === "unsent" ? "Edited task" : launchInput.initialMessage.text,
       });
-      await next;
+      expect(store.getState().activeThreadId).toBe(prior.input.threadId);
+      expect(store.getState().lastError).toBe(original === "unsent" ? null : notice);
       expect(store.getState().pendingLaunch).toBeNull();
+      expect(store.getState().draftsByThreadId["__draft__"]?.text).toBe(
+        original === "unsent" ? undefined : "Edited task",
+      );
       store.getState().reset();
     },
   );
+
+  it.each([
+    { sameProject: false, sameAttachment: true },
+    { sameProject: true, sameAttachment: false },
+    { sameProject: false, sameAttachment: false },
+    { sameProject: true, sameAttachment: true },
+  ])(
+    "clears only the matching draft after replay ($sameProject, $sameAttachment)",
+    async ({ sameProject, sameAttachment }) => {
+      const { createStore, initialize } = makeLaunchHarness();
+      const store = createStore();
+      const ws = await initialize(store);
+      const attachment = {
+        type: "image",
+        id: "att-1",
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+      } as const;
+      const initialMessage = { text: "hello", attachments: [attachment] };
+      store.getState().setNewThreadDraftProjectId(launchInput.projectId);
+      store.getState().setThreadDraft("__draft__", initialMessage);
+      const attempt = store.getState().launchThread({ ...launchInput, initialMessage });
+      failLaunch(ws, { operation: "dispatch-message" });
+      await expect(attempt).rejects.toMatchObject({ kind: "fail" });
+
+      const currentDraft = {
+        ...initialMessage,
+        attachments: [{ ...attachment, id: sameAttachment ? "att-1" : "att-2" }],
+      };
+      store.getState().setNewThreadDraftProjectId(sameProject ? launchInput.projectId : "proj-2");
+      store.getState().setThreadDraft("__draft__", currentDraft);
+      syncLaunchShell(ws);
+      expect(ws.findRequests("orchestration.launchThread")).toHaveLength(2);
+      finishLaunch(ws, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.getState().pendingLaunch).toBeNull();
+      if (sameProject && sameAttachment) {
+        expect(store.getState().draftsByThreadId["__draft__"]).toBeUndefined();
+      } else {
+        expect(store.getState().draftsByThreadId["__draft__"]).toMatchObject(currentDraft);
+      }
+      store.getState().reset();
+    },
+  );
+
+  it("keeps an ambiguous launch isolated when launching in another project", async () => {
+    const { createStore, initialize } = makeLaunchHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    const attempt = store.getState().launchThread(launchInput);
+    const original = store.getState().pendingLaunch!;
+    failLaunch(ws, { operation: "dispatch-message" });
+    await expect(attempt).rejects.toMatchObject({ kind: "fail" });
+
+    const other = store.getState().launchThread({ ...launchInput, projectId: "proj-2" });
+    const request = ws.findRequests("orchestration.launchThread").at(-1)!;
+    expect(request.payload.projectId).toBe("proj-2");
+    expect(request.payload.commandId).not.toBe(original.input.commandId);
+    expect(request.payload.threadId).not.toBe(original.input.threadId);
+    finishLaunch(ws, false);
+    await other;
+    expect(store.getState().pendingLaunch).toEqual({ ...original, mayHaveCommitted: true });
+    expect(createStore().getState().pendingLaunch).toEqual(store.getState().pendingLaunch);
+
+    const retry = store.getState().launchThread(launchInput);
+    expect(ws.findRequests("orchestration.launchThread").at(-1)?.payload).toEqual(original.input);
+    finishLaunch(ws, true);
+    await retry;
+    store.getState().reset();
+  });
 
   it.each([false, true])(
     "isolates per-thread draft writes when reversing flush order: %s",

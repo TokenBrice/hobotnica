@@ -23,7 +23,15 @@ import {
   RefreshCw,
   ShieldAlert,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
@@ -1228,6 +1236,8 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     Readonly<Record<string, ItemFetchRecord>>
   >({});
   const attemptedKeysRef = useRef<Set<string>>(new Set());
+  const inFlightKeysRef = useRef<Map<string, symbol>>(new Map());
+  const mountedRef = useRef(false);
   const trayRef = useRef<HTMLElement | null>(null);
   const cardElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const stepperTabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -1511,72 +1521,59 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     [childMissingTargets, ownMissingTargets],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates missing root and subagent turn item payloads on demand and records terminal fetch failures
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks whether pending item requests can still publish into the tray
   useEffect(() => {
-    if (missingTargets.length === 0) return;
-    let cancelled = false;
-    const startedInThisEffect: string[] = [];
-    const settledInThisEffect = new Set<string>();
-
-    for (const target of missingTargets) {
-      if (attemptedKeysRef.current.has(target.key)) continue;
-      attemptedKeysRef.current.add(target.key);
-      startedInThisEffect.push(target.key);
-
-      void getTurnItem(target.targetThreadId, target.itemId)
-        .then((result) => {
-          settledInThisEffect.add(target.key);
-          if (cancelled) return;
-          if (target.isChild) {
-            setChildItemsByKey((prev) => ({ ...prev, [target.key]: result.item }));
-          }
-          setFetchStatusByKey((prev) => ({
-            ...prev,
-            [target.key]: { status: result.item !== null ? "done" : "missing" },
-          }));
-        })
-        .catch((error: unknown) => {
-          settledInThisEffect.add(target.key);
-          if (cancelled) return;
-          const message = error instanceof Error ? error.message : String(error);
-          setFetchStatusByKey((prev) => ({
-            ...prev,
-            [target.key]: { status: "error", error: message },
-          }));
-        });
-    }
-
+    mountedRef.current = true;
     return () => {
-      cancelled = true;
-      for (const key of startedInThisEffect) {
-        if (!settledInThisEffect.has(key)) {
-          attemptedKeysRef.current.delete(key);
-        }
-      }
+      mountedRef.current = false;
     };
-  }, [getTurnItem, missingTargets]);
+  }, []);
+
+  const loadItem = useCallback(
+    (target: MissingItemTarget, retry = false) => {
+      const { key, targetThreadId, itemId, isChild } = target;
+      if (inFlightKeysRef.current.has(key) || (!retry && attemptedKeysRef.current.has(key))) {
+        return false;
+      }
+      const request = Symbol();
+      inFlightKeysRef.current.set(key, request);
+      attemptedKeysRef.current.add(key);
+
+      const isCurrent = () => {
+        if (inFlightKeysRef.current.get(key) !== request) return false;
+        inFlightKeysRef.current.delete(key);
+        return mountedRef.current;
+      };
+      void getTurnItem(targetThreadId, itemId).then(
+        (result) => {
+          if (!isCurrent()) return;
+          if (isChild) setChildItemsByKey((prev) => ({ ...prev, [key]: result.item }));
+          setFetchStatusByKey((prev) => ({
+            ...prev,
+            [key]: { status: result.item !== null ? "done" : "missing" },
+          }));
+        },
+        (error: unknown) => {
+          if (!isCurrent()) return;
+          const message = error instanceof Error ? error.message : String(error);
+          setFetchStatusByKey((prev) => ({ ...prev, [key]: { status: "error", error: message } }));
+        },
+      );
+      return true;
+    },
+    [getTurnItem],
+  );
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates missing root and child request details as they appear in the projection
+  useEffect(() => {
+    for (const target of missingTargets) loadItem(target);
+  }, [loadItem, missingTargets]);
 
   const handleRetryLoad = (targetThreadId: string, itemId: string, isChild: boolean) => {
     const key = `${targetThreadId}:${itemId}`;
-    attemptedKeysRef.current.add(key);
-    setFetchStatusByKey((prev) => ({ ...prev, [key]: { status: "loading" } }));
-    void getTurnItem(targetThreadId, itemId)
-      .then((result) => {
-        if (isChild) {
-          setChildItemsByKey((prev) => ({ ...prev, [key]: result.item }));
-        }
-        setFetchStatusByKey((prev) => ({
-          ...prev,
-          [key]: { status: result.item !== null ? "done" : "missing" },
-        }));
-      })
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        setFetchStatusByKey((prev) => ({
-          ...prev,
-          [key]: { status: "error", error: message },
-        }));
-      });
+    if (loadItem({ key, targetThreadId, itemId, isChild }, true)) {
+      setFetchStatusByKey((prev) => ({ ...prev, [key]: { status: "loading" } }));
+    }
   };
 
   const resolveLoadInfo = (

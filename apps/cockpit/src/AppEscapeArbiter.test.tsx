@@ -8,7 +8,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { App } from "./App.tsx";
+import { App, buildMessageDispatch } from "./App.tsx";
 import { beginDraftSubmission, endDraftSubmission } from "./state/boardFeedbackRouting.ts";
 import { useCockpitStore } from "./state/cockpitStore.ts";
 import { getContextMenuState, openContextMenu } from "./state/contextMenu.ts";
@@ -190,6 +190,169 @@ describe("App topmost-layer Escape arbiter", () => {
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     vi.restoreAllMocks();
+  });
+
+  const composerTextarea = () =>
+    container.querySelector<HTMLTextAreaElement>("[data-composer-card] textarea")!;
+
+  function enterComposerText(text: string) {
+    const textarea = composerTextarea();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+      textarea,
+      text,
+    );
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  async function runSlashCommand(name: string) {
+    act(() => enterComposerText(`/${name}`));
+    await act(async () => {
+      composerTextarea().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+  }
+
+  it("preserves /clear for its own thread across composer remounts until send succeeds", async () => {
+    await import("./components/StreamColumn.tsx");
+    const dispatchCommand = vi
+      .fn()
+      .mockResolvedValueOnce({ sequence: 1 })
+      .mockRejectedValueOnce(new Error("Message rejected"))
+      .mockResolvedValueOnce({ sequence: 2 });
+    const otherId = "thread-2";
+    useCockpitStore.setState((state) => ({
+      dispatchCommand,
+      shell: {
+        ...state.shell,
+        threadsById: { ...state.shell.threadsById, [otherId]: { ...threadShell, id: otherId } },
+      },
+    }));
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    const freshContextChip = () => container.querySelector('[aria-label="Cancel fresh context"]');
+    const send = async (text: string) => {
+      act(() => enterComposerText(text));
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[aria-label="Send message (Enter)"]')!.click();
+      });
+    };
+    const select = (id: string) => act(() => useCockpitStore.getState().selectThread(id));
+
+    const firstTextarea = composerTextarea();
+    await runSlashCommand("clear");
+    expect(freshContextChip()).not.toBeNull();
+
+    select(otherId);
+    expect(composerTextarea()).not.toBe(firstTextarea);
+    expect(freshContextChip()).toBeNull();
+    await send("continue");
+    expect(dispatchCommand.mock.calls[0]?.[0]).toMatchObject({
+      threadId: otherId,
+      text: "continue",
+    });
+    expect(dispatchCommand.mock.calls[0]?.[0]).not.toHaveProperty("freshContext");
+
+    select(threadShell.id);
+    expect(freshContextChip()).not.toBeNull();
+    await send("restart");
+    expect(dispatchCommand.mock.calls[1]?.[0]).toMatchObject({
+      threadId: threadShell.id,
+      freshContext: true,
+    });
+    expect(freshContextChip()).not.toBeNull();
+    expect(container.textContent).toContain("Message rejected");
+
+    select(otherId);
+    expect(container.textContent).not.toContain("Message rejected");
+    select(threadShell.id);
+    await send("restart");
+    expect(dispatchCommand.mock.calls[2]?.[0]).toMatchObject({
+      threadId: threadShell.id,
+      freshContext: true,
+    });
+    expect(freshContextChip()).toBeNull();
+  });
+
+  it("reports a rejected Stop command in the existing alert and leaves the run active", async () => {
+    const dispatchCommand = vi.fn().mockRejectedValue(new Error("Server rejected interruption"));
+    const run = {
+      id: "run-live",
+      threadId: threadShell.id,
+      ordinal: 1,
+      providerInstanceId: threadShell.providerInstanceId,
+      modelSelection: threadShell.modelSelection,
+      providerThreadId: null,
+      userMessageId: "msg-live",
+      rootNodeId: "node-live",
+      activeAttemptId: "attempt-live",
+      status: "running" as const,
+      requestedAt: T0,
+      startedAt: T0,
+      completedAt: null,
+      contextHandoffId: null,
+    };
+    useCockpitStore.setState((state) => ({
+      dispatchCommand,
+      activeThread: { ...state.activeThread, projection: { ...projection, runs: [run] } },
+    }));
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    const stop = () => container.querySelector<HTMLButtonElement>('[aria-label="Stop active run"]');
+    await act(async () => stop()!.click());
+    expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "run.interrupt", threadId: threadShell.id, runId: run.id }),
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Could not stop run. Server rejected interruption",
+    );
+    expect(stop()).not.toBeNull();
+  });
+
+  it.each([
+    ["fork", "thread.fork", "fork thread"],
+    ["settle", "thread.settle", "settle thread"],
+    ["plan", "thread.interaction-mode.set", "change interaction mode"],
+  ])("reports a rejected /%s command in the existing alert", async (name, type, label) => {
+    const dispatchCommand = vi.fn().mockRejectedValue(new Error("Request rejected"));
+    useCockpitStore.setState({ dispatchCommand });
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    await runSlashCommand(name);
+    expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type }));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      `Could not ${label}. Request rejected`,
+    );
+    expect(useCockpitStore.getState().activeThreadId).toBe(threadShell.id);
+  });
+
+  it("reports a rejected permissions change in the existing alert", async () => {
+    const dispatchCommand = vi.fn().mockRejectedValue(new Error("Request rejected"));
+    useCockpitStore.setState({ dispatchCommand });
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-runtime-mode="auto"]')!.click();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Permissions mode"] [aria-checked="false"]')!
+        .click();
+    });
+    expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "thread.runtime-mode.set" }),
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Could not change permissions. Request rejected",
+    );
   });
 
   it("closes only the lightbox when it sits above an open inspector", async () => {
@@ -585,4 +748,61 @@ describe("App topmost-layer Escape arbiter", () => {
     expect(beginDraftSubmission("thread-1")).toBe(true);
     endDraftSubmission("thread-1");
   });
+});
+
+describe("buildMessageDispatch", () => {
+  it.each([
+    { intent: "send", activeRunId: null, mode: { type: "start_immediately" }, extras: {} },
+    {
+      intent: "queue",
+      activeRunId: "active",
+      mode: { type: "queue_after_active" },
+      extras: { explicitQueue: true },
+    },
+    {
+      intent: "steer",
+      activeRunId: "active",
+      mode: { type: "steer_active", targetRunId: "active" },
+      extras: { deliveryIntent: "steer" },
+    },
+    { intent: "queue", activeRunId: null, mode: { type: "start_immediately" }, extras: {} },
+    { intent: "steer", activeRunId: null, mode: { type: "start_immediately" }, extras: {} },
+  ] as const)(
+    "builds $intent with active run $activeRunId",
+    ({ intent, activeRunId, mode, extras }) => {
+      const optional =
+        activeRunId === null
+          ? {}
+          : {
+              modelSelection: threadShell.modelSelection,
+              freshContext: true,
+              suppressedRosterIds: ["roster"],
+            };
+      const attachments = [
+        { type: "image", id: "img", name: "preview.png", mimeType: "image/png", sizeBytes: 128 },
+      ] as const;
+      expect(
+        buildMessageDispatch("thread-1", activeRunId, {
+          intent,
+          text: "hello",
+          attachments,
+          modelSelection: null,
+          freshContext: false,
+          ...optional,
+        }),
+      ).toEqual({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        threadId: "thread-1",
+        commandId: expect.stringMatching(/^cmd/),
+        messageId: expect.stringMatching(/^msg/),
+        text: "hello",
+        attachments,
+        dispatchMode: mode,
+        ...optional,
+        ...extras,
+      });
+    },
+  );
 });

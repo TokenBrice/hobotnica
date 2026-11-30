@@ -17,6 +17,7 @@ export const COCKPIT_WS_WATCHDOG_TIMEOUT_MS = 45_000;
 const COCKPIT_WS_INITIAL_RECONNECT_MS = 250;
 const COCKPIT_WS_MAX_RECONNECT_MS = 5_000;
 const COCKPIT_WS_DEFAULT_CALL_TIMEOUT_MS = 30_000;
+const COCKPIT_WS_SESSION_CHECK_TIMEOUT_MS = 5_000;
 
 export type CockpitRpcConnectionState =
   | "idle"
@@ -118,12 +119,13 @@ export interface UnaryRetryOptions {
   readonly maxRetries?: number;
   readonly reconnectTimeoutMs?: number;
   readonly callTimeoutMs?: number;
+  readonly onRetry?: () => void;
 }
 
 export interface CockpitRpcClientOptions {
   readonly url?: string | (() => string);
   readonly webSocketFactory?: (url: string) => WebSocketLike;
-  readonly checkSession?: () => Promise<boolean>;
+  readonly checkSession?: (signal: AbortSignal) => Promise<boolean>;
   readonly pingIntervalMs?: number;
   readonly watchdogTimeoutMs?: number;
   readonly initialReconnectDelayMs?: number;
@@ -371,7 +373,7 @@ export class CockpitRpcClient {
   private state: CockpitRpcConnectionState = "idle";
   private socket: WebSocketLike | null = null;
   private socketCleanup: (() => void) | null = null;
-  private sessionCheckEpoch = 0;
+  private cancelSessionCheck: (() => void) | null = null;
   private nextRequestId = 1;
   private hasConnectedOnce = false;
   private reconnectAttempt = 0;
@@ -414,7 +416,7 @@ export class CockpitRpcClient {
     if (this.state === "connected" && this.isSocketOpen()) return;
     this.clearReconnectTimer();
     this.clearHeartbeatTimers();
-    this.sessionCheckEpoch += 1;
+    this.cancelSessionCheck?.();
     if (this.socket !== null) {
       this.detachAndCloseSocket(1000, "Replacing connection");
     }
@@ -428,7 +430,7 @@ export class CockpitRpcClient {
   markUnauthenticated(): void {
     this.clearReconnectTimer();
     this.clearHeartbeatTimers();
-    this.sessionCheckEpoch += 1;
+    this.cancelSessionCheck?.();
     const current = this.detachSocket();
     this.setState("unauthenticated");
     const error = new CockpitRpcError({
@@ -450,7 +452,7 @@ export class CockpitRpcClient {
   close(): void {
     this.clearReconnectTimer();
     this.clearHeartbeatTimers();
-    this.sessionCheckEpoch += 1;
+    this.cancelSessionCheck?.();
     const current = this.detachSocket();
     this.setState("closed");
     const error = new CockpitRpcError({
@@ -710,6 +712,7 @@ export class CockpitRpcClient {
           this.state !== "closed" &&
           this.state !== "unauthenticated";
         if (!ambiguousTransportFailure || attempt >= maxRetries) throw error;
+        options.onRetry?.();
       }
     }
   }
@@ -844,39 +847,30 @@ export class CockpitRpcClient {
       });
       this.failAllInFlight(disconnectError);
 
-      const shouldCheckSession =
+      if (
         this.checkSession !== undefined &&
-        (!opened || event.code === 1000 || event.code === 1001 || event.code === 1006);
-      if (shouldCheckSession) {
-        const epoch = ++this.sessionCheckEpoch;
-        void this.checkSession!().then(
-          (authenticated) => {
-            if (
-              this.sessionCheckEpoch !== epoch ||
-              this.state === "closed" ||
-              this.state === "unauthenticated" ||
-              this.state === "connected"
-            ) {
-              return;
-            }
-            if (!authenticated) {
-              this.markUnauthenticated();
-              return;
-            }
-            this.scheduleReconnect();
-          },
-          () => {
-            if (
-              this.sessionCheckEpoch !== epoch ||
-              this.state === "closed" ||
-              this.state === "unauthenticated" ||
-              this.state === "connected"
-            ) {
-              return;
-            }
-            this.scheduleReconnect();
-          },
-        );
+        (!opened || event.code === 1000 || event.code === 1001 || event.code === 1006)
+      ) {
+        const controller = new AbortController();
+        const cancel = () => {
+          this.cancelSessionCheck = null;
+          clearTimeout(timer);
+          controller.abort();
+        };
+        const finish = (authenticated: boolean) => {
+          if (this.cancelSessionCheck !== cancel) return;
+          this.cancelSessionCheck = null;
+          clearTimeout(timer);
+          if (authenticated) this.scheduleReconnect();
+          else this.markUnauthenticated();
+        };
+        const retry = () => finish(true);
+        const timer = setTimeout(() => {
+          controller.abort();
+          retry();
+        }, COCKPIT_WS_SESSION_CHECK_TIMEOUT_MS);
+        this.cancelSessionCheck = cancel;
+        void this.checkSession(controller.signal).then(finish, retry);
         return;
       }
 

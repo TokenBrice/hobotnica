@@ -113,6 +113,7 @@ export interface ComposerProps {
   readonly onChangeRuntimeMode?: ((mode: WireRuntimeMode) => void) | undefined;
   readonly onChangeInteractionMode?: ((mode: WireProviderInteractionMode) => void) | undefined;
   readonly onSubmitMessage: (payload: ComposerSubmitPayload) => Promise<void>;
+  readonly clearDraftOnSubmit?: boolean;
   readonly onStopActiveRun?: (() => void) | undefined;
   readonly onForkThread?: (() => void) | undefined;
   readonly onSettleThread?: (() => void) | undefined;
@@ -420,6 +421,7 @@ export const Composer = memo(function Composer({
   onChangeRuntimeMode,
   onChangeInteractionMode,
   onSubmitMessage,
+  clearDraftOnSubmit = true,
   onStopActiveRun,
   onForkThread,
   onSettleThread,
@@ -445,7 +447,10 @@ export const Composer = memo(function Composer({
   const retryDraftImageUpload = useCockpitStore((state) => state.retryDraftImageUpload);
   const removeDraftImageUpload = useCockpitStore((state) => state.removeDraftImageUpload);
 
-  const [freshContext, setFreshContext] = useState(false);
+  const pendingFreshContext = useCockpitStore((state) =>
+    state.freshContextByThreadId.get(draftKey),
+  );
+  const setFreshContext = useCockpitStore((state) => state.setFreshContext);
   const [submitting, setSubmitting] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -699,7 +704,7 @@ export const Composer = memo(function Composer({
   const executeBuiltinSlash = (command: string, remainder: string): boolean => {
     switch (command) {
       case "clear":
-        setFreshContext(true);
+        setFreshContext(draftKey, Symbol());
         updateDraft({ text: remainder });
         return true;
       case "plan":
@@ -864,7 +869,7 @@ export const Composer = memo(function Composer({
         attachments: submittedAttachments,
         intent,
         modelSelection: effectiveSelection,
-        freshContext,
+        freshContext: pendingFreshContext !== undefined,
         ...(suppressedRosterIds.length > 0 ? { suppressedRosterIds } : {}),
       });
 
@@ -881,12 +886,16 @@ export const Composer = memo(function Composer({
       if (cleanedNextSelection !== null) {
         onChangeModelSelection(cleanedNextSelection);
       }
-      setFreshContext(false);
-      useCockpitStore.getState().clearSubmittedDraft(draftKey, {
-        text: submittedText,
-        attachmentIds: submittedAttachmentIds,
-        nextModelSelection: cleanedNextSelection,
-      });
+      if (pendingFreshContext !== undefined) {
+        setFreshContext(draftKey, null, pendingFreshContext);
+      }
+      if (clearDraftOnSubmit) {
+        useCockpitStore.getState().clearSubmittedDraft(draftKey, {
+          text: submittedText,
+          attachmentIds: submittedAttachmentIds,
+          nextModelSelection: cleanedNextSelection,
+        });
+      }
     } catch (error) {
       setComposerError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -951,7 +960,7 @@ export const Composer = memo(function Composer({
   const submitDisabled = !hasContent || submitting || !canSubmit || hasBlockingAttachments;
   const textareaStyle = { fieldSizing: "content" } as CSSProperties;
   const showAttachmentStrip =
-    freshContext ||
+    pendingFreshContext !== undefined ||
     storedDraft.attachments.length > 0 ||
     pendingUploads.length > 0 ||
     matchedRosters.length > 0;
@@ -1180,12 +1189,12 @@ export const Composer = memo(function Composer({
 
           {showAttachmentStrip ? (
             <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 pb-0.5">
-              {freshContext ? (
+              {pendingFreshContext !== undefined ? (
                 <span className="inline-flex items-center gap-1 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-primary)]">
                   <span>/clear · fresh context</span>
                   <button
                     type="button"
-                    onClick={() => setFreshContext(false)}
+                    onClick={() => setFreshContext(draftKey, null)}
                     aria-label="Cancel fresh context"
                     className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                   >

@@ -673,6 +673,31 @@ describe("HtmlRenderFrame interactive boards", () => {
     });
     expect(useCockpitStore.getState().boardOperatorNotesByKey[BOARD_KEY]).toBeUndefined();
 
+    const pendingSend = Promise.withResolvers<void>();
+    routing.send.mockReturnValueOnce(pendingSend.promise);
+    act(() => {
+      setTextareaValue("Original note");
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(BOARD_CLICKJACK_GUARD_MS);
+    });
+    await act(async () => {
+      button("Send feedback")!.click();
+      await flush();
+    });
+    act(() => {
+      setTextareaValue("Follow-up note");
+    });
+    await act(async () => {
+      pendingSend.resolve();
+      await flush();
+    });
+    expect(routing.send.mock.calls[0]![0]).toContain("Operator note: Original note");
+    expect(useCockpitStore.getState().boardOperatorNotesByKey[BOARD_KEY]?.note).toBe(
+      "Follow-up note",
+    );
+    expect(container.querySelector("textarea")?.value).toBe("Follow-up note");
+
     // Typing again and sending feedback clears the persisted note.
     act(() => {
       setTextareaValue("Ship Option A");
@@ -684,8 +709,8 @@ describe("HtmlRenderFrame interactive boards", () => {
       button("Send feedback")!.click();
       await flush();
     });
-    expect(routing.send).toHaveBeenCalledTimes(1);
-    expect(routing.send.mock.calls[0]![0]).toContain("Operator note: Ship Option A");
+    expect(routing.send).toHaveBeenCalledTimes(2);
+    expect(routing.send.mock.calls[1]![0]).toContain("Operator note: Ship Option A");
     expect(useCockpitStore.getState().boardOperatorNotesByKey[BOARD_KEY]).toBeUndefined();
     expect(container.querySelector("textarea")?.value).toBe("");
   });

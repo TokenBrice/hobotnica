@@ -6,7 +6,15 @@ import type {
   WireVcsRef,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { FolderGit2, GitBranch, PanelLeft, PanelLeftOpen } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 
 import { formatRelativeAge, selectNextNeedsYouThreadId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -184,6 +192,17 @@ export function NewThreadDraft({
 
   const effectiveProjectId =
     activeProjectOverride?.kind === "scratch" ? scratchProjectId : (effectiveProject?.id ?? null);
+  const draftProjectIdRef = useRef<string | null | undefined>(undefined);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the visible draft project for asynchronous launch acknowledgements
+  useLayoutEffect(() => {
+    const { setNewThreadDraftProjectId } = useCockpitStore.getState();
+    draftProjectIdRef.current = effectiveProjectId;
+    setNewThreadDraftProjectId(effectiveProjectId);
+    return () => {
+      draftProjectIdRef.current = undefined;
+      setNewThreadDraftProjectId(null);
+    };
+  }, [effectiveProjectId]);
   const workspaceProjectKey = effectiveProject?.id ?? "__scratch__";
 
   const projectOverrides =
@@ -484,6 +503,9 @@ export function NewThreadDraft({
     if (projectId === null) {
       const scratch = await ensureScratchProject();
       projectId = scratch.projectId;
+      if (draftProjectIdRef.current === null) {
+        useCockpitStore.getState().setNewThreadDraftProjectId(projectId);
+      }
       setProjectOverride({ navKey: navSelectionKey, kind: "scratch" });
     }
 
@@ -691,6 +713,7 @@ export function NewThreadDraft({
               onChangeRuntimeMode={setRuntimeModeOverride}
               onChangeInteractionMode={setInteractionModeOverride}
               onSubmitMessage={handleLaunchSubmit}
+              clearDraftOnSubmit={false}
             />
 
             <div className="mx-auto -mt-1 w-full max-w-[var(--stream-measure)] px-4 pb-3.5">

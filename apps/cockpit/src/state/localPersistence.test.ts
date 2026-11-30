@@ -10,6 +10,7 @@ import {
   readPersistedNavigation,
   readPersistedScrollPositions,
   readPersistedUiPrefs,
+  removePersistedDraft,
   resolveCockpitUiPrefs,
   writeCockpitUiPrefs,
   writePersistedBoardOperatorNotes,
@@ -246,12 +247,13 @@ describe("localPersistence", () => {
       },
     };
     expect(readPersistedDrafts(limited)).toEqual({ first, second });
-    expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toBe(legacy);
+    expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toBe(JSON.stringify({ first }));
     expect(storage.length).toBe(2);
 
-    const edited = { ...second, text: "edited" };
-    writePersistedDraft("second", edited, storage);
-    expect(readPersistedDrafts(storage)).toEqual({ first, second: edited });
+    expect(removePersistedDraft("second", limited)).toBe(true);
+    expect(readPersistedDrafts(limited)).toEqual({ first });
+    expect(removePersistedDraft("first", limited)).toBe(true);
+    expect(readPersistedDrafts(storage)).toEqual({});
     expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toBeNull();
   });
 

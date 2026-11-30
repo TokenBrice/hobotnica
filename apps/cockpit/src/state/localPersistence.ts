@@ -205,10 +205,29 @@ function readDraftKeys(storage: StorageLike): Map<string, ComposerDraft | undefi
   return drafts;
 }
 
+function readLegacyDrafts(storage: StorageLike): Record<string, unknown> | null {
+  const legacy = safeReadJson(storage, PERSISTENCE_KEYS.drafts);
+  return typeof legacy === "object" && legacy !== null && !Array.isArray(legacy)
+    ? (legacy as Record<string, unknown>)
+    : null;
+}
+
+function writeLegacyDrafts(storage: StorageLike, drafts: Record<string, unknown>): boolean {
+  if (Object.keys(drafts).length > 0)
+    return safeWriteJson(storage, PERSISTENCE_KEYS.drafts, drafts);
+  storage.removeItem(PERSISTENCE_KEYS.drafts);
+  return true;
+}
+
 export function removePersistedDraft(threadId: string, storage?: StorageLike | null): boolean {
   const resolved = resolveStorage(storage);
   if (resolved === null) return false;
   try {
+    const legacy = readLegacyDrafts(resolved);
+    if (legacy !== null && Object.hasOwn(legacy, threadId)) {
+      delete legacy[threadId];
+      if (!writeLegacyDrafts(resolved, legacy)) return false;
+    }
     resolved.removeItem(DRAFTS_KEY_PREFIX + threadId);
     return true;
   } catch {
@@ -256,9 +275,8 @@ export function readPersistedDrafts(
     for (const [threadId, draft] of perKey) {
       if (draft !== undefined) drafts.set(threadId, draft);
     }
-    const legacy = safeReadJson(resolved, PERSISTENCE_KEYS.drafts);
-    const hasLegacy = typeof legacy === "object" && legacy !== null && !Array.isArray(legacy);
-    if (hasLegacy) {
+    const legacy = readLegacyDrafts(resolved);
+    if (legacy !== null) {
       for (const [threadId, draft] of Object.entries(legacy)) {
         if (!perKey.has(threadId) && isValidDraft(draft) && isPersistableDraft(draft, true)) {
           drafts.set(threadId, draft);
@@ -266,14 +284,18 @@ export function readPersistedDrafts(
       }
     }
     result = pruneDraftsLru(Object.fromEntries(drafts), MAX_PERSISTED_THREADS);
-    if (hasLegacy) {
-      let migrated = true;
+    if (legacy !== null) {
+      const remaining: [string, ComposerDraft][] = [];
       for (const [threadId, draft] of Object.entries(result)) {
-        if (!perKey.has(threadId) && resolved.getItem(DRAFTS_KEY_PREFIX + threadId) === null) {
-          if (!writePersistedDraft(threadId, draft, resolved)) migrated = false;
+        if (
+          !perKey.has(threadId) &&
+          resolved.getItem(DRAFTS_KEY_PREFIX + threadId) === null &&
+          !writePersistedDraft(threadId, draft, resolved)
+        ) {
+          remaining.push([threadId, draft]);
         }
       }
-      if (migrated) resolved.removeItem(PERSISTENCE_KEYS.drafts);
+      writeLegacyDrafts(resolved, Object.fromEntries(remaining));
     }
     if (drafts.size > MAX_PERSISTED_THREADS) prunePersistedDrafts(resolved);
   } catch {

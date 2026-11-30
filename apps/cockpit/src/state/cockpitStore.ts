@@ -280,6 +280,9 @@ type LaunchInput = Omit<WireOrchestrationV2ThreadLaunchInput, "commandId"> & {
 interface PendingLaunch {
   readonly input: WireOrchestrationV2ThreadLaunchInput & { readonly threadId: string };
   readonly fingerprint: string;
+  readonly mayHaveCommitted: boolean;
+  readonly edited?: boolean;
+  readonly draft?: Pick<ClearSubmittedDraftExpected, "text" | "attachmentIds">;
 }
 
 export interface CockpitStoreDependencies {
@@ -354,6 +357,7 @@ export interface CockpitStoreState {
   readonly prRefreshGeneration: number;
   readonly lastUiCommand: WireCockpitUiCommandEvent | null;
   readonly pendingGitHobotnicaDrafts: ReadonlyArray<PendingGitHobotnicaDraft>;
+  readonly freshContextByThreadId: ReadonlyMap<string, symbol>;
   readonly draftsByThreadId: Readonly<Record<string, ComposerDraft>>;
   readonly pendingLaunch: PendingLaunch | null;
   readonly launchingThreadId: string | null;
@@ -407,6 +411,8 @@ export interface CockpitStoreState {
   readonly openCompareWithKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
   readonly setBoardSelection: (key: string, items: ReadonlyArray<BoardSelectionItem>) => void;
   readonly setBoardOperatorNote: (key: string, note: string) => void;
+  readonly clearBoardOperatorNote: (key: string, expectedNote: string) => void;
+  readonly setFreshContext: (threadId: string, pending: symbol | null, expected?: symbol) => void;
   readonly pinVisualReference: (threadId: string, ref: PinnedVisualRef) => void;
   readonly unpinVisualReference: (threadId: string, refKey: string) => void;
   readonly swapVisualReferences: (threadId: string) => void;
@@ -537,6 +543,7 @@ export interface CockpitStoreState {
     updater: (current: ComposerDraft) => ComposerDraft,
   ) => void;
   readonly clearSubmittedDraft: (threadId: string, expected: ClearSubmittedDraftExpected) => void;
+  readonly setNewThreadDraftProjectId: (projectId: string | null) => void;
   readonly clearThreadDraft: (threadId: string) => void;
   readonly assignGitHobotnicaDraftThread: (draftId: string, threadId: string) => void;
   readonly insertGitHobotnicaDraft: (draftId: string, threadId: string) => boolean;
@@ -808,6 +815,17 @@ function isThreadNotFoundRpcError(error: CockpitRpcError): boolean {
 
 const PENDING_LAUNCH_KEY = "hobotnica.cockpit.v1.pendingLaunch";
 const NEW_THREAD_DRAFT_KEY = "__draft__";
+const EARLIER_LAUNCH_NOTICE = "An earlier launch of this draft already started.";
+
+function sameDraftAttachments(draft: ComposerDraft, sortedIds: ReadonlyArray<string>): boolean {
+  return (
+    draft.attachments.length === sortedIds.length &&
+    draft.attachments
+      .map(({ id }) => id)
+      .toSorted()
+      .every((id, index) => id === sortedIds[index])
+  );
+}
 
 function launchFingerprint(input: LaunchInput): string {
   const message = input.initialMessage;
@@ -836,32 +854,36 @@ function launchFingerprint(input: LaunchInput): string {
   );
 }
 
-function readPendingLaunch(): PendingLaunch | null {
+function readPendingLaunches(): Map<string, PendingLaunch> {
+  const launches = new Map<string, PendingLaunch>();
   try {
     const raw = readSessionStorage()?.getItem(PENDING_LAUNCH_KEY);
-    if (!raw) return null;
-    const pending = JSON.parse(raw) as PendingLaunch;
-    const { input, fingerprint } = pending;
-    if (
-      typeof input.commandId === "string" &&
-      typeof input.threadId === "string" &&
-      typeof input.projectId === "string" &&
-      (input.initialMessage === undefined || typeof input.initialMessage.messageId === "string") &&
-      fingerprint === launchFingerprint(input)
-    ) {
-      return pending;
+    if (!raw) return launches;
+    const stored = JSON.parse(raw) as PendingLaunch | PendingLaunch[];
+    for (const pending of Array.isArray(stored) ? stored : [stored]) {
+      const { input, fingerprint } = pending;
+      if (
+        typeof input.commandId === "string" &&
+        typeof input.threadId === "string" &&
+        typeof input.projectId === "string" &&
+        (input.initialMessage === undefined ||
+          typeof input.initialMessage.messageId === "string") &&
+        fingerprint === launchFingerprint(input)
+      ) {
+        launches.set(input.projectId, { ...pending, mayHaveCommitted: true });
+      }
     }
   } catch {
     // A malformed or unavailable tab session has no launch to replay.
   }
-  return null;
+  return launches;
 }
 
-function persistPendingLaunch(pending: PendingLaunch | null): void {
+function persistPendingLaunches(launches: ReadonlyMap<string, PendingLaunch>): void {
   try {
     const session = readSessionStorage();
-    if (pending === null) session?.removeItem(PENDING_LAUNCH_KEY);
-    else session?.setItem(PENDING_LAUNCH_KEY, JSON.stringify(pending));
+    if (launches.size === 0) session?.removeItem(PENDING_LAUNCH_KEY);
+    else session?.setItem(PENDING_LAUNCH_KEY, JSON.stringify([...launches.values()]));
   } catch {
     // Keep the receipt identity in memory when session storage is unavailable.
   }
@@ -885,6 +907,9 @@ function isPreAcceptanceLaunchError(error: unknown): boolean {
     case "generate-metadata":
     case "provision-worktree":
     case "run-setup-script":
+    case "validate-provider":
+    case "claim-attachments":
+    case "validate-branch":
       return true;
   }
   return /^ThreadLaunch(?:BaseRef|BranchExists|BranchConflict|NotRepository)Error$/.test(
@@ -920,7 +945,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   let shellResyncInFlight: symbol | null = null;
   let knownProjectIdentitiesSequence: number | null = null;
   let unavailableThreadId: string | null = null;
-  let historyCursorRefreshAttempted = false;
+  const historyCursorRefreshAttempted = { active: false, inspected: false };
+  let initializeInFlight: Promise<WireLocalAuthSessionState> | null = null;
   let storeEpoch = 0;
   let nativeWorkRequestId = 0;
   let inspectedChildGenerationCounter = 0;
@@ -1216,6 +1242,30 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     let shellCursor: { base: ShellState["cursor"]; sequence: number } | null = null;
     let shellStreamError: string | null = null;
     let shellReadyForLaunch = false;
+    const pendingLaunches = readPendingLaunches();
+    let newThreadDraftProjectId: string | null = null;
+
+    const recoverHistoryCursor = (stream: "active" | "inspected", error: unknown) => {
+      const invalidCursor =
+        error instanceof CockpitHttpError &&
+        error.status === 400 &&
+        (error.reason === "invalid_history_cursor" || error.code === "invalid_history_cursor");
+      const refresh = invalidCursor && !historyCursorRefreshAttempted[stream];
+      if (refresh) {
+        historyCursorRefreshAttempted[stream] = true;
+        threadCursors.delete(stream);
+      }
+      const message = errorMessageOf(error);
+      return {
+        refresh,
+        message,
+        patch: {
+          loadingOlderHistory: false,
+          ...(invalidCursor ? { historyCursor: null, hasMoreHistory: false } : {}),
+          ...(refresh ? { lastSequence: null, synchronized: false } : { error: message }),
+        },
+      };
+    };
 
     const readThreadCursor = (stream: "active" | "inspected", state: ActiveThreadState) => {
       const cursor = threadCursors.get(stream);
@@ -1292,9 +1342,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     const ensureRpcClient = (): CockpitRpcClient => {
       if (rpcClient !== null) return rpcClient;
       rpcClient = createRpcClient({
-        checkSession: async () => {
+        checkSession: async (signal) => {
           try {
-            return (await fetchAuthSessionHttp()).authenticated;
+            return (await fetchAuthSessionHttp({ signal })).authenticated;
           } catch (error) {
             if (error instanceof CockpitHttpError && error.status === 401) return false;
             throw error;
@@ -1922,46 +1972,80 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       }
     };
 
+    const rememberPendingLaunch = (projectId: string, pending: PendingLaunch | null) => {
+      pendingLaunches.delete(projectId);
+      if (pending !== null) pendingLaunches.set(projectId, pending);
+      persistPendingLaunches(pendingLaunches);
+      set({ pendingLaunch: pending ?? [...pendingLaunches.values()].at(-1) ?? null });
+    };
+
     const executePendingLaunch = async (pending: PendingLaunch, replay = false) => {
       const { input } = pending;
       const epoch = storeEpoch;
-      persistPendingLaunch(pending);
-      set({ pendingLaunch: pending, launchingThreadId: input.threadId });
+      let current = pending;
+      const markMayHaveCommitted = () => {
+        if (epoch !== storeEpoch || current.mayHaveCommitted) return;
+        current = { ...current, mayHaveCommitted: true };
+        rememberPendingLaunch(input.projectId, current);
+      };
+      set({ launchingThreadId: input.threadId });
+      rememberPendingLaunch(input.projectId, pending);
       try {
-        const result = await requireConnectedClient().callUnaryWithRetry(
-          "orchestration.launchThread",
-          input,
-        );
-        if (epoch !== storeEpoch) return result;
-        persistPendingLaunch(null);
-        set({ pendingLaunch: null });
-        const message = input.initialMessage;
-        if (replay && message !== undefined) {
-          const draft = get().draftsByThreadId[NEW_THREAD_DRAFT_KEY];
-          if (draft?.text.trim() === message.text) {
-            get().clearSubmittedDraft(NEW_THREAD_DRAFT_KEY, {
-              text: draft.text,
-              attachmentIds: message.attachments.map((attachment) => attachment.id),
-            });
+        let result;
+        try {
+          result = await requireConnectedClient().callUnaryWithRetry(
+            "orchestration.launchThread",
+            input,
+            { onRetry: markMayHaveCommitted },
+          );
+        } catch (error) {
+          if (epoch === storeEpoch) {
+            if (!current.mayHaveCommitted && isPreAcceptanceLaunchError(error)) {
+              rememberPendingLaunch(input.projectId, null);
+            } else {
+              markMayHaveCommitted();
+            }
+            if (replay) set({ lastError: errorMessageOf(error) });
           }
-          set({ lastError: null });
+          throw error;
         }
+        if (epoch !== storeEpoch) return result;
+        rememberPendingLaunch(input.projectId, null);
+        if (pending.edited && result.resumed) {
+          get().selectThread(result.threadId);
+          set({ lastError: EARLIER_LAUNCH_NOTICE });
+          throw new Error(EARLIER_LAUNCH_NOTICE);
+        }
+        const draft = get().draftsByThreadId[NEW_THREAD_DRAFT_KEY];
+        if (
+          pending.draft !== undefined &&
+          newThreadDraftProjectId === input.projectId &&
+          draft?.text === pending.draft.text &&
+          sameDraftAttachments(draft, pending.draft.attachmentIds) &&
+          !get().pendingUploadsByDraftKey[NEW_THREAD_DRAFT_KEY]?.length
+        ) {
+          get().clearSubmittedDraft(NEW_THREAD_DRAFT_KEY, pending.draft);
+        }
+        if (replay) set({ lastError: null });
         get().selectThread(result.threadId);
         if (input.workspaceStrategy.type === "worktree") {
           subscribeToWorktreeSetup(result.threadId);
         }
         return result;
-      } catch (error) {
-        if (epoch === storeEpoch) {
-          if (isPreAcceptanceLaunchError(error)) {
-            persistPendingLaunch(null);
-            set({ pendingLaunch: null });
-          }
-          if (replay) set({ lastError: errorMessageOf(error) });
-        }
-        throw error;
       } finally {
         if (epoch === storeEpoch) set({ launchingThreadId: null });
+      }
+    };
+
+    const replayPendingLaunches = async () => {
+      const epoch = storeEpoch;
+      const queued = [...pendingLaunches.values()];
+      for (const pending of queued) {
+        if (epoch !== storeEpoch || !shellReadyForLaunch || get().launchingThreadId !== null)
+          return;
+        if (pendingLaunches.get(pending.input.projectId) === pending) {
+          await executePendingLaunch(pending, true).catch(() => undefined);
+        }
       }
     };
 
@@ -2030,10 +2114,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           void resyncShellViaHttpAndResubscribe();
         } else if (!shellReadyForLaunch && frames.some((item) => item.kind === "synchronized")) {
           shellReadyForLaunch = true;
-          const { pendingLaunch, launchingThreadId } = get();
-          if (pendingLaunch !== null && launchingThreadId === null) {
-            void executePendingLaunch(pendingLaunch, true).catch(() => undefined);
-          }
+          void replayPendingLaunches();
         }
       };
 
@@ -2144,6 +2225,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       }
       clearHighlightWaveTimer();
       inspectedChildStream.dispose();
+      historyCursorRefreshAttempted.inspected = false;
       nativeWorkRequestId += 1;
 
       if (target === null) {
@@ -2319,11 +2401,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         return;
       }
       unavailableThreadId = null;
-      historyCursorRefreshAttempted = false;
+      historyCursorRefreshAttempted.active = false;
       const switchingRootThread = previousThreadId !== threadId;
       threadStream.dispose();
       unsubscribeAllCommandOutputs(true);
       if (switchingRootThread) {
+        historyCursorRefreshAttempted.inspected = false;
         pendingFocus = null;
         clearHighlightWaveTimer();
         inspectedChildStream.dispose();
@@ -2579,8 +2662,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       prRefreshGeneration: 0,
       lastUiCommand: null,
       pendingGitHobotnicaDrafts: [],
+      freshContextByThreadId: new Map(),
       draftsByThreadId: persistedDrafts,
-      pendingLaunch: readPendingLaunch(),
+      pendingLaunch: [...pendingLaunches.values()].at(-1) ?? null,
       launchingThreadId: null,
       pendingUploadsByDraftKey: {},
       scrollByThreadId: persistedScroll,
@@ -2627,30 +2711,41 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         set({ verifyGateDiffTarget });
       },
 
-      initialize: async () => {
-        try {
-          const session = await bootstrapLocalAuth();
-          set({
-            session,
-            authStatus: session.authenticated ? "authenticated" : "unauthenticated",
-            ...(session.authenticated ? {} : { serverTheme: null }),
-            lastError: null,
-          });
-          if (session.authenticated) {
-            const client = ensureRpcClient();
-            client.connect();
-          } else {
-            syncServerTheme(null, { storage });
+      initialize: () => {
+        if (initializeInFlight !== null) return initializeInFlight;
+        const epoch = storeEpoch;
+        const initialize = (async () => {
+          try {
+            const session = await bootstrapLocalAuth();
+            if (epoch !== storeEpoch) return session;
+            set({
+              session,
+              authStatus: session.authenticated ? "authenticated" : "unauthenticated",
+              ...(session.authenticated ? {} : { serverTheme: null }),
+              lastError: null,
+            });
+            if (epoch !== storeEpoch) return session;
+            if (session.authenticated) {
+              ensureRpcClient().connect();
+            } else {
+              syncServerTheme(null, { storage });
+            }
+            return session;
+          } catch (error) {
+            if (epoch === storeEpoch) {
+              handleHttpAuthError(error);
+              set({
+                authStatus: "unauthenticated",
+                lastError: errorMessageOf(error),
+              });
+            }
+            throw error;
           }
-          return session;
-        } catch (error) {
-          handleHttpAuthError(error);
-          set({
-            authStatus: "unauthenticated",
-            lastError: errorMessageOf(error),
-          });
-          throw error;
-        }
+        })().finally(() => {
+          if (initializeInFlight === initialize) initializeInFlight = null;
+        });
+        initializeInFlight = initialize;
+        return initialize;
       },
 
       signInWithToken: async (token) => {
@@ -2670,10 +2765,13 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       signOut: async () => {
         storeEpoch += 1;
         cancelDraftPersistTimer();
-        persistPendingLaunch(null);
+        pendingLaunches.clear();
+        persistPendingLaunches(pendingLaunches);
+        newThreadDraftProjectId = null;
         shellReadyForLaunch = false;
-        set({ pendingLaunch: null, launchingThreadId: null });
-        historyCursorRefreshAttempted = false;
+        set({ pendingLaunch: null, launchingThreadId: null, freshContextByThreadId: new Map() });
+        historyCursorRefreshAttempted.active = false;
+        historyCursorRefreshAttempted.inspected = false;
         nativeWorkRequestId += 1;
         pendingFocus = null;
         clearHighlightWaveTimer();
@@ -2747,6 +2845,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             lastUiCommand: null,
             pendingGitHobotnicaDrafts: [],
             serverTheme: null,
+            freshContextByThreadId: new Map(),
             draftsByThreadId: {},
             pendingUploadsByDraftKey: {},
             lastError: null,
@@ -2793,32 +2892,16 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             if (epoch !== storeEpoch) return state;
             const next = mergeOlderHistoryPage(state.activeThread, expectedGeneration, page);
             if (next === state.activeThread) return state;
-            historyCursorRefreshAttempted = false;
+            historyCursorRefreshAttempted.active = false;
             return { activeThread: next };
           });
         } catch (error) {
+          if (epoch !== storeEpoch) throw error;
           handleHttpAuthError(error);
-          if (
-            epoch !== storeEpoch ||
-            get().activeThread.snapshotGeneration !== expectedGeneration
-          ) {
-            throw error;
-          }
-          const invalidCursor =
-            error instanceof CockpitHttpError &&
-            error.status === 400 &&
-            (error.reason === "invalid_history_cursor" || error.code === "invalid_history_cursor");
-          const refresh = invalidCursor && !historyCursorRefreshAttempted;
-          if (refresh) historyCursorRefreshAttempted = true;
-          const message = errorMessageOf(error);
-          // Clear the resume point so a reconnect also fetches a fresh history cursor.
+          if (get().activeThread.snapshotGeneration !== expectedGeneration) throw error;
+          const { refresh, message, patch } = recoverHistoryCursor("active", error);
           set((state) => ({
-            activeThread: {
-              ...state.activeThread,
-              loadingOlderHistory: false,
-              ...(invalidCursor ? { historyCursor: null, hasMoreHistory: false } : {}),
-              ...(refresh ? { lastSequence: null, synchronized: false } : { error: message }),
-            },
+            activeThread: { ...state.activeThread, ...patch },
             ...(refresh ? {} : { lastError: message }),
           }));
           if (refresh) {
@@ -3168,6 +3251,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const targetThreadId = activeThread.threadId;
         const expectedGeneration = activeThread.snapshotGeneration;
         const cursor = activeThread.historyCursor;
+        const epoch = storeEpoch;
 
         set((state) => ({
           inspectedChild:
@@ -3190,50 +3274,41 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           });
           set((state) => {
             if (
+              epoch !== storeEpoch ||
               state.inspectedChild.activeThread.threadId !== targetThreadId ||
               state.inspectedChild.activeThread.snapshotGeneration !== expectedGeneration
             ) {
               return state;
             }
-            return {
-              inspectedChild: {
-                ...state.inspectedChild,
-                activeThread: mergeOlderHistoryPage(
-                  state.inspectedChild.activeThread,
-                  expectedGeneration,
-                  page,
-                ),
-              },
-            };
+            const current = state.inspectedChild.activeThread;
+            const next = mergeOlderHistoryPage(current, expectedGeneration, page);
+            if (next === current) return state;
+            historyCursorRefreshAttempted.inspected = false;
+            return { inspectedChild: { ...state.inspectedChild, activeThread: next } };
           });
         } catch (error) {
+          if (epoch !== storeEpoch) throw error;
           handleHttpAuthError(error);
           const latest = get().inspectedChild.activeThread;
           if (
             latest.threadId !== targetThreadId ||
             latest.snapshotGeneration !== expectedGeneration
           ) {
+            throw error;
+          }
+          const { refresh, message, patch } = recoverHistoryCursor("inspected", error);
+          set((state) => ({
+            inspectedChild: {
+              ...state.inspectedChild,
+              activeThread: { ...state.inspectedChild.activeThread, ...patch },
+            },
+            ...(refresh ? {} : { lastError: message }),
+          }));
+          if (refresh) {
+            inspectedChildStream.dispose();
+            subscribeToInspectedChild(targetThreadId, false);
             return;
           }
-          set((state) => {
-            if (
-              state.inspectedChild.activeThread.threadId !== targetThreadId ||
-              state.inspectedChild.activeThread.snapshotGeneration !== expectedGeneration
-            ) {
-              return state;
-            }
-            return {
-              inspectedChild: {
-                ...state.inspectedChild,
-                activeThread: {
-                  ...state.inspectedChild.activeThread,
-                  loadingOlderHistory: false,
-                  error: errorMessageOf(error),
-                },
-              },
-              lastError: errorMessageOf(error),
-            };
-          });
           throw error;
         }
       },
@@ -3444,6 +3519,17 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           };
         });
         schedulePersistedBoardNotesWrite();
+      },
+
+      clearBoardOperatorNote: (key, expectedNote) => {
+        let cleared = false;
+        set((state) => {
+          if (state.boardOperatorNotesByKey[key]?.note !== expectedNote) return state;
+          const { [key]: _removed, ...boardOperatorNotesByKey } = state.boardOperatorNotesByKey;
+          cleared = true;
+          return { boardOperatorNotesByKey };
+        });
+        if (cleared) schedulePersistedBoardNotesWrite();
       },
 
       pinVisualReference: (threadId, ref) => {
@@ -3926,42 +4012,58 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       launchThread: async (input) => {
-        const { pendingLaunch, launchingThreadId, shell } = get();
+        const { launchingThreadId, shell, draftsByThreadId } = get();
         if (launchingThreadId !== null) throw new Error("A thread launch is already in progress.");
+        const pendingLaunch = pendingLaunches.get(input.projectId);
         const fingerprint = launchFingerprint(input);
-        if (pendingLaunch !== null) {
-          if (pendingLaunch.fingerprint === fingerprint) return executePendingLaunch(pendingLaunch);
-          if (!shellReadyForLaunch) {
-            throw new Error("Wait for the connection to sync before submitting the edited draft.");
+        const draft = draftsByThreadId[NEW_THREAD_DRAFT_KEY];
+        const message = input.initialMessage;
+        const attachmentIds = message?.attachments.map(({ id }) => id).toSorted() ?? [];
+        const submittedDraft =
+          draft !== undefined &&
+          draft.text.trim() === message?.text &&
+          sameDraftAttachments(draft, attachmentIds)
+            ? { text: draft.text, attachmentIds }
+            : undefined;
+        if (pendingLaunch !== undefined) {
+          if (pendingLaunch.fingerprint === fingerprint) {
+            return executePendingLaunch({
+              ...pendingLaunch,
+              ...(submittedDraft === undefined ? {} : { draft: submittedDraft }),
+            });
           }
           const threadId = pendingLaunch.input.threadId;
           if (
             Object.hasOwn(shell.threadsById, threadId) ||
             Object.hasOwn(shell.archivedThreadsById, threadId)
           ) {
-            persistPendingLaunch(null);
-            set({ pendingLaunch: null });
+            rememberPendingLaunch(input.projectId, null);
             get().selectThread(threadId);
-            const notice = "An earlier launch of this draft already started.";
-            set({ lastError: notice });
-            throw new Error(notice);
+            set({ lastError: EARLIER_LAUNCH_NOTICE });
+            throw new Error(EARLIER_LAUNCH_NOTICE);
           }
         }
         return executePendingLaunch({
           input: {
             ...input,
-            commandId: input.commandId ?? newClientId("cmd"),
-            threadId: input.threadId ?? newClientId("thread"),
-            ...(input.initialMessage === undefined
+            commandId: pendingLaunch?.input.commandId ?? input.commandId ?? newClientId("cmd"),
+            threadId: pendingLaunch?.input.threadId ?? input.threadId ?? newClientId("thread"),
+            ...(message === undefined
               ? {}
               : {
                   initialMessage: {
-                    ...input.initialMessage,
-                    messageId: input.initialMessage.messageId ?? newClientId("msg"),
+                    ...message,
+                    messageId:
+                      pendingLaunch?.input.initialMessage?.messageId ??
+                      message.messageId ??
+                      newClientId("msg"),
                   },
                 }),
           },
           fingerprint,
+          mayHaveCommitted: pendingLaunch?.mayHaveCommitted ?? false,
+          ...(pendingLaunch === undefined ? {} : { edited: true }),
+          ...(submittedDraft === undefined ? {} : { draft: submittedDraft }),
         });
       },
 
@@ -4439,6 +4541,22 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         schedulePersistedDraftsWrite(threadId);
       },
 
+      setFreshContext: (threadId, pending, expected) => {
+        set((state) => {
+          const current = state.freshContextByThreadId.get(threadId);
+          if (expected !== undefined && current !== expected) return state;
+          if (pending === null && current === undefined) return state;
+          const freshContextByThreadId = new Map(state.freshContextByThreadId);
+          if (pending === null) freshContextByThreadId.delete(threadId);
+          else freshContextByThreadId.set(threadId, pending);
+          return { freshContextByThreadId };
+        });
+      },
+
+      setNewThreadDraftProjectId: (projectId) => {
+        newThreadDraftProjectId = projectId;
+      },
+
       clearSubmittedDraft: (threadId, expected) => {
         const submittedAttachmentIds = new Set(expected.attachmentIds);
         set((state) => {
@@ -4480,6 +4598,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       clearThreadDraft: (threadId) => {
+        get().setFreshContext(threadId, null);
         set((state) => {
           if (!Object.hasOwn(state.draftsByThreadId, threadId)) return state;
           const { [threadId]: _removed, ...draftsByThreadId } = state.draftsByThreadId;
@@ -4612,8 +4731,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       reset: () => {
         shellReadyForLaunch = false;
+        pendingLaunches.clear();
+        newThreadDraftProjectId = null;
         unavailableThreadId = null;
-        historyCursorRefreshAttempted = false;
+        historyCursorRefreshAttempted.active = false;
+        historyCursorRefreshAttempted.inspected = false;
+        initializeInFlight = null;
         storeEpoch += 1;
         nativeWorkRequestId += 1;
         pendingFocus = null;
@@ -4690,6 +4813,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           prRefreshGeneration: 0,
           lastUiCommand: null,
           pendingGitHobotnicaDrafts: [],
+          freshContextByThreadId: new Map(),
           draftsByThreadId: {},
           pendingLaunch: null,
           launchingThreadId: null,

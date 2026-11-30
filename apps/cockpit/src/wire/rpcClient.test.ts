@@ -729,6 +729,38 @@ describe("rpcClient", () => {
     client.close();
   });
 
+  it("aborts a stalled session check and reconnects after backoff", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const checkSession = vi.fn(
+      (signal: AbortSignal) =>
+        new Promise<boolean>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws",
+      webSocketFactory: (url) => {
+        const socket = new FakeWebSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+      checkSession,
+      reconnectJitterRatio: 0,
+    });
+
+    client.connect();
+    sockets[0]!.open();
+    sockets[0]!.dropConnection(1006, "");
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(checkSession.mock.calls[0]?.[0]?.aborted).toBe(true);
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.open();
+    expect(client.connectionState).toBe("connected");
+    client.close();
+  });
+
   it("stops reconnecting when the session check after a 1001 close fails authentication", async () => {
     const socket = new FakeWebSocket("ws://127.0.0.1:13873/ws");
     const checkSession = vi.fn(async () => false);

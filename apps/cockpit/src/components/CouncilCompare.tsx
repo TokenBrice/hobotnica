@@ -350,8 +350,9 @@ export function CouncilCompare({
 
   const sectionRef = useRef<HTMLElement | null>(null);
   const mountedRef = useRef(true);
-  const activeThreadIdRef = useRef(threadId);
-  const inFlightHydrationIdsRef = useRef<Set<string>>(new Set());
+  const inFlightHydrationIdsRef = useRef<Map<string, symbol>>(new Map());
+  const emptyHydrationIdsRef = useRef<Map<string, boolean>>(new Map());
+  const hydrationThreadIdRef = useRef(threadId);
   const completedHydrationIdsRef = useRef<Set<string>>(new Set());
   const failedHydrationIdsRef = useRef<Set<string>>(new Set());
   const prevConnectionStateRef = useRef(connectionState);
@@ -455,16 +456,18 @@ export function CouncilCompare({
     };
   }, []);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- resets per-thread hydration tracking when switching compare thread
-  useEffect(() => {
-    activeThreadIdRef.current = threadId;
-    inFlightHydrationIdsRef.current.clear();
-    completedHydrationIdsRef.current.clear();
-    failedHydrationIdsRef.current.clear();
-  }, [threadId]);
+  const latestSeatsRef = useRef(seats);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates omitted subagent results via unary getTurnItem and retries failed fetches upon reconnect without aborting on telemetry ticks
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches omitted reports and retries empty running results when their seats finish
   useEffect(() => {
+    if (hydrationThreadIdRef.current !== threadId) {
+      hydrationThreadIdRef.current = threadId;
+      inFlightHydrationIdsRef.current.clear();
+      emptyHydrationIdsRef.current.clear();
+      completedHydrationIdsRef.current.clear();
+      failedHydrationIdsRef.current.clear();
+    }
+    latestSeatsRef.current = seats;
     const reconnected =
       connectionState === "connected" && prevConnectionStateRef.current !== "connected";
     prevConnectionStateRef.current = connectionState;
@@ -472,38 +475,53 @@ export function CouncilCompare({
       failedHydrationIdsRef.current.clear();
     }
 
-    const missingItems = candidateEntries.filter(
-      (entry) =>
-        entry.fullResult === null &&
-        entry.turnItemId !== null &&
-        !inFlightHydrationIdsRef.current.has(entry.turnItemId) &&
-        !completedHydrationIdsRef.current.has(entry.turnItemId) &&
-        !failedHydrationIdsRef.current.has(entry.turnItemId),
-    );
-    if (missingItems.length === 0) return;
+    const hydrate = ({ entry, status }: ResolvedCouncilSeat) => {
+      const itemId = entry.turnItemId;
+      if (
+        entry.fullResult !== null ||
+        itemId === null ||
+        inFlightHydrationIdsRef.current.has(itemId) ||
+        completedHydrationIdsRef.current.has(itemId) ||
+        failedHydrationIdsRef.current.has(itemId)
+      ) {
+        return;
+      }
+      const wasTerminal = emptyHydrationIdsRef.current.get(itemId);
+      if (wasTerminal !== undefined && (wasTerminal || !status.isTerminal)) {
+        return;
+      }
 
-    const requestThreadId = threadId;
-    for (const entry of missingItems) {
-      const itemId = entry.turnItemId!;
-      inFlightHydrationIdsRef.current.add(itemId);
-      void getTurnItem(requestThreadId, itemId)
-        .then((res) => {
-          inFlightHydrationIdsRef.current.delete(itemId);
-          if (!mountedRef.current || activeThreadIdRef.current !== requestThreadId) return;
+      const request = Symbol();
+      inFlightHydrationIdsRef.current.set(itemId, request);
+      const isCurrent = () => {
+        if (inFlightHydrationIdsRef.current.get(itemId) !== request) return false;
+        inFlightHydrationIdsRef.current.delete(itemId);
+        return mountedRef.current;
+      };
+      void getTurnItem(threadId, itemId).then(
+        (res) => {
+          if (!isCurrent()) return;
+          const resultText = res.item?.type === "subagent" ? res.item.result : null;
+          if (!resultText?.trim()) {
+            emptyHydrationIdsRef.current.set(itemId, status.isTerminal);
+            if (!status.isTerminal) {
+              const terminalSeat = latestSeatsRef.current.find(
+                (seat) => seat.entry.turnItemId === itemId && seat.status.isTerminal,
+              );
+              if (terminalSeat) hydrate(terminalSeat);
+            }
+            return;
+          }
           completedHydrationIdsRef.current.add(itemId);
-          if (res.item?.type !== "subagent" || !res.item.result) return;
-          const resultText = res.item.result;
-          setHydratedMarkdownByItemId((prev) =>
-            prev[itemId] === resultText ? prev : { ...prev, [itemId]: resultText },
-          );
-        })
-        .catch(() => {
-          inFlightHydrationIdsRef.current.delete(itemId);
-          if (!mountedRef.current || activeThreadIdRef.current !== requestThreadId) return;
-          failedHydrationIdsRef.current.add(itemId);
-        });
-    }
-  }, [candidateEntries, connectionState, getTurnItem, threadId]);
+          setHydratedMarkdownByItemId((prev) => ({ ...prev, [itemId]: resultText }));
+        },
+        () => {
+          if (isCurrent()) failedHydrationIdsRef.current.add(itemId);
+        },
+      );
+    };
+    for (const seat of seats) hydrate(seat);
+  }, [connectionState, getTurnItem, seats, threadId]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes Council Compare takeover when Escape is pressed
   useEffect(() => {

@@ -7,7 +7,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
-import { createPendingAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
+import {
+  createPendingAttachmentId,
+  resolveAttachmentPath,
+  sweepStalePendingAttachments,
+} from "../attachmentStore.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import { assert, it, vi } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -59,6 +63,7 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -2623,240 +2628,267 @@ it.effect("creates a strong provider-thread mapping for an imported native sessi
   }).pipe(Effect.provide(harness.layer));
 });
 
-it.effect("shared intake preserves durable attachment bytes after a lost launch result", () => {
-  const harness = makeHarness();
-  const layerFiles = ServerConfig.layerTest(process.cwd(), { prefix: "t3-message-intake-" }).pipe(
-    Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
-  );
-  return Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
-    const fs = yield* FileSystem.FileSystem;
-    const launches = yield* ThreadLaunch.ThreadLaunchService;
-    const threads = yield* ThreadManagement.ThreadManagementService;
-    const pendingId = createPendingAttachmentId();
-    assert.isNotNull(pendingId);
-    const attachment: ChatAttachment = {
-      type: "image",
-      id: ChatAttachmentId.make(pendingId),
-      name: "image.png",
-      mimeType: "image/png",
-      sizeBytes: 4,
-    };
-    const pendingPath = resolveAttachmentPath({
-      attachmentsDir: config.attachmentsDir,
-      attachment,
-    });
-    assert.isNotNull(pendingPath);
-    yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
-    yield* fs.writeFile(pendingPath, new Uint8Array([1, 2, 3, 4]));
-    const input = {
-      ...launchInput({ command: "intake-launch", thread: "intake-thread" }),
-      initialMessage: {
-        messageId: MessageId.make("intake-first"),
-        text: "First [file](t3-context://v1/file/intake-file)",
-        context: {
-          version: 1 as const,
-          records: [
-            {
-              version: 1 as const,
-              contextId: ComposerContextId.make("intake-file"),
-              kind: "file" as const,
-              label: attachment.name,
-              attachmentId: attachment.id,
-              name: attachment.name,
-              mimeType: attachment.mimeType,
-              sizeBytes: attachment.sizeBytes,
-            },
-          ],
-        },
-        attachments: [attachment],
-      },
-    };
-    const failed = yield* ThreadMessageIntake.launchThread(input).pipe(
-      Effect.provideService(ThreadLaunch.ThreadLaunchService, {
-        launch: (request) =>
-          launches.launch(request).pipe(
-            Effect.andThen(
-              new ThreadLaunch.ThreadLaunchError({
-                operation: "create-thread",
-                commandId: request.commandId,
-                projectId,
-                cause: "lost result after acceptance",
-              }),
-            ),
-          ),
-        checkWorktreeBase: launches.checkWorktreeBase,
-        isNonGitProject: launches.isNonGitProject,
-        retryPreparation: launches.retryPreparation,
-        prepareRun: launches.prepareRun,
-        prepareWaveRun: launches.prepareWaveRun,
-      }),
-      Effect.flip,
+it.effect(
+  "shared intake preserves attachment bytes after a lost result, compaction, and upload sweep",
+  () => {
+    const harness = makeHarness();
+    const layerFiles = ServerConfig.layerTest(process.cwd(), { prefix: "t3-message-intake-" }).pipe(
+      Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     );
-    assert.equal(failed._tag, "ThreadLaunchError");
-    const accepted = yield* threads.getThreadProjection(input.threadId);
-    const stored = accepted.messages.find(
-      (message) => message.id === input.initialMessage.messageId,
-    );
-    assert.isDefined(stored);
-    assert.notEqual(stored.attachments[0]?.id, attachment.id);
-    const record = stored.context?.records[0];
-    assert.isDefined(record);
-    assert.equal((record as { attachmentId: string }).attachmentId, stored.attachments[0]?.id);
-    const userItem = accepted.turnItems.find(
-      (item) => item.type === "user_message" && item.messageId === stored.id,
-    );
-    assert.ok(userItem?.type === "user_message");
-    assert.deepEqual(userItem.context, stored.context);
-    const storedPath = resolveAttachmentPath({
-      attachmentsDir: config.attachmentsDir,
-      attachment: stored.attachments[0]!,
-    });
-    assert.isNotNull(storedPath);
-    assert.deepEqual(yield* fs.readFile(storedPath), new Uint8Array([1, 2, 3, 4]));
-    assert.deepEqual(yield* fs.readFile(pendingPath), new Uint8Array([1, 2, 3, 4]));
-
-    const replayed = yield* ThreadMessageIntake.launchThread(input);
-    assert.equal(replayed.projection.messages[0]?.id, stored.id);
-    assert.deepEqual(replayed.projection.messages[0]?.attachments, stored.attachments);
-    const claimedFiles = Effect.map(fs.readDirectory(config.attachmentsDir), (files) =>
-      files.filter((name) => !name.startsWith("pending-")),
-    );
-    assert.equal((yield* claimedFiles).length, 1);
-
-    const duplicate = yield* ThreadMessageIntake.launchThread({
-      ...input,
-      commandId: CommandId.make("intake-duplicate-create"),
-      initialMessage: { ...input.initialMessage, messageId: MessageId.make("intake-duplicate") },
-    }).pipe(Effect.result);
-    assert.ok(Result.isFailure(duplicate));
-    assert.ok(duplicate.failure._tag === "ThreadLaunchError");
-    assert.equal(duplicate.failure.operation, "create-thread");
-    assert.propertyVal(duplicate.failure.cause, "_tag", "OrchestratorThreadAlreadyExistsError");
-    assert.equal((yield* claimedFiles).length, 1);
-    assert.deepEqual(yield* fs.readFile(storedPath), new Uint8Array([1, 2, 3, 4]));
-    assert.deepEqual(yield* fs.readFile(pendingPath), new Uint8Array([1, 2, 3, 4]));
-
-    const missingProject = yield* ThreadMessageIntake.launchThread({
-      ...input,
-      commandId: CommandId.make("intake-no-project"),
-      projectId: ProjectId.make("missing-project"),
-    }).pipe(Effect.flip);
-    assert.equal(missingProject._tag, "ThreadLaunchError");
-    assert.equal((yield* claimedFiles).length, 1);
-    const missingThread = yield* dispatchIntakeCommand({
-      type: "message.dispatch",
-      commandId: CommandId.make("intake-no-thread"),
-      threadId: ThreadId.make("missing-thread"),
-      messageId: MessageId.make("intake-missing"),
-      text: "Missing",
-      attachments: [attachment],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    }).pipe(Effect.flip);
-    assert.equal(missingThread._tag, "OrchestratorProjectionError");
-    assert.equal((yield* claimedFiles).length, 1);
-
-    const dispatch = dispatchIntakeCommand({
-      type: "message.dispatch",
-      commandId: CommandId.make("intake-dispatch"),
-      threadId: input.threadId,
-      messageId: MessageId.make("intake-second"),
-      text: "Second",
-      attachments: [attachment],
-      dispatchMode: { type: "queue_after_active" },
-      createdBy: "user",
-      creationSource: "web",
-    });
-    yield* dispatch;
-    yield* dispatch;
-    const queuedProjection = yield* threads.getThreadProjection(input.threadId);
-    const queuedRun = queuedProjection.runs.find(
-      (run) => run.userMessageId === MessageId.make("intake-second"),
-    );
-    assert.isDefined(queuedRun);
-    assert.equal(queuedRun.status, "queued");
-    const queuedMessage = queuedProjection.messages.find(
-      (message) => message.id === queuedRun.userMessageId,
-    );
-    assert.isDefined(queuedMessage);
-    const file: ChatAttachment = {
-      type: "file",
-      id: ChatAttachmentId.make(createPendingAttachmentId("pdf")),
-      name: "queued.pdf",
-      mimeType: "application/pdf",
-      sizeBytes: 4,
-    };
-    const filePath = resolveAttachmentPath({
-      attachmentsDir: config.attachmentsDir,
-      attachment: file,
-    });
-    assert.isNotNull(filePath);
-    yield* fs.writeFile(filePath, new Uint8Array([5, 6, 7, 8]));
-    const edit = dispatchIntakeCommand({
-      type: "queued-run.edit",
-      commandId: CommandId.make("intake-edit"),
-      threadId: input.threadId,
-      runId: queuedRun.id,
-      text: "Edited with a file",
-      attachments: [...queuedMessage.attachments, file],
-    });
-    yield* edit;
-    yield* edit;
-    const editedProjection = yield* threads.getThreadProjection(input.threadId);
-    const editedMessage = editedProjection.messages.find(
-      (message) => message.id === queuedRun.userMessageId,
-    );
-    assert.isDefined(editedMessage);
-    assert.equal(editedMessage.attachments.length, 2);
-    assert.deepEqual(editedMessage.attachments[0], queuedMessage.attachments[0]);
-    assert.notEqual(editedMessage.attachments[1]?.id, file.id);
-    const durableFilePath = resolveAttachmentPath({
-      attachmentsDir: config.attachmentsDir,
-      attachment: editedMessage.attachments[1]!,
-    });
-    assert.isNotNull(durableFilePath);
-    assert.deepEqual(yield* fs.readFile(durableFilePath), new Uint8Array([5, 6, 7, 8]));
-    assert.deepEqual(yield* fs.readFile(filePath), new Uint8Array([5, 6, 7, 8]));
-    const beforeRejectedEdit = (yield* claimedFiles).length;
-    const rejectedEdit = yield* dispatchIntakeCommand({
-      type: "queued-run.edit",
-      commandId: CommandId.make("intake-edit-rejected"),
-      threadId: input.threadId,
-      runId: queuedRun.id,
-      text: "",
-      attachments: [file],
-    }).pipe(Effect.flip);
-    assert.equal(rejectedEdit._tag, "OrchestratorCommandRejectedError");
-    assert.equal((yield* claimedFiles).length, beforeRejectedEdit);
-    assert.deepEqual(yield* fs.readFile(filePath), new Uint8Array([5, 6, 7, 8]));
-    const send = ThreadMessageIntake.sendToThread({
-      commandId: CommandId.make("intake-send"),
-      projectId,
-      threadId: input.threadId,
-      messageId: MessageId.make("intake-third"),
-      text: "Third",
-      attachments: [attachment],
-      mode: "queue",
-      createdBy: "agent",
-      creationSource: "mcp",
-    });
-    yield* send;
-    yield* send;
-    assert.equal((yield* claimedFiles).length, 4);
-    const final = yield* threads.getThreadProjection(input.threadId);
-    assert.equal(final.messages.length, 3);
-    for (const message of final.messages) {
-      const path = resolveAttachmentPath({
+    return Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const pendingId = createPendingAttachmentId();
+      assert.isNotNull(pendingId);
+      const attachment: ChatAttachment = {
+        type: "image",
+        id: ChatAttachmentId.make(pendingId),
+        name: "image.png",
+        mimeType: "image/png",
+        sizeBytes: 4,
+      };
+      const pendingPath = resolveAttachmentPath({
         attachmentsDir: config.attachmentsDir,
-        attachment: message.attachments[0]!,
+        attachment,
       });
-      assert.isNotNull(path);
-      assert.deepEqual(yield* fs.readFile(path), new Uint8Array([1, 2, 3, 4]));
-    }
-  }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
-});
+      assert.isNotNull(pendingPath);
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      yield* fs.writeFile(pendingPath, new Uint8Array([1, 2, 3, 4]));
+      const input = {
+        ...launchInput({ command: "intake-launch", thread: "intake-thread" }),
+        initialMessage: {
+          messageId: MessageId.make("intake-first"),
+          text: "First [file](t3-context://v1/file/intake-file)",
+          context: {
+            version: 1 as const,
+            records: [
+              {
+                version: 1 as const,
+                contextId: ComposerContextId.make("intake-file"),
+                kind: "file" as const,
+                label: attachment.name,
+                attachmentId: attachment.id,
+                name: attachment.name,
+                mimeType: attachment.mimeType,
+                sizeBytes: attachment.sizeBytes,
+              },
+            ],
+          },
+          attachments: [attachment],
+        },
+      };
+      const failed = yield* ThreadMessageIntake.launchThread(input).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...launches,
+          launch: (request) =>
+            launches.launch(request).pipe(
+              Effect.andThen(
+                new ThreadLaunch.ThreadLaunchError({
+                  operation: "create-thread",
+                  commandId: request.commandId,
+                  projectId,
+                  cause: "lost result after acceptance",
+                }),
+              ),
+            ),
+        }),
+        Effect.flip,
+      );
+      assert.equal(failed._tag, "ThreadLaunchError");
+      const accepted = yield* threads.getThreadProjection(input.threadId);
+      const stored = accepted.messages.find(
+        (message) => message.id === input.initialMessage.messageId,
+      );
+      assert.isDefined(stored);
+      assert.notEqual(stored.attachments[0]?.id, attachment.id);
+      const record = stored.context?.records[0];
+      assert.isDefined(record);
+      assert.equal((record as { attachmentId: string }).attachmentId, stored.attachments[0]?.id);
+      const userItem = accepted.turnItems.find(
+        (item) => item.type === "user_message" && item.messageId === stored.id,
+      );
+      assert.ok(userItem?.type === "user_message");
+      assert.deepEqual(userItem.context, stored.context);
+      const storedPath = resolveAttachmentPath({
+        attachmentsDir: config.attachmentsDir,
+        attachment: stored.attachments[0]!,
+      });
+      assert.isNotNull(storedPath);
+      assert.deepEqual(yield* fs.readFile(storedPath), new Uint8Array([1, 2, 3, 4]));
+      assert.deepEqual(yield* fs.readFile(pendingPath), new Uint8Array([1, 2, 3, 4]));
+
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      yield* maintenance.pruneEventStore();
+      yield* TestClock.adjust("25 hours");
+      const compaction = yield* maintenance.pruneEventStore();
+      assert.isAbove(compaction.deletedEventCount, 0);
+      const pendingMtime = Option.getOrThrow((yield* fs.stat(pendingPath)).mtime);
+      const sweep = yield* sweepStalePendingAttachments({
+        attachmentsDir: config.attachmentsDir,
+        nowMs: pendingMtime.getTime() + Duration.toMillis(Duration.days(2)),
+      });
+      assert.equal(sweep.deleted, 1);
+      const replayed = yield* ThreadMessageIntake.launchThread(input);
+      assert.isTrue(replayed.resumed);
+      assert.equal(replayed.projection.messages[0]?.id, stored.id);
+      assert.deepEqual(replayed.projection.messages[0]?.attachments, stored.attachments);
+      assert.deepEqual(yield* fs.readFile(storedPath), new Uint8Array([1, 2, 3, 4]));
+      const edited = yield* ThreadMessageIntake.launchThread({
+        ...input,
+        initialMessage: { ...input.initialMessage, text: "Edited retry" },
+      });
+      assert.isTrue(edited.resumed);
+      assert.lengthOf(edited.projection.runs, 1);
+      assert.equal(edited.projection.messages[0]?.text, input.initialMessage.text);
+      yield* fs.writeFile(pendingPath, new Uint8Array([1, 2, 3, 4]));
+      const claimedFiles = Effect.map(fs.readDirectory(config.attachmentsDir), (files) =>
+        files.filter((name) => !name.startsWith("pending-")),
+      );
+      assert.equal((yield* claimedFiles).length, 1);
+
+      const duplicate = yield* ThreadMessageIntake.launchThread({
+        ...input,
+        commandId: CommandId.make("intake-duplicate-create"),
+        initialMessage: { ...input.initialMessage, messageId: MessageId.make("intake-duplicate") },
+      }).pipe(Effect.result);
+      assert.ok(Result.isFailure(duplicate));
+      assert.ok(duplicate.failure._tag === "ThreadLaunchError");
+      assert.equal(duplicate.failure.operation, "create-thread");
+      assert.propertyVal(duplicate.failure.cause, "_tag", "OrchestratorThreadAlreadyExistsError");
+      assert.equal((yield* claimedFiles).length, 1);
+      assert.deepEqual(yield* fs.readFile(storedPath), new Uint8Array([1, 2, 3, 4]));
+      assert.deepEqual(yield* fs.readFile(pendingPath), new Uint8Array([1, 2, 3, 4]));
+
+      const missingProject = yield* ThreadMessageIntake.launchThread({
+        ...input,
+        commandId: CommandId.make("intake-no-project"),
+        projectId: ProjectId.make("missing-project"),
+      }).pipe(Effect.flip);
+      assert.equal(missingProject._tag, "ThreadLaunchError");
+      assert.equal((yield* claimedFiles).length, 1);
+      const missingThread = yield* dispatchIntakeCommand({
+        type: "message.dispatch",
+        commandId: CommandId.make("intake-no-thread"),
+        threadId: ThreadId.make("missing-thread"),
+        messageId: MessageId.make("intake-missing"),
+        text: "Missing",
+        attachments: [attachment],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      }).pipe(Effect.flip);
+      assert.equal(missingThread._tag, "OrchestratorProjectionError");
+      assert.equal((yield* claimedFiles).length, 1);
+
+      const dispatch = dispatchIntakeCommand({
+        type: "message.dispatch",
+        commandId: CommandId.make("intake-dispatch"),
+        threadId: input.threadId,
+        messageId: MessageId.make("intake-second"),
+        text: "Second",
+        attachments: [attachment],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* dispatch;
+      yield* dispatch;
+      const queuedProjection = yield* threads.getThreadProjection(input.threadId);
+      const queuedRun = queuedProjection.runs.find(
+        (run) => run.userMessageId === MessageId.make("intake-second"),
+      );
+      assert.isDefined(queuedRun);
+      assert.equal(queuedRun.status, "queued");
+      const queuedMessage = queuedProjection.messages.find(
+        (message) => message.id === queuedRun.userMessageId,
+      );
+      assert.isDefined(queuedMessage);
+      const file: ChatAttachment = {
+        type: "file",
+        id: ChatAttachmentId.make(createPendingAttachmentId("pdf")),
+        name: "queued.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 4,
+      };
+      const filePath = resolveAttachmentPath({
+        attachmentsDir: config.attachmentsDir,
+        attachment: file,
+      });
+      assert.isNotNull(filePath);
+      yield* fs.writeFile(filePath, new Uint8Array([5, 6, 7, 8]));
+      const edit = dispatchIntakeCommand({
+        type: "queued-run.edit",
+        commandId: CommandId.make("intake-edit"),
+        threadId: input.threadId,
+        runId: queuedRun.id,
+        text: "Edited with a file",
+        attachments: [...queuedMessage.attachments, file],
+      });
+      yield* edit;
+      yield* edit;
+      const editedProjection = yield* threads.getThreadProjection(input.threadId);
+      const editedMessage = editedProjection.messages.find(
+        (message) => message.id === queuedRun.userMessageId,
+      );
+      assert.isDefined(editedMessage);
+      assert.equal(editedMessage.attachments.length, 2);
+      assert.deepEqual(editedMessage.attachments[0], queuedMessage.attachments[0]);
+      assert.notEqual(editedMessage.attachments[1]?.id, file.id);
+      const durableFilePath = resolveAttachmentPath({
+        attachmentsDir: config.attachmentsDir,
+        attachment: editedMessage.attachments[1]!,
+      });
+      assert.isNotNull(durableFilePath);
+      assert.deepEqual(yield* fs.readFile(durableFilePath), new Uint8Array([5, 6, 7, 8]));
+      assert.deepEqual(yield* fs.readFile(filePath), new Uint8Array([5, 6, 7, 8]));
+      const beforeRejectedEdit = (yield* claimedFiles).length;
+      const rejectedEdit = yield* dispatchIntakeCommand({
+        type: "queued-run.edit",
+        commandId: CommandId.make("intake-edit-rejected"),
+        threadId: input.threadId,
+        runId: queuedRun.id,
+        text: "",
+        attachments: [file],
+      }).pipe(Effect.flip);
+      assert.equal(rejectedEdit._tag, "OrchestratorCommandRejectedError");
+      assert.equal((yield* claimedFiles).length, beforeRejectedEdit);
+      assert.deepEqual(yield* fs.readFile(filePath), new Uint8Array([5, 6, 7, 8]));
+      const send = ThreadMessageIntake.sendToThread({
+        commandId: CommandId.make("intake-send"),
+        projectId,
+        threadId: input.threadId,
+        messageId: MessageId.make("intake-third"),
+        text: "Third",
+        attachments: [attachment],
+        mode: "queue",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* send;
+      yield* send;
+      assert.equal((yield* claimedFiles).length, 4);
+      const final = yield* threads.getThreadProjection(input.threadId);
+      assert.equal(final.messages.length, 3);
+      for (const message of final.messages) {
+        const path = resolveAttachmentPath({
+          attachmentsDir: config.attachmentsDir,
+          attachment: message.attachments[0]!,
+        });
+        assert.isNotNull(path);
+        assert.deepEqual(yield* fs.readFile(path), new Uint8Array([1, 2, 3, 4]));
+      }
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          ProjectionMaintenance.layer.pipe(Layer.provideMerge(harness.layer)),
+          layerFiles,
+        ),
+      ),
+    );
+  },
+);
 
 it.effect("cancels tracked setup before provider work is released", () =>
   Effect.gen(function* () {

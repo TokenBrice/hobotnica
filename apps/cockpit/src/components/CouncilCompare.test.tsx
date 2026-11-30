@@ -1,6 +1,7 @@
 import type {
   WireOrchestrationV2Subagent,
   WireOrchestrationV2SubagentSummary,
+  WireOrchestrationV2SubagentTurnItem,
   WireOrchestrationV2ThreadProjection,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
@@ -162,6 +163,98 @@ describe("CouncilCompare whole-round digest", () => {
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
   });
+
+  it.each([false, true])(
+    "hydrates the terminal report once (initial request still pending: %s)",
+    async (pending) => {
+      const id = SEAT_IDS[0];
+      const subagent = makeSubagent(id, null);
+      const item: WireOrchestrationV2SubagentTurnItem = {
+        id: "report-item",
+        type: "subagent",
+        threadId: THREAD_ID,
+        runId: subagent.runId,
+        nodeId: subagent.parentNodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running",
+        title: subagent.title,
+        startedAt: T0,
+        completedAt: null,
+        updatedAt: T0,
+        subagentId: id,
+        origin: subagent.origin,
+        driver: subagent.driver,
+        providerInstanceId: subagent.providerInstanceId,
+        childThreadId: null,
+        prompt: subagent.prompt,
+        result: "",
+      };
+      const initial = Promise.withResolvers<{ item: WireOrchestrationV2SubagentTurnItem }>();
+      const getTurnItem = vi
+        .fn()
+        .mockReturnValueOnce(initial.promise)
+        .mockResolvedValue({ item: { ...item, status: "completed", result: seatMarkdown(id) } });
+      const running = {
+        ...makeProjection([{ ...subagent, status: "running", completedAt: null }]),
+        turnItems: [item],
+      };
+      const completed: WireOrchestrationV2ThreadProjection = {
+        ...makeProjection([{ ...subagent, resultOmitted: true }]),
+        turnItems: [{ ...item, status: "completed" as const, resultOmitted: true }],
+      };
+      const update = (projection: WireOrchestrationV2ThreadProjection) => {
+        useCockpitStore.setState((state) => ({
+          activeThread: { ...state.activeThread, projection },
+        }));
+      };
+      useCockpitStore.setState({
+        getTurnItem,
+        activeThreadId: THREAD_ID,
+        compareOpen: true,
+        compareSeatKeysByThreadId: { [THREAD_ID]: [id] },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: THREAD_ID,
+          projection: running,
+        },
+      });
+      await act(async () => {
+        root.render(<CouncilCompare threadId={THREAD_ID} />);
+      });
+      expect(getTurnItem).toHaveBeenCalledExactlyOnceWith(THREAD_ID, item.id);
+      if (!pending) await act(async () => initial.resolve({ item }));
+      await act(async () => update({ ...running }));
+      expect(getTurnItem).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        useCockpitStore.setState({
+          threadSubagentsByThreadId: {
+            [THREAD_ID]: {
+              entries: [makeSummary(id, null)],
+              nextCursor: null,
+              loading: false,
+              loaded: true,
+            },
+          },
+        });
+        update(completed);
+      });
+      if (pending) await act(async () => initial.resolve({ item }));
+      await act(async () => update({ ...completed }));
+      expect(getTurnItem).toHaveBeenCalledTimes(2);
+
+      act(() => {
+        findButtonByText(container, "Insert Digest")!.click();
+      });
+      expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toContain(
+        `- **[Major]** ${id} major finding`,
+      );
+    },
+  );
 
   it("copies and inserts a digest over all 6 selected seats while only 1 pane is mounted, naming the preview-only seat", async () => {
     const getTurnItem = vi.fn();

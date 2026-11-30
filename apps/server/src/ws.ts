@@ -1735,6 +1735,7 @@ export const layerWsRpc = (
                         commandId: input.commandId,
                         projectId: input.projectId,
                         message: cause.message,
+                        operation: "claim-attachments",
                         cause,
                       }),
                     ThreadLaunchError: (cause) =>
@@ -1757,6 +1758,7 @@ export const layerWsRpc = (
                         commandId: input.commandId,
                         projectId: input.projectId,
                         message: cause.message,
+                        operation: "validate-provider",
                         cause,
                       }),
                     ThreadLaunchBaseRefError: (cause) =>
@@ -1764,6 +1766,7 @@ export const layerWsRpc = (
                         commandId: input.commandId,
                         projectId: input.projectId,
                         message: cause.message,
+                        operation: "validate-branch",
                         cause,
                       }),
                     ThreadLaunchBranchExistsError: (cause) =>
@@ -1771,6 +1774,7 @@ export const layerWsRpc = (
                         commandId: input.commandId,
                         projectId: input.projectId,
                         message: cause.message,
+                        operation: "validate-branch",
                         cause,
                       }),
                     ThreadLaunchBranchConflictError: (cause) =>
@@ -1778,6 +1782,7 @@ export const layerWsRpc = (
                         commandId: input.commandId,
                         projectId: input.projectId,
                         message: cause.message,
+                        operation: "validate-branch",
                         cause,
                       }),
                     ThreadLaunchNotRepositoryError: (cause) =>
@@ -1785,6 +1790,7 @@ export const layerWsRpc = (
                         commandId: input.commandId,
                         projectId: input.projectId,
                         message: cause.message,
+                        operation: "validate-branch",
                         cause,
                       }),
                     TaskFolderError: (cause) =>

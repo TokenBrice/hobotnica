@@ -566,8 +566,10 @@ describe("cockpit core MVP components", () => {
       .mockResolvedValueOnce({ sequence: 2 })
       .mockResolvedValueOnce({ sequence: 3 });
 
+    const childDetails = Promise.withResolvers<void>();
     const getTurnItem = vi.fn().mockImplementation(async (targetThreadId: string) => {
       if (targetThreadId === "thread-child-1") {
+        await childDetails.promise;
         return {
           item: {
             id: "turn-item:runtime-request:req-child-1",
@@ -750,6 +752,20 @@ describe("cockpit core MVP components", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+
+    for (const updatedAt of ["2026-11-27T10:01:00.000Z", "2026-11-27T10:02:00.000Z"]) {
+      await act(async () => {
+        useCockpitStore.setState((state) => ({
+          activeThread: { ...state.activeThread, projection: { ...projection, updatedAt } },
+        }));
+      });
+    }
+    await act(async () => {
+      childDetails.resolve();
+    });
+    expect(
+      getTurnItem.mock.calls.filter(([targetThreadId]) => targetThreadId === "thread-child-1"),
+    ).toHaveLength(1);
 
     // Missing question details must settle cleanly to unavailable + Retry (never spin forever).
     expect(container.textContent).toContain("Request details unavailable");

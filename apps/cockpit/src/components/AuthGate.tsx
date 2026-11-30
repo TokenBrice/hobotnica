@@ -15,7 +15,7 @@ export function AuthGate({ children }: AuthGateProps) {
   const authStatus = useCockpitStore((state) => state.authStatus);
   const initialize = useCockpitStore((state) => state.initialize);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- bootstraps the local auth session and WS connection once on mount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- starts the shared local auth bootstrap and WS connection on mount
   useEffect(() => {
     void initialize().catch(() => undefined);
   }, [initialize]);
