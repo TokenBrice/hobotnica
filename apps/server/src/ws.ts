@@ -194,6 +194,7 @@ import {
   splitLargeSocketFrames,
 } from "@hobotnica/shared/socketFrameParts";
 import { withUsageLimitsCommands } from "@hobotnica/shared/usageLimits";
+import { getQuotaPoolAggregates } from "./orchestration-v2/QuotaRoutingService.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -1546,6 +1547,38 @@ export const layerWsRpc = (
         [WS_METHODS.systemRequestDrainAndRestart]: (input) =>
           ownerDrain((service) => service.request(input)),
         [WS_METHODS.systemCancelDrain]: () => ownerDrain((service) => service.cancel),
+        [ORCHESTRATION_V2_WS_METHODS.getQuotaSwitchOffer]: ({ threadId }) =>
+          !localOwner
+            ? Effect.fail(localOwnerRequired())
+            : threadManagement.getQuotaSwitchOffer(threadId).pipe(
+                Effect.mapError(
+                  () =>
+                    new OrchestrationV2GetThreadProjectionError({
+                      threadId,
+                      message: "Could not load quota switch options.",
+                    }),
+                ),
+              ),
+        [ORCHESTRATION_V2_WS_METHODS.switchQuotaAndContinue]: (input) =>
+          !localOwner
+            ? Effect.fail(localOwnerRequired())
+            : startup.enqueueCommand(threadManagement.switchQuotaAndContinue(input)).pipe(
+                Effect.mapError(
+                  () =>
+                    new OrchestrationV2DispatchCommandError({
+                      commandId: input.commandId,
+                      commandType: "thread.quota.switch",
+                      message: "Could not switch providers and continue.",
+                    }),
+                ),
+              ),
+        [ORCHESTRATION_V2_WS_METHODS.getQuotaPools]: () =>
+          !localOwner
+            ? Effect.fail(localOwnerRequired())
+            : getQuotaPoolAggregates(
+                providerRegistry.getProviders,
+                serverEnvironment.getEnvironmentId,
+              ),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,

@@ -251,6 +251,10 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
     runId: RunId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly hasUnclaimedProviderStart: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly hasUnsettledSteer: (threadId: ThreadId) => Effect.Effect<boolean, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
     readonly threadId: ThreadId;
@@ -605,6 +609,18 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             (cause) => new EffectOutboxError({ operation: "owns-wave-preparation", cause }),
           ),
         ),
+      hasUnclaimedProviderStart: (threadId, runId) =>
+        sql`
+        SELECT 1 FROM orchestration_v2_effect_outbox
+        WHERE thread_id = ${threadId} AND status = 'pending' AND attempt_count = 0
+          AND effect_type = 'provider-turn.start' AND json_extract(payload_json, '$.runId') = ${runId}
+        LIMIT 1
+      `.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(
+            (cause) => new EffectOutboxError({ operation: "find-unclaimed-provider-start", cause }),
+          ),
+        ),
       hasUnsettledSteer: (threadId) =>
         sql<{ readonly present: number }>`
           SELECT 1 AS present
@@ -743,6 +759,15 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             last_error = 'Cancelled because the server process ended before the effect completed.'
           WHERE status IN ('pending', 'running')
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
+            AND NOT (
+              status = 'pending' AND attempt_count = 0 AND effect_type = 'provider-turn.start'
+              AND EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs run
+                WHERE run.run_id = json_extract(orchestration_v2_effect_outbox.payload_json, '$.runId')
+                  AND run.status = 'starting'
+                  AND json_type(run.payload_json, '$.usageLimitContinuationOfRunId') = 'text'
+              )
+            )
             ${sql.join(" ")(protectedEffects)}
           RETURNING effect_id
         `;

@@ -3,10 +3,12 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type { OrchestrationV2DomainEvent } from "@hobotnica/contracts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -117,6 +119,32 @@ const makeSweep = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const due = makeDueHint();
+  const providers = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  if (Option.isSome(providers)) {
+    yield* forkParked(
+      providers.value.streamChanges.pipe(
+        Stream.map((snapshots) =>
+          JSON.stringify(
+            snapshots.map((provider) => [
+              provider.instanceId,
+              provider.driver,
+              provider.enabled,
+              provider.status,
+              provider.auth,
+              provider.installed,
+              provider.supportedRuntimeModes,
+              provider.showInteractionModeToggle,
+              provider.usageLimits,
+              provider.models,
+              provider.workspaceSnapshots,
+            ]),
+          ),
+        ),
+        Stream.changes,
+        Stream.runForEach(() => due.invalidate),
+      ),
+    );
+  }
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
       affectsLimitRecovery(event) ? due.invalidate : Effect.void,
@@ -129,13 +157,33 @@ const makeSweep = Effect.gen(function* () {
     if (yield* due.isIdle(nowMs)) return;
     const readVersion = yield* due.version;
     const preferences = yield* settings.getSettings;
+    const autoSwitch =
+      preferences.quotaFailoverMode !== "manual" &&
+      Object.keys(preferences.quotaFailoverChains).length > 0;
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
       autoResume: preferences.autoResumeLimitedThreads,
       snooze: preferences.snoozeLimitedThreads,
+      autoSwitch,
     });
     let acted = false;
     for (const thread of candidates) {
+      if (autoSwitch) {
+        if ((thread.nextEligibleSwitchAt ?? 0) > nowMs) continue;
+        const result = yield* orchestrator.autoSwitchLimitRecovery(thread).pipe(Effect.result);
+        if (result._tag === "Failure") {
+          acted = true;
+          yield* Effect.logWarning("orchestration-v2.limit-recovery.switch-failed", {
+            threadId: thread.id,
+            cause: result.failure,
+          });
+          continue;
+        }
+        if (result.success) {
+          acted = true;
+          continue;
+        }
+      }
       const command = limitRecoveryCommand(
         thread,
         preferences.autoResumeLimitedThreads,
@@ -165,7 +213,7 @@ const makeSweep = Effect.gen(function* () {
     }
     // A sweep that acted, or failed to, re-checks on the next tick.
     if (acted) return;
-    const wakeAt = yield* projections.getLimitRecoveryWakeAt(now);
+    const wakeAt = yield* projections.getLimitRecoveryWakeAt(now, autoSwitch);
     yield* due.record(readVersion, wakeAt ?? Infinity, nowMs);
   });
 });

@@ -5,6 +5,8 @@ import type {
   WireProviderInstanceConfig,
   WireProviderStatus,
   WireRuntimeMode,
+  WireServerSettings,
+  WireWsUnaryRpcMap,
   WireSubagentTelemetryEntry,
   WireThreadEnvMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -44,6 +46,7 @@ import { findProviderForCanonicalKey, resolvePreferredEditor } from "../state/co
 import { useCockpitStore, type SettingsModalTab } from "../state/cockpitStore.ts";
 import type { CockpitStreamWidth } from "../state/localPersistence.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
+import { formatResetCountdown } from "../state/providerOptions.ts";
 import {
   CANONICAL_PROVIDER_META,
   RUNTIME_MODE_OPTIONS,
@@ -53,6 +56,7 @@ import { deriveSettingsPath } from "../state/settingsPath.ts";
 import { readViewportWidth } from "../state/workspaceLayout.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
+import { QuotaMicroBars } from "./QuotaMicroBars.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 import { ServerRuntimeSection } from "./ServerRuntimeSection.tsx";
 import { TeamsSettingsTab } from "./TeamsSettingsTab.tsx";
@@ -975,6 +979,186 @@ interface ProvidersTabProps {
   readonly onActionError: (message: string | null) => void;
 }
 
+function QuotasAndFailover({
+  settings,
+  providers,
+  onActionError,
+}: {
+  readonly settings: WireServerSettings;
+  readonly providers: ReadonlyArray<WireProviderStatus>;
+  readonly onActionError: ProvidersTabProps["onActionError"];
+}) {
+  const getQuotaPools = useCockpitStore((state) => state.getQuotaPools);
+  const updateSettings = useCockpitStore((state) => state.updateSettings);
+  const [pools, setPools] = useState<
+    WireWsUnaryRpcMap["orchestration.getQuotaPools"]["response"] | null
+  >(null);
+  const [poolError, setPoolError] = useState(false);
+  const [chainDraft, setChainDraft] = useState<string | null>(null);
+  const [poolDraft, setPoolDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- refreshes server aggregates when provider quota snapshots change
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve()
+      .then(getQuotaPools)
+      .then(
+        (next) => {
+          if (cancelled) return;
+          setPools(next);
+          setPoolError(false);
+        },
+        () => {
+          if (!cancelled) setPoolError(true);
+        },
+      );
+    return () => {
+      cancelled = true;
+    };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- provider status changes invalidate the server aggregates
+  }, [getQuotaPools, providers]);
+
+  const save = async (patch: Parameters<typeof updateSettings>[0]["patch"]) => {
+    setSaving(true);
+    onActionError(null);
+    try {
+      await updateSettings({ patch });
+      return true;
+    } catch (error) {
+      onActionError(errorMessageOf(error));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveRouting = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    try {
+      const patch = {
+        ...(chainDraft === null ? {} : { quotaFailoverChains: JSON.parse(chainDraft) }),
+        ...(poolDraft === null ? {} : { quotaAccountPools: JSON.parse(poolDraft) }),
+      };
+      if (await save(patch)) {
+        setChainDraft(null);
+        setPoolDraft(null);
+      }
+    } catch {
+      onActionError("Enter valid JSON for failover chains and account pools.");
+    }
+  };
+
+  const inputClass =
+    "w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1.5 text-[var(--ink-primary)]";
+  return (
+    <section className="space-y-3">
+      <h3 className="font-semibold text-[var(--ink-primary)]">Quotas &amp; Failover</h3>
+      <SettingsSwitchRow
+        id="quota-auto-resume"
+        title="Resume limited threads after reset"
+        description="Continue automatically when the provider reports a reset time."
+        checked={settings.autoResumeLimitedThreads}
+        disabled={saving}
+        onToggle={(checked) => void save({ autoResumeLimitedThreads: checked })}
+      />
+      <SettingsSwitchRow
+        id="quota-snooze"
+        title="Snooze limited threads until reset"
+        description="Hide limited threads from active work until their next reset."
+        checked={settings.snoozeLimitedThreads}
+        disabled={saving}
+        onToggle={(checked) => void save({ snoozeLimitedThreads: checked })}
+      />
+      <label className="block space-y-1">
+        <span>Automatic failover</span>
+        <select
+          className={inputClass}
+          value={settings.quotaFailoverMode}
+          disabled={saving}
+          onChange={(event) =>
+            void save({
+              quotaFailoverMode: event.currentTarget
+                .value as WireServerSettings["quotaFailoverMode"],
+            })
+          }
+        >
+          <option value="manual">Manual only</option>
+          <option value="same-driver">Same provider driver</option>
+          <option value="cross-provider">Across eligible providers</option>
+        </select>
+      </label>
+      <form className="space-y-2" onSubmit={(event) => void saveRouting(event)}>
+        <label className="block space-y-1">
+          <span>Ordered failover chains</span>
+          <textarea
+            className={`${inputClass} overflow-x-hidden font-mono`}
+            rows={4}
+            spellCheck={false}
+            disabled={saving}
+            aria-describedby="quota-chain-hint"
+            value={chainDraft ?? JSON.stringify(settings.quotaFailoverChains, null, 2)}
+            onChange={(event) => setChainDraft(event.currentTarget.value)}
+          />
+        </label>
+        <p className="text-2xs text-[var(--ink-muted)]" id="quota-chain-hint">
+          Map each source instance ID to a JSON array of targets in priority order. Each target
+          takes a model and either an instanceId or a poolId.
+        </p>
+        <label className="block space-y-1">
+          <span>Routable account pools</span>
+          <textarea
+            className={`${inputClass} overflow-x-hidden font-mono`}
+            rows={3}
+            spellCheck={false}
+            disabled={saving}
+            aria-describedby="quota-pool-hint"
+            value={poolDraft ?? JSON.stringify(settings.quotaAccountPools, null, 2)}
+            onChange={(event) => setPoolDraft(event.currentTarget.value)}
+          />
+        </label>
+        <p className="text-2xs text-[var(--ink-muted)]" id="quota-pool-hint">
+          Map each pool ID to a JSON array of provider instance IDs from one driver.
+        </p>
+        <button
+          type="submit"
+          className="cursor-pointer rounded-full bg-[var(--surface-chip)] px-2 py-0.5 font-medium disabled:cursor-not-allowed disabled:opacity-50"
+          disabled={saving || (poolDraft === null && chainDraft === null)}
+        >
+          Save routing
+        </button>
+      </form>
+      <div className="space-y-2">
+        <h4 className="font-medium text-[var(--ink-primary)]">Reporting accounts</h4>
+        {poolError ? <p role="status">Could not load quota reports.</p> : null}
+        {pools?.length === 0 ? <p>No accounts are reporting quota.</p> : null}
+        {pools?.map(({ driver, reportingAccounts, windows }) => (
+          <div key={driver} className="space-y-1">
+            <p className="break-words text-2xs text-[var(--ink-secondary)]">
+              {driver} · {reportingAccounts.join(", ")}
+            </p>
+            <QuotaMicroBars
+              layout="stacked"
+              windows={windows.map((window) => ({
+                ...window,
+                shortLabel: window.label,
+                paceTickRatio: null,
+                isWarning: window.remainingPercent < 20,
+                resetCountdown: formatResetCountdown(
+                  window.nextResetAt === null
+                    ? undefined
+                    : new Date(window.nextResetAt).toISOString(),
+                  Date.now(),
+                ),
+              }))}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersTabProps) {
   const providers = useCockpitStore((state) => state.providers);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
@@ -1414,6 +1598,13 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
 
   return (
     <div className="space-y-4">
+      {open && active && settings ? (
+        <QuotasAndFailover
+          settings={settings}
+          providers={providers}
+          onActionError={onActionError}
+        />
+      ) : null}
       <ul className="space-y-2.5">
         {canonicalRows.map(({ spec, provider }) =>
           renderProviderCard({

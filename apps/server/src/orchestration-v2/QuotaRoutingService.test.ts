@@ -194,6 +194,45 @@ it.effect("skips aliases of the source and deduplicates target quota buckets in 
   }),
 );
 
+it.effect("skips an alias of an earlier blocked bucket even when it reports headroom", () =>
+  Effect.gen(function* () {
+    const fingerprint = "prior-account";
+    const oldSource = provider(codex, 100);
+    const original = {
+      ...oldSource,
+      usageLimits: { ...oldSource.usageLimits!, credentialFingerprint: fingerprint },
+    };
+    const first = yield* select({
+      purpose: "automatic",
+      settings: {
+        ...settings,
+        quotaFailoverMode: "same-driver",
+        quotaFailoverChains: { [codex]: [{ instanceId: personal, model: "model" }] },
+      },
+      providers: [original, provider(personal, 10)],
+    });
+    assert.lengthOf(first, 1);
+    const reportingAlias = provider(alias, 5);
+    const aliasWithFingerprint = {
+      ...reportingAlias,
+      usageLimits: { ...reportingAlias.usageLimits!, credentialFingerprint: fingerprint },
+    };
+    assert.isEmpty(
+      yield* select({
+        purpose: "automatic",
+        sourceSelection: first[0]!.selection,
+        settings: {
+          ...settings,
+          quotaFailoverMode: "same-driver",
+          quotaFailoverChains: { [personal]: [{ instanceId: alias, model: "model" }] },
+        },
+        providers: [provider(personal, 100), aliasWithFingerprint],
+        visitedBuckets: new Set([first[0]!.sourceBucket!]),
+      }),
+    );
+  }),
+);
+
 it.effect("requires affirmative support for the source's effective policy", () =>
   Effect.gen(function* () {
     const source = provider(codex, 100);

@@ -1,5 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
-import { RunId, ThreadId, type OrchestrationV2DomainEvent } from "@hobotnica/contracts";
+import {
+  CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ServerCommand,
+  type ServerProvider,
+} from "@hobotnica/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -8,6 +18,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -42,9 +53,10 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
           }),
           Layer.mock(ServerSettings.ServerSettingsService)({
             getSettings: Effect.succeed({
+              ...DEFAULT_SERVER_SETTINGS,
               autoResumeLimitedThreads: true,
               snoozeLimitedThreads: false,
-            } as never),
+            }),
             streamChanges: Stream.never,
           }),
         ),
@@ -114,3 +126,153 @@ describe("limitRecoveryCommand arming", () => {
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
   });
 });
+
+it.effect(
+  "attempts reset-less switches on the five-second sweep and wakes after a quota update",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(nowMs);
+      const snapshots = yield* Queue.unbounded<readonly ServerProvider[]>();
+      const attempts = yield* Queue.unbounded<number>();
+      const instanceId = ProviderInstanceId.make("codex");
+      const target = { instanceId: ProviderInstanceId.make("backup"), model: "model" };
+      const thread = {
+        ...failedThread(1_000, -60_000),
+        modelSelection: { instanceId, model: "model" },
+        usageLimitResetAt: null,
+        nextEligibleSwitchAt: nowMs + 30_000,
+      };
+      const layer = UsageLimitRecoveryWorker.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getLimitRecoveryCandidates: ({ autoSwitch }) => {
+                assert.isTrue(autoSwitch);
+                return Effect.succeed([thread]);
+              },
+              getLimitRecoveryWakeAt: (now) =>
+                Effect.succeed(
+                  DateTime.toEpochMillis(now) < thread.nextEligibleSwitchAt
+                    ? thread.nextEligibleSwitchAt
+                    : null,
+                ),
+            }),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              streamChanges: Stream.fromQueue(snapshots),
+            }),
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.never,
+              autoSwitchLimitRecovery: (candidate) =>
+                Clock.currentTimeMillis.pipe(
+                  Effect.tap(() => Effect.sync(() => assert.isNull(candidate.usageLimitResetAt))),
+                  Effect.flatMap((time) => Queue.offer(attempts, time - nowMs)),
+                  Effect.as(false),
+                ),
+            }),
+            Layer.mock(ThreadManagement.ThreadManagementService)({}),
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Effect.succeed({
+                ...DEFAULT_SERVER_SETTINGS,
+                quotaFailoverMode: "same-driver",
+                quotaFailoverChains: { [instanceId]: [target] },
+              }),
+              streamChanges: Stream.never,
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        yield* TestClock.adjust("25 seconds");
+        assert.equal(yield* Queue.size(attempts), 0);
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(yield* Queue.take(attempts), 30_000);
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(yield* Queue.size(attempts), 0);
+        yield* Queue.offer(snapshots, [
+          {
+            instanceId: target.instanceId,
+            usageLimits: { checkedAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)), windows: [] },
+            auth: { status: "authenticated" },
+            driver: ProviderDriverKind.make("codex"),
+            status: "ready",
+            enabled: true,
+            installed: true,
+            checkedAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+            version: null,
+            models: [],
+            skills: [],
+            slashCommands: [],
+          },
+        ]);
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(yield* Queue.take(attempts), 40_000);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect("falls back to a single timer continuation when the switch chain is spent", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(nowMs);
+    const dispatches = yield* Queue.unbounded<OrchestrationV2ServerCommand>();
+    const source = failedThread(60_000, -10_000);
+    const resetAt = source.usageLimitResetAt!;
+    const armed = {
+      ...source,
+      limitRecovery: {
+        runId: source.latestRunId!,
+        resetAt,
+        autoResume: true,
+        snooze: false,
+        requestId: CommandId.make("arm:spent"),
+      },
+    };
+    let continued = false;
+    const layer = UsageLimitRecoveryWorker.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getLimitRecoveryCandidates: () => Effect.sync(() => (continued ? [] : [armed])),
+            getLimitRecoveryWakeAt: (now) =>
+              Effect.succeed(
+                DateTime.toEpochMillis(now) < Date.parse(resetAt) ? Date.parse(resetAt) : null,
+              ),
+          }),
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.never,
+            autoSwitchLimitRecovery: () => Effect.succeed(false),
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            dispatch: (command) =>
+              Effect.sync(() => {
+                continued = true;
+              }).pipe(
+                Effect.andThen(Queue.offer(dispatches, command)),
+                Effect.as({ sequence: 1, storedEvents: [] }),
+              ),
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              ...DEFAULT_SERVER_SETTINGS,
+              autoResumeLimitedThreads: true,
+              quotaFailoverMode: "same-driver",
+              quotaFailoverChains: {
+                codex: [{ instanceId: ProviderInstanceId.make("backup"), model: "model" }],
+              },
+            }),
+            streamChanges: Stream.never,
+          }),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      yield* TestClock.adjust("5 seconds");
+      assert.equal(yield* Queue.size(dispatches), 0);
+      yield* TestClock.adjust("5 seconds");
+      const command = yield* Queue.take(dispatches);
+      assert(command.type === "message.dispatch");
+      assert.equal(command.usageLimitContinuationOfRunId, armed.latestRunId);
+      yield* TestClock.adjust("15 seconds");
+      assert.equal(yield* Queue.size(dispatches), 0);
+    }).pipe(Effect.provide(layer));
+  }),
+);

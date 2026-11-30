@@ -400,6 +400,29 @@ const WsOrchestrationV2DispatchCommandRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS
   error: Schema.Union([OrchestrationV2DispatchCommandError, EnvironmentAuthorizationError]),
 });
 
+const quotaRpcError = Schema.Union([
+  OrchestrationV2DispatchCommandError,
+  EnvironmentAuthorizationError,
+]);
+
+const WsGetQuotaSwitchOfferRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getQuotaSwitchOffer, {
+  payload: OrchestrationV2RpcSchemas.getQuotaSwitchOffer.input,
+  success: OrchestrationV2RpcSchemas.getQuotaSwitchOffer.output,
+  error: Schema.Union([OrchestrationV2GetThreadProjectionError, EnvironmentAuthorizationError]),
+});
+
+const WsSwitchQuotaAndContinueRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.switchQuotaAndContinue, {
+  payload: OrchestrationV2RpcSchemas.switchQuotaAndContinue.input,
+  success: OrchestrationV2RpcSchemas.switchQuotaAndContinue.output,
+  error: quotaRpcError,
+});
+
+const WsGetQuotaPoolsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getQuotaPools, {
+  payload: OrchestrationV2RpcSchemas.getQuotaPools.input,
+  success: OrchestrationV2RpcSchemas.getQuotaPools.output,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsOrchestrationV2SearchThreadsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.searchThreads, {
   payload: OrchestrationV2SearchThreadsInput,
   success: OrchestrationV2SearchThreadsResult,
@@ -609,6 +632,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsListRefsRpc,
   WsVcsRemoveWorktreeRpc,
   WsOrchestrationV2DispatchCommandRpc,
+  WsGetQuotaSwitchOfferRpc,
+  WsSwitchQuotaAndContinueRpc,
+  WsGetQuotaPoolsRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,
   WsOrchestrationV2ForceStopThreadRpc,
   WsOrchestrationV2GetTurnItemRpc,

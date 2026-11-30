@@ -3,6 +3,7 @@ import {
   isRuntimeModeAbove,
   resolveProjectProviderInstanceEnabled,
   unconfiguredDefaultInstanceDriver,
+  type EnvironmentId,
   type ModelSelection,
   type ProjectId,
   type ProviderInstanceId,
@@ -10,9 +11,16 @@ import {
   type ServerSettings,
 } from "@hobotnica/contracts";
 import type { ProviderAdapterV2RuntimePolicy } from "@hobotnica/provider-core/server/ProviderAdapter";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import { withLegacyUltracodeEffort } from "@hobotnica/shared/model";
-import { resolveProviderQuotaBuckets, usageHeadroom } from "@hobotnica/shared/usageLimits";
+import * as Hex from "effect/encoding/Hex";
+import { modelSelectionsEqual, withLegacyUltracodeEffort } from "@hobotnica/shared/model";
+import {
+  collectLimitAccounts,
+  collectLimitPools,
+  resolveProviderQuotaBuckets,
+  usageHeadroom,
+} from "@hobotnica/shared/usageLimits";
 import {
   advertisedModel,
   invalidOptionSelections,
@@ -33,6 +41,51 @@ function hasNativeModePick(
   return selection.options?.some((option) => isAgentModePick(option, descriptors)) ?? false;
 }
 
+export const QUOTA_SWITCH_COOLDOWN_MS = 30_000;
+
+export function effectiveQuotaPolicy(policy: ProviderAdapterV2RuntimePolicy): string | undefined {
+  if (
+    policy.approvalPolicy !== undefined ||
+    policy.sandboxPolicy !== undefined ||
+    policy.cwd === null
+  )
+    return undefined;
+  return JSON.stringify([
+    policy.runtimeMode,
+    policy.interactionMode,
+    policy.cwd,
+    policy.maxRuntimeMode,
+    policy.workspace?.folders,
+    policy.workspace?.extraRoots,
+  ]);
+}
+
+export const resolveQuotaBucketKeys = Effect.fn("QuotaRoutingService.resolveBucketKeys")(function* (
+  providers: readonly ServerProvider[],
+) {
+  return new Map(
+    yield* Effect.forEach(
+      resolveProviderQuotaBuckets(providers),
+      ([id, bucket]) =>
+        Effect.promise(
+          async () =>
+            [
+              id,
+              Hex.encode(
+                new Uint8Array(
+                  await globalThis.crypto.subtle.digest(
+                    "SHA-256",
+                    new TextEncoder().encode(bucket),
+                  ),
+                ),
+              ),
+            ] as const,
+        ),
+      { concurrency: "unbounded" },
+    ),
+  );
+});
+
 export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.selectCandidates")(
   function* (input: {
     readonly sourceSelection: ModelSelection;
@@ -42,6 +95,7 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
     readonly projectId: ProjectId;
     readonly purpose: "implicit-launch" | "automatic" | "manual";
     readonly visitedBuckets?: ReadonlySet<string>;
+    readonly visitedSelections?: ReadonlyArray<ModelSelection>;
     readonly now: number;
     readonly runtimeModeAvailable?: (instanceId: ProviderInstanceId) => Effect.Effect<boolean>;
   }) {
@@ -53,9 +107,10 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
     if (
       source === undefined ||
       isRuntimeModeAbove(runtimeMode, maxRuntimeMode) ||
-      effectivePolicy.approvalPolicy !== undefined ||
-      effectivePolicy.sandboxPolicy !== undefined ||
-      hasNativeModePick(source, sourceSelection, cwd)
+      (purpose !== "manual" &&
+        (effectivePolicy.approvalPolicy !== undefined ||
+          effectivePolicy.sandboxPolicy !== undefined ||
+          hasNativeModePick(source, sourceSelection, cwd)))
     )
       return [];
 
@@ -81,13 +136,18 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
       (input.runtimeModeAvailable && !(yield* input.runtimeModeAvailable(source.instanceId)))
     )
       return [];
-    const buckets = resolveProviderQuotaBuckets(providers);
+    const buckets = yield* resolveQuotaBucketKeys(providers);
     const seen = new Set(input.visitedBuckets);
     const sourceBucket = buckets.get(source.instanceId);
     if (sourceBucket !== undefined) seen.add(sourceBucket);
+    for (const selection of input.visitedSelections ?? []) {
+      const bucket = buckets.get(selection.instanceId);
+      if (bucket !== undefined) seen.add(bucket);
+    }
     const candidates: Array<{
       selection: ModelSelection;
       bucket: string;
+      sourceBucket: string | undefined;
       quota: "available" | "unknown";
     }> = [];
 
@@ -146,16 +206,51 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
           model,
           ...(normalized === undefined ? {} : { options: normalized }),
         };
-        if (hasNativeModePick(provider, selection, cwd)) continue;
+        if (
+          hasNativeModePick(provider, selection, cwd) ||
+          input.visitedSelections?.some((previous) => modelSelectionsEqual(previous, selection))
+        )
+          continue;
 
         const quota = usageHeadroom(provider, now, targetModel.slug);
         if (quota === "exhausted" || (quota === "unknown" && purpose !== "manual")) continue;
         if (input.runtimeModeAvailable && !(yield* input.runtimeModeAvailable(instanceId)))
           continue;
-        candidates.push({ selection, bucket, quota });
+        candidates.push({ selection, bucket, sourceBucket, quota });
         seen.add(bucket);
       }
     }
     return candidates;
   },
 );
+
+export const getQuotaPoolAggregates = Effect.fn("QuotaRoutingService.getPoolAggregates")(function* (
+  providers: Effect.Effect<readonly ServerProvider[]>,
+  environmentId: Effect.Effect<EnvironmentId>,
+) {
+  const accounts = collectLimitAccounts(
+    new Map([
+      [
+        yield* environmentId,
+        {
+          entry: { target: { label: "This server" } },
+          serverConfig: { providers: yield* providers },
+        },
+      ],
+    ]),
+  );
+  return collectLimitPools(accounts, yield* Clock.currentTimeMillis).map(
+    ({ driver, accounts, windows }) => ({
+      driver,
+      reportingAccounts: accounts.map(
+        (account) => account.displayName ?? account.email ?? account.key,
+      ),
+      windows: windows.map(({ id, label, remainingPercent, resets }) => ({
+        id,
+        label,
+        remainingPercent,
+        nextResetAt: resets[0]?.at ?? null,
+      })),
+    }),
+  );
+});

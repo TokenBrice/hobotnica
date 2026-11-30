@@ -1643,6 +1643,7 @@ export interface WireOrchestrationV2AppThread {
   readonly snoozedAt?: WireIsoDateTime | null;
   readonly lastSnoozeWakeAt?: WireIsoDateTime | null;
   readonly limitRecovery?: WireOrchestrationV2LimitRecovery | null;
+  readonly quotaSelectionRevision?: string;
   readonly guestShare?: WireThreadGuestShare | null;
   readonly pinnedAt?: WireIsoDateTime | null;
   readonly autoSettleDisabledAt?: WireIsoDateTime | null;
@@ -1752,6 +1753,14 @@ export interface WireOrchestrationV2Run {
   readonly restartContinuationOfRunId?: string;
   readonly manualContinuationOfRunId?: string;
   readonly usageLimitContinuationOfRunId?: string;
+  readonly quotaRecovery?: {
+    readonly originalFailedRunId: string;
+    readonly visitedSelections: ReadonlyArray<WireModelSelection>;
+    readonly visitedBuckets: ReadonlyArray<string>;
+    readonly nextEligibleSwitchAt: number;
+  };
+  readonly quotaSwitch?: true;
+  readonly requiredQuotaPolicy?: string;
   readonly delegatedTaskId?: string;
   readonly turnLimitContinuationOfRunId?: string;
   readonly requiredNativeSessionId?: string;
@@ -1793,6 +1802,8 @@ export interface WireOrchestrationV2RunAttempt {
     readonly runtimeMode: WireRuntimeMode;
     readonly interactionMode: WireProviderInteractionMode;
   };
+  readonly quotaPolicyAtStart?: string;
+  readonly quotaSelectionRevision?: string;
 }
 
 export type WireOrchestrationV2ExecutionNodeKind =
@@ -5599,6 +5610,42 @@ export interface WireWsUnaryRpcMap {
   readonly "orchestration.dispatchCommand": {
     readonly payload: WirePublicOrchestrationV2Command;
     readonly response: WireOrchestrationV2DispatchCommandResult;
+    readonly stream: false;
+  };
+  readonly "orchestration.getQuotaSwitchOffer": {
+    readonly payload: { readonly threadId: string };
+    readonly response: {
+      readonly expectedRunId: string;
+      readonly sourceSelection: WireModelSelection;
+      readonly targets: ReadonlyArray<{
+        readonly selection: WireModelSelection;
+        readonly quota: "confirmed" | "unknown";
+      }>;
+    } | null;
+    readonly stream: false;
+  };
+  readonly "orchestration.switchQuotaAndContinue": {
+    readonly payload: {
+      readonly commandId: string;
+      readonly threadId: string;
+      readonly expectedRunId: string;
+      readonly target: WireModelSelection;
+    };
+    readonly response: { readonly status: "accepted" | "stale-offer" };
+    readonly stream: false;
+  };
+  readonly "orchestration.getQuotaPools": {
+    readonly payload: Record<never, never>;
+    readonly response: ReadonlyArray<{
+      readonly driver: string;
+      readonly reportingAccounts: ReadonlyArray<string>;
+      readonly windows: ReadonlyArray<{
+        readonly id: string;
+        readonly label: string;
+        readonly remainingPercent: number;
+        readonly nextResetAt: number | null;
+      }>;
+    }>;
     readonly stream: false;
   };
   readonly "orchestration.getNativeChildWork": {

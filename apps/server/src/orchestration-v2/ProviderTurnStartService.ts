@@ -84,6 +84,7 @@ import {
   makeProviderFailure,
 } from "@hobotnica/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import { effectiveQuotaPolicy } from "./QuotaRoutingService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
@@ -1008,6 +1009,18 @@ export const layer: Layer.Layer<
           ? resolvedPolicy.success
           : { ...resolvedPolicy.success, maxRuntimeMode: capCeiling.runtimeMode };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      const quotaPolicy = effectiveQuotaPolicy(resolvedRuntimePolicy);
+      if (run.requiredQuotaPolicy !== undefined && run.requiredQuotaPolicy !== quotaPolicy) {
+        yield* settleStartFailure({
+          signal: "quota-policy-changed",
+          title: "Runtime policy changed before quota continuation",
+          error: new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: providerThread.driver,
+            detail: "Review this thread's runtime policy before continuing.",
+          }),
+        });
+        return;
+      }
       if (
         capCeiling !== undefined &&
         exceededDispatchModeLimit(capCeiling, projection.thread) !== undefined
@@ -2188,6 +2201,10 @@ export const layer: Layer.Layer<
           : { nativeThreadId: runningProviderThread.nativeThreadRef.nativeId }),
         status: "running",
         startedAt: now,
+        ...(quotaPolicy === undefined ? {} : { quotaPolicyAtStart: quotaPolicy }),
+        ...(projection.thread.quotaSelectionRevision === undefined
+          ? {}
+          : { quotaSelectionRevision: projection.thread.quotaSelectionRevision }),
         startedModes: {
           runtimeMode: projection.thread.runtimeMode,
           interactionMode: projection.thread.interactionMode,

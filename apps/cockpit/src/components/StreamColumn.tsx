@@ -16,6 +16,10 @@ const WorktreeSetupStrip = retryableLazy(() =>
   import("./WorktreeSetupStrip.tsx").then((mod) => ({ default: mod.WorktreeSetupStrip })),
 );
 
+const LimitedThreadStrip = retryableLazy(() =>
+  import("./LimitedThreadStrip.tsx").then((mod) => ({ default: mod.LimitedThreadStrip })),
+);
+
 interface StreamColumnProps extends TimelineProps {
   readonly errorBanner: ReactNode;
   readonly hasNeedsYou: boolean;
@@ -49,6 +53,10 @@ export function StreamColumn({
   const hasQueuedRuns = useCockpitStore(
     (state) => state.activeThread.projection?.runs.some((run) => run.status === "queued") ?? false,
   );
+  const limited = useCockpitStore((state) => {
+    const thread = state.shell.threadsById[threadId];
+    return thread?.status === "failed" && thread.lastErrorClass === "usage_limit" ? thread : null;
+  });
   const { textareaRef } = composer;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores requested composer focus once the lazy stream commits its textarea
@@ -62,13 +70,23 @@ export function StreamColumn({
     <>
       <StreamHeader fleetVisible={fleetVisible} {...header} />
       {errorBanner}
-      {worktreeSetup ? (
+      {worktreeSetup && (limited === null || worktreeSetup.phase === "running") ? (
         <PanelErrorBoundary panelName="Worktree Setup" inline={true}>
           <Suspense fallback={null}>
             <WorktreeSetupStrip
               threadId={threadId}
               snapshot={worktreeSetup}
               retryableRun={retryableRun}
+            />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : limited ? (
+        <PanelErrorBoundary panelName="Quota limit" inline={true}>
+          <Suspense fallback={null}>
+            <LimitedThreadStrip
+              key={limited.latestRunId}
+              threadId={threadId}
+              resetAt={limited.usageLimitResetAt}
             />
           </Suspense>
         </PanelErrorBoundary>

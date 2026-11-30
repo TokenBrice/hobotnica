@@ -34,6 +34,9 @@ reconciles in-flight orchestration work on shutdown and startup:
   new work.
 - Persist restart-continuation intent in the durable outbox and wait for activation before running
   it so slow providers never delay HTTP/WebSocket readiness.
+- For quota continuations, reconcile starts confirmed by adopted providers and retain durable starts
+  no worker has claimed. A lost claim with uncertain delivery interrupts the continuation for the
+  operator to review.
 - On activation, reconcile queued runs held by a drain even if the previous process already cleared
   the restart intent.
 - Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.

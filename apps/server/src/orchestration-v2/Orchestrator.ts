@@ -37,6 +37,9 @@ import {
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
   type OrchestrationV2LimitRecoveryUpdate,
+  type QuotaSwitchInput,
+  type QuotaSwitchOffer,
+  type QuotaSwitchResult,
   type OrchestrationV2Notification,
   type OrchestrationV2ServerCommand,
   type ThreadPullRequestLink,
@@ -194,10 +197,12 @@ import {
   emptyProjection,
   threadShellFromProjection,
   ProjectionStoreV2,
+  ProjectionStoreThreadNotFoundError,
   type ProjectionRecordField,
   type ProjectionTimelinePage,
   type ProjectionTimelinePageOptions,
   type ProjectionRecordFilter,
+  type ProjectionLimitRecoveryCandidate,
   type ProjectionRecords,
   type ProjectionCheckpointContext,
   type OlderSettledThreadsListing,
@@ -233,6 +238,13 @@ import {
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import {
+  effectiveQuotaPolicy,
+  QUOTA_SWITCH_COOLDOWN_MS,
+  resolveQuotaBucketKeys,
+  selectQuotaFailoverCandidates,
+} from "./QuotaRoutingService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -424,6 +436,14 @@ type OrchestratorDispatchCommand = OrchestrationV2ServerCommand & {
   readonly observedSequence?: number;
 };
 
+const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
+
+type QuotaSwitchCommand = Extract<OrchestrationV2InternalCommand, { type: "thread.quota.switch" }>;
+type ObservedQuotaFailure = Pick<
+  QuotaSwitchCommand,
+  "expectedRunId" | "observedSourceSelection" | "recoveryGeneration" | "selectionRevision"
+>;
+
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly resumeQueuedRun: (threadId: ThreadId) => Effect.Effect<boolean>;
@@ -452,6 +472,15 @@ export interface OrchestratorV2Shape {
     command: OrchestratorDispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
   readonly latestThreadEventSequence: Effect.Effect<number, OrchestratorV2Error>;
+  readonly getQuotaSwitchOffer: (
+    threadId: ThreadId,
+  ) => Effect.Effect<QuotaSwitchOffer, OrchestratorV2Error>;
+  readonly switchQuotaAndContinue: (
+    input: QuotaSwitchInput & ObservedQuotaFailure,
+  ) => Effect.Effect<QuotaSwitchResult, OrchestratorV2Error>;
+  readonly autoSwitchLimitRecovery: (
+    input: ProjectionLimitRecoveryCandidate,
+  ) => Effect.Effect<boolean, OrchestratorV2Error>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -694,6 +723,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.project.adopt-folder":
     case "thread.runtime-mode.set":
     case "thread.interaction-mode.set":
+    case "thread.quota.switch":
     case "thread.model-selection.set":
     case "provider-session.detach":
     case "message.dispatch":
@@ -1601,6 +1631,13 @@ function rootProviderThreadsForProvider(
     );
 }
 
+function autoQuotaSwitchCommandId(runId: RunId, target: ModelSelection) {
+  const options = target.options?.map(({ id, value }) => [id, value]).toSorted() ?? [];
+  return CommandId.make(
+    `limit-switch:${runId}:${JSON.stringify([target.instanceId, target.model, options])}`,
+  );
+}
+
 function isHandoffSourceRun(run: OrchestrationV2Run): boolean {
   return (
     run.status === "completed" ||
@@ -1672,6 +1709,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const quotaProviders = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
+  );
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -1797,6 +1837,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     <Event extends OrchestrationV2DomainEvent>(event: Omit<Event, "id">) =>
       Effect.gen(function* () {
         const withId = yield* makeEvent(command, event);
+        if (
+          withId.type === "thread.provider-switched" ||
+          withId.type === "thread.model-selection-updated"
+        ) {
+          Object.assign(withId, {
+            payload: { ...withId.payload, quotaSelectionRevision: command.commandId },
+          });
+        }
         yield* Ref.update(events, (existing) => [...existing, withId]);
         return withId;
       });
@@ -2611,6 +2659,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection,
         providerInstanceId: modelSelection.instanceId,
       };
+      if (options?.userStarted !== true && quotaProviders !== undefined) {
+        const limited = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
+        if (
+          limited !== null &&
+          modelSelectionsEqual(projection.thread.modelSelection, limited.modelSelection)
+        ) {
+          const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+          if (
+            settings.quotaFailoverMode !== "manual" &&
+            (settings.quotaFailoverChains[limited.providerInstanceId]?.length ?? 0) > 0
+          )
+            return;
+        }
+      }
       // A limited provider would fail and consume every waiting message.
       if (
         usageLimitHoldsQueue(
@@ -7171,6 +7233,187 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return thread;
   });
 
+  const quotaSwitchCandidates = Effect.fn("Orchestrator.quotaSwitchCandidates")(function* (
+    threadId: ThreadId,
+    command?: ObservedQuotaFailure & {
+      readonly target?: ModelSelection;
+    },
+  ) {
+    if (
+      quotaProviders === undefined ||
+      (yield* findThread(threadId)) === null ||
+      (yield* effectOutbox.draining.pipe(
+        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+      ))
+    )
+      return null;
+    const projection = yield* readCommandProjection(threadId);
+    const {
+      thread,
+      runs,
+      attempts,
+      turnItems,
+      providerThreads,
+      providerSessions,
+      runtimeRequests,
+    } = projection;
+    const run = usageLimitBlockedRun(runs, turnItems, null);
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const automatic = command?.observedSourceSelection !== undefined;
+    if (
+      run === null ||
+      run.rootNodeId === null ||
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      thread.settledOverride === "settled" ||
+      (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > now) ||
+      isProviderNativeSubagentThread(thread) ||
+      run.requiredNativeSessionId !== undefined ||
+      !modelSelectionsEqual(thread.modelSelection, run.modelSelection) ||
+      (command !== undefined && command.expectedRunId !== run.id) ||
+      (command?.observedSourceSelection !== undefined &&
+        (!modelSelectionsEqual(command.observedSourceSelection, thread.modelSelection) ||
+          command.recoveryGeneration !== thread.limitRecovery?.requestId ||
+          command.selectionRevision !== thread.quotaSelectionRevision)) ||
+      (run.quotaRecovery !== undefined && run.quotaRecovery.nextEligibleSwitchAt > now) ||
+      runs.some(isActiveRun) ||
+      runtimeRequests.some((request) => request.status === "pending") ||
+      projection.subagents.some(
+        (task) => task.origin === "provider_native" && !isTerminalDelegatedTaskStatus(task.status),
+      ) ||
+      providerThreads.some(
+        (providerThread) => (providerThread.pendingBackgroundTasks?.length ?? 0) > 0,
+      )
+    )
+      return null;
+    if (
+      yield* projectionStore
+        .hasRunInterruptRequest(threadId, run.id)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })))
+    )
+      return null;
+
+    const shell = yield* projectionStore
+      .getThreadShell(threadId)
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    if (
+      shell === null ||
+      (shell.pendingOperatorActionCount ?? 0) > 0 ||
+      (yield* effectOutbox
+        .hasUnsettledSteer(threadId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))))
+    )
+      return null;
+    const attempt = attempts.find((candidate) => candidate.id === run.activeAttemptId);
+    if (
+      attempt?.startedAt != null &&
+      attempt.quotaSelectionRevision !== thread.quotaSelectionRevision
+    )
+      return null;
+    if (
+      thread.lineage.relationshipToParent === "subagent" &&
+      thread.lineage.parentThreadId !== null
+    ) {
+      const parent = yield* findThread(thread.lineage.parentThreadId);
+      if (
+        parent === null ||
+        parent.archivedAt !== null ||
+        parent.deletedAt !== null ||
+        parent.settledOverride === "settled"
+      )
+        return null;
+    }
+    for (const session of providerSessions) {
+      if (yield* sessionHasBackgroundWork(session, providerThreads)) return null;
+    }
+    const resolved = yield* Effect.option(
+      runtimePolicy.resolve({ thread, modelSelection: run.modelSelection }),
+    );
+    if (Option.isNone(resolved)) return null;
+    const policy = resolved.value;
+    const requiredPolicy = automatic ? attempt?.quotaPolicyAtStart : undefined;
+    if (
+      automatic &&
+      (requiredPolicy === undefined || requiredPolicy !== effectiveQuotaPolicy(policy))
+    )
+      return null;
+
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+    );
+    const providers = yield* quotaProviders.getProviders;
+    const sourceDriver = providerThreads.find(({ id }) => id === run.providerThreadId)?.driver;
+    if (
+      requiredPolicy !== undefined &&
+      sourceDriver !==
+        providers.find(({ instanceId }) => instanceId === run.providerInstanceId)?.driver
+    )
+      return null;
+    const candidates = yield* selectQuotaFailoverCandidates({
+      sourceSelection: run.modelSelection,
+      effectivePolicy: policy,
+      settings,
+      providers,
+      projectId: thread.projectId,
+      purpose: automatic ? "automatic" : "manual",
+      visitedSelections: run.quotaRecovery?.visitedSelections ?? [],
+      visitedBuckets: new Set(run.quotaRecovery?.visitedBuckets),
+      now,
+      runtimeModeAvailable: (instanceId) =>
+        policy.cwd === null
+          ? Effect.succeed(false)
+          : quotaProviders
+              .runtimeModeLimits({
+                instanceId,
+                scanCwd: policy.cwd,
+              })
+              .pipe(
+                Effect.map(
+                  (limits) =>
+                    limits !== null && !limits.some(({ mode }) => mode === policy.runtimeMode),
+                ),
+              ),
+    });
+    const eligible = [];
+    for (const candidate of candidates) {
+      if (
+        command?.target !== undefined &&
+        !modelSelectionsEqual(command.target, candidate.selection)
+      )
+        continue;
+      const targetPolicy = yield* Effect.option(
+        runtimePolicy.resolve({ thread, modelSelection: candidate.selection }),
+      );
+      if (Option.isNone(targetPolicy) || targetPolicy.value.cwd !== policy.cwd) continue;
+      if (requiredPolicy !== undefined) {
+        const targetDriver = providers.find(
+          ({ instanceId }) => instanceId === candidate.selection.instanceId,
+        )?.driver;
+        // Restricted modes are implemented differently across drivers.
+        const equivalent =
+          sourceDriver === targetDriver
+            ? sourceDriver === "codex" || sourceDriver === "claudeAgent"
+            : policy.runtimeMode === "full-access" &&
+              policy.interactionMode === "default" &&
+              policy.workspace === undefined &&
+              (sourceDriver === "codex" || sourceDriver === "claudeAgent") &&
+              (targetDriver === "codex" || targetDriver === "claudeAgent");
+        if (!equivalent || effectiveQuotaPolicy(targetPolicy.value) !== requiredPolicy) continue;
+      }
+      const plan = yield* Effect.option(
+        providerSwitchService.plan({
+          projection: {
+            ...projection,
+            thread: { ...thread, activeProviderThreadId: run.providerThreadId },
+          },
+          targetModelSelection: candidate.selection,
+        }),
+      );
+      if (Option.isSome(plan) && plan.value.transition.type !== "reject") eligible.push(candidate);
+    }
+    return { run, now, requiredPolicy, eligible };
+  });
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     command: Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -7180,6 +7423,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) {
     const capContinuation =
       "turnLimitContinuation" in command ? command.turnLimitContinuation : undefined;
+    const quotaSwitch = "quotaSwitch" in command ? command.quotaSwitch : undefined;
     const drainHeld =
       command.delegatedCompletion === undefined &&
       command.creationSource !== "provider" &&
@@ -7286,7 +7530,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
-    if (command.usageLimitContinuationOfRunId !== undefined) {
+    if (command.usageLimitContinuationOfRunId !== undefined && quotaSwitch === undefined) {
       const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
       const failure = latestRootProviderFailure(run, projection.turnItems);
       const recovery = projection.thread.limitRecovery;
@@ -7620,6 +7864,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.manualContinuationOfRunId ??
       capContinuation?.sourceRunId;
     const continuedRun = projection.runs.find((run) => run.id === continuedRunId);
+    let quotaRecovery = quotaSwitch?.recovery ?? continuedRun?.quotaRecovery;
+    if (
+      quotaRecovery === undefined &&
+      continuedRun !== undefined &&
+      command.usageLimitContinuationOfRunId !== undefined
+    ) {
+      const bucket =
+        quotaProviders === undefined
+          ? undefined
+          : (yield* resolveQuotaBucketKeys(yield* quotaProviders.getProviders)).get(
+              continuedRun.providerInstanceId,
+            );
+      quotaRecovery = {
+        originalFailedRunId: continuedRun.id,
+        visitedSelections: [continuedRun.modelSelection],
+        visitedBuckets: bucket === undefined ? [] : [bucket],
+        nextEligibleSwitchAt: 0,
+      };
+    }
+    const quotaRunFields = {
+      ...(quotaRecovery === undefined ? {} : { quotaRecovery }),
+      ...(quotaSwitch === undefined ? {} : { quotaSwitch: true as const }),
+      ...(quotaSwitch?.requiredPolicy === undefined
+        ? {}
+        : { requiredQuotaPolicy: quotaSwitch.requiredPolicy }),
+    };
     // Completion wakes continue the task that was waiting for their result.
     let taskWakeSource = projection.runs.find((run) =>
       command.delegatedCompletion !== undefined
@@ -8027,11 +8297,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
 
-    const activeProviderThread = dispatchProviderThread(
-      projection,
-      { ...command, delegatedCompletion },
-      freshContext,
-    );
+    const activeProviderThread =
+      quotaSwitch === undefined
+        ? dispatchProviderThread(projection, { ...command, delegatedCompletion }, freshContext)
+        : projection.providerThreads.find(({ id }) => id === continuedRun?.providerThreadId);
     const activeRun = projection.runs.find(isActiveRun);
     // Messages after failed or stopped worktree setup must wait for a worktree,
     // rather than start in the project checkout.
@@ -8347,6 +8616,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
+        ...quotaRunFields,
         ...capRunFields,
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
@@ -8565,6 +8835,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...projection.thread,
           providerInstanceId: modelSelection.instanceId,
           modelSelection,
+          ...(quotaSwitch === undefined ? {} : { limitRecovery: null }),
           updatedAt: now,
         },
       });
@@ -8603,6 +8874,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ...projection,
               thread: {
                 ...projection.thread,
+                ...(quotaSwitch === undefined
+                  ? {}
+                  : { activeProviderThreadId: activeProviderThread.id }),
                 modelSelection: {
                   ...projection.thread.modelSelection,
                   instanceId: activeProviderThread.providerInstanceId,
@@ -8613,6 +8887,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapDispatchError(command))
       : null;
+    if (quotaSwitch !== undefined && providerSwitchPlan?.transition.type === "reject") {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: providerSwitchPlan.transition.reason,
+      });
+    }
     const canResumeAcrossInstances =
       !freshContext &&
       isProviderSwitch &&
@@ -8777,6 +9058,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? { workspacePreparation: dispatchMode.workspaceStrategy }
           : {}),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
+        ...quotaRunFields,
         ...capRunFields,
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
@@ -9109,7 +9391,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const targetProviderThread =
       isProviderSwitch && !canResumeAcrossInstances
-        ? rootProviderThreadsForProvider(projection, modelSelection.instanceId)[0]
+        ? quotaSwitch === undefined
+          ? rootProviderThreadsForProvider(projection, modelSelection.instanceId)[0]
+          : undefined
         : activeProviderThread;
     const providerSessionId =
       (canResumeAcrossInstances ? undefined : targetProviderThread?.providerSessionId) ??
@@ -9602,6 +9886,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
+      ...quotaRunFields,
       ...capRunFields,
       ...wakeWorkStartedAt(projection, command),
       ...output,
@@ -10010,6 +10295,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: message,
     });
+    if (quotaSwitch !== undefined) {
+      yield* emitEvent({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        runId,
+        nodeId: rootNodeId,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: {
+          id: idAllocator.derive.runSignalTurnItem({ runId, signal: "quota-switch" }),
+          threadId: command.threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerThreadId: providerThread.id,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "completed",
+          title: "Quota failover",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "system_notice",
+          message: `Switched from ${projection.thread.modelSelection.instanceId} to ${modelSelection.instanceId} after a quota limit.`,
+        },
+      });
+    }
     yield* emitEvent({
       type: "turn-item.updated",
       threadId: command.threadId,
@@ -16847,6 +17160,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.project.adopt-folder":
         yield* dispatchThreadProjectAdoptFolder(command, events);
         break;
+      case "thread.quota.switch": {
+        const context = yield* quotaSwitchCandidates(command.threadId, command);
+        const candidate = context?.eligible[0];
+        if (context === null || candidate === undefined) break;
+        const { run, now, requiredPolicy } = context;
+        const recovery = run.quotaRecovery;
+        yield* dispatchMessage(
+          {
+            type: "message.dispatch",
+            commandId: command.commandId,
+            threadId: command.threadId,
+            messageId: MessageId.make(`quota-switch:${command.commandId}`),
+            usageLimitContinuationOfRunId: run.id,
+            text: "Continue where you left off.",
+            modelSelection: candidate.selection,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "agent",
+            creationSource: "server",
+            quotaSwitch: {
+              recovery: {
+                originalFailedRunId: recovery?.originalFailedRunId ?? run.id,
+                visitedSelections: [
+                  ...(recovery?.visitedSelections ?? [run.modelSelection]),
+                  candidate.selection,
+                ],
+                visitedBuckets: [
+                  ...new Set([
+                    ...(recovery?.visitedBuckets ?? []),
+                    ...(candidate.sourceBucket === undefined ? [] : [candidate.sourceBucket]),
+                    candidate.bucket,
+                  ]),
+                ],
+                nextEligibleSwitchAt: now + QUOTA_SWITCH_COOLDOWN_MS,
+              },
+              ...(requiredPolicy === undefined ? {} : { requiredPolicy }),
+            },
+          },
+          events,
+          effects,
+        );
+        break;
+      }
       case "message.dispatch": {
         const thread = yield* refuseNativeSubagentMessage(command);
         const guestSend =
@@ -17253,6 +17609,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "message.dispatch" &&
       command.restartContinuationOfRunId === undefined &&
+      command.usageLimitContinuationOfRunId === undefined &&
       command.steerFollowUpOfRunId === undefined &&
       command.steerFollowUpAfterRunOrdinal === undefined &&
       (command.dispatchMode.type === "start_immediately" ||
@@ -17273,6 +17630,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (planned) =>
           planned.events.length > 0 ||
           isUnobservedAcknowledgement(command) ||
+          command.type === "thread.quota.switch" ||
           command.type === "thread.background-work.settle" ||
           // A stale visit changes no read state.
           command.type === "thread.visit" ||
@@ -17297,6 +17655,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.gen(function* () {
           // Refusals depend on modes the user can change; a recorded rejection would block the retry.
           if (
+            command.type === "thread.quota.switch" ||
             command.type === "wave.member.launch" ||
             (command.type === "thread.delegatedTask.resume" && command.automatic === true) ||
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
@@ -17354,11 +17713,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
     if (plan.events.length === 0 && plan.effects.length === 0 && cancelledTask === undefined) {
-      if (command.type === "wave.member.launch") {
+      if (command.type === "thread.quota.switch" || command.type === "wave.member.launch") {
         // A launch that arrived before its release must not consume the seat's command ID.
         return {
           sequence: yield* mapDispatchError(command)(
-            eventSink.latestSequence({ threadId: command.parentThreadId }),
+            eventSink.latestSequence({ threadId: commandThreadId(command) }),
           ),
           storedEvents: [],
         };
@@ -18184,6 +18543,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const shellProjectionError = (cause: unknown) =>
     new OrchestratorProjectionError({ threadId: ThreadId.make("thread:shell"), cause });
 
+  const switchQuotaAndContinue: OrchestratorV2Shape["switchQuotaAndContinue"] = Effect.fn(
+    "OrchestratorV2.switchQuotaAndContinue",
+  )(function* (input) {
+    const result = yield* withSubagentParentLock(
+      input.threadId,
+      threadDispatch.withLock(
+        input.threadId,
+        dispatchWithReceiptEffect({
+          ...input,
+          type: "thread.quota.switch",
+        }),
+      ),
+    ).pipe(
+      Effect.catchTags({
+        OrchestratorProjectionError: (error) =>
+          isProjectionStoreThreadNotFoundError(error.cause)
+            ? Effect.succeed(null)
+            : Effect.fail(error),
+      }),
+    );
+    const accepted = result?.storedEvents.some(
+      ({ event }) =>
+        event.type === "run.created" &&
+        event.payload.quotaSwitch === true &&
+        event.payload.usageLimitContinuationOfRunId === input.expectedRunId &&
+        modelSelectionsEqual(event.payload.modelSelection, input.target),
+    );
+    return { status: accepted ? "accepted" : "stale-offer" };
+  });
+
   return OrchestratorV2.of({
     resumeQueuedRun,
     resumeQueuedRuns,
@@ -18203,6 +18592,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     latestThreadEventSequence: eventSink
       .latestSequence()
       .pipe(Effect.mapError(shellProjectionError)),
+    getQuotaSwitchOffer: Effect.fn("OrchestratorV2.getQuotaSwitchOffer")(function* (threadId) {
+      const context = yield* quotaSwitchCandidates(threadId);
+      if (context === null || context.eligible.length === 0) return null;
+      return {
+        expectedRunId: context.run.id,
+        sourceSelection: context.run.modelSelection,
+        targets: context.eligible.map(({ selection, quota }) => ({
+          selection,
+          quota: quota === "available" ? ("confirmed" as const) : ("unknown" as const),
+        })),
+      };
+    }),
+    switchQuotaAndContinue,
+    autoSwitchLimitRecovery: Effect.fn("OrchestratorV2.autoSwitchLimitRecovery")(
+      function* (thread) {
+        if (thread.latestRunId === null || thread.modelSelection === undefined) return false;
+        const observed = {
+          expectedRunId: thread.latestRunId,
+          observedSourceSelection: thread.modelSelection,
+          ...(thread.limitRecovery?.requestId === undefined
+            ? {}
+            : { recoveryGeneration: thread.limitRecovery.requestId }),
+          ...(thread.selectionRevision === undefined
+            ? {}
+            : { selectionRevision: thread.selectionRevision }),
+        };
+        const context = yield* quotaSwitchCandidates(thread.id, observed);
+        const candidate = context?.eligible[0];
+        if (candidate === undefined) return false;
+        const result = yield* switchQuotaAndContinue({
+          ...observed,
+          commandId: autoQuotaSwitchCommandId(thread.latestRunId, candidate.selection),
+          threadId: thread.id,
+          target: candidate.selection,
+        });
+        return result.status === "accepted";
+      },
+    ),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

@@ -13,6 +13,9 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 // Trace queries and dashboards depend on these labels, including deviations from method prefixes.
 export const RPC_AGGREGATES = {
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: "orchestrationV2",
+  [ORCHESTRATION_V2_WS_METHODS.getQuotaSwitchOffer]: "orchestrationV2",
+  [ORCHESTRATION_V2_WS_METHODS.switchQuotaAndContinue]: "orchestrationV2",
+  [ORCHESTRATION_V2_WS_METHODS.getQuotaPools]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: "orchestration",

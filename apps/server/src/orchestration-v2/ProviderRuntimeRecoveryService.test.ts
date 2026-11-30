@@ -669,9 +669,17 @@ it.effect.each([
     const runEvent = command.events.find((event) => event.type === "run.updated");
     const attemptEvent = command.events.find((event) => event.type === "run-attempt.updated");
     const nodeEvent = command.events.find((event) => event.type === "node.updated");
+    const interrupted = fenced || scenario === "running-resume";
     assert.deepInclude(runEvent?.type === "run.updated" ? runEvent.payload : null, {
-      status: fenced ? "interrupted" : terminalized ? "cancelled" : resent ? "starting" : "queued",
-      startedAt: scenario === "starting-steered" ? startedAt : null,
+      status: interrupted
+        ? "interrupted"
+        : terminalized
+          ? "cancelled"
+          : resent
+            ? "starting"
+            : "queued",
+      startedAt:
+        scenario === "starting-steered" || scenario === "running-resume" ? startedAt : null,
     });
     assert.isEmpty(command.effects);
     assert.deepEqual(
@@ -681,7 +689,7 @@ it.effect.each([
     if (terminalized) {
       assert.equal(
         attemptEvent?.type === "run-attempt.updated" ? attemptEvent.payload.status : null,
-        fenced ? "interrupted" : "cancelled",
+        interrupted ? "interrupted" : "cancelled",
       );
       assert.equal(
         nodeEvent?.type === "node.updated" ? nodeEvent.payload.status : null,
@@ -706,15 +714,13 @@ it.effect.each([
         assert.isUndefined(nodeEvent);
       }
     }
-    // The unsent auto-resume gets a fresh request id so the limit worker sends it again.
     if (scenario === "running-resume") {
-      const rearmed = command.events.find((event) => event.type === "thread.metadata-updated");
-      assert.equal(
-        rearmed?.type === "thread.metadata-updated"
-          ? rearmed.payload.limitRecovery?.requestId
-          : null,
-        command.commandId,
+      assert.isFalse(command.events.some((event) => event.type === "thread.metadata-updated"));
+      const notice = command.events.find(
+        (event) => event.type === "turn-item.updated" && event.payload.type === "system_notice",
       );
+      assert(notice?.type === "turn-item.updated" && notice.payload.type === "system_notice");
+      assert.include(notice.payload.message, "may have received the quota continuation");
     }
   }).pipe(Effect.provide(layer));
 });

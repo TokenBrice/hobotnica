@@ -204,12 +204,14 @@ export const make = Effect.gen(function* () {
 
   /**
    * A run is marked running before its provider accepts the prompt, so only a provider turn of
-   * one of its attempts proves the prompt arrived. Recovery treats the others as never started.
+   * one of its attempts proves the prompt arrived. Quota continuations require an unclaimed
+   * start or confirmation from an adopted worker.
    */
   const rewindUnacceptedRuns = Effect.fn("ProviderRuntimeRecoveryService.rewindUnacceptedRuns")(
     function* (projection: ProjectionStore.ProjectionRuntimeRecoveryState) {
       const runIdByAttempt = new Map(
         projection.runs.flatMap((run) =>
+          run.usageLimitContinuationOfRunId === undefined &&
           (run.status === "running" || (run.status === "starting" && run.startedAt !== null)) &&
           run.activeAttemptId !== null
             ? [[run.activeAttemptId, run.id] as const]
@@ -274,6 +276,21 @@ export const make = Effect.gen(function* () {
               .ownsWavePreparation(projection.thread.id, run.id)
               .pipe(Effect.map((owns) => !owns)),
       );
+      const quotaStarts = yield* Effect.filter(runs, (run) =>
+        run.usageLimitContinuationOfRunId === undefined || run.status !== "starting"
+          ? Effect.succeed(false)
+          : outbox.hasUnclaimedProviderStart(projection.thread.id, run.id).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "read-projections",
+                    threadId: projection.thread.id,
+                    cause,
+                  }),
+              ),
+            ),
+      );
+      runs = runs.filter((run) => !quotaStarts.includes(run));
       const pendingRequests = projection.runtimeRequests.filter(
         (request) => request.status === "pending",
       );
@@ -371,6 +388,7 @@ export const make = Effect.gen(function* () {
       const unstartedRuns = runs.filter(
         (run) =>
           !wasFenced(run) &&
+          run.usageLimitContinuationOfRunId === undefined &&
           run.status === "starting" &&
           neverStarted(run) &&
           !projection.providerTurns.some((turn) => turn.runAttemptId === run.activeAttemptId) &&
@@ -588,64 +606,6 @@ export const make = Effect.gen(function* () {
           },
         });
       }
-      const unsentResumeRunIds = runs.flatMap((run) =>
-        run.startedAt === null && run.usageLimitContinuationOfRunId !== undefined ? [run.id] : [],
-      );
-      const limitRecovery = projection.thread.limitRecovery;
-      // The unsent resume spent the worker's request id, so a fresh one lets it send again. An
-      // untagged resume from an older server stays cancelled: its copy couldn't be hidden.
-      if (limitRecovery?.autoResume === true && unsentResumeRunIds.length > 0) {
-        events.push({
-          id: yield* allocateEventId(),
-          type: "thread.metadata-updated",
-          threadId: projection.thread.id,
-          occurredAt: now,
-          payload: {
-            ...projection.thread,
-            limitRecovery: { ...limitRecovery, requestId: commandId },
-            updatedAt: now,
-          },
-        });
-      }
-      // The worker sends the auto-resume again, so the unsent copy leaves the transcript the way
-      // cancelled queued input does.
-      const unsentResumePrompts =
-        unsentResumeRunIds.length === 0
-          ? []
-          : (yield* projections
-              .getThreadRecords(projection.thread.id, ["turnItems"], {
-                turnItemTypes: ["user_message"],
-                turnItemRunIds: unsentResumeRunIds,
-              })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderRuntimeRecoveryError({
-                      operation: "read-projections",
-                      threadId: projection.thread.id,
-                      cause,
-                    }),
-                ),
-              )).turnItems;
-      const unsentResumePromptIds = new Set(unsentResumePrompts.map((item) => item.id));
-      for (const item of unsentResumePrompts) {
-        if (item.type !== "user_message") continue;
-        const active =
-          item.status === "pending" || item.status === "running" || item.status === "waiting";
-        events.push({
-          id: yield* allocateEventId(),
-          type: "turn-item.updated",
-          threadId: projection.thread.id,
-          ...(item.runId === null ? {} : { runId: item.runId }),
-          occurredAt: now,
-          payload: {
-            ...item,
-            ...(active ? { status: "cancelled", completedAt: now } : {}),
-            inputIntent: "queued_turn",
-            updatedAt: now,
-          },
-        });
-      }
       for (const question of questions) {
         events.push({
           id: yield* allocateEventId(),
@@ -675,7 +635,9 @@ export const make = Effect.gen(function* () {
         });
       }
       for (const run of runs) {
-        const interrupted = wasFenced(run);
+        const quotaDeliveryUnknown =
+          run.usageLimitContinuationOfRunId !== undefined && run.status !== "queued";
+        const interrupted = wasFenced(run) || quotaDeliveryUnknown;
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -766,7 +728,6 @@ export const make = Effect.gen(function* () {
         for (const item of projection.turnItems.filter(
           (candidate) =>
             candidate.runId === run.id &&
-            !unsentResumePromptIds.has(candidate.id) &&
             (candidate.nodeId === null || !messageRequestNodeIds.has(candidate.nodeId)) &&
             !isAppOwnedDelegationItem(candidate) &&
             // A link card waits on the user, not the run, and answers by message.
@@ -799,8 +760,7 @@ export const make = Effect.gen(function* () {
             payload: cancelledItem(item, now),
           });
         }
-        // Queued runs and unsent resumes leave no visible turn behind, so there is nothing to explain.
-        if (run.status === "queued" || unsentResumeRunIds.includes(run.id)) continue;
+        if (run.status === "queued") continue;
         events.push({
           id: yield* allocateEventId(),
           type: "turn-item.updated",
@@ -826,9 +786,11 @@ export const make = Effect.gen(function* () {
             completedAt: now,
             updatedAt: now,
             type: "system_notice",
-            message: interrupted
-              ? "The provider worker could not be reattached. Its process scope was stopped before recovery."
-              : detail,
+            message: quotaDeliveryUnknown
+              ? "The provider may have received the quota continuation. Review the thread before continuing."
+              : interrupted
+                ? "The provider worker could not be reattached. Its process scope was stopped before recovery."
+                : detail,
           },
         });
       }
@@ -1008,7 +970,9 @@ export const make = Effect.gen(function* () {
             )
           : undefined;
       const continuationRun =
-        continuationCandidate === undefined || wasFenced(continuationCandidate)
+        continuationCandidate === undefined ||
+        continuationCandidate.usageLimitContinuationOfRunId !== undefined ||
+        wasFenced(continuationCandidate)
           ? undefined
           : continuationCandidate;
       let processLossCount = 1;
@@ -1202,8 +1166,7 @@ export const make = Effect.gen(function* () {
         (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
       ),
     );
-    // After the drain, which cancels every unsettled provider start. A crash before this write
-    // leaves the run unstarted, so the next recovery sends it again.
+    // Enqueue these resends after retiring process-bound effects so the drain cannot cancel them.
     if (resends.length > 0) {
       yield* eventSink
         .writeWithEffects({ events: [], effects: resends })

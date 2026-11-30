@@ -53,6 +53,7 @@ import type {
   WireServerRefreshProvidersInput,
   WireServerSettings,
   WireServerTheme,
+  WireWsUnaryRpcMap,
   WireServerUpdateSettingsInput,
   WireSourceControlLookupRepositoryInput,
   WireSourceControlLookupRepositoryResult,
@@ -434,6 +435,15 @@ export interface CockpitStoreState {
     readonly stagedRelease?: string;
   }) => Promise<WireServerDrainState>;
   readonly cancelDrain: () => Promise<WireServerDrainState>;
+  readonly getQuotaSwitchOffer: (
+    threadId: string,
+  ) => Promise<WireWsUnaryRpcMap["orchestration.getQuotaSwitchOffer"]["response"]>;
+  readonly switchQuotaAndContinue: (
+    input: WireWsUnaryRpcMap["orchestration.switchQuotaAndContinue"]["payload"],
+  ) => Promise<WireWsUnaryRpcMap["orchestration.switchQuotaAndContinue"]["response"]>;
+  readonly getQuotaPools: () => Promise<
+    WireWsUnaryRpcMap["orchestration.getQuotaPools"]["response"]
+  >;
   readonly fetchVerifyGateStatus: (threadId: string) => Promise<WireVerifyGateStatusResult>;
   readonly runVerifyGate: (threadId: string, gate: string) => Promise<void>;
   readonly fetchVerifyGateHistory: (
@@ -2812,6 +2822,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         return drainState;
       },
 
+      getQuotaSwitchOffer: (threadId) =>
+        requireConnectedClient().callUnary("orchestration.getQuotaSwitchOffer", { threadId }),
+      switchQuotaAndContinue: (input) =>
+        requireConnectedClient().callUnaryWithRetry("orchestration.switchQuotaAndContinue", input),
+      getQuotaPools: () => requireConnectedClient().callUnary("orchestration.getQuotaPools", {}),
       fetchVerifyGateStatus: (threadId) =>
         requireConnectedClient().callUnary("threads.verifyGateStatus", { threadId }),
       runVerifyGate: async (threadId, gate) => {

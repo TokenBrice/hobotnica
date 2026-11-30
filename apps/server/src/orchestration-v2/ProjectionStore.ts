@@ -230,7 +230,11 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "updatedAt"
   | "limitRecovery"
   | "snoozedUntil"
->;
+> & {
+  readonly modelSelection?: OrchestrationV2AppThread["modelSelection"];
+  readonly selectionRevision?: OrchestrationV2AppThread["quotaSelectionRevision"];
+  readonly nextEligibleSwitchAt?: number;
+};
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
@@ -715,10 +719,12 @@ export interface ProjectionStoreV2Shape {
     readonly now: DateTime.Utc;
     readonly autoResume: boolean;
     readonly snooze: boolean;
+    readonly autoSwitch?: boolean;
   }) => Effect.Effect<ReadonlyArray<ProjectionLimitRecoveryCandidate>, ProjectionStoreV2Error>;
-  /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
+  /** Epoch ms of the next armed reset, snooze end, or quota-switch cooldown. */
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
+    autoSwitch?: boolean,
   ) => Effect.Effect<number | null, ProjectionStoreV2Error>;
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
@@ -5212,8 +5218,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           readonly completed_at: string | null;
           readonly failure_payload_json: string;
           readonly last_error: string | null;
+          readonly next_switch_ms: number | null;
         }>`
           SELECT t.payload_json, r.run_id, r.completed_at,
+            ${displayJsonField("r.payload_json", "$.quotaRecovery.nextEligibleSwitchAt")} AS next_switch_ms,
             item.payload_json AS failure_payload_json,
             (
               SELECT ${displayJsonField("session.payload_json", "$.lastError")}
@@ -5268,7 +5276,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             AND ${displayJsonField("t.payload_json", "$.settledOverride")} IS NOT 'settled'
             AND json_valid(item.payload_json)
             AND ${displayJsonField("item.payload_json", "$.failure.class")} = 'usage_limit'
-            AND ${displayJsonField("item.payload_json", "$.failure.resetAt")} IS NOT NULL
+            AND (
+              ${booleanInt(options.autoSwitch === true)}
+              OR (
+            ${displayJsonField("item.payload_json", "$.failure.resetAt")} IS NOT NULL
             AND julianday(${displayJsonField("item.payload_json", "$.failure.resetAt")}) > julianday(COALESCE(r.completed_at, ${displayJsonField("t.payload_json", "$.updatedAt")}))
             AND (
               (
@@ -5303,6 +5314,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 )
               )
             )
+              )
+            )
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_runtime_requests request
               WHERE request.thread_id = t.thread_id AND request.status = 'pending'
@@ -5327,6 +5340,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             latestRunCompletedAt:
               row.completed_at === null ? null : DateTime.makeUnsafe(row.completed_at),
             updatedAt: thread.updatedAt,
+            ...(options.autoSwitch === true
+              ? {
+                  modelSelection: thread.modelSelection,
+                  ...(thread.quotaSelectionRevision === undefined
+                    ? {}
+                    : { selectionRevision: thread.quotaSelectionRevision }),
+                  ...(row.next_switch_ms === null
+                    ? {}
+                    : { nextEligibleSwitchAt: row.next_switch_ms }),
+                }
+              : {}),
             archivedAt: thread.archivedAt,
             settledOverride: thread.settledOverride,
             pendingRuntimeRequest: null,
@@ -5340,7 +5364,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     );
 
     const getLimitRecoveryWakeAt = Effect.fn("ProjectionStore.getLimitRecoveryWakeAt")(
-      function* (now: DateTime.Utc) {
+      function* (now: DateTime.Utc, autoSwitch = true) {
         const nowIso = DateTime.formatIso(now);
         const rows = yield* sql<{
           readonly reset_ms: number | null;
@@ -5362,6 +5386,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const wakes = [rows[0]?.reset_ms, rows[0]?.snooze_ms].filter(
           (value): value is number => value != null,
         );
+        if (autoSwitch) {
+          const nowMs = DateTime.toEpochMillis(now);
+          const candidates = yield* getLimitRecoveryCandidates({
+            now,
+            autoSwitch,
+            autoResume: false,
+            snooze: false,
+          });
+          for (const candidate of candidates) {
+            const next = Math.max(
+              candidate.nextEligibleSwitchAt ?? 0,
+              candidate.snoozedUntil == null ? 0 : DateTime.toEpochMillis(candidate.snoozedUntil),
+            );
+            if (next > nowMs) wakes.push(next);
+          }
+        }
         return wakes.length === 0 ? null : Math.round(Math.min(...wakes));
       },
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),

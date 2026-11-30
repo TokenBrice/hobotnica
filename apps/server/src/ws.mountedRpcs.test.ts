@@ -101,6 +101,8 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "orchestration.forceStopThread",
   "orchestration.getNativeChildWork",
   "orchestration.getOlderSettledThreads",
+  "orchestration.getQuotaPools",
+  "orchestration.getQuotaSwitchOffer",
   "orchestration.getThreadFamily",
   "orchestration.getThreadSubagents",
   "orchestration.getTurnItem",
@@ -111,6 +113,7 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "orchestration.subscribeSubagentTelemetry",
   "orchestration.subscribeThread",
   "orchestration.subscribeWorktreeSetup",
+  "orchestration.switchQuotaAndContinue",
   "orchestration.worktreeSetup.cancel",
   "projectClone.cancel",
   "projectClone.start",
@@ -196,12 +199,12 @@ function makeMockHandle() {
 }
 
 describe("mounted WS RPC surface", () => {
-  it("mounts the exact set of 52 WS RPC tags", () => {
+  it("mounts the exact set of 55 WS RPC tags", () => {
     const serverTags = [...ServerWsRpcGroup.requests.keys()].toSorted();
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(52);
+    expect(serverTags).toHaveLength(55);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
@@ -230,6 +233,7 @@ describe("mounted WS RPC surface", () => {
       "prepared-run.progress",
       "prepared-run.release",
       "thread.auto-settle",
+      "thread.quota.switch",
       "delegated_task.request",
       "notification.delivery.accept",
       "provider-session.detach",
@@ -320,7 +324,7 @@ describe("mounted WS RPC surface", () => {
     ).toBe(true);
   });
 
-  it("rejects internal turn-cap continuation fields in the mounted public RPC payload", () => {
+  it("rejects internal continuation fields in the mounted public RPC payload", () => {
     const dispatchRpc = ServerWsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.dispatchCommand)!;
     const decode = Schema.decodeUnknownExit(dispatchRpc.payloadSchema);
     const message = {
@@ -335,6 +339,14 @@ describe("mounted WS RPC surface", () => {
       creationSource: "web",
     };
     expect(Exit.isSuccess(decode(message))).toBe(true);
+    expect(
+      Exit.isFailure(
+        decode({
+          ...message,
+          quotaSwitch: { recovery: { originalFailedRunId: "run-1" } },
+        }),
+      ),
+    ).toBe(true);
     expect(
       Exit.isFailure(
         decode({

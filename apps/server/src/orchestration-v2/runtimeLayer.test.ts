@@ -1,12 +1,15 @@
 import { PullRequestProviderError } from "@hobotnica/source-control-core/server/PullRequestProvider";
 import { PullRequestUnavailableError, SourceControlProviderKind } from "@hobotnica/contracts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import { effectiveQuotaPolicy } from "./QuotaRoutingService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { AdoptedWork } from "../provider/worker/AdoptedWork.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@hobotnica/shared/orchestrationV2Timeline";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
   type ApplicationStoredEvent,
@@ -24,6 +27,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2RuntimeRequest,
+  type ServerProvider,
   ProjectId,
   type PullRequestCheck,
   type PullRequestDetail,
@@ -39,6 +43,7 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@hobotnica/contracts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -166,6 +171,12 @@ const alternateProviderInstance = {
     instanceId: alternateInstanceId,
   },
 } satisfies ProviderInstance;
+const shadowInstanceId = ProviderInstanceId.make("codex_shadow");
+const shadowProviderInstance = {
+  ...providerInstance,
+  instanceId: shadowInstanceId,
+  orchestrationAdapter: { ...orchestrationAdapter, instanceId: shadowInstanceId },
+} satisfies ProviderInstance;
 const claudeInstanceId = ProviderInstanceId.make("claude_test");
 const claudeDriver = ProviderDriverKind.make("claudeAgent");
 const claudeProviderInstance = {
@@ -201,29 +212,25 @@ const antigravityProviderInstance = {
   },
 } satisfies ProviderInstance;
 
-const layerTestProviderInstanceRegistry = Layer.merge(
-  ModelManifest.layerTest,
-  Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-    getInstance: (instanceId) =>
-      Effect.succeed(
-        [
-          providerInstance,
-          alternateProviderInstance,
-          claudeProviderInstance,
-          antigravityProviderInstance,
-        ].find((instance) => instanceId === instance.instanceId),
-      ),
-    listInstances: Effect.succeed([
-      providerInstance,
-      alternateProviderInstance,
-      claudeProviderInstance,
-      antigravityProviderInstance,
-    ]),
-    listUnavailable: Effect.succeed([]),
-    streamChanges: Stream.empty,
-    subscribeChanges: Effect.never,
-  }),
-);
+const testProviderInstances = [
+  providerInstance,
+  alternateProviderInstance,
+  claudeProviderInstance,
+  antigravityProviderInstance,
+];
+const makeTestProviderInstanceRegistry = (instances: readonly ProviderInstance[]) =>
+  Layer.merge(
+    ModelManifest.layerTest,
+    Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+      getInstance: (instanceId) =>
+        Effect.succeed(instances.find((instance) => instanceId === instance.instanceId)),
+      listInstances: Effect.succeed(instances),
+      listUnavailable: Effect.succeed([]),
+      streamChanges: Stream.empty,
+      subscribeChanges: Effect.never,
+    }),
+  );
+const layerTestProviderInstanceRegistry = makeTestProviderInstanceRegistry(testProviderInstances);
 
 const watchedPullRequestDetail = (input: {
   readonly projectId: ProjectId;
@@ -337,26 +344,32 @@ const layerProjectionReplayTest = ProjectionReplay.layer.pipe(
   ),
 );
 
-const layerTest = Layer.mergeAll(
-  RuntimeLayer.layer,
-  layerProjectionReplayTest,
-  RuntimeLayer.layerEventSink,
-  ProjectStore.layer,
-  ProjectionStore.layer,
-  EffectOutbox.layer,
-  ThreadCommandExecutor.layer,
-).pipe(
-  Layer.provide(McpSessionRegistryTestkit.layer),
-  Layer.provide(McpProviderSessions.layer),
-  Layer.provideMerge(SqlitePersistence.layerMemory),
-  Layer.provide(layerVcsDriverRegistryTest),
-  Layer.provide(layerServerConfig),
-  Layer.provide(ServerSettings.layerTest()),
-  Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provide(layerGitWorkflowTest),
-  Layer.provide(layerProjectServiceTest),
-  Layer.provide(layerPlatformTest),
-);
+const makeLayerTest = (
+  settings = ServerSettings.layerTest(),
+  providers = layerTestProviderInstanceRegistry,
+) =>
+  Layer.mergeAll(
+    RuntimeLayer.layer,
+    layerProjectionReplayTest,
+    RuntimeLayer.layerEventSink,
+    ProjectStore.layer,
+    ProjectionStore.layer,
+    EffectOutbox.layer,
+    ThreadCommandExecutor.layer,
+  ).pipe(
+    Layer.provide(McpSessionRegistryTestkit.layer),
+    Layer.provide(McpProviderSessions.layer),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provide(layerVcsDriverRegistryTest),
+    Layer.provide(layerServerConfig),
+    Layer.provide(settings),
+    Layer.provide(providers),
+    Layer.provide(layerGitWorkflowTest),
+    Layer.provide(layerProjectServiceTest),
+    Layer.provide(layerPlatformTest),
+  );
+
+const layerTest = makeLayerTest();
 
 const layerResourceCleanupTest = ResourceCleanupService.layer.pipe(
   Layer.provide(
@@ -12517,6 +12530,582 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
   );
 });
 
+const quotaHandoffTarget = { ...modelSelection, instanceId: alternateInstanceId };
+const quotaNativeTarget = { ...modelSelection, instanceId: shadowInstanceId };
+const quotaSettings = ServerSettings.layerTest({
+  quotaFailoverMode: "same-driver",
+  providerInstances: {
+    [alternateInstanceId]: { driver },
+    [shadowInstanceId]: { driver },
+  },
+  quotaFailoverChains: {
+    [modelSelection.instanceId]: [quotaHandoffTarget, quotaNativeTarget],
+    [alternateInstanceId]: [modelSelection],
+  },
+});
+const quotaProviderSnapshots = [modelSelection, quotaHandoffTarget, quotaNativeTarget].map(
+  (selection, index): ServerProvider => ({
+    instanceId: selection.instanceId,
+    driver,
+    status: "ready",
+    enabled: true,
+    installed: true,
+    version: null,
+    auth: { status: "authenticated" },
+    checkedAt: "2026-08-01T00:00:00.000Z",
+    models: [{ slug: selection.model, name: selection.model, isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+    supportedRuntimeModes: ["full-access", "approval-required"],
+    ...(index === 2
+      ? {}
+      : {
+          usageLimits: {
+            checkedAt: "2026-08-01T00:00:00.000Z",
+            windows: [
+              {
+                id: "session",
+                kind: "session",
+                label: "Session",
+                usedPercent: index === 0 ? 100 : 0,
+              },
+            ],
+          },
+        }),
+  }),
+);
+const QuotaProviderAccepts = Context.Reference<
+  (input: ProviderAdapter.ProviderAdapterV2TurnInput) => Effect.Effect<void>
+>("test/QuotaProviderAccepts", {
+  defaultValue: () => () => Effect.die("Unexpected provider start"),
+});
+
+const quotaAdapters = [...testProviderInstances, shadowProviderInstance].map(
+  (instance): ProviderInstance => {
+    const instanceId = instance.instanceId;
+    if (instanceId !== alternateInstanceId && instanceId !== shadowInstanceId) return instance;
+    return {
+      ...instance,
+      orchestrationAdapter: {
+        ...orchestrationAdapter,
+        instanceId,
+        openSession: (input) =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            const accept = yield* QuotaProviderAccepts;
+            return {
+              instanceId,
+              driver,
+              providerSessionId: input.providerSessionId,
+              providerSession: {
+                id: input.providerSessionId,
+                driver,
+                providerInstanceId: instanceId,
+                status: "ready",
+                cwd: input.runtimePolicy.cwd ?? process.cwd(),
+                model: modelSelection.model,
+                capabilities: CodexProviderCapabilitiesV2,
+                createdAt: now,
+                updatedAt: now,
+                lastError: null,
+              },
+              events: Stream.never,
+              ensureThread: ({ existingProviderThread }) =>
+                Effect.succeed({
+                  ...existingProviderThread!,
+                  nativeThreadRef: existingProviderThread?.nativeThreadRef ?? {
+                    driver,
+                    nativeId: "created-quota-thread",
+                    strength: "strong",
+                  },
+                  status: "idle",
+                  updatedAt: now,
+                }),
+              resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+              startTurn: accept,
+              steerTurn: () => Effect.void,
+              interruptTurn: () => Effect.void,
+              respondToRuntimeRequest: () => Effect.void,
+              readThreadSnapshot: () => Effect.die("unused"),
+              rollbackThread: () => Effect.die("unused"),
+              forkThread: () => Effect.die("unused"),
+            };
+          }),
+      },
+    };
+  },
+);
+
+const layerQuotaTest = makeLayerTest(
+  quotaSettings,
+  makeTestProviderInstanceRegistry(quotaAdapters),
+).pipe(
+  Layer.provide(
+    Layer.mock(ProviderRegistry.ProviderRegistry)({
+      getProviders: Effect.succeed(quotaProviderSnapshots),
+      runtimeModeLimits: () => Effect.succeed([]),
+    }),
+  ),
+);
+
+describe("mid-thread quota switch", () => {
+  const setupLimitedThread = Effect.fnUntraced(function* (key: string, reset: boolean) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make(`quota-failover:${key}`);
+    const projectId = ProjectId.make(`${threadId}:project`);
+    const now = yield* DateTime.now;
+    const cwd = process.cwd();
+    const resetAt = reset ? DateTime.formatIso(DateTime.add(now, { seconds: 5 })) : undefined;
+    const outputSchema = { type: "object", properties: { answer: { type: "string" } } };
+    yield* seedProject({
+      projectId,
+      workspaceRoot: cwd,
+      title: "Quota failover",
+      defaultModelSelection: modelSelection,
+      createdAt: DateTime.formatIso(now),
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId,
+      title: "Quota failover",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: cwd,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const send = (key: string, queue: boolean) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${threadId}:${key}`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:${key}`),
+        text: key,
+        attachments: [],
+        ...(queue ? { modelSelection: quotaHandoffTarget } : { outputSchema }),
+        dispatchMode: { type: queue ? "queue_after_active" : "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    yield* send("initial request", false);
+    yield* send("queued request", true);
+    const { runs, attempts, providerThreads } = yield* orchestrator.getThreadProjection(threadId);
+    const source = runs[0]!;
+    const providerThread = providerThreads.find(({ id }) => id === source.providerThreadId)!;
+    const attempt = attempts.find(({ id }) => id === source.activeAttemptId)!;
+    const initialEffect = Option.getOrThrow(yield* outbox.claimNext({ workerId: threadId }));
+    assert.deepEqual(initialEffect.request, { type: "provider-turn.start", runId: source.id });
+    yield* outbox.succeed({ effectId: initialEffect.id, workerId: threadId });
+    const fail = (run: OrchestrationV2Run, resetAt?: string) =>
+      Effect.gen(function* () {
+        const at = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${run.id}:quota-error`),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: at,
+              payload: {
+                id: TurnItemId.make(`${run.id}:quota-error`),
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                providerThreadId: run.providerThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 0,
+                status: "failed",
+                title: "Usage limit",
+                startedAt: at,
+                completedAt: at,
+                updatedAt: at,
+                type: "error",
+                failure: {
+                  class: "usage_limit",
+                  code: "usage_limit",
+                  message: "Plan limit reached.",
+                  retryable: null,
+                  ...(resetAt === undefined ? {} : { resetAt }),
+                },
+              },
+            },
+            {
+              id: EventId.make(`${run.id}:quota-failed`),
+              type: "run.updated",
+              threadId,
+              occurredAt: at,
+              payload: {
+                ...run,
+                status: "failed",
+                startedAt: run.startedAt ?? at,
+                completedAt: at,
+              },
+            },
+          ],
+        });
+      });
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:native`),
+          type: "provider-thread.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            ...providerThread,
+            nativeThreadRef: { driver, nativeId: `${threadId}:native`, strength: "strong" },
+            status: "active",
+          },
+        },
+        {
+          id: EventId.make(`${threadId}:attempt`),
+          type: "run-attempt.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            ...attempt,
+            status: "failed",
+            startedAt: now,
+            completedAt: now,
+            ...(key === "unknown policy"
+              ? {}
+              : {
+                  quotaPolicyAtStart: effectiveQuotaPolicy({
+                    cwd,
+                    runtimeMode: "full-access",
+                    interactionMode: "default",
+                  })!,
+                }),
+          },
+        },
+      ],
+    });
+    yield* fail(source, resetAt);
+    const candidate = () =>
+      Effect.gen(function* () {
+        const rows = yield* projections.getLimitRecoveryCandidates({
+          now: yield* DateTime.now,
+          autoSwitch: true,
+          autoResume: true,
+          snooze: false,
+        });
+        return rows.find(({ id }) => id === threadId)!;
+      });
+    return {
+      orchestrator,
+      outbox,
+      eventSink,
+      projections,
+      threadId,
+      now,
+      resetAt,
+      source,
+      providerThread,
+      candidate,
+      fail,
+      outputSchema,
+    };
+  });
+
+  it.effect.each(["handoff", "native"] as const)(
+    "commits one %s, then reconciles a claimed provider start",
+    (kind) =>
+      Effect.gen(function* () {
+        const { orchestrator, outbox, threadId, now, source, candidate, outputSchema } =
+          yield* setupLimitedThread(kind, false);
+        const target = kind === "native" ? quotaNativeTarget : quotaHandoffTarget;
+        const observed = yield* candidate();
+        assert.isNull(observed.usageLimitResetAt);
+        const offer = yield* orchestrator.getQuotaSwitchOffer(threadId);
+        assert.deepEqual(
+          offer?.targets.map(({ quota, selection }) => [quota, selection]),
+          [
+            ["confirmed", quotaHandoffTarget],
+            ["unknown", quotaNativeTarget],
+          ],
+        );
+        const input = {
+          commandId: CommandId.make(`${threadId}:switch`),
+          threadId,
+          expectedRunId: source.id,
+          target,
+        };
+        const result =
+          kind === "native"
+            ? yield* orchestrator.switchQuotaAndContinue(input)
+            : {
+                status: (yield* orchestrator.autoSwitchLimitRecovery(observed))
+                  ? "accepted"
+                  : "stale-offer",
+              };
+        assert.equal(result.status, "accepted");
+        if (kind === "native") {
+          assert.deepEqual(yield* orchestrator.switchQuotaAndContinue(input), result);
+        }
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const run = after.runs.at(-1)!;
+        assert.equal(run.status, "starting");
+        assert.deepEqual(run.outputSchema, outputSchema);
+        assert.equal(run.usageLimitContinuationOfRunId, source.id);
+        assert.deepEqual(run.quotaRecovery?.visitedSelections, [source.modelSelection, target]);
+        assert.equal(run.quotaRecovery?.originalFailedRunId, source.id);
+        assert.equal(run.quotaRecovery?.nextEligibleSwitchAt, DateTime.toEpochMillis(now) + 30_000);
+        assert.isNull(after.thread.limitRecovery);
+        assert.equal(after.runs[1]?.status, "queued");
+        assert.equal(after.turnItems.filter((item) => item.title === "Quota failover").length, 1);
+        assert.equal(run.providerThreadId === source.providerThreadId, kind === "native");
+        assert.equal(run.contextHandoffId === null, kind === "native");
+        const providerThread = after.providerThreads.find(({ id }) => id === run.providerThreadId)!;
+        const providerAccepted = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2TurnInput>();
+        const calls = yield* Ref.make(0);
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const providerCall = yield* Effect.forkChild(
+          worker
+            .runOnce()
+            .pipe(
+              Effect.provideService(QuotaProviderAccepts, (turn) =>
+                Ref.update(calls, (count) => count + 1).pipe(
+                  Effect.andThen(Deferred.succeed(providerAccepted, turn)),
+                  Effect.andThen(Effect.never),
+                ),
+              ),
+            ),
+        );
+        const delivered = yield* Effect.raceFirst(
+          Deferred.await(providerAccepted),
+          Fiber.join(providerCall).pipe(
+            Effect.andThen(Effect.die("Start worker exited before provider acceptance")),
+          ),
+        );
+        assert.equal(delivered.runId, run.id);
+        assert.include(delivered.message.text, "Continue where you left off.");
+        assert.equal(
+          delivered.providerThread.nativeThreadRef?.nativeId,
+          kind === "native" ? `${threadId}:native` : "created-quota-thread",
+        );
+        const effectId = `effect:${kind === "native" ? input.commandId : `limit-switch:${source.id}:${JSON.stringify([target.instanceId, target.model, []])}`}:provider-turn.start:${run.id}`;
+        assert.equal(Option.getOrThrow(yield* outbox.get(effectId)).status, "running");
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup").pipe(
+          kind === "native"
+            ? Effect.provideService(
+                AdoptedWork,
+                new Map([
+                  [
+                    threadId,
+                    {
+                      providerSessionId: providerThread.providerSessionId!,
+                      startedRunIds: new Set([run.id]),
+                      writtenResponses: new Set(),
+                    },
+                  ],
+                ]),
+              )
+            : (effect) => effect,
+        );
+        const effect = Option.getOrThrow(yield* outbox.get(effectId));
+        assert.equal(effect.status, kind === "native" ? "succeeded" : "cancelled");
+        const recovered = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(recovered.runs.at(-1)?.status, kind === "native" ? "running" : "interrupted");
+        assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: threadId })));
+        assert.equal(recovered.runs.length, after.runs.length);
+        assert.isFalse(yield* worker.runOnce());
+        assert.equal(yield* Ref.get(calls), 1);
+        yield* Fiber.interrupt(providerCall);
+      }).pipe(Effect.provide(layerQuotaTest)),
+  );
+
+  it.effect("wakes at the persisted cooldown and skips a previously blocked account", () =>
+    Effect.gen(function* () {
+      const { orchestrator, outbox, threadId, now, source, projections, candidate, fail } =
+        yield* setupLimitedThread("cooldown", false);
+      assert.isTrue(yield* orchestrator.autoSwitchLimitRecovery(yield* candidate()));
+      const continuation = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+      const claim = Option.getOrThrow(yield* outbox.claimNext({ workerId: threadId }));
+      yield* outbox.succeed({ effectId: claim.id, workerId: threadId });
+      const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+      yield* fail(continuation, resetAt);
+      assert.equal(
+        yield* projections.getLimitRecoveryWakeAt(now),
+        DateTime.toEpochMillis(now) + 30_000,
+      );
+      assert.isFalse(yield* orchestrator.autoSwitchLimitRecovery(yield* candidate()));
+      yield* TestClock.adjust("30 seconds");
+      assert.isNull(yield* orchestrator.getQuotaSwitchOffer(threadId));
+      const arm = limitRecoveryCommand(
+        yield* candidate(),
+        true,
+        DateTime.toEpochMillis(yield* DateTime.now),
+      );
+      assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+      yield* orchestrator.autoArmLimitRecovery({
+        commandId: arm.commandId,
+        threadId,
+        limitRecovery: arm.limitRecovery,
+      });
+      yield* TestClock.adjust("30 seconds");
+      const timer = limitRecoveryCommand(
+        yield* candidate(),
+        true,
+        DateTime.toEpochMillis(yield* DateTime.now),
+      );
+      assert(timer?.type === "message.dispatch");
+      yield* orchestrator.dispatch(timer);
+      yield* orchestrator.dispatch(timer);
+      const resumed = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+      assert.deepEqual(resumed.quotaRecovery, continuation.quotaRecovery);
+      assert.equal(resumed.quotaRecovery?.originalFailedRunId, source.id);
+      assert.equal(resumed.usageLimitContinuationOfRunId, continuation.id);
+    }).pipe(Effect.provide(layerQuotaTest)),
+  );
+
+  it.effect("serializes the owner's click, a due timer and the automatic worker", () =>
+    Effect.gen(function* () {
+      const { orchestrator, threadId, source, now, candidate } = yield* setupLimitedThread(
+        "race",
+        true,
+      );
+      const initial = yield* candidate();
+      const arm = limitRecoveryCommand(initial, true, DateTime.toEpochMillis(now));
+      assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+      yield* orchestrator.autoArmLimitRecovery({
+        commandId: arm.commandId,
+        threadId,
+        limitRecovery: arm.limitRecovery,
+      });
+      yield* TestClock.adjust("5 seconds");
+      const armed = yield* candidate();
+      const timer = limitRecoveryCommand(armed, true, DateTime.toEpochMillis(yield* DateTime.now));
+      assert(timer?.type === "message.dispatch");
+      const manual = {
+        commandId: CommandId.make(`${threadId}:manual`),
+        threadId,
+        expectedRunId: source.id,
+        target: quotaHandoffTarget,
+      };
+      const outcomes = yield* Effect.all(
+        [
+          orchestrator.switchQuotaAndContinue(manual),
+          orchestrator.autoSwitchLimitRecovery(armed),
+          orchestrator.dispatch(timer),
+        ],
+        { concurrency: "unbounded" },
+      );
+      assert.isFalse(outcomes[0].status === "accepted" && outcomes[1]);
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        after.runs.filter((run) => run.usageLimitContinuationOfRunId === source.id).length,
+        1,
+      );
+      assert.equal(after.runs[1]?.status, "queued");
+      assert.equal(
+        after.turnItems.filter((item) => item.title === "Quota failover").length,
+        after.runs.at(-1)?.quotaSwitch === true ? 1 : 0,
+      );
+    }).pipe(Effect.provide(layerQuotaTest)),
+  );
+
+  it.effect.each([
+    "stop",
+    "delete",
+    "selection",
+    "approval",
+    "background",
+    "unknown policy",
+    "policy changed",
+  ] as const)("refuses a stale or unsafe automatic switch after %s", (reason) =>
+    Effect.gen(function* () {
+      const { orchestrator, threadId, source, now, eventSink, providerThread, candidate } =
+        yield* setupLimitedThread(reason, false);
+      const observed = yield* candidate();
+      const commandId = CommandId.make(`${threadId}:mutation`);
+      if (reason === "stop") {
+        yield* orchestrator.dispatch({ type: "thread.stop", commandId, threadId });
+      } else if (reason === "delete") {
+        yield* orchestrator.dispatch({ type: "thread.delete", commandId, threadId });
+      } else if (reason === "selection") {
+        yield* orchestrator.dispatch({
+          type: "thread.model-selection.set",
+          commandId,
+          threadId,
+          modelSelection: quotaNativeTarget,
+        });
+      } else if (reason === "policy changed") {
+        yield* orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId,
+          threadId,
+          runtimeMode: "approval-required",
+        });
+      } else if (reason === "approval") {
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:approval`),
+              threadId,
+              occurredAt: now,
+              type: "runtime-request.updated",
+              payload: {
+                id: RuntimeRequestId.make(`${threadId}:approval`),
+                nodeId: source.rootNodeId!,
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "command",
+                status: "pending",
+                createdAt: now,
+                resolvedAt: null,
+                responseCapability: {
+                  type: "live",
+                  providerSessionId: providerThread.providerSessionId!,
+                },
+              },
+            },
+          ],
+        });
+      } else if (reason === "background") {
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:background`),
+              threadId,
+              occurredAt: now,
+              type: "provider-thread.updated",
+              payload: {
+                ...providerThread,
+                pendingBackgroundTasks: [{ taskId: "background", kind: "command" }],
+              },
+            },
+          ],
+        });
+      }
+      assert.isFalse(yield* orchestrator.autoSwitchLimitRecovery(observed));
+      const manual = yield* orchestrator.getQuotaSwitchOffer(threadId);
+      const result = yield* orchestrator.switchQuotaAndContinue({
+        commandId: CommandId.make(`${threadId}:manual`),
+        threadId,
+        expectedRunId: source.id,
+        target: quotaHandoffTarget,
+      });
+      if (reason === "unknown policy" || reason === "policy changed") {
+        assert.isNotNull(manual);
+        assert.equal(result.status, "accepted");
+      } else {
+        assert.isNull(manual);
+        assert.equal(result.status, "stale-offer");
+      }
+    }).pipe(Effect.provide(layerQuotaTest)),
+  );
+});
+
 it.layer(layerTest)("usage-limit recovery", (it) => {
   it.effect.each(["interrupted", "usage_limit"] as const)(
     "manually resumes an %s run ahead of its queued message only once",
@@ -13274,16 +13863,12 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           true,
           DateTime.toEpochMillis(yield* DateTime.now),
         );
-        if (scenario === "resume-started") assert.isNull(retry);
-        else assert(retry?.type === "message.dispatch");
-        if (scenario === "resume") {
-          assert.notEqual(retry!.commandId, resume!.commandId);
-        } else {
-          assert.equal(
-            restartedShell.limitRecovery?.requestId,
-            after.thread.limitRecovery?.requestId,
-          );
-        }
+        if (scenario === "resume-untagged") assert(retry?.type === "message.dispatch");
+        else assert.isNull(retry);
+        assert.equal(
+          restartedShell.limitRecovery?.requestId,
+          after.thread.limitRecovery?.requestId,
+        );
         if (retry !== null) {
           yield* orchestrator.dispatch(retry);
           yield* orchestrator.dispatch(retry);
@@ -13308,7 +13893,14 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         );
         assert.deepEqual(
           resumed.runs.map((row) => row.status),
-          scenario === "resume" ? ["failed", "cancelled", "starting"] : ["failed", "cancelled"],
+          [
+            "failed",
+            scenario === "resume"
+              ? "starting"
+              : scenario === "resume-started"
+                ? "interrupted"
+                : "cancelled",
+          ],
         );
       }
       assert.lengthOf(

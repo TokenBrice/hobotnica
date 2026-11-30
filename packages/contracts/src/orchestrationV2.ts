@@ -56,6 +56,7 @@ import {
   OrchestrationSearchThreadsResult,
 } from "./threadSearch.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ProviderOptionSelections } from "./model.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -546,6 +547,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  quotaSelectionRevision: Schema.optional(CommandId),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -827,6 +829,13 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+const QuotaRecoveryChain = Schema.Struct({
+  originalFailedRunId: RunId,
+  visitedSelections: Schema.Array(ModelSelection),
+  visitedBuckets: Schema.Array(Schema.String),
+  nextEligibleSwitchAt: Schema.Number,
+});
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -851,6 +860,9 @@ export const OrchestrationV2Run = Schema.Struct({
   restartContinuationOfRunId: Schema.optional(RunId),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
+  quotaRecovery: Schema.optional(QuotaRecoveryChain),
+  quotaSwitch: Schema.optional(Schema.Literal(true)),
+  requiredQuotaPolicy: Schema.optional(Schema.String),
   delegatedTaskId: Schema.optional(NodeId),
   turnLimitContinuationOfRunId: Schema.optionalKey(RunId),
   requiredNativeSessionId: Schema.optionalKey(TrimmedNonEmptyString),
@@ -915,6 +927,8 @@ export const OrchestrationV2RunAttempt = Schema.Struct({
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   /** The thread's modes when this attempt's turn started. A later change reaches only the next turn. */
   startedModes: Schema.optional(DelegatedTaskContinuationModes),
+  quotaPolicyAtStart: Schema.optional(Schema.String),
+  quotaSelectionRevision: Schema.optional(CommandId),
 });
 export type OrchestrationV2RunAttempt = typeof OrchestrationV2RunAttempt.Type;
 
@@ -3667,6 +3681,7 @@ const PublicMessageDispatchCommandFields = {
 const PublicMessageDispatchCommand = Schema.Struct({
   ...PublicMessageDispatchCommandFields,
   turnLimitContinuation: Schema.optionalKey(Schema.Never),
+  quotaSwitch: Schema.optionalKey(Schema.Never),
 });
 
 const MessageDispatchCommand = Schema.Struct({
@@ -3677,6 +3692,12 @@ const MessageDispatchCommand = Schema.Struct({
 
 const InternalMessageDispatchCommand = Schema.Struct({
   ...MessageDispatchCommand.fields,
+  quotaSwitch: Schema.optionalKey(
+    Schema.Struct({
+      recovery: QuotaRecoveryChain,
+      requiredPolicy: Schema.optionalKey(Schema.String),
+    }),
+  ),
   turnLimitContinuation: Schema.optionalKey(
     Schema.Struct({
       taskId: NodeId,
@@ -4119,9 +4140,30 @@ export const OrchestrationV2Command = Schema.Union([
 ]);
 export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
+const QuotaModelSelection = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString,
+  options: Schema.optionalKey(Schema.toType(ProviderOptionSelections)),
+});
+
+export const QuotaSwitchInput = Schema.Struct({
+  commandId: CommandId,
+  threadId: ThreadId,
+  expectedRunId: RunId,
+  target: QuotaModelSelection,
+});
+export type QuotaSwitchInput = typeof QuotaSwitchInput.Type;
+
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
   InternalMessageDispatchCommand,
+  Schema.Struct({
+    type: Schema.Literal("thread.quota.switch"),
+    ...QuotaSwitchInput.fields,
+    observedSourceSelection: Schema.optionalKey(ModelSelection),
+    recoveryGeneration: Schema.optionalKey(CommandId),
+    selectionRevision: Schema.optionalKey(CommandId),
+  }),
   Schema.Struct({
     type: Schema.Literal("wave.request"),
     commandId: CommandId,
@@ -4410,6 +4452,9 @@ export type OrchestrationV2ServerCommand = OrchestrationV2Command | Orchestratio
 
 export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
+  getQuotaSwitchOffer: "orchestration.getQuotaSwitchOffer",
+  switchQuotaAndContinue: "orchestration.switchQuotaAndContinue",
+  getQuotaPools: "orchestration.getQuotaPools",
   searchThreads: "orchestration.searchThreads",
   getThreadFamily: "orchestration.getThreadFamily",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
@@ -5081,7 +5126,44 @@ export class OrchestrationV2SearchThreadError extends Schema.TaggedError<Orchest
   }
 }
 
+export const QuotaSwitchOffer = Schema.NullOr(
+  Schema.Struct({
+    expectedRunId: RunId,
+    sourceSelection: QuotaModelSelection,
+    targets: Schema.Array(
+      Schema.Struct({
+        selection: QuotaModelSelection,
+        quota: Schema.Literals(["confirmed", "unknown"]),
+      }),
+    ),
+  }),
+);
+export type QuotaSwitchOffer = typeof QuotaSwitchOffer.Type;
+
+export const QuotaSwitchResult = Schema.Struct({
+  status: Schema.Literals(["accepted", "stale-offer"]),
+});
+export type QuotaSwitchResult = typeof QuotaSwitchResult.Type;
+
+export const QuotaPoolAggregates = Schema.Array(
+  Schema.Struct({
+    driver: Schema.String,
+    reportingAccounts: Schema.Array(Schema.String),
+    windows: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        label: Schema.String,
+        remainingPercent: Schema.Number,
+        nextResetAt: Schema.NullOr(Schema.Number),
+      }),
+    ),
+  }),
+);
+
 export const OrchestrationV2RpcSchemas = {
+  getQuotaSwitchOffer: { input: Schema.Struct({ threadId: ThreadId }), output: QuotaSwitchOffer },
+  switchQuotaAndContinue: { input: QuotaSwitchInput, output: QuotaSwitchResult },
+  getQuotaPools: { input: Schema.Struct({}), output: QuotaPoolAggregates },
   dispatchCommand: {
     input: PublicOrchestrationV2Command,
     output: OrchestrationV2DispatchCommandResult,

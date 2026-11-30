@@ -246,8 +246,8 @@ function makeTelemetryEntry(
   };
 }
 
-function setInputValue(input: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set;
   setter?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -292,6 +292,65 @@ describe("SettingsModal", () => {
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     vi.restoreAllMocks();
+  });
+
+  it("edits quota preferences and keeps reporting accounts separate from routable pools", async () => {
+    const settings = makeSettings({ quotaAccountPools: { existing: ["codex"] } });
+    const getQuotaPools = vi.fn().mockResolvedValue([
+      {
+        driver: "codex",
+        reportingAccounts: ["Usage report only"],
+        windows: [{ id: "weekly", label: "Weekly", remainingPercent: 62, nextResetAt: null }],
+      },
+    ]);
+    const updateSettings = vi.fn().mockResolvedValue(settings);
+    useCockpitStore.setState({ settings, getQuotaPools, updateSettings });
+    await act(async () => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+    expect(container.textContent).toContain("Quotas & Failover");
+    expect(container.textContent).toContain("Reporting accounts");
+    expect(container.textContent).toContain("Usage report only");
+    expect(container.querySelector('[aria-label="Weekly: 62% remaining"]')).not.toBeNull();
+    const chains = container.querySelector<HTMLTextAreaElement>(
+      '[aria-describedby="quota-chain-hint"]',
+    )!;
+    const pools = container.querySelector<HTMLTextAreaElement>(
+      '[aria-describedby="quota-pool-hint"]',
+    )!;
+    expect(JSON.parse(pools.value)).toEqual({ existing: ["codex"] });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("#quota-auto-resume")!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("#quota-snooze")!.click();
+    });
+    const mode = Array.from(container.querySelectorAll("select")).find(
+      (select) => select.selectedOptions[0]?.textContent === "Manual only",
+    )!;
+    await act(async () => {
+      setSelectValue(mode, "same-driver");
+    });
+    const nextPools = { backup: ["codex", "codex-personal"] };
+    const nextChains = {
+      codex: [
+        { poolId: "backup", model: "gpt-5.4" },
+        { instanceId: "codex-personal", model: "gpt-5.5" },
+      ],
+    };
+    act(() => {
+      setInputValue(chains, JSON.stringify(nextChains));
+      setInputValue(pools, JSON.stringify(nextPools));
+    });
+    await act(async () => {
+      findButtonByText(container, "Save routing")!.click();
+    });
+    expect(updateSettings.mock.calls.map(([input]) => input.patch)).toEqual([
+      { autoResumeLimitedThreads: true },
+      { snoozeLimitedThreads: true },
+      { quotaFailoverMode: "same-driver" },
+      { quotaFailoverChains: nextChains, quotaAccountPools: nextPools },
+    ]);
   });
 
   it("renders all 4 tabs, switches cleanly, and subscribes/unsubscribes Antigravity auth on tab switch and close", () => {

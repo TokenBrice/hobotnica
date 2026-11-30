@@ -501,6 +501,8 @@ export interface ThreadManagementServiceShape {
    * Kills the thread's agent for a provider that no longer responds, then ends
    * its turn as interrupted. Never kills a process other working threads share.
    */
+  readonly getQuotaSwitchOffer: Orchestrator.OrchestratorV2Shape["getQuotaSwitchOffer"];
+  readonly switchQuotaAndContinue: Orchestrator.OrchestratorV2Shape["switchQuotaAndContinue"];
   readonly forceStopThread: (
     input: OrchestrationV2ForceStopThreadInput,
   ) => Effect.Effect<OrchestrationV2ForceStopThreadResult, OrchestrationV2ForceStopThreadError>;
@@ -1890,6 +1892,8 @@ const make = Effect.gen(function* () {
     interruptThread,
     stopDelegatedTasks,
     stopWorkflow,
+    getQuotaSwitchOffer: orchestrator.getQuotaSwitchOffer,
+    switchQuotaAndContinue: orchestrator.switchQuotaAndContinue,
     forceStopThread,
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,

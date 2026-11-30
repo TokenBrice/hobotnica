@@ -1,17 +1,37 @@
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { useMemo } from "react";
 
-import { selectProviderQuotaWindows } from "../state/providerOptions.ts";
+import { selectProviderQuotaWindows, type QuotaMicroBarWindow } from "../state/providerOptions.ts";
 
 export interface QuotaMicroBarsProps {
-  readonly provider: WireProviderStatus | null;
+  readonly provider?: WireProviderStatus | null;
+  readonly windows?: ReadonlyArray<
+    Pick<
+      QuotaMicroBarWindow,
+      | "id"
+      | "label"
+      | "shortLabel"
+      | "remainingPercent"
+      | "resetCountdown"
+      | "isWarning"
+      | "paceTickRatio"
+    >
+  >;
   readonly layout?: "inline" | "stacked" | undefined;
   readonly className?: string | undefined;
 }
 
-export function QuotaMicroBars({ provider, layout = "inline", className }: QuotaMicroBarsProps) {
+export function QuotaMicroBars({
+  provider = null,
+  windows,
+  layout = "inline",
+  className,
+}: QuotaMicroBarsProps) {
   // Recomputes when provider status updates; avoids wall-clock polling loops.
-  const evaluations = useMemo(() => selectProviderQuotaWindows(provider), [provider]);
+  const evaluations = useMemo(
+    () => windows ?? selectProviderQuotaWindows(provider),
+    [provider, windows],
+  );
 
   if (evaluations.length === 0) return null;
 
@@ -37,7 +57,7 @@ export function QuotaMicroBars({ provider, layout = "inline", className }: Quota
             className={`flex items-center gap-2 text-2xs ${isStacked ? "w-full" : ""}`}
           >
             <span
-              className={`shrink-0 font-mono text-[var(--ink-muted)] ${isStacked ? "w-5" : ""}`}
+              className={`shrink-0 font-mono text-[var(--ink-muted)] ${isStacked && windows === undefined ? "w-5" : ""}`}
             >
               {win.shortLabel}
             </span>
