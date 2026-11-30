@@ -6,6 +6,7 @@ import * as NodeSqlite from "node:sqlite";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -347,7 +348,7 @@ it.live(
             pid: child.pid,
             port: Number(new NodeURL.URL(origin).port),
             origin,
-            startedAt: "2026-06-20T12:00:00.000Z",
+            startedAt: DateTime.formatIso(yield* DateTime.now),
           }),
         );
         return child;

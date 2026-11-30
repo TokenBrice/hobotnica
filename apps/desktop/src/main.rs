@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::webview::NewWindowResponse;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
@@ -60,7 +60,6 @@ fn desktop_background(_home: &Path) -> tauri::window::Color {
 }
 
 const APP_TITLE: &str = "Hobotnica";
-const NONCE_RETRY_DELAY: Duration = Duration::from_secs(30);
 const READINESS_TIMEOUT: Duration = Duration::from_millis(300);
 #[cfg(target_os = "linux")]
 const RESUME_ARG: &str = "--resume-after-upgrade";
@@ -181,55 +180,51 @@ fn release_before_relaunch<R: tauri::Runtime>(
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ServerRuntimeRecord {
-    pid: u32,
-    started_at: String,
-    origin: String,
-    dev_url: Option<String>,
-}
-
-fn server_boot(config: &DesktopConfig, env: &EnvSnapshot) -> Option<(u32, String)> {
-    ["userdata", "dev"].iter().find_map(|dir| {
-        let path = config.hobotnica_home.join(dir).join("server-runtime.json");
-        let home = Path::new(env.home.as_deref()?);
-        config::reject_stock_t3_path("server runtime record", &path, home).ok()?;
-        if !fs::symlink_metadata(&path).ok()?.is_file() {
-            return None;
-        }
-        let record: ServerRuntimeRecord =
-            serde_json::from_reader(fs::File::open(path).ok()?.take(64 * 1024)).ok()?;
-        let origin = Url::parse(record.dev_url.as_deref().unwrap_or(&record.origin)).ok()?;
-        config::is_same_server_origin(&origin, &config.base_url, false)
-            .then_some((record.pid, record.started_at))
-    })
-}
-
 #[derive(Default)]
 struct ServerRecovery {
     had_readiness: bool,
     lost_readiness: bool,
     boot: Option<(u32, String)>,
+    last_probe_boot: Option<(u32, String)>,
 }
 
 impl ServerRecovery {
-    fn observe(&mut self, ready: bool, boot: Option<(u32, String)>) -> bool {
-        if !ready {
-            self.lost_readiness = self.had_readiness;
-            return false;
+    fn probe(
+        &mut self,
+        https: bool,
+        force: bool,
+        boot: Option<&(u32, String)>,
+        check: impl FnOnce() -> bool,
+    ) -> bool {
+        if https
+            && !force
+            && self.had_readiness
+            && !self.lost_readiness
+            && (self.boot.is_none() || boot.is_some())
+            && self.last_probe_boot.as_ref() == boot
+        {
+            return true;
         }
-        self.had_readiness = true;
-        let recovered = std::mem::take(&mut self.lost_readiness);
-        let restarted = match (&self.boot, &boot) {
+        self.last_probe_boot = boot.cloned();
+        check()
+    }
+
+    fn restarted(&self, boot: Option<&(u32, String)>) -> bool {
+        match (&self.boot, boot) {
             (Some(old), Some(new)) => old != new,
             (Some(_), None) => false,
-            (None, _) => recovered,
-        };
-        if boot.is_some() {
-            self.boot = boot;
+            (None, _) => self.lost_readiness,
         }
-        restarted
+    }
+
+    fn observe(&mut self, ready: bool, boot: Option<(u32, String)>) {
+        self.lost_readiness = self.had_readiness && !ready;
+        if ready {
+            self.had_readiness = true;
+            if boot.is_some() {
+                self.boot = boot;
+            }
+        }
     }
 }
 
@@ -237,7 +232,6 @@ struct LaunchRecovery {
     config: DesktopConfig,
     env: EnvSnapshot,
     initial_launch: Mutex<Option<Url>>,
-    next_mint: Mutex<Option<Instant>>,
     server: Mutex<ServerRecovery>,
     pending: AtomicBool,
     #[cfg(target_os = "linux")]
@@ -274,61 +268,57 @@ impl LaunchRecovery {
         let window = window.clone();
         let recovery = Arc::clone(self);
         tauri::async_runtime::spawn_blocking(move || {
-            let ready = if local {
-                recovery
-                    .config
-                    .is_server_ready(&recovery.env, READINESS_TIMEOUT)
+            let https = recovery.config.base_url.scheme() == "https";
+            let runtime = monitor.then(|| recovery.config.server_runtime()).flatten();
+            let boot = runtime.as_ref().map(config::LocalRuntime::boot);
+            let mut server = recovery.server.lock().unwrap();
+            let ready = if local || https {
+                server.probe(https, recovering || manual, boot.as_ref(), || {
+                    recovery
+                        .config
+                        .is_server_ready(&recovery.env, READINESS_TIMEOUT)
+                })
             } else {
                 manual || current.as_ref().is_none_or(is_connecting_fallback)
             };
-            let restarted = local
-                && recovery.server.lock().unwrap().observe(
-                    ready,
-                    if ready {
-                        server_boot(&recovery.config, &recovery.env)
-                    } else {
-                        None
-                    },
-                );
+            let restarted = monitor && ready && server.restarted(boot.as_ref());
             if !recovering && !restarted {
+                if monitor {
+                    server.observe(
+                        ready
+                            && (!recovery.config.requires_local_auth(&recovery.env)
+                                || boot.is_some()),
+                        boot,
+                    );
+                }
                 recovery.pending.store(false, Ordering::Release);
                 return;
             }
-            if restarted {
-                recovery.initial_launch.lock().unwrap().take();
-                recovery.next_mint.lock().unwrap().take();
+            let launch = ready
+                .then(|| {
+                    let mut initial_launch = recovery.initial_launch.lock().unwrap();
+                    if restarted {
+                        initial_launch.take();
+                    }
+                    recovery.config.verified_launch(
+                        &recovery.env,
+                        runtime.as_ref(),
+                        initial_launch.as_ref(),
+                    )
+                })
+                .flatten();
+            if monitor {
+                server.observe(launch.is_some(), boot);
             }
+            drop(server);
             #[cfg(target_os = "linux")]
-            let replacement = if restarted {
+            let replacement = if restarted && launch.is_some() {
                 recovery
                     .env
                     .home
                     .as_deref()
                     .map(Path::new)
                     .and_then(replacement_binary)
-            } else {
-                None
-            };
-            #[cfg(target_os = "linux")]
-            let relaunching = replacement.is_some();
-            #[cfg(not(target_os = "linux"))]
-            let relaunching = false;
-
-            let minted = if ready
-                && local
-                && !relaunching
-                && recovery.initial_launch.lock().unwrap().is_none()
-            {
-                let mut next_mint = recovery.next_mint.lock().unwrap();
-                if next_mint.is_none_or(|deadline| Instant::now() >= deadline) {
-                    let url = recovery.config.mint_launch_url(&recovery.env);
-                    if url.fragment().is_none() {
-                        *next_mint = Some(Instant::now() + NONCE_RETRY_DELAY);
-                    }
-                    Some(url)
-                } else {
-                    None
-                }
             } else {
                 None
             };
@@ -340,7 +330,7 @@ impl LaunchRecovery {
                     if needs_launch(current.as_ref(), manual)
                         || restarted && main_recovery.is_on_server(current.as_ref())
                     {
-                        if ready {
+                        if let Some(launch) = launch {
                             let resume = current
                                 .as_ref()
                                 .filter(|url| is_local_fallback(url))
@@ -360,10 +350,7 @@ impl LaunchRecovery {
                                 main_window.app_handle().exit(0);
                                 return;
                             }
-                            let mut initial_launch = main_recovery.initial_launch.lock().unwrap();
-                            if let Some(launch) = initial_launch.as_ref().or(minted.as_ref()) {
-                                target.set_fragment(launch.fragment());
-                            }
+                            target.set_fragment(launch.fragment());
                             let navigation = if restarted
                                 && current.as_ref().is_some_and(|url| {
                                     url.scheme() == target.scheme() && url.origin() == target.origin()
@@ -379,7 +366,7 @@ impl LaunchRecovery {
                                 main_window.navigate(target)
                             };
                             if navigation.is_ok() {
-                                initial_launch.take();
+                                main_recovery.initial_launch.lock().unwrap().take();
                             }
                         } else if let Some(mut url) = current.filter(is_connecting_fallback) {
                             let target = url_origin_root(&main_recovery.config.base_url);
@@ -880,7 +867,6 @@ fn main() {
                 WebviewUrl::App(format!("index.html?reason=connecting&target={encoded}").into());
             let recovery = Arc::new(LaunchRecovery {
                 initial_launch: Mutex::new(config.initial_launch_url.take()),
-                next_mint: Mutex::new(None),
                 server: Mutex::new(ServerRecovery::default()),
                 pending: AtomicBool::new(false),
                 #[cfg(target_os = "linux")]
@@ -964,19 +950,49 @@ mod tests {
     fn detects_restart_only_after_http_is_ready() {
         let mut recovery = ServerRecovery::default();
         let boot = |pid| Some((pid, format!("start-{pid}")));
-        assert!(!recovery.observe(false, None));
-        assert!(!recovery.observe(true, boot(1)));
-        assert!(!recovery.observe(false, boot(2)));
-        assert!(!recovery.observe(true, boot(1)));
-        assert!(recovery.observe(true, boot(2)));
-        assert!(!recovery.observe(true, boot(2)));
+        recovery.observe(false, None);
+        assert!(!recovery.restarted(boot(1).as_ref()));
+        recovery.observe(true, boot(1));
+        recovery.observe(false, boot(2));
+        assert!(!recovery.restarted(boot(1).as_ref()));
+        assert!(recovery.restarted(boot(2).as_ref()));
+        recovery.observe(true, boot(2));
+        assert!(!recovery.restarted(boot(2).as_ref()));
 
         let mut no_record = ServerRecovery::default();
-        assert!(!no_record.observe(false, None));
-        assert!(!no_record.observe(true, None));
-        assert!(!no_record.observe(false, None));
-        assert!(no_record.observe(true, None));
-        assert!(!no_record.observe(true, None));
+        no_record.observe(true, None);
+        no_record.observe(false, None);
+        assert!(no_record.restarted(None));
+        no_record.observe(true, None);
+        assert!(!no_record.restarted(None));
+    }
+
+    #[test]
+    fn connected_https_probes_changed_boot_disappearance_and_recovery() {
+        use std::cell::Cell;
+
+        let mut recovery = ServerRecovery::default();
+        let probes = Cell::new(0);
+        let first = Some((1, "first".to_string()));
+        let second = Some((2, "second".to_string()));
+        let mut tick = |boot: Option<(u32, String)>, force, ready| {
+            let ready = recovery.probe(true, force, boot.as_ref(), || {
+                probes.set(probes.get() + 1);
+                ready
+            });
+            recovery.observe(ready, boot);
+        };
+        tick(first.clone(), true, true);
+        for _ in 0..4 {
+            tick(first.clone(), false, true);
+        }
+        assert_eq!(probes.get(), 1);
+        tick(second.clone(), false, true);
+        tick(None, false, false);
+        tick(None, false, false);
+        tick(second.clone(), false, true);
+        tick(second, true, true);
+        assert_eq!(probes.get(), 6);
     }
 
     #[test]
@@ -1029,13 +1045,12 @@ mod tests {
         }
 
         #[test]
-        fn resume_after_upgrade_discards_old_nonce_and_mints_for_the_sanitized_path() {
+        fn resume_after_upgrade_discards_old_nonce_and_requires_server_verification() {
             let home = test_dir();
             let reader = home.join("mint");
-            let fresh = "a".repeat(43);
             let stale = "b".repeat(43);
             let env = EnvSnapshot {
-                home: Some(home.to_string_lossy().into_owned()),
+                home: Some(home.as_os_str().to_owned()),
                 hobotnica_home: None,
                 webview_data_dir: None,
                 hobotnica_url: Some(format!(
@@ -1050,20 +1065,10 @@ mod tests {
                 webview_hw_accel: None,
             };
             let mut config = DesktopConfig::from_snapshot(&env).unwrap();
-            let secrets = config.hobotnica_home.join("userdata/secrets");
-            fs::create_dir_all(&secrets).unwrap();
-            let token = secrets.join("owner-token.bin");
-            fs::write(&token, [0u8; 32]).unwrap();
-            fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
-            fs::write(&reader, format!("#!/bin/sh\nprintf %s {fresh}")).unwrap();
-            fs::set_permissions(&reader, fs::Permissions::from_mode(0o700)).unwrap();
             assert!(config.initial_launch_url.is_some());
             discard_resume_nonce(&mut config, Some(std::ffi::OsStr::new(RESUME_ARG)));
             assert!(config.initial_launch_url.is_none());
-            assert_eq!(
-                config.mint_launch_url(&env).as_str(),
-                format!("https://localhost:7443/thread/123?foo=1#nonce={fresh}")
-            );
+            assert!(config.verified_launch(&env, None, None).is_none());
             fs::remove_dir_all(home).unwrap();
         }
 

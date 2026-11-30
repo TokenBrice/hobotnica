@@ -115,10 +115,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("CLI deferred imp
       yield* fs.makeDirectory(workspaceRoot);
       yield* persistServerRuntimeState({
         path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
-        state: yield* makePersistedServerRuntimeState({
-          config: { host: "127.0.0.1", devUrl: undefined },
-          port: 3_773,
-        }),
+        state: {
+          ...(yield* makePersistedServerRuntimeState({
+            config: { host: "127.0.0.1", devUrl: undefined },
+            port: 3_773,
+          })),
+          origin: "https://localhost:3773",
+          startedAt: "2100-01-01T00:00:00.000Z",
+        },
       });
 
       hooks.importsAttempted.length = 0;

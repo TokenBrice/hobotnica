@@ -25,8 +25,9 @@ import * as CliError from "effect/cli/CliError";
 import { readBootstrapEnvelope } from "../bootstrap.ts";
 import * as ServerConfig from "../config.ts";
 import { assertNotStockT3Home, expandHomePath, resolveBaseDir } from "../os-jank.ts";
-import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
-import { isServerOwnershipHeld } from "../serverOwnership.ts";
+import { isProcessAlive } from "../legacyServerOwner.ts";
+import { readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
+import { isServerOwnershipHeld } from "../serverOwnershipLock.ts";
 import { isLoopbackHost } from "../startupAccess.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 

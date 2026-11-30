@@ -12,20 +12,15 @@ import {
 } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 
-import {
-  legacyOwnerStartedBeforeRecord,
-  legacyOwnerStartTimeCommand,
-} from "./legacyServerOwner.ts";
-import * as ProcessRunner from "./processRunner.ts";
+import { legacyOwnerIsLive } from "./legacyServerOwner.ts";
+import { isSqliteBusy, ownershipLockPath } from "./serverOwnershipLock.ts";
 import {
   clearPersistedServerRuntimeState,
-  isProcessAlive,
   persistServerRuntimeState,
   readPersistedServerRuntimeState,
   type PersistedServerRuntimeState,
@@ -53,36 +48,6 @@ export class ServerOwnershipError extends Schema.TaggedError<ServerOwnershipErro
 }
 
 const isStockT3HomeForbiddenError = Schema.is(StockT3HomeForbiddenError);
-
-const isSqliteBusy = (cause: unknown) =>
-  cause instanceof Error &&
-  (("errcode" in cause && cause.errcode === 5) ||
-    ("code" in cause && cause.code === "SQLITE_BUSY"));
-
-// Pre-lock servers publish only runtime state; require start-time proof of PID reuse before treating it as stale.
-const legacyOwnerIsLive = Effect.fn("legacyOwnerIsLive")(function* (
-  state: PersistedServerRuntimeState,
-) {
-  if (!isProcessAlive(state.pid)) return false;
-  const recordedAt = Date.parse(state.startedAt);
-  if (!Number.isFinite(recordedAt)) return true;
-  const platform = yield* HostProcess.Platform;
-  const runner = yield* ProcessRunner.ProcessRunner;
-  const result = yield* runner
-    .run({
-      ...legacyOwnerStartTimeCommand(state.pid, platform, yield* HostProcess.Environment),
-      timeout: Duration.seconds(2),
-      maxOutputBytes: 16_384,
-    })
-    .pipe(Effect.option);
-  return legacyOwnerStartedBeforeRecord(
-    Option.isSome(result) && result.value.code === 0 ? result.value.stdout : undefined,
-    recordedAt,
-    platform,
-  );
-});
-
-const ownershipLockPath = (stateDir: string) => NodePath.join(stateDir, "server-owner.sqlite");
 
 /**
  * The lock is an exclusive transaction on `server-owner.sqlite`, which never
@@ -137,24 +102,6 @@ const openOwnershipLock = Effect.fn("openOwnershipLock")(function* (
           : new ServerOwnershipError({ stateDir: resolvedStateDir, cause }),
   });
 });
-
-/** Whether a running server holds the ownership lock. Read-only, so it never creates the lock file. */
-export const isServerOwnershipHeld = (statePath: string): boolean => {
-  let db: NodeSqlite.DatabaseSync | undefined;
-  try {
-    const lockPath = assertNotStockT3HomeSync(ownershipLockPath(NodePath.dirname(statePath)));
-    db = new NodeSqlite.DatabaseSync(lockPath, {
-      readOnly: true,
-      timeout: 0,
-    });
-    db.prepare("SELECT 1 FROM sqlite_schema").get();
-    return false;
-  } catch (cause) {
-    return isSqliteBusy(cause);
-  } finally {
-    db?.close();
-  }
-};
 
 /** Hold only the ownership lock until the scope closes, without claiming the runtime state. */
 export const holdServerOwnershipLock = Effect.fn("holdServerOwnershipLock")(function* (

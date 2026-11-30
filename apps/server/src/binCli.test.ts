@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Exercises the CLI's real stdout and stderr through a subprocess and an HTTP fixture.
 import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -12,6 +13,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { migrationManifest, runMigrations } from "./persistence/Migrations.ts";
+import { holdServerOwnershipLock } from "./serverOwnership.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -22,7 +24,7 @@ it.live("keeps migration warnings out of JSON thread output", () =>
     const fs = yield* FileSystem.FileSystem;
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-json-" });
     const stateDir = `${root}/userdata`;
-    yield* fs.makeDirectory(stateDir);
+    yield* fs.makeDirectory(stateDir, { mode: 0o700 });
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
@@ -33,9 +35,22 @@ it.live("keeps migration warnings out of JSON thread output", () =>
       `;
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: `${stateDir}/statev2.sqlite` })));
 
+    const platform = yield* HostProcess.Platform;
+    const controlSocketPath =
+      platform === "win32" ? undefined : `${yield* fs.realPath(stateDir)}/local-control.sock`;
+    const statePath = `${stateDir}/server-runtime.json`;
+    yield* holdServerOwnershipLock(statePath);
+    const requests: Array<{
+      authorization: string | undefined;
+      remoteAddress: string | undefined;
+    }> = [];
     const server = yield* Effect.acquireRelease(
       Effect.promise(async () => {
         const server = NodeHttp.createServer(async (request, response) => {
+          requests.push({
+            authorization: request.headers.authorization,
+            remoteAddress: request.socket.remoteAddress,
+          });
           let body = "";
           for await (const chunk of request) body += String(chunk);
           if (request.method === "DELETE") {
@@ -75,20 +90,26 @@ it.live("keeps migration warnings out of JSON thread output", () =>
           });
           response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
         });
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        await new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          if (controlSocketPath === undefined) server.listen(0, "127.0.0.1", resolve);
+          else server.listen(controlSocketPath, resolve);
+        });
         return server;
       }),
       (server) =>
         Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve()))),
     );
+    if (controlSocketPath !== undefined) yield* fs.chmod(controlSocketPath, 0o600);
     const address = server.address();
-    assert(address !== null && typeof address !== "string");
+    assert(address !== null);
+    const state = yield* makePersistedServerRuntimeState({
+      config: { host: "127.0.0.1", devUrl: undefined },
+      port: typeof address === "string" ? 3873 : address.port,
+    });
     yield* persistServerRuntimeState({
-      path: `${stateDir}/server-runtime.json`,
-      state: yield* makePersistedServerRuntimeState({
-        config: { host: "127.0.0.1", devUrl: undefined },
-        port: address.port,
-      }),
+      path: statePath,
+      state: { ...state, ownerId: "bin-cli-test", controlSocketPath },
     });
 
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -118,5 +139,10 @@ it.live("keeps migration warnings out of JSON thread output", () =>
     );
     assert.strictEqual(Number(exitCode), 0, stderr);
     assert.deepStrictEqual(JSON.parse(stdout), []);
+    assert.isAtLeast(requests.length, 3);
+    for (const request of requests) {
+      assert.match(request.authorization ?? "", /^Bearer [A-Za-z0-9_-]{43}$/);
+      if (controlSocketPath !== undefined) assert.isUndefined(request.remoteAddress);
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

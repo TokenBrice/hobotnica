@@ -10,10 +10,15 @@ import { formatHostForUrl, isWildcardHost } from "@hobotnica/shared/hostClassifi
 import packageJson from "../package.json" with { type: "json" };
 import type * as ServerConfig from "./config.ts";
 
+import { isProcessAlive, legacyOwnerIsLive } from "./legacyServerOwner.ts";
+import * as ProcessRunner from "./processRunner.ts";
+import { isServerOwnershipHeld } from "./serverOwnershipLock.ts";
+
 export const PersistedServerRuntimeState = Schema.Struct({
   version: Schema.Literal(1),
   pid: Schema.Int,
   ownerId: Schema.optional(Schema.String),
+  controlSocketPath: Schema.optional(Schema.String),
   host: Schema.optional(Schema.String),
   privateNetworkOnly: Schema.optional(Schema.Boolean),
   port: Schema.Int,
@@ -132,17 +137,6 @@ export const clearPersistedServerRuntimeState = Effect.fn(
   );
 });
 
-/** Signal 0 only probes existence; EPERM still means alive. */
-export const isProcessAlive = (pid: number): boolean => {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "EPERM";
-  }
-};
-
 export const readPersistedServerRuntimeState = Effect.fn(
   "serverRuntimeState.readPersistedServerRuntimeState",
 )(
@@ -197,15 +191,16 @@ export const readPersistedServerRuntimeState = Effect.fn(
   }),
 );
 
-/**
- * The runtime record, only while its server process is alive. Read this before sending
- * credentials to the recorded origin: a killed server leaves its record behind, and
- * another process may own its port by now.
- */
+/** A lock-aware record needs both a live PID and a held ownership lock. */
 export const readLiveServerRuntimeState = Effect.fn(
   "serverRuntimeState.readLiveServerRuntimeState",
-)((path: string) =>
-  readPersistedServerRuntimeState(path).pipe(
-    Effect.map(Option.filter((state) => isProcessAlive(state.pid))),
-  ),
-);
+)(function* (path: string) {
+  const record = yield* readPersistedServerRuntimeState(path);
+  if (Option.isNone(record)) return record;
+  const state = record.value;
+  const live =
+    state.ownerId === undefined
+      ? yield* legacyOwnerIsLive(state).pipe(Effect.provide(ProcessRunner.layer))
+      : isProcessAlive(state.pid) && isServerOwnershipHeld(path);
+  return live ? record : Option.none<PersistedServerRuntimeState>();
+});

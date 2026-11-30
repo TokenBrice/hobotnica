@@ -6,6 +6,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentHttpApi, EnvironmentId } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NetService from "@hobotnica/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
@@ -27,6 +28,7 @@ import * as LocalAuth from "../security/LocalAuth.ts";
 import * as LocalAuthHttp from "../security/localAuthHttp.ts";
 import * as LoopbackGuard from "../security/LoopbackGuard.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -44,7 +46,8 @@ describe("hobotnica open", () => {
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-cli-open-" });
-          const layerHttpServer = NodeHttpServer.layer(NodeHttp.createServer, {
+          const tcp = NodeHttp.createServer();
+          const layerHttpServer = NodeHttpServer.layer(() => tcp, {
             host: "127.0.0.1",
             port: 0,
           });
@@ -75,13 +78,53 @@ describe("hobotnica open", () => {
           }
           const port = server.address.port;
           const origin = `http://127.0.0.1:${port}`;
-          yield* persistServerRuntimeState({
-            path: path.join(baseDir, "userdata", "server-runtime.json"),
-            state: yield* makePersistedServerRuntimeState({
-              config: { host: "127.0.0.1", devUrl: undefined },
-              port,
-            }),
+          const stateDir = yield* fs.realPath(path.join(baseDir, "userdata"));
+          const statePath = path.join(stateDir, "server-runtime.json");
+          yield* holdServerOwnershipLock(statePath);
+          const state = yield* makePersistedServerRuntimeState({
+            config: { host: "127.0.0.1", devUrl: undefined },
+            port,
           });
+          const platform = yield* HostProcess.Platform;
+          const controlSocketPath =
+            platform === "win32" ? undefined : path.join(stateDir, "local-control.sock");
+          if (controlSocketPath !== undefined) {
+            const control = NodeHttp.createServer((req, res) => {
+              tcp.emit("request", req, res);
+            });
+            yield* NodeHttpServer.make(() => control, { path: controlSocketPath });
+            yield* fs.chmod(controlSocketPath, 0o600);
+          }
+          yield* persistServerRuntimeState({
+            path: statePath,
+            state: { ...state, ownerId: "open-test", controlSocketPath },
+          });
+
+          if (controlSocketPath !== undefined) {
+            const command = Command.runWith(openCommand, { version: "0.0.0" });
+            const attempt = command(["--print", "--base-dir", baseDir]).pipe(
+              Effect.provide(
+                Layer.merge(
+                  NetService.layer,
+                  ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+                ),
+              ),
+              Effect.flip,
+            );
+            yield* persistServerRuntimeState({
+              path: statePath,
+              state: { ...state, ownerId: "open-test" },
+            });
+            expect((yield* attempt)._tag).toBe("RunningServerControlSocketError");
+
+            yield* persistServerRuntimeState({
+              path: statePath,
+              state: { ...state, ownerId: "open-test", controlSocketPath },
+            });
+            yield* fs.chmod(controlSocketPath, 0o660);
+            expect((yield* attempt)._tag).toBe("RunningServerControlSocketError");
+            yield* fs.chmod(controlSocketPath, 0o600);
+          }
 
           // 1. `--print` prints only the fresh `#nonce=...` launch URL without launching a browser.
           const launchedUrls: Array<string> = [];
@@ -148,30 +191,50 @@ describe("hobotnica open", () => {
       ),
   );
 
-  it.effect("fails cleanly when no Hobotnica server is running for the target baseDir", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const baseDir = yield* fs.makeTempDirectoryScoped({
-          prefix: "hobotnica-cli-open-missing-",
-        });
-        const error = yield* Command.runWith(openCommand, { version: "0.0.0" })([
-          "--print",
-          "--base-dir",
-          baseDir,
-        ]).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              NodeServices.layer,
-              NodeCrypto.layer,
-              NetService.layer,
-              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+  it.effect.each([false, true])(
+    "fails cleanly with no owner lock (runtime record present: %s)",
+    (recordPresent) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "hobotnica-cli-open-missing-",
+          });
+          if (recordPresent) {
+            const path = yield* Path.Path;
+            const state = yield* makePersistedServerRuntimeState({
+              config: { host: "127.0.0.1", devUrl: undefined },
+              port: 3873,
+            });
+            yield* persistServerRuntimeState({
+              path: path.join(baseDir, "userdata", "server-runtime.json"),
+              state: { ...state, origin: "https://localhost:3873", ownerId: "unrelated-process" },
+            });
+          }
+          let requests = 0;
+          const fetch: typeof globalThis.fetch = () => {
+            requests++;
+            return Promise.reject(new Error("Unexpected authenticated request"));
+          };
+          const error = yield* Command.runWith(openCommand, { version: "0.0.0" })([
+            "--print",
+            "--base-dir",
+            baseDir,
+          ]).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                NetService.layer,
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              ),
             ),
-          ),
-          Effect.flip,
-        );
-        expect(String(error)).toContain("No running Hobotnica server");
-      }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+            Effect.provideService(FetchHttpClient.Fetch, fetch),
+            Effect.flip,
+          );
+          expect(String(error)).toContain("No running Hobotnica server");
+          expect(requests).toBe(0);
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

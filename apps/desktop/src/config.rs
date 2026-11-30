@@ -1,8 +1,19 @@
 use std::env;
+use std::ffi::OsString;
+use std::fs::{self, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::{
+    ffi::OsStringExt,
+    fs::{FileTypeExt, MetadataExt},
+    net::UnixStream,
+};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use url::{Host, Url};
 
@@ -45,21 +56,62 @@ pub fn next_zoom_out(current: f64) -> f64 {
         .unwrap_or(ZOOM_STEPS[0])
 }
 
+fn read_regular_file(
+    path: &Path,
+    limit: usize,
+    accepts: impl FnOnce(&Metadata) -> bool,
+) -> Option<Vec<u8>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(not(target_os = "linux"))]
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = options.open(path).ok()?;
+    let info = file.metadata().ok()?;
+    if !info.is_file() || info.len() > limit as u64 || !accepts(&info) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= limit).then_some(bytes)
+}
+
 pub fn load_persisted_zoom(webview_data_dir: &Path) -> f64 {
     let path = webview_data_dir.join(ZOOM_STATE_FILE);
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<f64>().ok())
+    read_regular_file(&path, 64, |_| true)
+        .and_then(|raw| std::str::from_utf8(&raw).ok()?.trim().parse::<f64>().ok())
         .map(clamp_zoom_level)
         .unwrap_or(DEFAULT_ZOOM_LEVEL)
 }
 
 pub fn save_persisted_zoom(webview_data_dir: &Path, level: f64) {
-    let path = webview_data_dir.join(ZOOM_STATE_FILE);
-    let tmp = webview_data_dir.join(format!("{ZOOM_STATE_FILE}.tmp"));
-    let body = format!("{:.2}\n", clamp_zoom_level(level));
-    if std::fs::write(&tmp, body).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    for _ in 0..16 {
+        let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let tmp =
+            webview_data_dir.join(format!("{ZOOM_STATE_FILE}.{}.{id}.tmp", std::process::id()));
+        let mut file = match options.open(&tmp) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(_) => return,
+        };
+        let written =
+            writeln!(file, "{:.2}", clamp_zoom_level(level)).and_then(|()| file.sync_all());
+        drop(file);
+        if written
+            .and_then(|()| fs::rename(&tmp, webview_data_dir.join(ZOOM_STATE_FILE)))
+            .is_err()
+        {
+            let _ = fs::remove_file(&tmp);
+        }
+        return;
     }
 }
 
@@ -187,11 +239,12 @@ pub struct DesktopConfig {
     pub devtools_enabled: bool,
     pub allow_non_loopback: bool,
     pub webview_hw_accel: WebviewHwAccel,
+    stock_homes: [PathBuf; 2],
 }
 
 #[derive(Debug, Clone)]
 pub struct EnvSnapshot {
-    pub home: Option<String>,
+    pub home: Option<OsString>,
     pub hobotnica_home: Option<String>,
     pub webview_data_dir: Option<String>,
     pub hobotnica_url: Option<String>,
@@ -207,7 +260,7 @@ pub struct EnvSnapshot {
 impl EnvSnapshot {
     pub fn capture() -> Self {
         Self {
-            home: non_empty_env("HOME"),
+            home: env::var_os("HOME").filter(|value| !value.is_empty()),
             hobotnica_home: non_empty_env("HOBOTNICA_HOME"),
             webview_data_dir: non_empty_env("HOBOTNICA_WEBVIEW_DATA_DIR"),
             hobotnica_url: non_empty_env("HOBOTNICA_URL"),
@@ -254,37 +307,70 @@ pub fn expand_tilde(raw: &str, home_dir: &Path) -> PathBuf {
     }
 }
 
-/// Normalize lexical `.` / `..` components and resolve symlinks on the deepest existing ancestor,
-/// mirroring `realpath -m` so non-existent child paths under symlinked directories are still caught.
-pub fn canonicalize_best_effort(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
-            .join(path)
-    };
-
-    let mut existing = absolute.clone();
-    let mut suffix = Vec::new();
-    while !existing.exists() {
-        match existing.file_name() {
-            Some(name) => {
-                suffix.push(name.to_os_string());
-                if !existing.pop() {
-                    break;
+fn canonical_with_missing(path: &Path, remaining: u8) -> std::io::Result<PathBuf> {
+    if remaining == 0 {
+        return Err(std::io::Error::other("too many symlinks"));
+    }
+    let absolute = env::current_dir()?.join(path);
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::Normal(name) => {
+                let next = resolved.join(name);
+                match fs::symlink_metadata(&next) {
+                    Ok(info) if info.is_symlink() => {
+                        resolved = canonical_with_missing(
+                            &resolved.join(fs::read_link(next)?),
+                            remaining - 1,
+                        )?;
+                    }
+                    Ok(_) => resolved = next,
+                    Err(error) if error.kind() == ErrorKind::NotFound => resolved = next,
+                    Err(error) => return Err(error),
                 }
             }
-            None => break,
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            other => resolved.push(other.as_os_str()),
         }
     }
+    Ok(resolved)
+}
 
-    let mut resolved = std::fs::canonicalize(&existing).unwrap_or(existing);
-    for component in suffix.into_iter().rev() {
-        resolved.push(component);
+#[cfg(target_os = "linux")]
+fn account_home() -> Option<PathBuf> {
+    use std::ffi::CStr;
+    let uid = unsafe { libc::geteuid() };
+    for size in [4096, 16_384, 65_536, 262_144, 1_048_576] {
+        let mut buffer = vec![0u8; size];
+        let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut found = std::ptr::null_mut();
+        let result = unsafe {
+            libc::getpwuid_r(
+                uid,
+                entry.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                size,
+                &mut found,
+            )
+        };
+        if result == libc::ERANGE {
+            continue;
+        }
+        if result != 0 || found.is_null() {
+            return None;
+        }
+        let home = unsafe { entry.assume_init() }.pw_dir;
+        if home.is_null() {
+            return None;
+        }
+        let bytes = unsafe { CStr::from_ptr(home) }.to_bytes();
+        let home = PathBuf::from(OsString::from_vec(bytes.to_vec()));
+        return home.is_absolute().then_some(home);
     }
-
-    normalize_lexical(&resolved)
+    None
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
@@ -301,25 +387,31 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     normalized
 }
 
-pub fn reject_stock_t3_path(label: &str, candidate: &Path, home_dir: &Path) -> Result<(), String> {
-    let raw_stock = normalize_lexical(&home_dir.join(".t3"));
-    let canonical_stock = canonicalize_best_effort(&raw_stock);
-    let lexical_candidate = normalize_lexical(candidate);
-    let canonical_candidate = canonicalize_best_effort(candidate);
-
-    if lexical_candidate == raw_stock
-        || lexical_candidate.starts_with(&raw_stock)
-        || canonical_candidate == canonical_stock
-        || canonical_candidate.starts_with(&canonical_stock)
-    {
-        return Err(format!(
-            "refusing {label}={} (resolves to {}); Hobotnica must not share {}.",
-            candidate.display(),
-            canonical_candidate.display(),
-            raw_stock.display()
-        ));
+fn reject_stock_t3_path(label: &str, candidate: &Path, homes: &[PathBuf; 2]) -> Result<(), String> {
+    let resolve = |path: &Path| {
+        canonical_with_missing(path, 40)
+            .map_err(|error| format!("cannot resolve {}: {error}", path.display()))
+    };
+    let absolute = env::current_dir()
+        .map_err(|error| format!("cannot resolve working directory: {error}"))?
+        .join(candidate);
+    let lexical_candidate = normalize_lexical(&absolute);
+    let canonical_candidate = resolve(&absolute)?;
+    for home in homes {
+        let raw_stock = normalize_lexical(&home.join(".t3"));
+        let canonical_stock = resolve(&home.join(".t3"))?;
+        if [&lexical_candidate, &canonical_candidate]
+            .iter()
+            .any(|path| path.starts_with(&raw_stock) || path.starts_with(&canonical_stock))
+        {
+            return Err(format!(
+                "refusing {label}={} (resolves to {}); Hobotnica must not share {}.",
+                candidate.display(),
+                canonical_candidate.display(),
+                raw_stock.display()
+            ));
+        }
     }
-
     Ok(())
 }
 
@@ -604,88 +696,138 @@ fn run_command_with_timeout(mut command: Command, timeout: Duration) -> Option<S
     }
 }
 
-fn mint_target_nonce(env: &EnvSnapshot, config: &DesktopConfig) -> Option<String> {
-    if !is_loopback_host(&config.base_url) {
-        return None;
-    }
-    let home = Path::new(env.home.as_deref()?);
-    let mut secret_path = config
-        .hobotnica_home
-        .join("userdata/secrets/owner-token.bin");
-    reject_stock_t3_path("owner token", &secret_path, home).ok()?;
-    let info = match std::fs::symlink_metadata(&secret_path) {
-        Ok(info) => info,
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            secret_path = config.hobotnica_home.join("dev/secrets/owner-token.bin");
-            reject_stock_t3_path("owner token", &secret_path, home).ok()?;
-            std::fs::symlink_metadata(&secret_path).ok()?
-        }
-        Err(_) => return None,
-    };
-    if !info.is_file() {
-        return None;
-    }
-
-    let mut endpoint = url_origin_root(&config.base_url);
-    endpoint.set_path("/api/auth/launch-nonce");
-    // Node supplies platform open flags and TLS without adding a native dependency.
-    let mut cmd = Command::new(env.hobotnica_node_bin.as_deref().unwrap_or("node"));
-    cmd.args([
-        "-e",
-        r#"
-const endpoint = new URL(process.argv[1]);
-const transport = require(endpoint.protocol === 'https:' ? 'node:https' : 'node:http');
-const fs = require('node:fs');
-const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
-const unix = process.platform !== 'win32';
-if (unix && !O_NOFOLLOW) process.exit(1);
-const fd = fs.openSync(process.argv[2], O_RDONLY | (unix ? O_NOFOLLOW | O_NONBLOCK : 0));
-const bytes = Buffer.alloc(32);
-try {
-  const info = fs.fstatSync(fd);
-  if (!info.isFile() || info.size !== bytes.length || info.nlink !== 1 ||
-      (unix && (info.mode & 0o777) !== 0o600) ||
-      fs.readSync(fd, bytes) !== bytes.length) throw new Error('Invalid owner token file');
-} finally {
-  fs.closeSync(fd);
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerRuntimeRecord {
+    version: u8,
+    pid: u32,
+    started_at: String,
+    owner_id: Option<String>,
+    port: u16,
+    origin: String,
+    dev_url: Option<String>,
+    control_socket_path: Option<PathBuf>,
 }
-transport.request(endpoint, {
-  method: 'POST',
-  agent: false,
-  headers: { Authorization: 'Bearer ' + bytes.toString('base64url') },
-  lookup(host, options, callback) {
-    require('node:dns').lookup(host, { all: true, family: options.family }, (error, addresses) => {
-      if (error) return callback(error);
-      const local = addresses.filter(({ address, family }) =>
-        family === 4 ? address.startsWith('127.') : address === '::1');
-      if (local.length === 0) return callback(new Error('No loopback address for launch target'));
-      if (options.all) return callback(null, local);
-      callback(null, local[0].address, local[0].family);
-    });
-  },
-}, (response) => {
-  if (response.statusCode !== 200) return response.destroy();
-  let body = '';
-  response.setEncoding('utf8');
-  response.on('data', (chunk) => {
-    body += chunk;
-    if (body.length > 4096) response.destroy();
-  });
-  response.on('end', () => {
-    const { nonce } = JSON.parse(body);
-    if (typeof nonce === 'string') process.stdout.write(nonce);
-  });
-}).end();
-"#,
-    ])
-    .arg(endpoint.as_str())
-    .arg(secret_path);
-    run_command_with_timeout(cmd, Duration::from_secs(3))
+
+pub struct LocalRuntime {
+    state_dir: PathBuf,
+    record: ServerRuntimeRecord,
+}
+
+impl LocalRuntime {
+    pub fn boot(&self) -> (u32, String) {
+        (self.record.pid, self.record.started_at.clone())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_owner_token(path: &Path) -> Option<[u8; 32]> {
+    read_regular_file(path, 32, |info| {
+        info.uid() == unsafe { libc::geteuid() }
+            && info.nlink() == 1
+            && info.mode() & 0o777 == 0o600
+            && info.len() == 32
+    })?
+    .try_into()
+    .ok()
+}
+
+#[cfg(target_os = "linux")]
+fn encode_token(bytes: &[u8; 32]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut output = String::with_capacity(43);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0];
+        let second = chunk[1];
+        let third = chunk.get(2).copied().unwrap_or(0);
+        output.push(ALPHABET[(first >> 2) as usize] as char);
+        output.push(ALPHABET[(((first & 3) << 4) | (second >> 4)) as usize] as char);
+        output.push(ALPHABET[(((second & 15) << 2) | (third >> 6)) as usize] as char);
+        if chunk.len() == 3 {
+            output.push(ALPHABET[(third & 63) as usize] as char);
+        }
+    }
+    output
+}
+
+#[cfg(target_os = "linux")]
+fn matches_socket_peer(stream: &UnixStream, pid: u32, uid: u32) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            peer.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if result != 0 || len as usize != std::mem::size_of::<libc::ucred>() {
+        return false;
+    }
+    let peer = unsafe { peer.assume_init() };
+    peer.uid == uid && u32::try_from(peer.pid) == Ok(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn request_launch_nonce(mut stream: UnixStream, port: u16, token: &[u8; 32]) -> Option<String> {
+    const LIMIT: usize = 4096;
+    let timeout = Duration::from_secs(3);
+    let deadline = Instant::now() + timeout;
+    stream.set_write_timeout(Some(timeout)).ok()?;
+    write!(stream,
+        "POST /api/auth/launch-nonce HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        encode_token(token),
+    ).ok()?;
+    let mut response = [0u8; LIMIT + 1];
+    let mut len = 0;
+    loop {
+        if len > LIMIT {
+            return None;
+        }
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        stream.set_read_timeout(Some(remaining)).ok()?;
+        let received = stream.read(&mut response[len..]).ok()?;
+        if received == 0 {
+            break;
+        }
+        len += received;
+    }
+    let split = response[..len]
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")?;
+    let headers = std::str::from_utf8(&response[..split]).ok()?;
+    let mut headers = headers.split("\r\n");
+    let mut status = headers.next()?.splitn(3, ' ');
+    if !matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1")) || status.next() != Some("200") {
+        return None;
+    }
+    let body = &response[split + 4..len];
+    let mut length_seen = false;
+    for header in headers {
+        let (name, value) = header.split_once(':')?;
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if length_seen || value.trim().parse::<usize>().ok()? != body.len() {
+                return None;
+            }
+            length_seen = true;
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct NonceResponse {
+        nonce: String,
+    }
+    Some(serde_json::from_slice::<NonceResponse>(body).ok()?.nonce)
 }
 
 impl DesktopConfig {
     pub fn is_server_ready(&self, env: &EnvSnapshot, timeout: Duration) -> bool {
-        if self.base_url.scheme() != "https" || !is_loopback_host(&self.base_url) {
+        if self.base_url.scheme() != "https" {
             return is_server_reachable(&self.base_url, timeout);
         }
         let mut cmd = Command::new(env.hobotnica_node_bin.as_deref().unwrap_or("node"));
@@ -693,33 +835,134 @@ impl DesktopConfig {
             "-e",
             r#"
 const addresses = [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }];
-require('node:https').get(process.argv[1], {
-  agent: false,
-  lookup(_host, options, callback) {
-    const matches = addresses.filter(({ family }) => !options.family || family === options.family);
-    if (options.all) callback(null, matches);
-    else callback(null, matches[0].address, matches[0].family);
-  },
-}, (response) => {
+const lookup = process.argv[2] === 'local' ? (_host, options, callback) => {
+  const matches = addresses.filter(({ family }) => !options.family || family === options.family);
+  if (options.all) callback(null, matches);
+  else if (matches.length) callback(null, matches[0].address, matches[0].family);
+  else callback(new Error('No loopback address for readiness target'));
+} : undefined;
+require('node:https').get(process.argv[1], { agent: false, rejectUnauthorized: true, lookup }, (response) => {
   if (response.statusCode >= 200 && response.statusCode < 400) process.stdout.write('ready');
   response.destroy();
 }).on('error', () => process.exit(1));
 "#,
         ])
-        .arg(url_origin_root(&self.base_url).as_str());
+        .arg(url_origin_root(&self.base_url).as_str())
+        .arg(if is_loopback_host(&self.base_url) { "local" } else { "remote" });
         run_command_with_timeout(cmd, timeout).as_deref() == Some("ready")
     }
 
-    pub fn mint_launch_url(&self, env: &EnvSnapshot) -> Url {
-        if parse_bool_flag(env.no_mint.as_deref(), false) {
-            return self.base_url.clone();
+    pub fn requires_local_auth(&self, env: &EnvSnapshot) -> bool {
+        is_loopback_host(&self.base_url) && !parse_bool_flag(env.no_mint.as_deref(), false)
+    }
+
+    pub fn server_runtime(&self) -> Option<LocalRuntime> {
+        ["userdata", "dev"].iter().find_map(|dir| {
+            let state_dir = self.hobotnica_home.join(dir);
+            let path = state_dir.join("server-runtime.json");
+            reject_stock_t3_path("server runtime record", &path, &self.stock_homes).ok()?;
+            let raw = read_regular_file(&path, 64 * 1024, |_| true)?;
+            let record: ServerRuntimeRecord = serde_json::from_slice(&raw).ok()?;
+            if record.version != 1
+                || record.pid == 0
+                || record.started_at.is_empty()
+                || record.port == 0
+            {
+                return None;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let pid = libc::pid_t::try_from(record.pid).ok()?;
+                if unsafe { libc::kill(pid, 0) } != 0 {
+                    return None;
+                }
+            }
+            let origin = Url::parse(&record.origin).ok()?;
+            if origin.port_or_known_default() != Some(record.port) {
+                return None;
+            }
+            let target = record
+                .dev_url
+                .as_deref()
+                .map_or(Some(origin), |url| Url::parse(url).ok())?;
+            is_same_server_origin(&target, &self.base_url, self.allow_non_loopback)
+                .then_some(LocalRuntime { state_dir, record })
+        })
+    }
+
+    pub fn verified_launch(
+        &self,
+        env: &EnvSnapshot,
+        runtime: Option<&LocalRuntime>,
+        supplied: Option<&Url>,
+    ) -> Option<Url> {
+        if !self.requires_local_auth(env) {
+            return Some(supplied.unwrap_or(&self.base_url).clone());
         }
-        mint_target_nonce(env, self)
-            .and_then(|nonce| with_fresh_nonce(&self.base_url, &nonce))
-            .unwrap_or_else(|| self.base_url.clone())
+        #[cfg(target_os = "linux")]
+        return self.socket_launch(runtime?, supplied, read_owner_token);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = runtime;
+            None
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn socket_launch(
+        &self,
+        runtime: &LocalRuntime,
+        supplied: Option<&Url>,
+        read_token: impl FnOnce(&Path) -> Option<[u8; 32]>,
+    ) -> Option<Url> {
+        let LocalRuntime { state_dir, record } = runtime;
+        record.owner_id.as_deref().filter(|id| !id.is_empty())?;
+        let socket = record.control_socket_path.as_ref()?;
+        reject_stock_t3_path("control socket", socket, &self.stock_homes).ok()?;
+        let parent = socket.parent()?;
+        let uid = unsafe { libc::geteuid() };
+        if socket != &fs::canonicalize(socket).ok()?
+            || parent != fs::canonicalize(state_dir).ok()?
+            || !socket.starts_with(fs::canonicalize(&self.hobotnica_home).ok()?)
+        {
+            return None;
+        }
+        let dir = fs::symlink_metadata(parent).ok()?;
+        let info = fs::symlink_metadata(socket).ok()?;
+        if !dir.is_dir()
+            || dir.uid() != uid
+            || dir.mode() & 0o077 != 0
+            || !info.file_type().is_socket()
+            || info.uid() != uid
+            || info.mode() & 0o077 != 0
+        {
+            return None;
+        }
+        let stream = UnixStream::connect(socket).ok()?;
+        if !matches_socket_peer(&stream, record.pid, uid) {
+            return None;
+        }
+        if let Some(url) = supplied {
+            return Some(url.clone());
+        }
+        let token = state_dir.join("secrets/owner-token.bin");
+        reject_stock_t3_path("owner token", &token, &self.stock_homes).ok()?;
+        let nonce = request_launch_nonce(stream, record.port, &read_token(&token)?)?;
+        with_fresh_nonce(&self.base_url, &nonce)
     }
 
     pub fn from_snapshot(env: &EnvSnapshot) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        let account = account_home();
+        #[cfg(not(target_os = "linux"))]
+        let account = env.home.as_ref().map(PathBuf::from);
+        Self::from_snapshot_with_account(env, account)
+    }
+
+    fn from_snapshot_with_account(
+        env: &EnvSnapshot,
+        account: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let webview_hw_accel = match env.webview_hw_accel.as_deref() {
             None | Some("auto") => WebviewHwAccel::Auto,
             Some("on") => WebviewHwAccel::On,
@@ -736,17 +979,41 @@ require('node:https').get(process.argv[1], {
             .map(PathBuf::from)
             .ok_or_else(|| "HOME environment variable is not set.".to_string())?;
 
+        let account = account
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| "Cannot resolve the effective user's account home.".to_string())?;
+        let home_dir = std::env::current_dir()
+            .map_err(|error| format!("cannot resolve working directory: {error}"))?
+            .join(home_dir);
+        let stock_homes = [home_dir.clone(), account];
         let hobotnica_home = match env.hobotnica_home.as_deref() {
             Some(raw) => expand_tilde(raw, &home_dir),
             None => home_dir.join(".local/share/hobotnica"),
         };
-        reject_stock_t3_path("HOBOTNICA_HOME", &hobotnica_home, &home_dir)?;
+        reject_stock_t3_path("HOBOTNICA_HOME", &hobotnica_home, &stock_homes)?;
 
         let webview_data_dir = match env.webview_data_dir.as_deref() {
             Some(raw) => expand_tilde(raw, &home_dir),
             None => hobotnica_home.join("desktop-webview"),
         };
-        reject_stock_t3_path("HOBOTNICA_WEBVIEW_DATA_DIR", &webview_data_dir, &home_dir)?;
+        reject_stock_t3_path(
+            "HOBOTNICA_WEBVIEW_DATA_DIR",
+            &webview_data_dir,
+            &stock_homes,
+        )?;
+        for dir in ["userdata", "dev"] {
+            let state = hobotnica_home.join(dir);
+            reject_stock_t3_path(
+                "server runtime record",
+                &state.join("server-runtime.json"),
+                &stock_homes,
+            )?;
+            reject_stock_t3_path(
+                "owner token",
+                &state.join("secrets/owner-token.bin"),
+                &stock_homes,
+            )?;
+        }
 
         let allow_non_loopback = parse_bool_flag(env.allow_non_loopback.as_deref(), false);
         let base_url = resolve_base_url(env, allow_non_loopback)?;
@@ -764,6 +1031,7 @@ require('node:https').get(process.argv[1], {
             devtools_enabled,
             allow_non_loopback,
             webview_hw_accel,
+            stock_homes,
         })
     }
 }
@@ -792,7 +1060,7 @@ mod tests {
 
     fn base_env(home: &Path) -> EnvSnapshot {
         EnvSnapshot {
-            home: Some(home.to_string_lossy().into_owned()),
+            home: Some(home.as_os_str().to_owned()),
             hobotnica_home: None,
             webview_data_dir: None,
             hobotnica_url: None,
@@ -1076,7 +1344,7 @@ mod tests {
             fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
 
             assert_eq!(
-                cfg.mint_launch_url(&env).as_str(),
+                cfg.verified_launch(&env, None, None).unwrap().as_str(),
                 format!("{scheme}://example.invalid/thread/123?foo=1")
             );
             assert_eq!(
@@ -1134,38 +1402,193 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn uses_dev_token_when_present_and_falls_back_after_mint_failure() {
-        let home = temp_test_dir("loopback-mint");
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    #[cfg(target_os = "linux")]
+    fn socket_fixture(name: &str) -> (PathBuf, EnvSnapshot, DesktopConfig, PathBuf) {
+        let home = temp_test_dir(name);
         let mut env = base_env(&home);
         env.no_mint = None;
-        env.hobotnica_url = Some(format!(
-            "http://{}/thread/123?foo=1&token=stale#untrusted",
-            listener.local_addr().unwrap()
-        ));
-        let reader = home.join("reader");
-        env.hobotnica_node_bin = Some(reader.to_string_lossy().into_owned());
-        let cfg = DesktopConfig::from_snapshot(&env).unwrap();
-        assert_eq!(cfg.mint_launch_url(&env), cfg.base_url);
+        env.hobotnica_url = Some("http://127.0.0.1:5833/thread/123?foo=1".into());
+        let config = DesktopConfig::from_snapshot(&env).unwrap();
+        let state = config.hobotnica_home.join("dev");
+        fs::create_dir_all(state.join("secrets")).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let state = state.canonicalize().unwrap();
+        (home, env, config, state)
+    }
 
-        let secrets = cfg.hobotnica_home.join("dev/secrets");
-        fs::create_dir_all(&secrets).unwrap();
-        let token = secrets.join("owner-token.bin");
-        fs::write(&token, [0u8; 32]).unwrap();
+    #[cfg(target_os = "linux")]
+    fn write_runtime(state: &Path, socket: &Path, pid: u32, dev_url: &str) {
+        fs::write(
+            state.join("server-runtime.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "pid": pid,
+                "startedAt": "2026-11-30T15:00:00Z",
+                "ownerId": "current-owner",
+                "origin": "http://127.0.0.1:13873",
+                "port": 13873,
+                "devUrl": dev_url,
+                "controlSocketPath": socket
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn verifies_private_unix_peer_before_minting_with_the_dev_token() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixListener;
+
+        let (home, env, config, state) = socket_fixture("ctl");
+        let token = state.join("secrets/owner-token.bin");
+        fs::write(&token, [255u8; 32]).unwrap();
         fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(cfg.mint_launch_url(&env), cfg.base_url);
+        let socket = state.join("local-control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        write_runtime(&state, &socket, std::process::id(), "http://localhost:5833");
 
         let nonce = "a".repeat(43);
-        fs::write(&reader, format!("#!/bin/sh\ncase \"$4\" in */dev/secrets/owner-token.bin) printf %s {nonce};; *) exit 1;; esac\n")).unwrap();
-        fs::set_permissions(&reader, fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(
-            cfg.mint_launch_url(&env),
-            with_fresh_nonce(&cfg.base_url, &nonce).unwrap()
-        );
+        let body = serde_json::json!({ "nonce": nonce }).to_string();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut headers = Vec::new();
+            loop {
+                let mut line = String::new();
+                assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push(line);
+            }
+            assert_eq!(headers[0], "POST /api/auth/launch-nonce HTTP/1.0\r\n");
+            assert_eq!(headers[1], "Host: 127.0.0.1:13873\r\n");
+            assert_eq!(
+                headers[2],
+                format!("Authorization: Bearer {}8\r\n", "_".repeat(42))
+            );
+            write!(
+                stream.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
 
+        let runtime = config.server_runtime().unwrap();
+        assert_eq!(
+            config.verified_launch(&env, Some(&runtime), None),
+            with_fresh_nonce(&config.base_url, &nonce)
+        );
+        server.join().unwrap();
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_missing_stale_mismatched_and_untrusted_unix_records_before_reading_a_token() {
+        use std::os::unix::net::UnixListener;
+
+        let (home, mut env, config, state) = socket_fixture("bad-ctl");
+        let socket = state.join("local-control.sock");
+        let pid = std::process::id();
+        let correct_url = "http://localhost:5833";
+
+        assert!(config.server_runtime().is_none());
+        assert!(config.verified_launch(&env, None, None).is_none());
+        write_runtime(&state, &socket, pid, "http://localhost:9000");
+        assert!(config.server_runtime().is_none());
+        write_runtime(&state, &socket, u32::MAX, correct_url);
+        assert!(config.server_runtime().is_none());
+
+        write_runtime(&state, &socket, pid, correct_url);
+        let runtime = config.server_runtime().unwrap();
+        let no_read = |_: &Path| panic!("owner token read before server verification");
+        assert!(config.socket_launch(&runtime, None, no_read).is_none());
+        fs::write(&socket, "").unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(config.socket_launch(&runtime, None, no_read).is_none());
+        fs::remove_file(&socket).unwrap();
+
+        let listener = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(config.socket_launch(&runtime, None, no_read).is_none());
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(config.socket_launch(&runtime, None, no_read).is_none());
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        write_runtime(
+            &state,
+            &socket,
+            unsafe { libc::getppid() } as u32,
+            correct_url,
+        );
+        let wrong_peer = config.server_runtime().unwrap();
+        assert!(config.socket_launch(&wrong_peer, None, no_read).is_none());
+        let (mut rejected, _) = listener.accept().unwrap();
+        assert_eq!(rejected.read(&mut [0u8; 1]).unwrap(), 0);
+        drop(listener);
+        assert!(config.socket_launch(&runtime, None, no_read).is_none());
+        assert!(config.verified_launch(&env, Some(&runtime), None).is_none());
+
+        env.no_mint = Some("1".into());
+        assert_eq!(
+            config.verified_launch(&env, None, None),
+            Some(config.base_url.clone())
+        );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn guards_both_stock_roots_before_creating_or_restricting_any_directory() {
+        let root = temp_test_dir("two-roots");
+        let env_home = root.join("env");
+        let account = root.join("account");
+        let stock = account.join(".t3");
+        fs::create_dir_all(&stock).unwrap();
+        fs::create_dir_all(env_home.join(".t3")).unwrap();
+        fs::set_permissions(&stock, fs::Permissions::from_mode(0o755)).unwrap();
+        let alias = root.join("linked");
+        symlink(&stock, &alias).unwrap();
+        let mut env = base_env(&env_home);
+        let original = env.clone();
+        assert!(DesktopConfig::from_snapshot_with_account(&env, None).is_err());
+        for path in [
+            env_home.join(".t3/profile"),
+            stock.join("profile"),
+            alias.join("profile"),
+        ] {
+            env.webview_data_dir = Some(path.to_str().unwrap().into());
+            assert!(
+                DesktopConfig::from_snapshot_with_account(&env, Some(account.clone())).is_err()
+            );
+            assert!(!path.exists());
+        }
+        env = original;
+        let state_root = root.join("custom");
+        env.hobotnica_home = Some(state_root.to_str().unwrap().into());
+        for dir in ["userdata", "dev"] {
+            let state = state_root.join(dir);
+            fs::create_dir_all(state.join("secrets")).unwrap();
+            for path in [
+                state.join("server-runtime.json"),
+                state.join("secrets/owner-token.bin"),
+            ] {
+                symlink(alias.join("missing"), &path).unwrap();
+                assert!(
+                    DesktopConfig::from_snapshot_with_account(&env, Some(account.clone())).is_err()
+                );
+                fs::remove_file(path).unwrap();
+            }
+        }
+        assert_eq!(fs::metadata(&stock).unwrap().mode() & 0o777, 0o755);
+        assert!(!state_root.join("desktop-webview").exists());
+        assert!(!stock.join("missing").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1326,6 +1749,33 @@ mod tests {
         assert_eq!(load_persisted_zoom(&dir), DEFAULT_ZOOM_LEVEL);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn zoom_ignores_symlink_temp_fifo_and_oversized_file() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = temp_test_dir("safe-zoom");
+        let path = dir.join(ZOOM_STATE_FILE);
+        let target = dir.join("existing");
+        fs::write(&target, "unchanged").unwrap();
+        symlink(&target, dir.join("zoom.txt.tmp")).unwrap();
+        save_persisted_zoom(&dir, 1.25);
+        assert_eq!(load_persisted_zoom(&dir), 1.25);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "unchanged");
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+
+        fs::remove_file(&path).unwrap();
+        let fifo = CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(load_persisted_zoom(&dir), DEFAULT_ZOOM_LEVEL);
+        fs::remove_file(&path).unwrap();
+
+        fs::write(&path, format!("1.25{}", " ".repeat(128))).unwrap();
+        assert_eq!(load_persisted_zoom(&dir), DEFAULT_ZOOM_LEVEL);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

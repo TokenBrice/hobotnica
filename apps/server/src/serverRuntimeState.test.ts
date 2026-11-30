@@ -79,6 +79,28 @@ describe("server ownership", () => {
     }).pipe(Effect.provide(layerOwnership)),
   );
 
+  it.effect("requires a live ownership lock for a modern runtime record despite a live PID", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-live-owner-" });
+      const statePath = path.join(root, "server-runtime.json");
+      const state = { ...(yield* makeState), ownerId: "unrelated-process" };
+      yield* ServerRuntimeState.persistServerRuntimeState({ path: statePath, state });
+      assert.isTrue(Option.isNone(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)));
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* ServerOwnership.holdServerOwnershipLock(statePath);
+          assert.deepEqual(
+            Option.getOrThrow(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)),
+            state,
+          );
+        }),
+      );
+      assert.isTrue(Option.isNone(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)));
+    }).pipe(Effect.provide(layerOwnership)),
+  );
+
   it.effect("rejects locking stock ~/.t3 before creating directories or lock files", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

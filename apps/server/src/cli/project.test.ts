@@ -181,10 +181,14 @@ it.effect.each(["snapshot", "mutation"] as const)(
       yield* fs.makeDirectory(workspaceRoot);
       yield* persistServerRuntimeState({
         path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
-        state: yield* makePersistedServerRuntimeState({
-          config: { host: "127.0.0.1", devUrl: undefined },
-          port: 3_773,
-        }),
+        state: {
+          ...(yield* makePersistedServerRuntimeState({
+            config: { host: "127.0.0.1", devUrl: undefined },
+            port: 3_773,
+          })),
+          origin: "https://localhost:3773",
+          startedAt: "2100-01-01T00:00:00.000Z",
+        },
       });
       const now = "2026-01-01T00:00:00.000Z";
       const requestReceived = Promise.withResolvers<void>();
@@ -230,7 +234,7 @@ it.effect.each(["snapshot", "mutation"] as const)(
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect("does not send a token to whatever took over a dead server's port", () =>
+it.effect("does not send a token with a modern record pointing at an unrelated live PID", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-dead-project-cli-" });
@@ -243,8 +247,7 @@ it.effect("does not send a token to whatever took over a dead server's port", ()
     });
     yield* persistServerRuntimeState({
       path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
-      // Above Linux's PID ceiling, as in pair.test.ts: no process can hold it.
-      state: { ...state, pid: 4_194_305 },
+      state: { ...state, origin: "https://localhost:3773", ownerId: "unrelated-process" },
     });
     let requests = 0;
     const fetch: typeof globalThis.fetch = async () => {

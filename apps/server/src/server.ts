@@ -17,6 +17,10 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentHttpApi, type RepositoryIdentity } from "@hobotnica/contracts";
+import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -25,6 +29,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as Schedule from "effect/Schedule";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
+import { ServeError } from "effect/http/HttpServerError";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
@@ -195,17 +200,17 @@ const layerBackground = BackgroundPolicy.layer.pipe(
 // NodeServices and NodeHttpServer each output Node's own spawner, so each is followed by this one.
 const layerSpawner = SpawnWorker.layerServer.pipe(Layer.provide(NodeServices.layer));
 
-const layerHttpServer = Layer.unwrap(
-  Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
-    const migrationProgress = yield* DatabaseMigrationProgress.DatabaseMigrationProgress;
-    return NodeHttpServer.layer(
-      () =>
-        rejectRequestsUntilServing(
-          keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
-          () => Ref.getUnsafe(migrationProgress.current),
-        ),
-      {
+const layerHttpServer = (controlSocketPath: string | undefined) =>
+  Layer.effect(
+    HttpServer.HttpServer,
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const migrationProgress = yield* DatabaseMigrationProgress.DatabaseMigrationProgress;
+      const tcpServer = rejectRequestsUntilServing(
+        keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+        () => Ref.getUnsafe(migrationProgress.current),
+      );
+      const tcp = yield* NodeHttpServer.make(() => tcpServer, {
         host: config.host ?? "127.0.0.1",
         port: config.port,
         gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
@@ -214,13 +219,23 @@ const layerHttpServer = Layer.unwrap(
         // to compress, so no size threshold is set (ws only honors
         // `threshold` when context takeover is disabled).
         websocket: { perMessageDeflate: true },
-      },
-    ).pipe(Layer.merge(layerSpawner));
-  }),
-).pipe(
-  // NodeHttpServer.layer also outputs NodeServices, whose spawner would shadow the wrapped one.
-  (layer) => ProcessLauncher.layerServer.pipe(Layer.provideMerge(layer)),
-);
+      });
+      if (controlSocketPath === undefined) return tcp;
+      const fs = yield* FileSystem.FileSystem;
+      const control = NodeHttp.createServer((request, response) => {
+        tcpServer.emit("request", request, response);
+      });
+      yield* NodeHttpServer.make(() => control, { path: controlSocketPath });
+      yield* Effect.addFinalizer(() => Effect.sync(() => control.closeAllConnections()));
+      yield* fs.chmod(controlSocketPath, 0o600);
+      return tcp;
+    }),
+  ).pipe(
+    Layer.merge(NodeHttpServer.layerHttpServices),
+    Layer.merge(layerSpawner),
+    // Node HTTP services include NodeServices, whose spawner would shadow the wrapped one.
+    (layer) => ProcessLauncher.layerServer.pipe(Layer.provideMerge(layer)),
+  );
 
 const layerPlatformServices = DocumentText.layer.pipe(
   Layer.provideMerge(ProcessLauncher.layerServer),
@@ -621,6 +636,51 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(ServerHttp.layerHttpCompression),
 );
 
+const prepareControlSocketPath = Effect.fn("Server.prepareControlSocketPath")(function* (
+  stateDir: string,
+) {
+  if ((yield* HostProcess.Platform) === "win32") return undefined;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const parent = yield* fs.realPath(stateDir);
+  const socketPath = path.join(parent, "local-control.sock");
+  if (Buffer.byteLength(socketPath) >= 104) {
+    yield* Effect.logWarning(
+      "State directory path is too long for the private Unix control socket.",
+    );
+    return undefined;
+  }
+  yield* assertNotStockT3Home(socketPath);
+  const info = yield* fs.lstat(parent);
+  const uid = yield* HostProcess.UserId;
+  if (
+    info.type !== "Directory" ||
+    uid === undefined ||
+    !Option.contains(info.uid, uid) ||
+    (info.mode & 0o077) !== 0
+  ) {
+    return yield* new ServeError({
+      cause: "The control socket requires an owner-private state directory.",
+    });
+  }
+  const previous = yield* fs.lstat(socketPath).pipe(
+    Effect.asSome,
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeedNone,
+    ),
+  );
+  if (Option.isSome(previous)) {
+    if (previous.value.type !== "Socket") {
+      return yield* new ServeError({
+        cause: "The control socket path is occupied by a non-socket file.",
+      });
+    }
+    yield* fs.remove(socketPath);
+  }
+  return socketPath;
+});
+
 const layerMakeServer = Layer.unwrap(
   Effect.gen(function* () {
     const initialConfig = yield* ServerConfig.ServerConfig;
@@ -632,6 +692,7 @@ const layerMakeServer = Layer.unwrap(
     const config = { ...initialConfig, staticDir };
     // Before anything opens the database: one server per Hobotnica home.
     const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
+    const controlSocketPath = yield* prepareControlSocketPath(config.stateDir);
     const activation = yield* Deferred.make<void>();
     const awaitActivation = Deferred.await(activation);
     const layerActivation = Layer.succeed(ServerActivation.ServerActivation, awaitActivation);
@@ -667,7 +728,7 @@ const layerMakeServer = Layer.unwrap(
         });
         const publish = (info: typeof buildInfo) =>
           ownership
-            .publish({ ...state, buildInfo: info })
+            .publish({ ...state, controlSocketPath, buildInfo: info })
             .pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("Failed to persist server runtime state", { cause }),
@@ -724,7 +785,7 @@ const layerMakeServer = Layer.unwrap(
         ),
       ),
       Layer.provide(layerActivation),
-      Layer.provideMerge(layerHttpServer),
+      Layer.provideMerge(layerHttpServer(controlSocketPath)),
       Layer.provide(DatabaseMigrationProgress.layer),
       Layer.provide(layerApplicationObservability),
       Layer.provideMerge(FetchHttpClient.layer),

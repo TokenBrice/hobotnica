@@ -37,6 +37,7 @@ import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts
 import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
+import { ownerControlTransport } from "./runningServer.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 
@@ -269,9 +270,14 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
       return yield* new ThreadServerNotRunningError({ baseDir: config.baseDir });
     }
     const origin = runtimeState.value.origin;
+    const transport = yield* ownerControlTransport(
+      runtimeState.value,
+      config.serverRuntimeStatePath,
+    );
     const ownerToken = yield* LocalAuth.readOwnerToken();
     const session = yield* mcpToolSession({
-      endpoint: new URL("/mcp", origin).href,
+      endpoint: new URL("/mcp", transport.baseUrl).href,
+      fetchImplementation: transport.fetch,
       authorization: `Bearer ${ownerToken}`,
       clientName: "hobotnica-thread-cli",
     }).pipe(Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })));

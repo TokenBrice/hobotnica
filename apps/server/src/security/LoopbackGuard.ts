@@ -205,6 +205,7 @@ export function checkHttpServerRequest(
   policy: LoopbackGuardPolicy,
 ): LoopbackGuardResult {
   const pathname = request.url.split("?", 1)[0] ?? request.url;
+  // The owner-private Unix listener has no IP peer. Its requests still pass Host and Origin checks.
   const remoteAddress = Option.getOrUndefined(
     Option.orElse(request.peerAddress, () => request.remoteAddress),
   );

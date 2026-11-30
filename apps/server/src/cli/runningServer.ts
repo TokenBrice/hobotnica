@@ -1,4 +1,10 @@
 import { EnvironmentHttpApi } from "@hobotnica/contracts";
+import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Runtime from "effect/Runtime";
+import * as Undici from "undici";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -18,6 +24,7 @@ import * as ServerOwnership from "../serverOwnership.ts";
 import {
   clearPersistedServerRuntimeState,
   readLiveServerRuntimeState,
+  type PersistedServerRuntimeState,
 } from "../serverRuntimeState.ts";
 
 export class RunningServerUnreachableError extends Schema.TaggedError<RunningServerUnreachableError>()(
@@ -42,12 +49,83 @@ export type ServerClient = HttpApiClient.ForApi<typeof EnvironmentHttpApi>;
 
 const REQUEST_TIMEOUT = Duration.seconds(30);
 
-/** A client of the local server at `origin`, authenticated with the owner bearer token. */
-export const serverClient = Effect.fn("RunningServer.serverClient")(function* (origin: string) {
+export class RunningServerControlSocketError extends Schema.TaggedError<RunningServerControlSocketError>()(
+  "RunningServerControlSocketError",
+  { cause: Schema.Defect() },
+) {
+  override readonly [Runtime.errorReported] = false;
+  override get message(): string {
+    return "The running server has no usable owner-private Unix control socket. Restart Hobotnica with an up-to-date server and a shorter, owner-private state directory, then retry.";
+  }
+}
+
+export const ownerControlTransport = Effect.fn("RunningServer.ownerControlTransport")(function* (
+  state: PersistedServerRuntimeState,
+  statePath: string,
+) {
+  const platform = yield* HostProcess.Platform;
+  const { controlSocketPath } = state;
+  const fetchHttp = yield* FetchHttpClient.Fetch;
+  if (platform !== "win32" && controlSocketPath !== undefined) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const uid = yield* HostProcess.UserId;
+    const validSocket = yield* Effect.gen(function* () {
+      const parent = yield* fs.realPath(path.dirname(statePath));
+      if (controlSocketPath !== path.join(parent, "local-control.sock")) return false;
+      yield* assertNotStockT3Home(controlSocketPath);
+      const dir = yield* fs.lstat(parent);
+      const socket = yield* fs.lstat(controlSocketPath);
+      return (
+        uid !== undefined &&
+        dir.type === "Directory" &&
+        Option.contains(dir.uid, uid) &&
+        (dir.mode & 0o077) === 0 &&
+        socket.type === "Socket" &&
+        Option.contains(socket.uid, uid) &&
+        (socket.mode & 0o077) === 0
+      );
+    }).pipe(Effect.orElseSucceed(() => false));
+    if (!validSocket) {
+      return yield* new RunningServerControlSocketError({ cause: "Invalid socket or parent" });
+    }
+    const dispatcher = yield* Effect.acquireRelease(
+      Effect.sync(() => new Undici.Agent({ connect: { socketPath: controlSocketPath } })),
+      (agent) => Effect.promise(() => agent.destroy()).pipe(Effect.ignore),
+    );
+    const fetchSocket: typeof globalThis.fetch = (input, init) => {
+      return fetchHttp(input, {
+        ...init,
+        // Node fetch and the installed Undici share the dispatcher protocol.
+        dispatcher: dispatcher as unknown as NonNullable<RequestInit["dispatcher"]>,
+        redirect: "error",
+      });
+    };
+    return { baseUrl: `http://127.0.0.1:${state.port}`, fetch: fetchSocket };
+  }
+
+  const protocol = URL.parse(state.origin)?.protocol;
+  if (protocol !== "https:" && !(platform === "win32" && protocol === "http:")) {
+    return yield* new RunningServerControlSocketError({ cause: "No private transport" });
+  }
+  const fetchVerified: typeof globalThis.fetch = (input, init) =>
+    fetchHttp(input, { ...init, redirect: "error" });
+  return { baseUrl: state.origin, fetch: fetchVerified };
+});
+
+export const serverClient = Effect.fn("RunningServer.serverClient")(function* (
+  state: PersistedServerRuntimeState,
+  statePath: string,
+) {
+  const transport = yield* ownerControlTransport(state, statePath);
   const ownerToken = yield* LocalAuth.readOwnerToken();
   return yield* HttpApiClient.make(EnvironmentHttpApi, {
-    baseUrl: origin,
-    transformClient: HttpClient.mapRequest(HttpClientRequest.bearerToken(ownerToken)),
+    baseUrl: transport.baseUrl,
+    transformClient: (client) =>
+      client.pipe(
+        HttpClient.mapRequest(HttpClientRequest.bearerToken(ownerToken)),
+        HttpClient.transformResponse(Effect.provideService(FetchHttpClient.Fetch, transport.fetch)),
+      ),
   }).pipe(Effect.provide(FetchHttpClient.layer));
 });
 
@@ -102,7 +180,7 @@ export const changeState = Effect.fn("RunningServer.changeState")(function* <A, 
   const running = yield* readLiveServerRuntimeState(serverRuntimeStatePath);
   if (Option.isNone(running)) return yield* changeLocally(Effect.fail);
   const { origin } = running.value;
-  return yield* serverClient(origin).pipe(
+  return yield* serverClient(running.value, serverRuntimeStatePath).pipe(
     Effect.flatMap(viaServer),
     Effect.timeout(REQUEST_TIMEOUT),
     Effect.scoped,

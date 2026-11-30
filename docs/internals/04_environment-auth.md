@@ -29,6 +29,13 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
      persisted atomically (`0600`) under `userdata/secrets/sessions.json` so server restarts preserve
      active browser sessions without storing raw session tokens on disk.
 
+- **Owner-private control channel.** On Unix, the server listens on `local-control.sock` in its
+  `0700` state directory and publishes the `0600` socket path in `server-runtime.json`. The
+  server holds the ownership lock through socket cleanup. Requests share the regular HTTP routes,
+  including Host checks and route authentication. The CLI checks the live lock for lock-aware
+  records and uses the private socket or configured HTTPS for owner credentials. The Linux desktop
+  matches the socket peer to the runtime record before it reads the token and mints a launch nonce.
+
 ## MCP clients (`/mcp`)
 
 - `/mcp` rejects any request carrying a browser `Origin` header or a session cookie (`403`) before
@@ -75,6 +82,9 @@ machine without mutating or locking stock state:
   any `mkdir`, `chmod`, or lock creation via `assertNotStockT3Home` (resolving symlinks and dangling
   symlinks hop-by-hop) and `assertNoStockSqliteHardlink` (comparing `(dev, ino)` against stock
   SQLite and WAL/SHM files).
+- The Linux desktop checks both the environment and effective UID account home. It checks
+  lexical paths and resolved symlinks for the WebKit profile, owner token, runtime record, and
+  control socket before using those paths. Launch fails closed if the account home is unavailable.
 - Any match fails immediately with `StockT3HomeForbiddenError`.
 
 ## The environment is the filesystem boundary

@@ -61,7 +61,7 @@ export const openCommand = Command.make("open", {
         }
 
         const origin = runtimeState.value.origin;
-        const client = yield* serverClient(origin);
+        const client = yield* serverClient(runtimeState.value, config.serverRuntimeStatePath);
         const { launchUrl } = yield* client.auth
           .createLaunchNonce({ headers: {} })
           .pipe(Effect.mapError((cause) => new OpenLaunchNonceError({ origin, cause })));

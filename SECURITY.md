@@ -36,6 +36,13 @@ the local OS user can read `owner-token.bin` and authenticate as the owner. Loca
 from the OS CLI, and the restart path verifies both the service-managed environment flag and
 systemd's MainPID before submitting a restart.
 
+On Unix, `hobotnica open`, `hobotnica project`, and `hobotnica thread` send local owner
+credentials over the `0600` control socket in the `0700` state directory. The socket shares
+the regular HTTP Host and authentication checks. The Linux desktop verifies the socket peer's
+UID and PID against the runtime record before reading the owner token to mint a launch nonce.
+The desktop checks paths against the lexical and resolved `.t3` directories under both
+`$HOME` and the effective user's account home.
+
 ## Operator-approved verification gates
 
 `hobotnica.json` can propose verification commands. The local operator approves an exact definition
