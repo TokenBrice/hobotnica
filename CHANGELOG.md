@@ -6,12 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-11-30
+
 ### Added
 
-- **Cockpit attention and delegated work:** A cross-thread Needs You inbox and return point, structured delegated results, and an optional synthesis seat for waves.
-- **Verification and recovery:** Configurable gates with receipt history and required PR checks, per-turn Git checkpoints, coordinated thread rewinds and forks, and workspace restore to the last verified green checkpoint.
-- **Quota-aware routing:** Default launches and wave seats use available quota pools, and limited threads can continue on an eligible provider.
-- **Linux desktop integration:** Verified local thread focus, a native tray with Needs You badges and actions, restored window size and maximization, and `hobotnica://thread/…` links for native and Chromium launches.
+- **Turn checkpoints, per-turn diffs, coordinated rewind, and checkpoint forks (migration `008_TurnCheckpoints`):** Automatically capture per-turn Git checkpoints for managed workspaces, inspect per-turn diffs in Cockpit, rewind threads across both Git state and provider conversation state (using absolute boundaries for Codex/Claude and strict fork-only handling for providers without native rollback), fork from any historical checkpoint boundary, and restore an idle worktree to the last verified green snapshot with durable repair fences on divergence.
+- **Cross-thread Attention Inbox and return point:** Added a global **Needs You** Attention Inbox modal (`Alt+I`), oldest-first attention jump (`Alt+U`), and **Return to Interrupted Work** (`Alt+R`) in Cockpit so operators can triage pending approvals, questions, secrets, and paused tasks across threads without losing their place.
+- **End-to-end thread deep-linking, verified local focus, and clickable desktop alerts:** Added `--thread <id>` support across `hobotnica open`, `hobotnica-open`, `hobotnica-desktop`, and Cockpit; `hobotnica focus <id>` / `hobotnica thread open <id>` with authenticated `POST /api/cockpit/focus` and `localOwner` binding; the headless Rust `hobotnica-focus-peer` `SO_PEERCRED` helper; Waybar `needsYouThreadId` targeting; and clickable `notify-send` alerts that focus the pending thread.
+- **Tray-resident Linux desktop shell, window state, desktop actions, and `hobotnica://` URI handler:** Added a native AppIndicator tray icon with live Needs You badges and actions (**Show Hobotnica**, **Open oldest Needs You**, **Quit**) that hides on close only while a D-Bus `StatusNotifierWatcher` owner is present, persisted normal window size and maximized state in `window-state.json`, `.desktop` actions (**Open Cockpit**, **Open oldest Needs You**), and `hobotnica://thread/<percent-encoded-id>` URI registration (up to 512 decoded chars) for both native and Chromium launches.
+- **Quota-aware routing, mid-thread failover, and wave pool balancing:** Added configurable quota pools and failover policies (`quotaFailoverMode: "manual"` by default) in **Settings → Providers & Auth**, unified preflight routing for WebSocket and MCP thread launches, automatic or manual mid-thread continuation on an eligible provider when a turn hits a usage limit (with a Cockpit **Limited** strip), wave seat balancing across quota pools with saved alternates, and `quotaBlockedUntil` exposure in `orchestrator_capabilities`.
+- **Structured delegate results and one-hop wave synthesis (migration `007_WaveSynthesis`):** Added `outputSchema` support for delegated tasks with a 16 KB task-scoped cap, frozen settlement payloads, and typed `CouncilCompare` rendering, plus an optional one-hop `synthesis` seat on `delegate_wave` surfaced as a sibling synthesis row in Fleet and wave cards.
+- **Verification gate policies, PR/merge enforcement, receipt history, and submodule-safe pinning:** Added gate policy rules (`requireBefore`, `autoRunOn`), structured receipts, `hobotnica_verify_gate_list`, server-enforced required gates before pull request creation and merges (`VerifyGateRequiredError`, operator `threads.runVerifyGate` and `threads.verifyGateStatus`), Cockpit stream verification pills/popovers and Fleet badges, and clock-dated submodule-preserving `refs/hobotnica/verify/*` pinning with 7-day orphan ref garbage collection.
+
+### Changed
+
+- **Thread status and scroll-following refinements:** Audited `rolled_back` terminal-state handling across orchestration and projections, kept non-top anchor positions stable in `useFollowBottom`, and preserved the latest warm deep-link thread target across Cockpit auth and shell sync.
+- **Verification and managed Git isolation:** Kept legacy-compatible SHA-256 gate hashes while pinning managed Git operations against repository hook execution (including configured hooks) and enforcing strict workspace lease fences during checkpoint and verification mutations.
+
+### Fixed
+
+- **URL-encoded delegated thread IDs on MCP read:** Normalized `%3A`-encoded delegated thread IDs on read-only MCP thread lookups so copied or URL-escaped child thread links resolve cleanly.
+- **Quota failover restart recovery:** Reconciled provider-adopted and unclaimed durable quota continuations across server restarts without stranding or double-sending turns, and scoped provider-switch cooldowns cleanly.
+- **Desktop test fixtures under long `TMPDIR`:** Kept `hobotnica-focus-peer` Unix domain socket test fixtures under Linux `SUN_LEN` when `TMPDIR` is deep.
+
+### Security
+
+- **Zero JS→Rust IPC capability boundary and verified local focus:** Preserved zero JS→Rust IPC permissions in `apps/desktop/capabilities/default.json`, enforced `SO_PEERCRED` verification before sending credentials from `hobotnica-focus-peer`, validated direct IDs and `hobotnica://` URIs strictly before launching native or Chromium targets, required verified origin checks for warm native thread navigation, and enforced owner-only guards on verification gate settings updates across both WebSocket mutation paths.
 
 ## [0.2.3] - 2026-11-30
 
@@ -164,7 +184,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/TokenBrice/hobotnica/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/TokenBrice/hobotnica/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/TokenBrice/hobotnica/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/TokenBrice/hobotnica/compare/v0.2.0...v0.2.1
