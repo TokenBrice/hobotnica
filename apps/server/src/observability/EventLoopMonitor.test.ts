@@ -61,22 +61,17 @@ describe("EventLoopMonitor", () => {
             activeMs: 10_000,
           })),
         ),
-        { filePath: "/logs/stalls.ndjson", maxBytes: 100_000 },
-      ).pipe(
-        Layer.provide(
-          Layer.merge(
-            Path.layer,
-            FileSystem.layerNoop({
-              makeDirectory: () => Effect.void,
-              readDirectory: () => Effect.succeed([]),
-              writeFile: (_, bytes) =>
-                Queue.offer(writes, Buffer.from(bytes).toString("utf8")).pipe(
-                  Effect.andThen(Deferred.await(releaseWrite)),
-                ),
-            }),
-          ),
-        ),
-      );
+        {
+          filePath: "/logs/stalls.ndjson",
+          maxBytes: 100_000,
+          sink: {
+            write: (bytes) =>
+              Queue.offer(writes, Buffer.from(bytes).toString("utf8")).pipe(
+                Effect.andThen(Deferred.await(releaseWrite)),
+              ),
+          },
+        },
+      ).pipe(Layer.provide(Layer.merge(Path.layer, FileSystem.layerNoop({}))));
       yield* Effect.gen(function* () {
         const monitor = yield* EventLoopMonitor.EventLoopMonitor;
         yield* TestClock.adjust("30 seconds");

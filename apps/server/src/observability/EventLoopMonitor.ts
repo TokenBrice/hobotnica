@@ -136,6 +136,7 @@ const encodeStallLine = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.
 export interface StallLogOptions {
   readonly filePath: string;
   readonly maxBytes: number;
+  readonly sink?: Effect.Success<ReturnType<typeof makeAsyncRotatingFileSink>>;
 }
 
 export const layerWith = (
@@ -152,13 +153,15 @@ export const layerWith = (
       const latestNoticeableStall = yield* Ref.make<
         { readonly stall: ServerEventLoopStall; readonly detectedAtMs: number } | undefined
       >(undefined);
-      const stallSink = yield* makeAsyncRotatingFileSink({ ...stallLog, maxFiles: 1 }).pipe(
-        Effect.catch(() =>
-          Effect.logWarning("event loop stall log unavailable", {
-            filePath: stallLog.filePath,
-          }).pipe(Effect.as(undefined)),
-        ),
-      );
+      const stallSink =
+        stallLog.sink ??
+        (yield* makeAsyncRotatingFileSink({ ...stallLog, maxFiles: 1 }).pipe(
+          Effect.catch(() =>
+            Effect.logWarning("event loop stall log unavailable", {
+              filePath: stallLog.filePath,
+            }).pipe(Effect.as(undefined)),
+          ),
+        ));
       const lines = yield* Queue.sliding<string>(STALL_LOG_PENDING_LINES);
       let droppedCount = 0;
       const logWriteFailure = Effect.logWarning("event loop stall log write failed", {
