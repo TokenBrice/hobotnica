@@ -25,6 +25,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as VerificationGit from "./vcs/verificationGit.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
@@ -362,6 +363,10 @@ const cleanupFixture = (
     let sessionLiveChecks = 0;
     let onLiveCheck: Effect.Effect<void> = Effect.void;
     let outboxStatus: string | null = null;
+    let verificationReceipts: ReadonlyArray<{
+      readonly root: string;
+      readonly modules: string | null;
+    }> = [];
     let branchPullRequests: Record<string, GitManager.GitBranchPullRequest> = {};
     let fullStatusCalls = 0;
     let statusCommands = 0;
@@ -378,7 +383,7 @@ const cleanupFixture = (
         ...git,
         execute: (input) =>
           Effect.gen(function* () {
-            gitInspections++;
+            if (input.operation !== "verificationGit") gitInspections++;
             if (input.args[0] === "status") statusCommands++;
             // Before Git's own clean check: inside `git worktree remove`, or on
             // Windows the same status check the removal makes before deleting.
@@ -399,7 +404,13 @@ const cleanupFixture = (
         subscribeChanges: Effect.succeed(Stream.empty),
       } as unknown as Settings.ServerSettingsService["Service"]),
       Effect.provideService(ProjectStore.ProjectStoreV2, {
-        list: () => Effect.sync(() => projectRoots.map((workspaceRoot) => ({ workspaceRoot }))),
+        list: () =>
+          Effect.sync(() =>
+            projectRoots.map((workspaceRoot, index) => ({
+              projectId: ProjectId.make(`project-${index + 1}`),
+              workspaceRoot,
+            })),
+          ),
         listShells: () =>
           Effect.sync(() =>
             projectRoots.map((workspaceRoot, index) => ({
@@ -476,8 +487,19 @@ const cleanupFixture = (
         SqlClient.SqlClient,
         sqlOverride ??
           (((strings: TemplateStringsArray) =>
-            Effect.sync(() =>
-              strings.join("").includes("retained_checkpoint_threads")
+            Effect.sync(() => {
+              const query = strings.join("");
+              if (query.includes("$.verifyGate.verifiedGreen")) return verificationReceipts;
+              if (query.includes("AS busy"))
+                return deletedThreads.map(({ worktreePath }) => ({
+                  cwd: worktreePath ?? repo,
+                  busy: Number(outboxStatus === "pending" || openSessionCwd !== null),
+                }));
+              if (query.includes("AS cwd"))
+                return [...threads, ...deletedThreads].flatMap(({ worktreePath }) =>
+                  worktreePath === null ? [] : [{ cwd: worktreePath }],
+                );
+              return query.includes("retained_checkpoint_threads")
                 ? []
                 : openSessionCwd !== null &&
                     strings.join("").includes("projection_provider_sessions")
@@ -510,8 +532,8 @@ const cleanupFixture = (
                             ...threads.flatMap((thread) => thread.worktreePath ?? []),
                             ...storedWorktreePaths,
                           ].map((worktreePath) => ({ worktreePath }))
-                        : [],
-            )) as unknown as SqlClient.SqlClient),
+                        : [];
+            })) as unknown as SqlClient.SqlClient),
       ),
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
@@ -527,6 +549,9 @@ const cleanupFixture = (
     );
     return {
       service: Context.get(context, StorageCleanup.StorageCleanup),
+      setVerificationReceipts: (next: typeof verificationReceipts) => {
+        verificationReceipts = next;
+      },
       repo,
       setTaskFolders: (service: typeof taskFolders) => {
         taskFolders = service;
@@ -3081,33 +3106,35 @@ describe("storage cleanup reports and local file policies", () => {
   it.effect.each([
     { days: 8, reason: "Inactive for 1 of 8 days" },
     { days: null, reason: "No rules apply" },
-  ])("keeps an ineligible age/delete-only worktree without Git ($days)", ({ days, reason }) =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* cleanupFixture({
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-          worktreeAfterDays: days,
-          worktreeOnDelete: true,
-        });
-        fixture.setThreads([
-          shell({
-            branch: "feature",
-            worktreePath: fixture.worktree,
-            latestUserMessageAt: at(-DAY_MS),
-          }),
-        ]);
-        yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "local edit\n");
-        const report = yield* fixture.service.runNow;
-        expect(report.entries[0]).toMatchObject({
-          outcome: "kept",
-          reason,
-          bytes: null,
-        });
-        expect(fixture.gitInspections()).toBe(0);
-        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
-      }),
-    ),
+  ])(
+    "keeps an ineligible age/delete-only worktree without Git worktree checks ($days)",
+    ({ days, reason }) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* cleanupFixture({
+            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+            worktreeAfterDays: days,
+            worktreeOnDelete: true,
+          });
+          fixture.setThreads([
+            shell({
+              branch: "feature",
+              worktreePath: fixture.worktree,
+              latestUserMessageAt: at(-DAY_MS),
+            }),
+          ]);
+          yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "local edit\n");
+          const report = yield* fixture.service.runNow;
+          expect(report.entries[0]).toMatchObject({
+            outcome: "kept",
+            reason,
+            bytes: null,
+          });
+          expect(fixture.gitInspections()).toBe(0);
+          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        }),
+      ),
   );
   it.live("lets a turn acquire the checkout during accounting and protects its new activity", () =>
     runCleanupTest(
@@ -4227,3 +4254,47 @@ describe("settled worktree rechecks", () => {
       ),
   );
 });
+
+it.effect(
+  "reports orphan verification refs while preserving retained pins and busy repositories",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        const { service, fs, repo, worktree, command } = fixture;
+        const git = yield* VerificationGit.make(yield* GitVcsDriver.GitVcsDriver);
+        const temp = yield* fs.makeTempDirectoryScoped();
+        yield* TestClock.setTime(NOW_MS);
+        const snapshot = yield* git.snapshot(worktree, temp);
+        const protectedOid = yield* git.pin(worktree, snapshot, ({ commitOid }) =>
+          Effect.succeed(commitOid),
+        );
+        yield* TestClock.adjust("1 second");
+        const orphan = yield* git.pin(worktree, snapshot, ({ commitOid }) =>
+          Effect.succeed(commitOid),
+        );
+        fixture.setVerificationReceipts([{ root: protectedOid, modules: null }]);
+        yield* TestClock.adjust("8 days");
+        expect(
+          (yield* service.runNow).entries.filter((entry) => entry.kind === "verification-ref"),
+        ).toEqual([]);
+        fixture.setThreads([]);
+        expect(
+          (yield* service.runNow).entries.filter((entry) => entry.kind === "verification-ref"),
+        ).toMatchObject([
+          {
+            outcome: "removed",
+            path: `refs/hobotnica/verify/${orphan}`,
+          },
+        ]);
+        expect(
+          (yield* command(repo, [
+            "for-each-ref",
+            "--format=%(objectname)",
+            "refs/hobotnica/verify/",
+          ])).stdout.trim(),
+        ).toBe(protectedOid);
+      }),
+    ),
+);

@@ -1,4 +1,13 @@
-import { VerifyGateGitOid } from "@hobotnica/contracts";
+import {
+  VerifyGateGitOid,
+  type VerifyGateSubmodulePins,
+  type GitCommandError,
+  type VcsError,
+} from "@hobotnica/contracts";
+import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import * as Clock from "effect/Clock";
+import * as Hex from "effect/encoding/Hex";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -6,7 +15,8 @@ import * as Schema from "effect/Schema";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 
 import { splitNullSeparatedGitStdoutPaths } from "./GitVcsDriverCore.ts";
-import { VcsDriver } from "./VcsDriver.ts";
+import type { VcsDriver } from "./VcsDriver.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 export class VerificationGitError extends Schema.TaggedError<VerificationGitError>()(
   "VerificationGitError",
@@ -29,8 +39,21 @@ const diffLimit = 256 * 1024;
 const fileListLimit = 64 * 1024;
 const indexListLimit = 16 * 1024 * 1024;
 
-export const make = Effect.fn("verificationGit.make")(function* () {
-  const git = yield* VcsDriver;
+const verificationRefPrefix = "refs/hobotnica/verify/";
+const moduleStore = "hobotnica-verify-modules";
+const author = "Hobotnica";
+const email = "verification@hobotnica.local";
+const subject = "Hobotnica verification snapshot";
+const graceMs = 7 * 24 * 60 * 60 * 1_000;
+
+type ExecuteGit = VcsDriver["Service"]["execute"];
+
+export const make = Effect.fn("verificationGit.make")(function* (git: {
+  readonly execute: (
+    input: Parameters<ExecuteGit>[0],
+  ) => Effect.Effect<Effect.Success<ReturnType<ExecuteGit>>, VcsError | GitCommandError>;
+}) {
+  const digest = yield* Digest.Digest;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const hostEnv = yield* HostProcess.Environment;
@@ -223,33 +246,6 @@ export const make = Effect.fn("verificationGit.make")(function* () {
     } satisfies WorkspaceSnapshot;
   });
 
-  const pin = Effect.fn("verificationGit.pin")(function* (cwd: string, snap: WorkspaceSnapshot) {
-    const commitOid = (yield* read(
-      cwd,
-      [
-        "-c",
-        "commit.gpgsign=false",
-        "commit-tree",
-        snap.treeOid,
-        "-p",
-        snap.commitOid,
-        "-m",
-        "Hobotnica verification snapshot",
-      ],
-      {
-        env: {
-          GIT_AUTHOR_NAME: "Hobotnica",
-          GIT_AUTHOR_EMAIL: "verification@hobotnica.local",
-          GIT_COMMITTER_NAME: "Hobotnica",
-          GIT_COMMITTER_EMAIL: "verification@hobotnica.local",
-        },
-      },
-    )).trim();
-    if (!isOid(commitOid)) return yield* unavailable;
-    yield* run(cwd, ["update-ref", "refs/hobotnica/verify/" + commitOid, commitOid]);
-    return commitOid;
-  });
-
   const commonDirectory = Effect.fn("verificationGit.commonDirectory")(function* (cwd: string) {
     const directory = (yield* read(cwd, [
       "rev-parse",
@@ -258,6 +254,333 @@ export const make = Effect.fn("verificationGit.make")(function* () {
     ])).replace(/\n$/, "");
     if (!path.isAbsolute(directory) || directory.includes("\n")) return yield* unavailable;
     return yield* fs.realPath(directory);
+  });
+
+  const repositoryArgs = (directory: string, args: ReadonlyArray<string>) => [
+    `--git-dir=${directory}`,
+    ...args,
+  ];
+
+  const readPinCommit = Effect.fn("verificationGit.readPinCommit")(function* (
+    directory: string,
+    snapshot: RepositorySnapshot,
+    date: string,
+  ) {
+    const commitOid = (yield* read(
+      directory,
+      repositoryArgs(directory, [
+        "-c",
+        "commit.gpgsign=false",
+        "commit-tree",
+        snapshot.treeOid,
+        "-p",
+        snapshot.commitOid,
+        "-m",
+        subject,
+      ]),
+      {
+        env: {
+          GIT_AUTHOR_NAME: author,
+          GIT_AUTHOR_EMAIL: email,
+          GIT_AUTHOR_DATE: date,
+          GIT_COMMITTER_NAME: author,
+          GIT_COMMITTER_EMAIL: email,
+          GIT_COMMITTER_DATE: date,
+        },
+      },
+    )).trim();
+    if (!isOid(commitOid)) return yield* unavailable;
+    yield* run(
+      directory,
+      repositoryArgs(directory, [
+        "update-ref",
+        "--no-deref",
+        verificationRefPrefix + commitOid,
+        commitOid,
+      ]),
+    );
+    return commitOid;
+  });
+
+  const moduleDirectoryHash = (directory: string) =>
+    digest.digest(Digest.sha256, new TextEncoder().encode(directory)).pipe(Effect.map(Hex.encode));
+
+  const withRepositories = <A, E, R>(
+    directories: ReadonlyArray<string>,
+    effect: Effect.Effect<A, E, R>,
+  ) =>
+    [...new Set(directories)]
+      .sort()
+      .reduceRight((work, directory) => withWorkspaceLease(directory, work), effect);
+
+  const pin = Effect.fn("verificationGit.pin")(function* <A, E, R>(
+    cwd: string,
+    snap: WorkspaceSnapshot,
+    publish: (pins: {
+      readonly commitOid: string;
+      readonly submodulePins: VerifyGateSubmodulePins;
+    }) => Effect.Effect<A, E, R>,
+  ) {
+    const root = yield* commonDirectory(cwd);
+    yield* assertNotStockT3Home(root);
+    const modules = yield* Effect.forEach(
+      Object.entries(snap.submoduleOids),
+      ([relative, snapshot]) =>
+        Effect.gen(function* () {
+          const directory = yield* commonDirectory(path.join(cwd, relative));
+          yield* assertNotStockT3Home(directory);
+          const commonDirHash = yield* moduleDirectoryHash(directory);
+          return {
+            relative,
+            snapshot,
+            directory,
+            commonDirHash,
+            retained: path.join(root, moduleStore, commonDirHash),
+          };
+        }),
+    );
+    return yield* withRepositories(
+      [root, ...modules.flatMap(({ directory, retained }) => [directory, retained])],
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const date = `@${Math.floor(now / 1000)} +0000`;
+        const commitOid = yield* readPinCommit(root, snap, date);
+        const submodulePins = yield* Effect.forEach(
+          modules,
+          ({ relative, snapshot, directory, commonDirHash, retained }) =>
+            Effect.gen(function* () {
+              const pinCommitOid = yield* readPinCommit(directory, snapshot, date);
+              // A linked checkout's private submodule Git directory disappears with the checkout.
+              yield* assertNotStockT3Home(retained);
+              const parent = path.dirname(retained);
+              yield* fs.makeDirectory(parent, { recursive: true });
+              if ((yield* fs.realPath(parent)) !== parent) return yield* submoduleUnavailable;
+              yield* fs.makeDirectory(retained, { recursive: true });
+              if ((yield* fs.realPath(retained)) !== retained) return yield* submoduleUnavailable;
+              const format = pinCommitOid.length === 64 ? "sha256" : "sha1";
+              yield* run(retained, [
+                "init",
+                "--quiet",
+                "--bare",
+                "--template=",
+                `--object-format=${format}`,
+              ]);
+              const ref = verificationRefPrefix + pinCommitOid;
+              yield* run(
+                retained,
+                repositoryArgs(retained, [
+                  "-c",
+                  "protocol.allow=never",
+                  "-c",
+                  "protocol.file.allow=always",
+                  "-c",
+                  "uploadpack.packObjectsHook=",
+                  "fetch",
+                  "--no-tags",
+                  "--no-recurse-submodules",
+                  "--no-write-fetch-head",
+                  "--no-auto-maintenance",
+                  "--",
+                  directory,
+                  `${ref}:${ref}`,
+                ]),
+                { timeoutMs: 120_000 },
+              );
+              return [relative, { pinCommitOid, commonDirHash }] as const;
+            }).pipe(Effect.mapError(() => submoduleUnavailable)),
+        );
+        return yield* publish({
+          commitOid,
+          submodulePins: Object.fromEntries(submodulePins),
+        });
+      }),
+    );
+  });
+
+  const resolveSubmodulePin = Effect.fn("verificationGit.resolveSubmodulePin")(function* (
+    cwd: string,
+    pin: VerifyGateSubmodulePins[string],
+  ) {
+    const root = yield* commonDirectory(cwd);
+    if (!/^[0-9a-f]{64}$/.test(pin.commonDirHash) || !isOid(pin.pinCommitOid))
+      return yield* submoduleUnavailable;
+    const directory = path.join(root, moduleStore, pin.commonDirHash);
+    if ((yield* fs.realPath(directory)) !== directory) return yield* submoduleUnavailable;
+    const oid = (yield* read(
+      directory,
+      repositoryArgs(directory, [
+        "rev-parse",
+        "--verify",
+        verificationRefPrefix + pin.pinCommitOid,
+      ]),
+    )).trim();
+    if (oid !== pin.pinCommitOid) return yield* submoduleUnavailable;
+    return directory;
+  });
+
+  const findOrphanCandidates = Effect.fn("verificationGit.findOrphanCandidates")(function* (
+    directory: string,
+    now: number,
+  ) {
+    const fields = [
+      "refname",
+      "objectname",
+      "objecttype",
+      "symref",
+      "committerdate:unix",
+      "committername",
+      "committeremail",
+      "authorname",
+      "authoremail",
+      "subject",
+      "parent",
+    ];
+    const refs = yield* read(
+      directory,
+      repositoryArgs(directory, [
+        "for-each-ref",
+        "--format=" + fields.map((field) => `%(${field})`).join("%00"),
+        verificationRefPrefix,
+      ]),
+      { maxOutputBytes: indexListLimit },
+    );
+    return refs.split("\n").flatMap((line) => {
+      const [
+        ref,
+        oid,
+        type,
+        symref,
+        time,
+        committer,
+        commitEmail,
+        authorName,
+        authorEmail,
+        title,
+        parent,
+      ] = line.split("\0");
+      return oid !== undefined &&
+        isOid(oid) &&
+        ref === verificationRefPrefix + oid &&
+        type === "commit" &&
+        symref === "" &&
+        time !== undefined &&
+        /^[0-9]+$/.test(time) &&
+        now - Number(time) * 1000 > graceMs &&
+        title === subject &&
+        committer === author &&
+        authorName === author &&
+        commitEmail === `<${email}>` &&
+        authorEmail === commitEmail &&
+        isOid(parent)
+        ? [oid]
+        : [];
+    });
+  });
+
+  const deletePin = Effect.fn("verificationGit.deletePin")(function* (
+    directory: string,
+    oid: string,
+  ) {
+    if (!isOid(oid)) return false;
+    yield* assertNotStockT3Home(directory);
+    const result = yield* run(
+      directory,
+      repositoryArgs(directory, [
+        "update-ref",
+        "-d",
+        "--no-deref",
+        verificationRefPrefix + oid,
+        oid,
+      ]),
+      { allowNonZeroExit: true },
+    );
+    return result.exitCode === 0;
+  });
+
+  const prune = Effect.fn("verificationGit.prune")(function* <E, R>(
+    directory: string,
+    now: number,
+    retain: Effect.Effect<ReadonlySet<string> | null, E, R>,
+  ) {
+    const initial = yield* findOrphanCandidates(directory, now);
+    if (initial.length === 0) return [];
+    return yield* withWorkspaceLease(
+      directory,
+      Effect.gen(function* () {
+        const protectedOids = yield* retain;
+        if (protectedOids === null) return [];
+        const removed: string[] = [];
+        for (const oid of yield* findOrphanCandidates(directory, now)) {
+          if (!protectedOids.has(oid) && (yield* deletePin(directory, oid)))
+            removed.push(verificationRefPrefix + oid);
+        }
+        return removed;
+      }),
+    );
+  });
+
+  const repositoryDirectories = Effect.fn("verificationGit.repositoryDirectories")(function* (
+    cwd: string,
+  ) {
+    const root = yield* commonDirectory(cwd);
+    const found = new Set([root]);
+    const directoryEntries = (directory: string) =>
+      fs
+        .readDirectory(directory)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])));
+    const metadata = Effect.fn("verificationGit.moduleMetadata")(function* (
+      directory: string,
+      depth: number,
+    ): Effect.fn.Return<void, Effect.Error<ReturnType<typeof fs.realPath>>> {
+      if (depth >= 32 || found.size >= 512) return;
+      for (const name of yield* directoryEntries(directory)) {
+        if (found.size >= 512) return;
+        const entry = path.join(directory, name);
+        const type = yield* fs.stat(entry);
+        if (type.type !== "Directory" || (yield* fs.realPath(entry)) !== entry) continue;
+        if (
+          (yield* fs.exists(path.join(entry, "HEAD"))) &&
+          (yield* fs.exists(path.join(entry, "objects")))
+        ) {
+          found.add(entry);
+          yield* metadata(path.join(entry, "modules"), depth + 1);
+        } else {
+          yield* metadata(entry, depth + 1);
+        }
+      }
+    });
+    const admin = (yield* read(cwd, ["rev-parse", "--absolute-git-dir"])).trimEnd();
+    yield* metadata(path.join(root, "modules"), 0);
+    if (path.isAbsolute(admin) && admin !== root) yield* metadata(path.join(admin, "modules"), 0);
+    yield* metadata(path.join(root, moduleStore), 0);
+
+    const populated = Effect.fn("verificationGit.populatedRepositories")(function* (
+      checkout: string,
+      depth: number,
+    ): Effect.fn.Return<void, VerificationGitError> {
+      if (depth >= 16 || found.size >= 512) return;
+      yield* Effect.gen(function* () {
+        const tracked = yield* readTracked(checkout);
+        for (const relative of new Set(gitlinks(tracked))) {
+          if (found.size >= 512) return;
+          const child = path.join(checkout, relative);
+          if (
+            path.relative(checkout, child) !== relative.split("/").join(path.sep) ||
+            !(yield* fs.exists(path.join(child, ".git"))) ||
+            (yield* fs.realPath(child)) !== child
+          )
+            continue;
+          found.add(yield* commonDirectory(child));
+          yield* populated(child, depth + 1);
+        }
+      }).pipe(Effect.mapError(() => submoduleUnavailable));
+    });
+    // A bare project has no checkout index.
+    if ((yield* read(cwd, ["rev-parse", "--is-inside-work-tree"])).trim() === "true") {
+      const checkout = (yield* read(cwd, ["rev-parse", "--show-toplevel"])).trimEnd();
+      if (path.isAbsolute(checkout)) yield* populated(yield* fs.realPath(checkout), 0);
+    }
+    return [...found];
   });
 
   const commitTree = Effect.fn("verificationGit.commitTree")(function* (cwd: string, oid: string) {
@@ -324,7 +647,7 @@ export const make = Effect.fn("verificationGit.make")(function* () {
     }
   });
 
-  const diff = Effect.fn("verificationGit.diff")(function* (
+  const readDiff = Effect.fn("verificationGit.diff")(function* (
     cwd: string,
     temporary: string,
     treeOid: string,
@@ -406,5 +729,20 @@ export const make = Effect.fn("verificationGit.make")(function* () {
     };
   }, Effect.scoped);
 
-  return { snapshot, pin, exportSnapshot, diff, commonDirectory, matchesCommit };
+  const diff = (...args: Parameters<typeof readDiff>) =>
+    commonDirectory(args[0]).pipe(
+      Effect.flatMap((directory) => withWorkspaceLease(directory, readDiff(...args))),
+    );
+
+  return {
+    snapshot,
+    pin,
+    exportSnapshot,
+    diff,
+    commonDirectory,
+    matchesCommit,
+    repositoryDirectories,
+    prune,
+    resolveSubmodulePin,
+  };
 });

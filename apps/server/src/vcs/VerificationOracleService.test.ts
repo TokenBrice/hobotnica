@@ -46,6 +46,7 @@ import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsDriver } from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 import * as Oracle from "./VerificationOracleService.ts";
+import * as VerificationGit from "./verificationGit.ts";
 import { withTurnStartReservation } from "../workspace/workspaceLease.ts";
 
 const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -64,6 +65,7 @@ const approve = (definition: VerifyGateDefinition): ApprovedVerifyGate => ({
 const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (options: {
   readonly gates: ReadonlyArray<ApprovedVerifyGate>;
   readonly idle?: boolean;
+  readonly linked?: boolean;
   readonly objectFormat?: "sha256";
   readonly onCommandOutput?: (chunk: Uint8Array) => void;
 }) {
@@ -150,7 +152,10 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
       "initial",
     );
   });
-  yield* initRepo(root);
+  const primary = options.linked ? yield* fs.realPath(yield* fs.makeTempDirectoryScoped()) : root;
+  yield* initRepo(primary);
+  if (primary !== root) yield* gitAt(primary, "worktree", "add", "-b", "verified", root);
+  const verificationGit = yield* VerificationGit.make(driver);
   const sink = yield* EventSink.EventSinkV2.pipe(Effect.provide(context));
   const projections = yield* ProjectionStore.ProjectionStoreV2.pipe(Effect.provide(context));
   const settings = yield* Settings.ServerSettingsService.pipe(Effect.provide(context));
@@ -268,6 +273,8 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
     initRepo,
     sink,
     appThread,
+    primary,
+    verificationGit,
     service,
     list,
     run: (gate: string) => service.run(threadId, gate, check),
@@ -367,7 +374,19 @@ it.live.skipIf(!posix)("fingerprints dirty nested submodules and rejects a damag
         command: 'printf "gitdir: missing\n" > modules/outer/nested/inner/.git',
       }),
     ];
-    const { fs, path, root, gitAt, initRepo, run, service, list } = yield* setup({ gates });
+    const {
+      fs,
+      path,
+      root,
+      primary,
+      gitAt,
+      initRepo,
+      run,
+      service,
+      list,
+      projections,
+      verificationGit,
+    } = yield* setup({ gates, linked: true });
     const base = yield* fs.makeTempDirectoryScoped();
     const inner = path.join(base, "inner");
     const outer = path.join(base, "outer");
@@ -478,6 +497,21 @@ it.live.skipIf(!posix)("fingerprints dirty nested submodules and rejects a damag
     const damaged = yield* run("read");
     assert.isFalse(damaged.verifiedGreen);
     assert.equal(damaged.verificationReason, "submodule_snapshot_unavailable");
+    const item = yield* projections.getTurnItem(green.receipt);
+    const nestedPin =
+      item?.type === "dynamic_tool"
+        ? item.verifyGate?.submodulePins?.["modules/outer/nested/inner"]
+        : undefined;
+    if (nestedPin === undefined) return assert.fail("Expected a receipt for the nested module pin");
+    const retained = yield* verificationGit.resolveSubmodulePin(primary, nestedPin);
+    yield* gitAt(primary, "worktree", "remove", "--force", root);
+    assert.isFalse(yield* fs.exists(root));
+    assert.equal(yield* verificationGit.resolveSubmodulePin(primary, nestedPin), retained);
+    assert.equal(
+      (yield* gitAt(retained, `--git-dir=${retained}`, "show", `${nestedPin.pinCommitOid}:tracked`))
+        .stdout,
+      "dirty\n",
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

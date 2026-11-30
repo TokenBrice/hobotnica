@@ -77,6 +77,15 @@ export const ProposedVerifyGate = Schema.Struct({
 });
 export type ProposedVerifyGate = typeof ProposedVerifyGate.Type;
 
+export const VerifyGateSubmodulePins = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    pinCommitOid: VerifyGateGitOid,
+    commonDirHash: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  }),
+);
+export type VerifyGateSubmodulePins = typeof VerifyGateSubmodulePins.Type;
+
 export const VerifyGateResult = Schema.Struct({
   gate: VerifyGateName,
   definitionHash: VerifyGateDefinitionHash,
@@ -105,6 +114,7 @@ export const VerifyGateResult = Schema.Struct({
       treeOid: VerifyGateGitOid,
     }),
   ),
+  submodulePins: Schema.optionalKey(VerifyGateSubmodulePins),
   commitOid: Schema.NullOr(VerifyGateGitOid),
   headSha: Schema.NullOr(VerifyGateGitOid),
   scopeId: Schema.NullOr(CheckpointScopeId),

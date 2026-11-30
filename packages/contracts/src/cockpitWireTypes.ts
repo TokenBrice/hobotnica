@@ -823,6 +823,15 @@ export interface WireVerifyGateResult {
   >;
   readonly commitOid: string | null;
   readonly headSha: string | null;
+  readonly submodulePins?: Readonly<
+    Record<
+      string,
+      {
+        readonly pinCommitOid: string;
+        readonly commonDirHash: string;
+      }
+    >
+  >;
   readonly scopeId: string | null;
   readonly runId: string | null;
   readonly trigger?: "agent" | "operator" | "pre_pr";

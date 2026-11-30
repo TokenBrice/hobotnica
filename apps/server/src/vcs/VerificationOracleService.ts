@@ -44,6 +44,7 @@ import { sanitizeWorktreeScriptEnv } from "../project/WorktreeSetupRunner.ts";
 import { unavailable } from "../mcp/threadAccess.ts";
 import { withVerificationReservation } from "../workspace/workspaceLease.ts";
 import * as VerificationGit from "./verificationGit.ts";
+import { VcsDriver } from "./VcsDriver.ts";
 
 export const verifyGateToolName = "hobotnica_verify_gate";
 const tailBytes = 8192;
@@ -71,7 +72,7 @@ const make = Effect.gen(function* () {
   const threadCommands = yield* ThreadCommandExecutor;
   const processRunner = yield* ProcessRunner;
   const env = yield* HostProcess.Environment;
-  const git = yield* VerificationGit.make();
+  const git = yield* VerificationGit.make(yield* VcsDriver);
   const gateLocks = yield* KeyedLock.make<string>();
 
   const inside = (root: string, candidate: string) => {
@@ -400,7 +401,7 @@ const make = Effect.gen(function* () {
           );
 
           let before: VerificationGit.WorkspaceSnapshot | undefined;
-          let snapshotCommit: string | null = null;
+          let sourcePath: string | undefined;
           let exitCode: number | null = null;
           let bytes = Buffer.alloc(0);
 
@@ -408,6 +409,7 @@ const make = Effect.gen(function* () {
             restore(
               Effect.gen(function* () {
                 const source = yield* workspace(thread);
+                sourcePath = source;
                 const temporary = yield* privateDirectory("verify-tmp", source);
                 const pre = yield* git.snapshot(source, temporary);
                 before = pre;
@@ -485,7 +487,6 @@ const make = Effect.gen(function* () {
                 if (exported !== undefined && !sameSnapshot(pre, exported.success)) {
                   return "isolated_export_mutated_during_gate" as const;
                 }
-                snapshotCommit = yield* git.pin(source, pre);
                 return undefined;
               }).pipe(Effect.scoped),
             ),
@@ -500,49 +501,77 @@ const make = Effect.gen(function* () {
                   onSome: (error) =>
                     error._tag === "VerificationGitError" ? error.reason : "command_unavailable",
                 });
-          const verifiedGreen = Exit.isSuccess(outcome) && reason === undefined;
-          const ended = yield* Clock.currentTimeMillis;
-          const doneAt = DateTime.makeUnsafe(ended);
-          const lastLines = bytes
-            .toString("utf8")
-            .replace(/\n$/, "")
-            .split(/\r\n|\r|\n/)
-            .slice(-tailLines)
-            .join("\n");
-          const utf8Tail = Buffer.from(lastLines).subarray(-tailBytes);
-          const result: VerifyGateResult = {
-            ...item.verifyGate,
-            passed: exitCode === 0,
-            verifiedGreen,
-            ...(reason === undefined ? {} : { verificationReason: reason }),
-            exitCode,
-            durationMs: Math.max(0, ended - started),
-            treeOid: before?.treeOid ?? null,
-            submoduleOids: before?.submoduleOids ?? {},
-            commitOid: snapshotCommit,
-            headSha: before?.commitOid ?? null,
-            tailOutput: utf8Tail
-              .subarray(
-                Math.max(
-                  0,
-                  utf8Tail.findIndex((byte) => (byte & 0xc0) !== 0x80),
-                ),
-              )
-              .toString("utf8"),
-            consecutiveFailures: verifiedGreen ? 0 : previousFailures + 1,
-          };
-          yield* writeItem({
-            ...item,
-            verifyGate: result,
-            output: result,
-            status: reason === "aborted" ? "interrupted" : verifiedGreen ? "completed" : "failed",
-            completedAt: doneAt,
-            updatedAt: doneAt,
+          const finish = Effect.fn("VerificationOracleService.finish")(function* (
+            reason: VerifyGateResult["verificationReason"],
+            pins?: {
+              readonly commitOid: string;
+              readonly submodulePins: NonNullable<VerifyGateResult["submodulePins"]>;
+            },
+          ) {
+            const verifiedGreen = pins !== undefined;
+            const ended = yield* Clock.currentTimeMillis;
+            const doneAt = DateTime.makeUnsafe(ended);
+            const lastLines = bytes
+              .toString("utf8")
+              .replace(/\n$/, "")
+              .split(/\r\n|\r|\n/)
+              .slice(-tailLines)
+              .join("\n");
+            const utf8Tail = Buffer.from(lastLines).subarray(-tailBytes);
+            const result: VerifyGateResult = {
+              ...item.verifyGate,
+              passed: exitCode === 0,
+              verifiedGreen,
+              ...(reason === undefined ? {} : { verificationReason: reason }),
+              exitCode,
+              durationMs: Math.max(0, ended - started),
+              treeOid: before?.treeOid ?? null,
+              submoduleOids: before?.submoduleOids ?? {},
+              commitOid: pins?.commitOid ?? null,
+              ...(pins !== undefined && Object.keys(pins.submodulePins).length > 0
+                ? { submodulePins: pins.submodulePins }
+                : {}),
+              headSha: before?.commitOid ?? null,
+              tailOutput: utf8Tail
+                .subarray(
+                  Math.max(
+                    0,
+                    utf8Tail.findIndex((byte) => (byte & 0xc0) !== 0x80),
+                  ),
+                )
+                .toString("utf8"),
+              consecutiveFailures: verifiedGreen ? 0 : previousFailures + 1,
+            };
+            yield* writeItem({
+              ...item,
+              verifyGate: result,
+              output: result,
+              status: reason === "aborted" ? "interrupted" : verifiedGreen ? "completed" : "failed",
+              completedAt: doneAt,
+              updatedAt: doneAt,
+            });
+            return { ...result, receipt: { threadId, itemId: item.id } };
           });
+          if (reason === undefined && before !== undefined && sourcePath !== undefined) {
+            return yield* git
+              .pin(sourcePath, before, (pins) => finish(undefined, pins))
+              .pipe(
+                Effect.catchIf(
+                  (error) => error._tag !== "OrchestratorMcpFailure",
+                  (error) =>
+                    finish(
+                      error._tag === "VerificationGitError"
+                        ? error.reason
+                        : "workspace_snapshot_unavailable",
+                    ),
+                ),
+              );
+          }
+          const terminal = yield* finish(reason ?? "workspace_snapshot_unavailable");
           if (Exit.isFailure(outcome) && Cause.hasInterrupts(outcome.cause)) {
             return yield* Effect.interrupt;
           }
-          return { ...result, receipt: { threadId, itemId: item.id } };
+          return terminal;
         }),
       ),
     );

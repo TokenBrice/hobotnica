@@ -224,6 +224,7 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       request: { type: "attachment.cleanup", attachmentIds },
     });
   }
+  // Pin cleanup reads retained receipt rows, including rows held by the deferred purge.
   effects.push({
     id: `effect:${command.commandId}:thread-content.purge`,
     commandId: command.commandId,
