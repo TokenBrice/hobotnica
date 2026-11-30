@@ -250,6 +250,52 @@ export const make = Effect.fn("verificationGit.make")(function* () {
     return commitOid;
   });
 
+  const commonDirectory = Effect.fn("verificationGit.commonDirectory")(function* (cwd: string) {
+    const directory = (yield* read(cwd, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ])).replace(/\n$/, "");
+    if (!path.isAbsolute(directory) || directory.includes("\n")) return yield* unavailable;
+    return yield* fs.realPath(directory);
+  });
+
+  const commitTree = Effect.fn("verificationGit.commitTree")(function* (cwd: string, oid: string) {
+    if (!isOid(oid)) return yield* unavailable;
+    const tree = (yield* read(cwd, ["rev-parse", "--verify", oid + "^{tree}"])).trim();
+    if (!isOid(tree)) return yield* unavailable;
+    return tree;
+  });
+
+  const matchesCommit = Effect.fn("verificationGit.matchesCommit")(function* (
+    cwd: string,
+    snapshot: WorkspaceSnapshot,
+  ) {
+    if (snapshot.treeOid !== (yield* commitTree(cwd, snapshot.commitOid))) return false;
+    const repositories = Object.entries(snapshot.submoduleOids);
+    for (const [relative, module] of repositories) {
+      const parent = repositories.findLast(([prefix]) => relative.startsWith(prefix + "/"));
+      const parentCwd = parent === undefined ? cwd : path.join(cwd, parent[0]);
+      const parentOid = parent?.[1].commitOid ?? snapshot.commitOid;
+      const modulePath = parent === undefined ? relative : relative.slice(parent[0].length + 1);
+      const link = yield* read(parentCwd, [
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        parentOid,
+        "--",
+        modulePath,
+      ]);
+      if (
+        link !== `160000 commit ${module.commitOid}\t${modulePath}\0` ||
+        module.treeOid !== (yield* commitTree(path.join(cwd, relative), module.commitOid))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
   const exportSnapshot = Effect.fn("verificationGit.exportSnapshot")(function* (
     source: string,
     destination: string,
@@ -360,5 +406,5 @@ export const make = Effect.fn("verificationGit.make")(function* () {
     };
   }, Effect.scoped);
 
-  return { snapshot, pin, exportSnapshot, diff };
+  return { snapshot, pin, exportSnapshot, diff, commonDirectory, matchesCommit };
 });

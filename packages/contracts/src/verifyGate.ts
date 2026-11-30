@@ -19,7 +19,10 @@ export const VerifyGateGitOid = Schema.String.check(
 export const VerifyGateDefaultTimeoutMs = 60_000;
 export const VerifyGateDefaultMaxConsecutiveFailures = 3;
 
-const VerifyGateRequireBefore = Schema.Array(Schema.Literals(["pr_create", "pr_merge"])).check(
+export const VerifyGateAction = Schema.Literals(["pr_create", "pr_merge"]);
+export type VerifyGateAction = typeof VerifyGateAction.Type;
+const VerifyGateStatus = Schema.Literals(["green", "stale", "failed", "unrun"]);
+const VerifyGateRequireBefore = Schema.Array(VerifyGateAction).check(
   Schema.isMaxLength(2),
   Schema.isUnique(),
 );
@@ -142,7 +145,7 @@ export const VerifyGateListResult = Schema.Struct({
       canRun: Schema.Boolean,
       refusalReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
       running: Schema.Boolean,
-      status: Schema.Literals(["green", "stale", "failed", "unrun"]),
+      status: VerifyGateStatus,
     }),
   ),
 });
@@ -171,7 +174,7 @@ export class VerifyGateError extends Schema.TaggedError<VerifyGateError>()("Veri
   override get message(): string {
     switch (this.code) {
       case "owner_required":
-        return "A local owner session is required to inspect verification diffs.";
+        return "A local owner session is required for verification.";
       case "not_recorded":
         return "This thread has no matching verified green snapshot.";
       case "workspace_unavailable":
@@ -193,3 +196,27 @@ export class VerifyGateFailure extends Schema.TaggedError<VerifyGateFailure>()(
     maxConsecutiveFailures: NonNegativeInt,
   },
 ) {}
+
+export const VerifyGateStatusInput = Schema.Struct({ threadId: ThreadId });
+export const RunVerifyGateInput = Schema.Struct({ threadId: ThreadId, gate: VerifyGateName });
+export const VerifyGateStatusResult = VerifyGateListResult.mapFields((fields) => ({
+  ...fields,
+  headSha: Schema.NullOr(VerifyGateGitOid),
+  matchesCommit: Schema.Boolean,
+}));
+
+export type VerifyGateStatusResult = typeof VerifyGateStatusResult.Type;
+
+export class VerifyGateRequiredError extends Schema.TaggedError<VerifyGateRequiredError>()(
+  "VerifyGateRequiredError",
+  {
+    action: VerifyGateAction,
+    gates: Schema.Array(
+      Schema.Struct({ gate: VerifyGateName, status: VerifyGateStatus, reason: Schema.String }),
+    ),
+  },
+) {
+  override get message(): string {
+    return this.gates.map(({ gate, reason }) => gate + ": " + reason).join("; ");
+  }
+}

@@ -1,3 +1,8 @@
+import { VerifyGateRequiredError } from "@hobotnica/contracts";
+import {
+  VerificationOracleService,
+  type VerifyGateAuthority,
+} from "../vcs/VerificationOracleService.ts";
 import * as Arr from "effect/Array";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
@@ -218,6 +223,8 @@ export class GitManager extends Context.Service<
     readonly createPullRequest: (input: {
       readonly cwd: string;
       readonly projectId: ProjectId;
+      readonly threadId?: ThreadId;
+      readonly verificationAuthority?: VerifyGateAuthority | null;
       readonly title: string;
       readonly body: string;
       readonly baseBranch?: string | undefined;
@@ -825,6 +832,76 @@ function toPullRequestHeadRemoteInfo(pr: {
 
 export const make = Effect.gen(function* () {
   const gitCore = yield* GitVcsDriver.GitVcsDriver;
+  const verification = Option.getOrUndefined(
+    yield* Effect.serviceOption(VerificationOracleService),
+  );
+  const requireVerification = (input: {
+    readonly cwd: string;
+    readonly projectId?: ProjectId | undefined;
+    readonly threadId?: ThreadId | undefined;
+    readonly verificationAuthority?: VerifyGateAuthority | null | undefined;
+  }) =>
+    verification
+      ?.requirePolicy({
+        action: "pr_create",
+        cwd: input.cwd,
+        projectId: input.projectId,
+        threadId: input.threadId,
+        authority: input.verificationAuthority,
+      })
+      .pipe(
+        Effect.mapError((cause) =>
+          cause._tag === "VerifyGateRequiredError"
+            ? cause
+            : new GitManagerError({
+                operation: "createPullRequest",
+                cwd: input.cwd,
+                detail: cause.message,
+                cause,
+              }),
+        ),
+      ) ?? Effect.succeed(null);
+
+  type VerifiedHead = Effect.Success<ReturnType<typeof requireVerification>>;
+  const requireHead = (
+    verified: VerifiedHead,
+    headSha: string | null | undefined,
+    reason: string,
+  ) =>
+    verified === null || verified.headSha === headSha
+      ? Effect.void
+      : Effect.fail(
+          new VerifyGateRequiredError({
+            action: "pr_create",
+            gates: verified.gates.map((gate) => ({ gate, status: "stale", reason })),
+          }),
+        );
+
+  const requireRemoteHead = Effect.fn("GitManager.requireRemoteHead")(function* (
+    cwd: string,
+    remote: string | null,
+    branch: string,
+    verified: VerifiedHead,
+  ) {
+    if (verified === null) return;
+    const ref = "refs/heads/" + branch;
+    const result =
+      remote === null
+        ? null
+        : yield* gitCore
+            .execute({
+              operation: "GitManager.requireRemoteHead",
+              cwd,
+              args: ["ls-remote", "--refs", "--", remote, ref],
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+    const head = result?.stdout.trimEnd().split("\t");
+    yield* requireHead(
+      verified,
+      head?.[1] === ref && !result?.stdoutTruncated ? head?.[0] : undefined,
+      "The remote branch must match the verified commit.",
+    );
+  });
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -961,8 +1038,18 @@ export const make = Effect.gen(function* () {
   const pushCurrentBranch = Effect.fn("GitManager.pushCurrentBranch")(function* (
     cwd: string,
     branch: string | null,
+    verified: VerifiedHead = null,
   ) {
-    const result = yield* gitCore.pushCurrentBranch(cwd, branch);
+    const result = yield* gitCore.pushCurrentBranch(
+      cwd,
+      branch,
+      verified === null
+        ? undefined
+        : {
+            expectedHead: verified.headSha,
+            ...(branch === null ? {} : { expectedBranch: branch }),
+          },
+    );
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);
     }
@@ -2823,6 +2910,7 @@ export const make = Effect.gen(function* () {
     pushRemoteRef: { readonly remoteName: string; readonly upstreamRef: string } | undefined,
     requestedBase: string | undefined,
     draft: boolean,
+    verified: VerifiedHead,
     content: (input: {
       readonly provider: SourceControlProvider.SourceControlProvider["Service"];
       readonly baseBranch: string;
@@ -2858,6 +2946,11 @@ export const make = Effect.gen(function* () {
 
     const existing = yield* findOpenPr(cwd, headContext);
     if (existing) {
+      yield* requireHead(
+        verified,
+        existing.headSha,
+        "The existing pull request head differs from the verified commit.",
+      );
       return {
         status: "opened_existing" as const,
         url: existing.url,
@@ -2871,6 +2964,11 @@ export const make = Effect.gen(function* () {
     // A PR opened from the remote branch would leave out commits not pushed yet. The ahead
     // count is against the upstream, which a push to a separate push remote leaves behind.
     if (!pushRemoteRef && details.aheadCount > 0) {
+      yield* requireHead(
+        verified,
+        undefined,
+        "The local branch advanced beyond the verified commit.",
+      );
       return yield* new GitManagerError({
         operation: "runPrStep",
         cwd,
@@ -2905,6 +3003,9 @@ export const make = Effect.gen(function* () {
       phase: "pr",
       label: `Creating ${terms.singular}...`,
     });
+    yield* requireRemoteHead(cwd, headContext.remoteName, headContext.headBranch, verified).pipe(
+      Effect.tapError(() => fileSystem.remove(bodyFile).pipe(Effect.ignore)),
+    );
     yield* provider
       .createChangeRequest({
         cwd,
@@ -2935,6 +3036,11 @@ export const make = Effect.gen(function* () {
         }).pipe(Effect.as(null)),
       ),
     );
+    yield* requireHead(
+      verified,
+      created?.headSha,
+      "The created pull request head could not be verified.",
+    );
     if (!created) {
       return {
         status: "created" as const,
@@ -2960,7 +3066,8 @@ export const make = Effect.gen(function* () {
     fallbackBranch: string | null,
     threadId: ThreadId | undefined,
     emit: GitActionProgressEmitter,
-    pushRemoteRef?: { readonly remoteName: string; readonly upstreamRef: string },
+    pushRemoteRef: { readonly remoteName: string; readonly upstreamRef: string } | undefined,
+    verified: VerifiedHead,
   ) =>
     openPrFromBranch(
       cwd,
@@ -2969,6 +3076,7 @@ export const make = Effect.gen(function* () {
       pushRemoteRef,
       undefined,
       false,
+      verified,
       ({ provider, baseBranch, baseRef, headBranch }) =>
         Effect.gen(function* () {
           const terms = sourceControlDefinitions.get(provider.kind).changeRequest;
@@ -3040,6 +3148,7 @@ export const make = Effect.gen(function* () {
       );
     }
     yield* requireApprovedPushHooks(cwd, branch);
+    const verified = yield* requireVerification(input);
     const companion = yield* provider.privateChangeRequestRemote({ cwd });
     const remoteName = yield* gitCore.ensureRemote({
       cwd,
@@ -3070,7 +3179,17 @@ export const make = Effect.gen(function* () {
       .execute({
         operation: "GitManager.openPrivatePullRequest.push",
         cwd,
-        args: ["push", "--", remoteName, `refs/heads/${branch}:refs/heads/${branch}`],
+        args:
+          verified === null
+            ? ["push", "--", remoteName, `refs/heads/${branch}:refs/heads/${branch}`]
+            : [
+                "push",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                "--",
+                remoteName,
+                `${verified.headSha}:refs/heads/${branch}`,
+              ],
         timeoutMs: null,
         pushes: true,
       })
@@ -3104,6 +3223,11 @@ export const make = Effect.gen(function* () {
       );
     const existing = yield* findOpen;
     if (existing) {
+      yield* requireHead(
+        verified,
+        existing.headSha,
+        "The existing pull request head differs from the verified commit.",
+      );
       return {
         status: "opened_existing" as const,
         url: existing.url,
@@ -3122,6 +3246,9 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.mapError((cause) => fail("Failed to write pull request body temp file.", cause)),
       );
+    yield* requireRemoteHead(cwd, remoteName, branch, verified).pipe(
+      Effect.tapError(() => fileSystem.remove(bodyFile).pipe(Effect.ignore)),
+    );
     yield* provider
       .createChangeRequest({
         cwd,
@@ -3138,6 +3265,11 @@ export const make = Effect.gen(function* () {
       );
     // The PR already exists at this point, so a failed lookup only loses its metadata.
     const created = yield* findOpen.pipe(Effect.orElseSucceed(() => null));
+    yield* requireHead(
+      verified,
+      created?.headSha,
+      "The created pull request head could not be verified.",
+    );
     return {
       status: "created" as const,
       ...(created ? { url: created.url, number: created.number } : {}),
@@ -3160,8 +3292,9 @@ export const make = Effect.gen(function* () {
       );
       yield* requireApprovedPushHooks(input.cwd, status.branch);
     }
+    const verified = yield* requireVerification(input);
     const push = needsPush
-      ? yield* pushCurrentBranch(input.cwd, status.branch).pipe(
+      ? yield* pushCurrentBranch(input.cwd, status.branch, verified).pipe(
           Effect.mapError(
             (cause) =>
               pushHooksUnapproved(status.branch ?? "HEAD", cause) ??
@@ -3192,6 +3325,7 @@ export const make = Effect.gen(function* () {
           : undefined,
         input.baseBranch,
         input.draft === true,
+        verified,
         () => Effect.succeed({ title: input.title, body: input.body }),
       );
     }).pipe(
@@ -4346,6 +4480,7 @@ export const make = Effect.gen(function* () {
             )
           : { status: "skipped_not_requested" as const };
 
+        const verified = wantsPr ? yield* requireVerification(input) : null;
         const push = wantsPush
           ? yield* progress
               .emit({
@@ -4355,7 +4490,7 @@ export const make = Effect.gen(function* () {
               })
               .pipe(
                 Effect.tap(() => Ref.set(currentPhase, Option.some("push"))),
-                Effect.flatMap(() => pushCurrentBranch(input.cwd, currentBranch)),
+                Effect.flatMap(() => pushCurrentBranch(input.cwd, currentBranch, verified)),
               )
           : { status: "skipped_not_requested" as const };
 
@@ -4378,6 +4513,7 @@ export const make = Effect.gen(function* () {
                     "pushRemote" in push && push.pushRemote && push.upstreamBranch
                       ? { remoteName: push.pushRemote, upstreamRef: push.upstreamBranch }
                       : undefined,
+                    verified,
                   ),
                 ),
               )

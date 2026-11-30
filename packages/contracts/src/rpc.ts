@@ -104,9 +104,22 @@ import {
   WorktreeSetupSubscribeInput,
 } from "./worktreeSetup.ts";
 
-import { VerifyGateDiffInput, VerifyGateDiffResult, VerifyGateError } from "./verifyGate.ts";
+import {
+  RunVerifyGateInput,
+  VerifyGateDiffInput,
+  VerifyGateDiffResult,
+  VerifyGateError,
+  VerifyGateFailure,
+  VerifyGateRequiredError,
+  VerifyGateStatusInput,
+  VerifyGateStatusResult,
+  VerifyGateToolResult,
+} from "./verifyGate.ts";
+import { OrchestratorMcpFailure } from "./orchestratorMcp.ts";
 
 export const WS_METHODS = {
+  threadsRunVerifyGate: "threads.runVerifyGate",
+  threadsVerifyGateStatus: "threads.verifyGateStatus",
   threadsVerifyGateDiff: "threads.verifyGateDiff",
   projectsMutate: "projects.mutate",
   projectsEnsureScratch: "projects.ensureScratch",
@@ -238,6 +251,7 @@ const WsServerUpdateSettingsRpc = Rpc.make(WS_METHODS.serverUpdateSettings, {
 });
 
 const PullRequestRpcError = Schema.Union([
+  VerifyGateRequiredError,
   PullRequestUnavailableError,
   PullRequestOperationError,
   EnvironmentAuthorizationError,
@@ -537,7 +551,20 @@ const WsThreadsVerifyGateDiffRpc = Rpc.make(WS_METHODS.threadsVerifyGateDiff, {
   error: VerifyGateError,
 });
 
+const WsThreadsRunVerifyGateRpc = Rpc.make(WS_METHODS.threadsRunVerifyGate, {
+  payload: RunVerifyGateInput,
+  success: VerifyGateToolResult,
+  error: Schema.Union([VerifyGateError, VerifyGateFailure, OrchestratorMcpFailure]),
+});
+const WsThreadsVerifyGateStatusRpc = Rpc.make(WS_METHODS.threadsVerifyGateStatus, {
+  payload: VerifyGateStatusInput,
+  success: VerifyGateStatusResult,
+  error: Schema.Union([VerifyGateError, OrchestratorMcpFailure]),
+});
+
 export const WsRpcGroup = RpcGroup.make(
+  WsThreadsRunVerifyGateRpc,
+  WsThreadsVerifyGateStatusRpc,
   WsThreadsVerifyGateDiffRpc,
   WsServerRefreshProvidersRpc,
   WsServerUpdateSettingsRpc,

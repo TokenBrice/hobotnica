@@ -218,3 +218,13 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
   send the token and a newline-delimited request for the existing window with
   `no_focus: true` and the originating `hobotnica_state_dir`. The broker
   acknowledges acceptance with `ok\n`.
+
+## Verification gates
+
+Operator gate runs and checkout status reads require a local owner WebSocket
+session. An operator run reserves the checkout against provider startup and
+checkpoint restoration. A PR action may auto-run an approved gate from MCP
+only with the same live local full-access authority as a direct gate run.
+Protected publishes bind verification to the candidate commit and populated
+submodules. Protected merges require an immediate forge mutation with an
+atomic head comparison.

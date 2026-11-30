@@ -599,6 +599,13 @@ export interface ProjectionStoreV2Shape {
     readonly threadId: ThreadId;
     readonly treeOid: string;
     readonly baseCommitOid?: string;
+    readonly policy?: Omit<
+      Parameters<ProjectionStoreV2Shape["getLatestVerification"]>[0],
+      "threadId"
+    > & {
+      readonly headSha: string;
+      readonly submoduleOids: VerifyGateResult["submoduleOids"];
+    };
   }) => Effect.Effect<VerifyGateResult | null, ProjectionStoreV2Error>;
   readonly getNextTurnItemOrdinal: (
     threadId: ThreadId,
@@ -6283,8 +6290,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       return item?.type === "dynamic_tool" ? (item.verifyGate ?? null) : null;
     });
 
-    const getVerifiedTree: ProjectionStoreV2Shape["getVerifiedTree"] = (input) =>
-      sql<PayloadRow>`
+    const getVerifiedTree: ProjectionStoreV2Shape["getVerifiedTree"] = (input) => {
+      const policy = input.policy;
+      if (policy !== undefined) {
+        return getLatestVerification({ threadId: input.threadId, ...policy }).pipe(
+          Effect.map((latest) =>
+            latest?.verifiedGreen === true &&
+            latest.treeOid === input.treeOid &&
+            latest.headSha === policy.headSha &&
+            Object.keys(latest.submoduleOids).length === Object.keys(policy.submoduleOids).length &&
+            Object.entries(policy.submoduleOids).every(
+              ([relative, module]) =>
+                latest.submoduleOids[relative]?.treeOid === module.treeOid &&
+                latest.submoduleOids[relative]?.commitOid === module.commitOid,
+            )
+              ? latest
+              : null,
+          ),
+        );
+      }
+      return sql<PayloadRow>`
         SELECT payload_json FROM orchestration_v2_projection_turn_items
         WHERE thread_id = ${input.threadId} AND type = 'dynamic_tool'
           AND CASE WHEN json_valid(payload_json) THEN
@@ -6300,6 +6325,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.map(([item]) => (item?.type === "dynamic_tool" ? (item.verifyGate ?? null) : null)),
         Effect.mapError(controlReadError(input.threadId)),
       );
+    };
 
     const getPendingNativeUserInputs: ProjectionStoreV2Shape["getPendingNativeUserInputs"] = (
       threadId,

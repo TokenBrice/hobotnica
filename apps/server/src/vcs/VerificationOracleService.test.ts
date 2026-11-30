@@ -46,6 +46,7 @@ import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsDriver } from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 import * as Oracle from "./VerificationOracleService.ts";
+import { withTurnStartReservation } from "../workspace/workspaceLease.ts";
 
 const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 const testProject = ProjectId.make("verify-project");
@@ -62,6 +63,7 @@ const approve = (definition: VerifyGateDefinition): ApprovedVerifyGate => ({
 
 const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (options: {
   readonly gates: ReadonlyArray<ApprovedVerifyGate>;
+  readonly idle?: boolean;
   readonly objectFormat?: "sha256";
   readonly onCommandOutput?: (chunk: Uint8Array) => void;
 }) {
@@ -187,29 +189,33 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
         occurredAt: started,
         payload: appThread,
       },
-      {
-        id: EventId.make("run"),
-        type: "run.created",
-        threadId,
-        runId,
-        occurredAt: started,
-        payload: {
-          id: runId,
-          threadId,
-          ordinal: 1,
-          providerInstanceId,
-          modelSelection,
-          providerThreadId: null,
-          userMessageId: MessageId.make("message"),
-          rootNodeId: null,
-          activeAttemptId: null,
-          status: "running",
-          requestedAt: started,
-          startedAt: started,
-          completedAt: null,
-          contextHandoffId: null,
-        },
-      },
+      ...(options.idle
+        ? []
+        : [
+            {
+              id: EventId.make("run"),
+              type: "run.created",
+              threadId,
+              runId,
+              occurredAt: started,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make("message"),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "running",
+                requestedAt: started,
+                startedAt: started,
+                completedAt: null,
+                contextHandoffId: null,
+              },
+            } as const,
+          ]),
     ],
   });
   const setGates = (verifyGates: ReadonlyArray<ApprovedVerifyGate>) =>
@@ -260,6 +266,8 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
     setGates,
     gitAt,
     initRepo,
+    sink,
+    appThread,
     service,
     list,
     run: (gate: string) => service.run(threadId, gate, check),
@@ -677,4 +685,111 @@ it.live.skipIf(!posix)("exports an isolated SHA-256 repository in its source obj
     assert.lengthOf(result.treeOid ?? "", 64);
     assert.lengthOf(result.commitOid ?? "", 64);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.live.skipIf(!posix)("requires the latest approved receipt for the exact commit", () =>
+  Effect.gen(function* () {
+    const { fs, path, root, home, run, service, setGates, projections } = yield* setup({
+      gates: [],
+    });
+    const failFlag = path.join(home, "fail");
+    const gate = approve({
+      name: "test",
+      command: `test ! -e '${failFlag}'`,
+      requireBefore: ["pr_merge"],
+    });
+    yield* setGates([gate]);
+    const requireMerge = service.requirePolicy({ action: "pr_merge", threadId, authority: null });
+    const green = yield* run(gate.name);
+    assert.equal((yield* requireMerge)?.headSha, green.headSha);
+    yield* fs.writeFileString(path.join(root, "tracked"), "dirty");
+    assert.equal((yield* Effect.flip(requireMerge))._tag, "VerifyGateRequiredError");
+    yield* fs.writeFileString(path.join(root, "tracked"), "before\n");
+    yield* fs.writeFileString(failFlag, "");
+    assert.isFalse((yield* run(gate.name)).verifiedGreen);
+    const refusal = yield* Effect.flip(requireMerge);
+    assert.equal(refusal._tag, "VerifyGateRequiredError");
+    if (refusal._tag === "VerifyGateRequiredError")
+      assert.equal(refusal.gates[0]?.status, "failed");
+    assert.isTrue(
+      (yield* projections.getVerifiedTree({ threadId, treeOid: green.treeOid! }))?.verifiedGreen,
+    );
+    yield* setGates([{ ...gate, approvedAt: "2026-10-18T00:00:00.000Z" }]);
+    assert.equal((yield* service.status(threadId)).gates[0]?.status, "unrun");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!posix)(
+  "records operator receipts and refuses a provider startup that won the checkout reservation",
+  () =>
+    Effect.gen(function* () {
+      const gate = approve({ name: "test", command: "true" });
+      const { fs, path, root, service, sink, appThread } = yield* setup({
+        gates: [gate],
+        idle: true,
+      });
+      const green = yield* service.operatorRun(threadId, gate.name);
+      assert.isTrue(green.verifiedGreen);
+      assert.equal(green.trigger, "operator");
+      assert.isNull(green.runId);
+      const started = yield* Deferred.make<void>();
+      const publish = yield* Deferred.make<void>();
+      const startup = yield* withTurnStartReservation(
+        fs,
+        path,
+        root,
+        Effect.gen(function* () {
+          yield* Deferred.succeed(started, undefined);
+          yield* Deferred.await(publish);
+          const now = yield* DateTime.now;
+          const other = ThreadId.make("other-verify-thread");
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("other-thread"),
+                type: "thread.created",
+                threadId: other,
+                occurredAt: now,
+                payload: {
+                  ...appThread,
+                  id: other,
+                  archivedAt: now,
+                  lineage: { ...appThread.lineage, rootThreadId: other },
+                },
+              },
+              {
+                id: EventId.make("other-run"),
+                type: "run.created",
+                threadId: other,
+                runId,
+                occurredAt: now,
+                payload: {
+                  id: runId,
+                  threadId: other,
+                  ordinal: 1,
+                  providerInstanceId,
+                  modelSelection,
+                  providerThreadId: null,
+                  userMessageId: MessageId.make("other-message"),
+                  rootNodeId: null,
+                  activeAttemptId: null,
+                  status: "running",
+                  requestedAt: now,
+                  startedAt: now,
+                  completedAt: null,
+                  contextHandoffId: null,
+                },
+              },
+            ],
+          });
+        }),
+      ).pipe(Effect.forkScoped);
+      yield* Deferred.await(started);
+      const attempt = yield* service
+        .operatorRun(threadId, gate.name)
+        .pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.succeed(publish, undefined);
+      yield* Fiber.join(startup);
+      assert.include((yield* Fiber.join(attempt)).message, "Wait for provider");
+    }).pipe(Effect.provide(layerTest)),
 );

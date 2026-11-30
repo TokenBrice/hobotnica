@@ -1,7 +1,7 @@
 import { OrchestratorMcpFailure } from "@hobotnica/contracts";
 import * as Option from "effect/Option";
 import * as Project from "../../../project/ProjectService.ts";
-import { readCaller, readThread, unavailable, type Caller } from "../../threadAccess.ts";
+import { readCaller, readThread, unavailable } from "../../threadAccess.ts";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -10,45 +10,21 @@ import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
 import { VerificationOracleService } from "../../../vcs/VerificationOracleService.ts";
 import { WorktreeToolkit } from "./tools.ts";
 
-const verifyAuthority = Effect.fn("mcp.verifyGateAuthority")(function* ({
-  caller,
-  scope,
-  threads,
-}: Caller) {
-  const refusal = new OrchestratorMcpFailure({
-    code: "capability_denied",
-    message: "Verification requires a live local full-access thread in default interaction mode.",
-  });
-  if (
-    caller === undefined ||
-    !(yield* McpInvocationContext.hasVerificationAuthority(
-      scope,
-      caller,
-      threads.getThreadShell,
-    ).pipe(Effect.mapError(unavailable)))
-  )
-    return yield* refusal;
-  return caller;
-});
-
 const handlers = {
   hobotnica_verify_gate_list: McpToolAccess.readsAsCaller(() =>
     Effect.gen(function* () {
       const { caller } = yield* readCaller();
       if (caller === undefined) return yield* unavailable();
       const service = yield* VerificationOracleService;
-      return yield* service.list(
-        caller,
-        McpToolAccess.checkEnvironmentWrite().pipe(Effect.flatMap(verifyAuthority)),
-      );
+      return yield* service.list(caller, McpToolAccess.checkVerificationWrite);
     }),
   ),
-  hobotnica_verify_gate: McpToolAccess.writesEnvironment(({ gate }, check) =>
+  hobotnica_verify_gate: McpToolAccess.writesEnvironment(({ gate }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "Verification");
       const service = yield* VerificationOracleService;
-      return yield* service.run(thread.threadId, gate, check.pipe(Effect.flatMap(verifyAuthority)));
+      return yield* service.run(thread.threadId, gate, McpToolAccess.checkVerificationWrite);
     }),
   ),
   hobotnica_worktree_list: McpToolAccess.reads((input) =>

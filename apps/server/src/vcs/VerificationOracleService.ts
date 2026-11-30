@@ -9,7 +9,12 @@ import {
   VerifyGateDefaultTimeoutMs,
   VerifyGateError,
   VerifyGateFailure,
-  type VerifyGateListResult,
+  VerifyGateRequiredError,
+  type ApprovedVerifyGate,
+  type ProjectId,
+  type ThreadId,
+  type VerifyGateAction,
+  type VerifyGateStatusResult,
   type VerifyGateDiffInput,
   type VerifyGateResult,
 } from "@hobotnica/contracts";
@@ -37,6 +42,7 @@ import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { ThreadCommandExecutor } from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { sanitizeWorktreeScriptEnv } from "../project/WorktreeSetupRunner.ts";
 import { unavailable } from "../mcp/threadAccess.ts";
+import { withVerificationReservation } from "../workspace/workspaceLease.ts";
 import * as VerificationGit from "./verificationGit.ts";
 
 export const verifyGateToolName = "hobotnica_verify_gate";
@@ -50,6 +56,8 @@ const sameSnapshot = (a: VerificationGit.WorkspaceSnapshot, b: VerificationGit.W
   a.treeOid === b.treeOid &&
   a.commitOid === b.commitOid &&
   JSON.stringify(a.submoduleOids) === JSON.stringify(b.submoduleOids);
+
+export type VerifyGateAuthority = Effect.Effect<OrchestrationV2ThreadShell, OrchestratorMcpFailure>;
 
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
@@ -199,78 +207,112 @@ const make = Effect.gen(function* () {
   const failureCapMessage =
     "Verification gate reached its consecutive failure cap. Ask the operator to reapprove it or start a new thread.";
 
-  const list = Effect.fn("VerificationOracleService.list")(function* <R>(
-    thread: OrchestrationV2ThreadShell,
-    check: Effect.Effect<OrchestrationV2ThreadShell, OrchestratorMcpFailure, R>,
+  const approvalsFor = Effect.fn("VerificationOracleService.approvalsFor")(function* (
+    projectId: ProjectId,
   ) {
     const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
-    const approvals = (
-      current.projectSettingsOverrides[thread.projectId]?.verifyGates ?? []
-    ).filter((gate) => gate.definitionHash === verifyGateDefinitionHash(gate));
-    if (approvals.length === 0) return { gates: [], snapshotUnavailable: false };
+    return current.projectSettingsOverrides[projectId]?.verifyGates ?? [];
+  });
 
-    const snapshot = yield* Effect.gen(function* () {
-      const cwd = yield* workspace(thread);
-      const temporary = yield* privateDirectory("verify-tmp", cwd);
-      return yield* git.snapshot(cwd, temporary, true);
-    }).pipe(Effect.scoped, Effect.option);
-    const eligibility = yield* check.pipe(
-      Effect.flatMap((caller) => activeRun(caller, thread.id)),
-      Effect.result,
-    );
+  const readSnapshot = Effect.fn("VerificationOracleService.readSnapshot")(function* (cwd: string) {
+    const temporary = yield* privateDirectory("verify-tmp", cwd);
+    return yield* git.snapshot(cwd, temporary, true);
+  }, Effect.scoped);
+
+  const evaluate = Effect.fn("VerificationOracleService.evaluate")(function* (
+    thread: OrchestrationV2ThreadShell,
+    approvals: ReadonlyArray<ApprovedVerifyGate>,
+    cwd: string | undefined,
+    eligibility: string | undefined,
+  ): Effect.fn.Return<VerifyGateStatusResult, OrchestratorMcpFailure> {
+    if (approvals.length === 0)
+      return { gates: [], snapshotUnavailable: false, headSha: null, matchesCommit: false };
+    const snapshot =
+      cwd === undefined
+        ? undefined
+        : yield* readSnapshot(cwd).pipe(Effect.orElseSucceed(() => undefined));
     const running = new Set(yield* gateLocks.activeKeys);
     const gates = yield* Effect.forEach(approvals, (approval) =>
       Effect.gen(function* () {
         const { name: gate, definitionHash, approvedAt } = approval;
         const identity = { threadId: thread.id, gate, definitionHash, approvedAt };
-        const latest = yield* projection
-          .getLatestVerification(identity)
-          .pipe(Effect.mapError(unavailable));
+        const latest = yield* projection.getLatestVerification(identity);
         const consecutiveFailures = latest?.consecutiveFailures ?? 0;
         const maxConsecutiveFailures =
           approval.maxConsecutiveFailures ?? VerifyGateDefaultMaxConsecutiveFailures;
         const refusalReason =
-          eligibility._tag === "Failure"
-            ? eligibility.failure.message.slice(0, 256)
-            : consecutiveFailures >= maxConsecutiveFailures
-              ? failureCapMessage
-              : undefined;
-        let status: (typeof VerifyGateListResult.Type)["gates"][number]["status"] = "unrun";
-        if (latest !== null) {
-          status = !latest.verifiedGreen ? "failed" : "stale";
-          if (
-            latest.verifiedGreen &&
-            latest.treeOid !== null &&
-            latest.headSha !== null &&
-            Option.isSome(snapshot) &&
-            sameSnapshot(snapshot.value, {
-              treeOid: latest.treeOid,
-              commitOid: latest.headSha,
-              submoduleOids: latest.submoduleOids,
-            })
-          )
-            status = "green";
-        }
+          eligibility ??
+          (consecutiveFailures >= maxConsecutiveFailures ? failureCapMessage : undefined);
+        const verified =
+          snapshot !== undefined &&
+          latest?.verifiedGreen === true &&
+          (yield* projection.getVerifiedTree({
+            threadId: thread.id,
+            treeOid: snapshot.treeOid,
+            policy: {
+              gate,
+              definitionHash,
+              approvedAt,
+              headSha: snapshot.commitOid,
+              submoduleOids: snapshot.submoduleOids,
+            },
+          })) !== null;
         return {
           gate,
-          requireBefore: [...new Set(approval.requireBefore)].sort(),
-          autoRunOn: [...new Set(approval.autoRunOn)].sort(),
+          requireBefore: [...(approval.requireBefore ?? [])].sort(),
+          autoRunOn: [...(approval.autoRunOn ?? [])].sort(),
           consecutiveFailures,
           maxConsecutiveFailures,
           canRun: refusalReason === undefined,
-          ...(refusalReason === undefined ? {} : { refusalReason }),
+          ...(refusalReason === undefined ? {} : { refusalReason: refusalReason.slice(0, 256) }),
           running: running.has(thread.id + "\0" + gate),
-          status,
+          status: verified
+            ? ("green" as const)
+            : latest === null
+              ? ("unrun" as const)
+              : latest.verifiedGreen
+                ? ("stale" as const)
+                : ("failed" as const),
         };
-      }),
+      }).pipe(Effect.mapError(unavailable)),
     );
-    return { gates, snapshotUnavailable: Option.isNone(snapshot) };
+    return {
+      gates,
+      snapshotUnavailable: snapshot === undefined,
+      headSha: snapshot?.commitOid ?? null,
+      matchesCommit:
+        cwd !== undefined &&
+        snapshot !== undefined &&
+        (yield* git.matchesCommit(cwd, snapshot).pipe(Effect.orElseSucceed(() => false))),
+    };
+  });
+
+  const list = Effect.fn("VerificationOracleService.list")(function* <R>(
+    thread: OrchestrationV2ThreadShell,
+    check: Effect.Effect<OrchestrationV2ThreadShell, OrchestratorMcpFailure, R>,
+  ) {
+    const approvals = (yield* approvalsFor(thread.projectId)).filter(
+      (approval) => approval.definitionHash === verifyGateDefinitionHash(approval),
+    );
+    if (approvals.length === 0) return { gates: [], snapshotUnavailable: false };
+    const eligibility = yield* check.pipe(
+      Effect.flatMap((caller) => activeRun(caller, thread.id)),
+      Effect.result,
+    );
+    return yield* evaluate(
+      thread,
+      approvals,
+      yield* workspace(thread).pipe(Effect.orElseSucceed(() => undefined)),
+      eligibility._tag === "Failure" ? eligibility.failure.message : undefined,
+    );
   });
 
   const run = Effect.fn("VerificationOracleService.run")(function* <R>(
     threadId: OrchestrationV2ThreadShell["id"],
     gate: string,
     check: Effect.Effect<OrchestrationV2ThreadShell, OrchestratorMcpFailure, R>,
+    trigger: "agent" | "operator" | "pre_pr" = "agent",
+    operator = trigger === "operator",
   ) {
     return yield* gateLocks.withLock(
       threadId + "\0" + gate,
@@ -307,7 +349,9 @@ const make = Effect.gen(function* () {
           const { item, attemptId } = yield* threadCommands.withLock(
             threadId,
             Effect.gen(function* () {
-              const { runId, currentRun, node } = yield* activeRun(thread, threadId);
+              const context = operator ? undefined : yield* activeRun(thread, threadId);
+              const runId = context?.runId ?? null;
+              const node = context?.node;
               const ordinal = yield* projection
                 .getNextTurnItemOrdinal(threadId)
                 .pipe(Effect.mapError(unavailable));
@@ -324,7 +368,7 @@ const make = Effect.gen(function* () {
                 headSha: null,
                 scopeId: node?.checkpointScopeId ?? null,
                 runId,
-                trigger: "agent",
+                trigger,
                 tailOutput: "",
                 consecutiveFailures: previousFailures + 1,
                 maxConsecutiveFailures,
@@ -351,11 +395,10 @@ const make = Effect.gen(function* () {
                 verifyGate: result,
               } satisfies OrchestrationV2TurnItem;
               yield* writeItem(item);
-              return { item, attemptId: currentRun.activeAttemptId };
+              return { item, attemptId: context?.currentRun.activeAttemptId };
             }),
           );
 
-          const runId = item.runId;
           let before: VerificationGit.WorkspaceSnapshot | undefined;
           let snapshotCommit: string | null = null;
           let exitCode: number | null = null;
@@ -388,22 +431,16 @@ const make = Effect.gen(function* () {
                 }
                 const live = yield* check;
                 const liveApproval = yield* readApproval(live, gate);
-                const { runs } = yield* projection
-                  .getThreadRecords(threadId, ["runs"], {
-                    runIds: [runId],
-                  })
-                  .pipe(Effect.mapError(unavailable));
-                const activeAttemptId = runs.find((entry) => entry.id === runId)?.activeAttemptId;
+                const activeAttemptId = operator
+                  ? undefined
+                  : (yield* activeRun(live, threadId)).currentRun.activeAttemptId;
                 if (
-                  live.activeRunId !== runId ||
-                  live.latestRunStopRequested === true ||
+                  (!operator && live.activeRunId !== item.runId) ||
                   activeAttemptId !== attemptId ||
                   live.worktreePath !== thread.worktreePath ||
                   live.projectId !== thread.projectId ||
                   liveApproval.definitionHash !== definitionHash ||
                   liveApproval.approvedAt !== approvedAt ||
-                  (yield* workspace(live)) !== source ||
-                  (yield* fs.realPath(cwd)) !== cwd ||
                   (yield* workspace(live)) !== source ||
                   (yield* fs.realPath(cwd)) !== cwd
                 )
@@ -511,7 +548,215 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return { run, list, diff };
+  const readThread = Effect.fn("VerificationOracleService.readThread")(function* (id: ThreadId) {
+    const thread = yield* projection.getThreadShell(id).pipe(Effect.mapError(unavailable));
+    if (thread === null || thread.deletedAt !== null)
+      return yield* invalidRequest("Verification thread is unavailable.");
+    return thread;
+  });
+
+  const busyCheckout = Effect.fn("VerificationOracleService.busyCheckout")(function* (cwd: string) {
+    const { threads, archivedThreads } = yield* projection
+      .getShellSnapshot()
+      .pipe(Effect.mapError(unavailable));
+    const active = [...threads, ...archivedThreads].filter(
+      (thread) =>
+        thread.activeRunId !== null ||
+        (thread.activityRunStatus ?? null) !== null ||
+        (thread.pendingBackgroundTasks?.length ?? 0) > 0,
+    );
+    for (const thread of active) {
+      const other = yield* workspace(thread).pipe(Effect.orElseSucceed(() => undefined));
+      if (other !== undefined && (inside(cwd, other) || inside(other, cwd))) return true;
+    }
+    return false;
+  });
+
+  const operatorRun = Effect.fn("VerificationOracleService.operatorRun")(function* (
+    threadId: ThreadId,
+    gate: string,
+    trigger: "operator" | "pre_pr" = "operator",
+  ) {
+    const thread = yield* readThread(threadId);
+    const cwd = yield* workspace(thread).pipe(Effect.mapError(unavailable));
+    const check = Effect.gen(function* () {
+      const live = yield* readThread(threadId);
+      if ((yield* workspace(live).pipe(Effect.mapError(unavailable))) !== cwd) {
+        return yield* invalidRequest("Verification checkout changed.");
+      }
+      if (yield* busyCheckout(cwd)) {
+        return yield* invalidRequest(
+          "Wait for provider and background work in this checkout to finish.",
+        );
+      }
+      return live;
+    });
+    return yield* withVerificationReservation(
+      fs,
+      path,
+      cwd,
+      run(threadId, gate, check, trigger, true),
+    );
+  });
+
+  const status = Effect.fn("VerificationOracleService.status")(function* (id: ThreadId) {
+    const thread = yield* readThread(id);
+    const approvals = yield* approvalsFor(thread.projectId);
+    if (approvals.length === 0)
+      return { gates: [], snapshotUnavailable: false, headSha: null, matchesCommit: false };
+    const cwd = yield* workspace(thread).pipe(Effect.orElseSucceed(() => undefined));
+    const refusal =
+      cwd === undefined
+        ? "The thread's Git workspace is unavailable."
+        : (yield* busyCheckout(cwd))
+          ? "Wait for provider and background work to finish."
+          : undefined;
+    return yield* evaluate(thread, approvals, cwd, refusal);
+  });
+
+  const requirePolicy = Effect.fn("VerificationOracleService.requirePolicy")(function* (input: {
+    readonly action: VerifyGateAction;
+    readonly threadId?: ThreadId | undefined;
+    readonly projectId?: ProjectId | undefined;
+    readonly cwd?: string | undefined;
+    readonly expectedHead?: Effect.Effect<string | null> | undefined;
+    readonly deferred?: boolean | undefined;
+    readonly authority?: VerifyGateAuthority | null | undefined;
+  }) {
+    const { action } = input;
+    const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
+    const configured = Object.entries(current.projectSettingsOverrides).flatMap(
+      ([projectId, override]) =>
+        (override.verifyGates ?? [])
+          .filter((gate) => gate.requireBefore?.includes(action))
+          .map((gate) => ({ projectId, gate })),
+    );
+    if (configured.length === 0) return null;
+
+    const thread =
+      input.threadId === undefined
+        ? null
+        : yield* projection.getThreadShell(input.threadId).pipe(Effect.mapError(unavailable));
+    const candidates = new Set([input.projectId, thread?.projectId]);
+    const cwd =
+      input.cwd === undefined
+        ? thread === null
+          ? undefined
+          : yield* workspace(thread).pipe(Effect.orElseSucceed(() => undefined))
+        : yield* fs.realPath(input.cwd).pipe(Effect.orElseSucceed(() => undefined));
+    if (action === "pr_create" && cwd !== undefined) {
+      const repository = yield* git.commonDirectory(cwd).pipe(Effect.orElseSucceed(() => null));
+      for (const project of yield* projects.list().pipe(Effect.mapError(unavailable))) {
+        if (!configured.some((entry) => entry.projectId === project.projectId)) continue;
+        if (
+          repository !== null &&
+          (yield* git
+            .commonDirectory(project.workspaceRoot)
+            .pipe(Effect.orElseSucceed(() => null))) === repository
+        ) {
+          candidates.add(project.projectId);
+        }
+      }
+    }
+    const required = configured.filter(({ projectId }) => candidates.has(projectId as ProjectId));
+    if (required.length === 0) return null;
+    const refuse = (reason: string) =>
+      new VerifyGateRequiredError({
+        action,
+        gates: required.map(({ gate }) => ({ gate: gate.name, status: "unrun", reason })),
+      });
+    if (input.deferred === true) {
+      return yield* refuse(
+        "Required verification permits only an immediate, single pull request merge with an atomic head check.",
+      );
+    }
+    if (
+      thread === null ||
+      thread.deletedAt !== null ||
+      cwd === undefined ||
+      required.some(({ projectId }) => projectId !== thread.projectId) ||
+      (input.projectId !== undefined && thread.projectId !== input.projectId) ||
+      (yield* workspace(thread).pipe(Effect.orElseSucceed(() => undefined))) !== cwd
+    ) {
+      return yield* refuse("Use a thread from this project and checkout.");
+    }
+
+    const expectedHead = input.expectedHead === undefined ? undefined : yield* input.expectedHead;
+    if (expectedHead === null)
+      return yield* refuse("The host pull request head could not be verified.");
+    const initial = yield* evaluate(
+      thread,
+      required.map(({ gate }) => gate),
+      cwd,
+      undefined,
+    ).pipe(Effect.mapError(() => refuse("Verification receipts are unavailable.")));
+    if (expectedHead !== undefined && initial.headSha !== expectedHead) {
+      return yield* refuse("The checkout must be at the current pull request head.");
+    }
+    let autoRun = false;
+    for (const gate of initial.gates) {
+      if (
+        gate.status === "green" ||
+        !gate.canRun ||
+        gate.running ||
+        !gate.autoRunOn.includes("pre_pr") ||
+        input.authority === null
+      )
+        continue;
+      autoRun = true;
+      yield* (
+        input.authority === undefined
+          ? operatorRun(thread.id, gate.gate, "pre_pr")
+          : run(thread.id, gate.gate, input.authority, "pre_pr")
+      ).pipe(Effect.ignore);
+    }
+    const approvals = autoRun
+      ? (yield* approvalsFor(thread.projectId).pipe(
+          Effect.mapError(() => refuse("Verification approvals are unavailable.")),
+        )).filter((gate) => gate.requireBefore?.includes(action))
+      : required.map(({ gate }) => gate);
+    if (approvals.length === 0) return null;
+    const live = autoRun
+      ? yield* readThread(thread.id).pipe(
+          Effect.mapError(() => refuse("Verification thread is unavailable.")),
+        )
+      : thread;
+    const final = autoRun
+      ? yield* evaluate(live, approvals, cwd, undefined).pipe(
+          Effect.mapError(() => refuse("Verification receipts are unavailable.")),
+        )
+      : initial;
+    const sameCheckout =
+      live.projectId === thread.projectId &&
+      (yield* workspace(live).pipe(Effect.orElseSucceed(() => undefined))) === cwd;
+    const revisionMatches =
+      final.headSha !== null &&
+      final.matchesCommit &&
+      sameCheckout &&
+      (expectedHead === undefined || final.headSha === expectedHead);
+    const gates = final.gates.flatMap(({ gate, status, refusalReason }) =>
+      revisionMatches && status === "green"
+        ? []
+        : [
+            {
+              gate,
+              status: status === "green" ? ("stale" as const) : status,
+              reason: final.snapshotUnavailable
+                ? "The checkout could not be snapshotted."
+                : !revisionMatches
+                  ? "The checkout and populated submodules must match the candidate commit."
+                  : (refusalReason ??
+                    (status === "failed"
+                      ? "The latest approved gate run failed."
+                      : "Run the approved gate at the candidate commit.")),
+            },
+          ],
+    );
+    if (gates.length > 0) return yield* new VerifyGateRequiredError({ action, gates });
+    return { headSha: final.headSha!, gates: final.gates.map(({ gate }) => gate) };
+  });
+
+  return { run, list, diff, status, operatorRun, requirePolicy };
 });
 
 export class VerificationOracleService extends Context.Service<

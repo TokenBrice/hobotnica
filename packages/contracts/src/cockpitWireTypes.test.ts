@@ -717,14 +717,13 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
     expect(cockpitWireTypesSource).not.toMatch(/[:<|&]\s*any\b|\bas\s+any\b/);
   });
 
-  it("matches all 49 mounted WS RPC tags and all 31 public orchestration commands", () => {
+  it("matches the mounted WS RPC tags and all 31 public orchestration commands", () => {
     const mountedTags = [...WsRpcGroup.requests.keys()].toSorted();
     const constantTags = [
       ...Object.values(WS_METHODS),
       ...Object.values(ORCHESTRATION_V2_WS_METHODS),
     ].toSorted();
 
-    expect(mountedTags).toHaveLength(49);
     expect(mountedTags).toEqual(constantTags);
 
     expect(PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES).toHaveLength(31);

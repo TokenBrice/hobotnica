@@ -1,3 +1,4 @@
+import { VerifyGateRequiredError } from "@hobotnica/contracts";
 import {
   CommandId,
   NonNegativeInt,
@@ -65,6 +66,8 @@ import {
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
   CHILD_PULL_REQUEST_REPORT_NEXT,
 } from "./tools.ts";
+
+const isVerifyGateRequiredError = Schema.is(VerifyGateRequiredError);
 
 const ReadCursor = Schema.Union([
   Schema.Struct({ diff: TrimmedNonEmptyString }),
@@ -394,6 +397,16 @@ const make = Effect.gen(function* () {
   const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
     handle: (params: P) => Effect.Effect<A, E, R>,
   ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
+
+  const verificationAuthority = Effect.context<
+    Effect.Services<typeof McpToolAccess.checkVerificationWrite>
+  >().pipe(
+    Effect.map((context) =>
+      McpToolAccess.checkVerificationWrite.pipe(Effect.provideContext(context)),
+    ),
+  );
+  const gateOrForgeFailure = (error: { readonly message: string }) =>
+    isVerifyGateRequiredError(error) ? error : forgeFailure(error);
 
   const forgeFailure = (error: { readonly message: string }) =>
     new PullRequestForgeError({ detail: error.message, cause: error });
@@ -943,6 +956,7 @@ const make = Effect.gen(function* () {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
         const cwd = thread.worktreePath ?? project.workspaceRoot;
+        const authority = yield* verificationAuthority;
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
@@ -952,6 +966,8 @@ const make = Effect.gen(function* () {
             .createPullRequest({
               cwd,
               projectId: project.id,
+              threadId: thread.id,
+              verificationAuthority: authority,
               title: input.title,
               body: input.body,
               baseBranch: input.base,
@@ -961,7 +977,7 @@ const make = Effect.gen(function* () {
             })
             .pipe(
               Effect.mapError((error) =>
-                isPushHooksUnapproved(error) ? error : forgeFailure(error),
+                isPushHooksUnapproved(error) ? error : gateOrForgeFailure(error),
               ),
             );
         // The repository's push hooks are its owner's code. Below Full access the agent's own
@@ -1172,17 +1188,22 @@ const make = Effect.gen(function* () {
     ),
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
-        const { target, ref } = yield* locate(input);
+        const { target, ref, thread } = yield* locate(input);
         const stack = input.stack === true ? yield* stackMergeScope(ref, input) : {};
+        const authority = yield* verificationAuthority;
         yield* pullRequests
-          .runAction({
-            ...ref,
-            action: input.auto === true ? "enable-auto-merge" : "merge",
-            expectedHeadSha: input.expectedHeadSha,
-            ...(input.method === undefined ? {} : { mergeMethod: input.method }),
-            ...stack,
-          })
-          .pipe(Effect.mapError(forgeFailure));
+          .runAction(
+            {
+              ...ref,
+              threadId: thread.id,
+              action: input.auto === true ? "enable-auto-merge" : "merge",
+              expectedHeadSha: input.expectedHeadSha,
+              ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+              ...stack,
+            },
+            authority,
+          )
+          .pipe(Effect.mapError(gateOrForgeFailure));
         const after = yield* pullRequests
           .summary({ ...ref, allowStale: false })
           .pipe(Effect.mapError(forgeFailure));

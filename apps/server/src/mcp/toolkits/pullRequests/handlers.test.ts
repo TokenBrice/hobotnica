@@ -1,3 +1,4 @@
+import { VerifyGateRequiredError } from "@hobotnica/contracts";
 import {
   EnvironmentId,
   ProjectId,
@@ -1093,6 +1094,35 @@ describe("source control tools", () => {
         );
       return { request, provide };
     };
+
+    it.effect("preserves the verification refusal and the caller thread on create", () =>
+      Effect.gen(function* () {
+        const required = new VerifyGateRequiredError({
+          action: "pr_create",
+          gates: [{ gate: "test", status: "stale", reason: "Run the approved gate." }],
+        });
+        const harness = yield* makeHarness({
+          thread: lowerThread("full-access"),
+          git: {
+            createPullRequest: (input) =>
+              Effect.suspend(() => {
+                expect(input.threadId).toBe(THREAD_ID);
+                return Effect.fail(required);
+              }),
+          },
+        });
+        const client = asClient(true);
+        const refusal = yield* harness
+          .call("pull_request_create", args)
+          .pipe(client.provide, Effect.flip);
+        expect(refusal).toMatchObject({
+          _tag: required._tag,
+          action: required.action,
+          gates: required.gates,
+        });
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
+      }),
+    );
 
     it.effect("a Full access thread pushes as it always has", () =>
       Effect.gen(function* () {

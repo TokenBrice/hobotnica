@@ -274,8 +274,21 @@ const layerRepositoryIdentityResolver = Layer.effect(
   }),
 ).pipe(Layer.provide(layerSourceControlProviderRegistry), Layer.provide(ProcessRunner.layer));
 
+const layerVerificationOracle = VerificationOracleService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      RuntimeLayer.layerEventSink,
+      GitVcsDriver.layerVcs,
+      ThreadCommandExecutor.layer,
+      ProjectionStoreV2.layer,
+      ProjectStore.layer,
+    ),
+  ),
+);
+
 const layerPullRequestService = PullRequestService.layer.pipe(
   Layer.provide(PullRequestProviderRegistry.layer),
+  Layer.provide(layerVerificationOracle),
   Layer.provide(PullRequestReadCache.layer),
   Layer.provide(layerSourceControlProviderRegistry),
   Layer.provide(SourceControlRateLimit.layer),
@@ -291,6 +304,7 @@ const layerIssueService = Layer.merge(IssueService.layer, IssueTrackerConnection
 const layerThreadIssueService = ThreadIssueService.layer;
 
 const layerGitManager = GitManager.layer.pipe(
+  Layer.provide(layerVerificationOracle),
   Layer.provide(Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer)),
   Layer.provide(layerPullRequestService.pipe(Layer.provide(RuntimeLayer.layerProjectService))),
   Layer.provideMerge(RuntimeLayer.layerWorktreeSetupRunner),
@@ -454,16 +468,7 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
-  VerificationOracleService.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        RuntimeLayer.layerEventSink,
-        GitVcsDriver.layerVcs,
-        ThreadCommandExecutor.layer,
-        ProjectionStoreV2.layer,
-      ),
-    ),
-  ),
+  layerVerificationOracle,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),

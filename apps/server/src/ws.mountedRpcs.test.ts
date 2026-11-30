@@ -12,6 +12,7 @@ import {
   GuestMessageId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestratorMcpFailure,
   PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES,
   ProjectId,
   ProviderDriverKind,
@@ -135,7 +136,9 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "subscribeServerConfig",
   "system.cancelDrain",
   "system.requestDrainAndRestart",
+  "threads.runVerifyGate",
   "threads.verifyGateDiff",
+  "threads.verifyGateStatus",
   "vcs.listRefs",
   "vcs.removeWorktree",
 ] as const;
@@ -191,12 +194,12 @@ function makeMockHandle() {
 }
 
 describe("mounted WS RPC surface", () => {
-  it("mounts the exact set of 49 WS RPC tags", () => {
+  it("mounts the exact set of 51 WS RPC tags", () => {
     const serverTags = [...ServerWsRpcGroup.requests.keys()].toSorted();
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(49);
+    expect(serverTags).toHaveLength(51);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
@@ -673,10 +676,15 @@ describe("server.refreshProviders", () => {
     ["local-owner", "not_recorded"],
     ["local-browser", "not_recorded"],
     ["linked-client", "owner_required"],
-  ] as const)("requires a local owner session for verification diff (%s)", ([subject, code]) =>
+  ] as const)("requires a local owner session for verification RPCs (%s)", ([subject, code]) =>
     Effect.gen(function* () {
-      const rpc = WsRpcGroup.requests.get(WS_METHODS.threadsVerifyGateDiff);
-      if (rpc === undefined) return yield* Effect.die("Verification diff RPC is missing.");
+      const threadId = ThreadId.make("thread");
+      const requests = [
+        { tag: WS_METHODS.threadsVerifyGateDiff, payload: { threadId, treeOid: "a".repeat(40) } },
+        { tag: WS_METHODS.threadsRunVerifyGate, payload: { threadId, gate: "check" } },
+        { tag: WS_METHODS.threadsVerifyGateStatus, payload: { threadId } },
+      ];
+      const rpcs = requests.map(({ tag }) => WsRpcGroup.requests.get(tag)!);
       const services = Layer.merge(
         makeUnusedWsServices({
           providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
@@ -684,10 +692,24 @@ describe("server.refreshProviders", () => {
         }),
         Layer.mock(VerificationOracleService)({
           diff: () => Effect.fail(new VerifyGateError({ code: "not_recorded" })),
+          operatorRun: () =>
+            Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Thread is unavailable.",
+              }),
+            ),
+          status: () =>
+            Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Thread is unavailable.",
+              }),
+            ),
         }),
       );
       const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
-      const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(rpc), {
+      const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(...rpcs), {
         ...WS_RPC_SERVER_OPTIONS,
         onFromServer: (response) =>
           response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
@@ -704,18 +726,22 @@ describe("server.refreshProviders", () => {
           ).pipe(Layer.provide(services)),
         ),
       );
-      yield* server.write(0, {
-        _tag: "Request",
-        id: RpcMessage.RequestId("verify-diff"),
-        tag: WS_METHODS.threadsVerifyGateDiff,
-        payload: { threadId: ThreadId.make("thread"), treeOid: "a".repeat(40) },
-        headers: Headers.empty,
-      });
-      const exit = yield* Queue.take(exits);
-      expect(Exit.findErrorOption(exit)).toMatchObject({
-        _tag: "Some",
-        value: { _tag: "VerifyGateError", code },
-      });
+      for (const request of requests) {
+        yield* server.write(0, {
+          ...request,
+          _tag: "Request",
+          id: RpcMessage.RequestId(request.tag),
+          headers: Headers.empty,
+        });
+        const exit = yield* Queue.take(exits);
+        expect(Exit.findErrorOption(exit)).toMatchObject({
+          _tag: "Some",
+          value:
+            code === "owner_required" || request.tag === WS_METHODS.threadsVerifyGateDiff
+              ? { _tag: "VerifyGateError", code }
+              : { _tag: "OrchestratorMcpFailure", code: "invalid_request" },
+        });
+      }
     }).pipe(Effect.scoped),
   );
 

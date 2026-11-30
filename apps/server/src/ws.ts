@@ -1517,6 +1517,18 @@ export const layerWsRpc = (
             );
 
       return ServerWsRpcGroup.of({
+        [WS_METHODS.threadsRunVerifyGate]: (input) =>
+          !localOwner
+            ? Effect.fail(new VerifyGateError({ code: "owner_required" }))
+            : verification === undefined
+              ? Effect.fail(new VerifyGateError({ code: "workspace_unavailable" }))
+              : verification.operatorRun(input.threadId, input.gate),
+        [WS_METHODS.threadsVerifyGateStatus]: (input) =>
+          !localOwner
+            ? Effect.fail(new VerifyGateError({ code: "owner_required" }))
+            : verification === undefined
+              ? Effect.fail(new VerifyGateError({ code: "workspace_unavailable" }))
+              : verification.status(input.threadId),
         [WS_METHODS.threadsVerifyGateDiff]: (input) =>
           !localOwner
             ? Effect.fail(new VerifyGateError({ code: "owner_required" }))
@@ -2062,7 +2074,10 @@ export const layerWsRpc = (
         [WS_METHODS.pullRequestsChecks]: (input) =>
           withPullRequestViewer(input, pullRequests.checks(input)),
         [WS_METHODS.pullRequestsRunAction]: (input) =>
-          withPullRequestViewer(input, pullRequests.runAction(input)).pipe(
+          withPullRequestViewer(
+            input,
+            pullRequests.runAction(input, localOwner ? undefined : null),
+          ).pipe(
             Effect.tap(() =>
               resolvePullRequestSyncKey(input).pipe(
                 Effect.flatMap((key) =>

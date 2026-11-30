@@ -44,6 +44,8 @@ export const RPC_AGGREGATES = {
   [WS_METHODS.serverUpdateSettings]: "server",
   [WS_METHODS.subscribeServerConfig]: "server",
   [WS_METHODS.threadsVerifyGateDiff]: "vcs",
+  [WS_METHODS.threadsRunVerifyGate]: "vcs",
+  [WS_METHODS.threadsVerifyGateStatus]: "vcs",
   [WS_METHODS.systemCancelDrain]: "system",
   [WS_METHODS.systemRequestDrainAndRestart]: "system",
   [WS_METHODS.secretsAnswerRequest]: "secrets",

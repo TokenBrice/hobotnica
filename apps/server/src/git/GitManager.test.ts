@@ -1,3 +1,5 @@
+import { VerifyGateRequiredError } from "@hobotnica/contracts";
+import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import { type PullRequestActionInput, SourceControlProviderKind } from "@hobotnica/contracts";
@@ -654,6 +656,7 @@ function preparePullRequestThread(
 
 function makeManager(input?: {
   providerScenario?: FakeProviderScenario;
+  verification?: Pick<VerificationOracleService["Service"], "requirePolicy">;
   pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   sourceControlProvider?: SourceControlProvider["Service"];
   textGeneration?: Partial<FakeGitTextGeneration>;
@@ -764,6 +767,9 @@ function makeManager(input?: {
 
   const layerManager = Layer.mergeAll(
     Layer.succeed(TextGeneration.TextGeneration, textGeneration),
+    input?.verification === undefined
+      ? Layer.empty
+      : Layer.mock(VerificationOracleService)(input.verification),
     Layer.mock(PullRequestService.PullRequestService)(input?.pullRequests ?? {}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(input?.providers ?? []),
@@ -5394,6 +5400,38 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     );
   });
 
+  it.effect("refuses creation before any push or forge mutation", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("hobotnica-verify-pr-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "protected"]);
+      const gitCommands: string[] = [];
+      const { manager, providerCalls } = yield* makeManager({
+        gitCommands,
+        verification: {
+          requirePolicy: () =>
+            Effect.fail(
+              new VerifyGateRequiredError({
+                action: "pr_create",
+                gates: [{ gate: "check", status: "unrun", reason: "Run the gate." }],
+              }),
+            ),
+        },
+      });
+      const projectId = ProjectId.make("project-1");
+      const threadId = ThreadId.make("verifier");
+      const result = yield* manager
+        .createPullRequest({ cwd: repoDir, projectId, threadId, title: "Feature", body: "Body" })
+        .pipe(Effect.flip);
+      expect(result._tag).toBe("VerifyGateRequiredError");
+      expect(gitCommands.some((args) => /(^| )push( |$)/.test(args))).toBe(false);
+      expect(created(providerCalls)).toEqual([]);
+    }),
+  );
+
   it.effect("createPullRequest pushes the branch before opening its PR", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
@@ -5402,6 +5440,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
       yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
       yield* runGit(repoDir, ["checkout", "-b", "feature/unpushed"]);
+      const oldHead = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
       NodeFS.writeFileSync(NodePath.join(repoDir, "first.txt"), "first\n");
       yield* runGit(repoDir, ["add", "first.txt"]);
       yield* runGit(repoDir, ["commit", "-m", "First commit"]);
@@ -5411,6 +5450,26 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         );
       const localHead = () =>
         runGit(repoDir, ["rev-parse", "HEAD"]).pipe(Effect.map((result) => result.stdout.trim()));
+
+      // A checkout that moved after verification can only push the verified object.
+      const verified = yield* makeManager({
+        verification: {
+          requirePolicy: () => Effect.succeed({ headSha: oldHead, gates: ["check"] }),
+        },
+        providerScenario: { prListSequence: [[], []] },
+      });
+      const mismatch = yield* verified.manager
+        .createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          title: "Feature",
+          body: "Body",
+        })
+        .pipe(Effect.flip);
+      expect(mismatch._tag).toBe("VerifyGateRequiredError");
+      expect(yield* remoteHead("feature/unpushed")).toBe(oldHead);
+      yield* runGit(repoDir, ["branch", "--unset-upstream"]);
+      yield* runGit(repoDir, ["push", "origin", "--delete", "feature/unpushed"]);
 
       // A branch without an upstream is published first.
       const unpublished = yield* makeManager({ providerScenario: { prListSequence: [[], []] } });

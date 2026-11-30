@@ -518,6 +518,7 @@ export interface WirePullRequestStackHead {
 }
 
 export interface WirePullRequestActionInput extends WirePullRequestRef {
+  readonly threadId?: string;
   readonly stackNumber?: number;
   readonly expectedStackHeads?: ReadonlyArray<WirePullRequestStackHead>;
   readonly expectedHeadSha?: string;
@@ -828,6 +829,23 @@ export interface WireVerifyGateResult {
   readonly tailOutput: string;
   readonly consecutiveFailures: number;
   readonly maxConsecutiveFailures: number;
+}
+
+export interface WireVerifyGateStatusResult {
+  readonly snapshotUnavailable: boolean;
+  readonly headSha: string | null;
+  readonly matchesCommit: boolean;
+  readonly gates: ReadonlyArray<{
+    readonly gate: string;
+    readonly status: "green" | "stale" | "failed" | "unrun";
+    readonly requireBefore: ReadonlyArray<"pr_create" | "pr_merge">;
+    readonly autoRunOn: ReadonlyArray<"pre_pr">;
+    readonly consecutiveFailures: number;
+    readonly maxConsecutiveFailures: number;
+    readonly canRun: boolean;
+    readonly refusalReason?: string;
+    readonly running: boolean;
+  }>;
 }
 
 export interface WireVerifyGateDiffInput {
@@ -5402,6 +5420,18 @@ export interface WireEmptyObject {}
 
 /** All mounted unary WS RPC endpoints. */
 export interface WireWsUnaryRpcMap {
+  readonly "threads.runVerifyGate": {
+    readonly payload: { readonly threadId: string; readonly gate: string };
+    readonly response: WireVerifyGateResult & {
+      readonly receipt: { readonly threadId: string; readonly itemId: string };
+    };
+    readonly stream: false;
+  };
+  readonly "threads.verifyGateStatus": {
+    readonly payload: { readonly threadId: string };
+    readonly response: WireVerifyGateStatusResult;
+    readonly stream: false;
+  };
   readonly "threads.verifyGateDiff": {
     readonly payload: WireVerifyGateDiffInput;
     readonly response: WireVerifyGateDiffResult;

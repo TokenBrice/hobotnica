@@ -1,3 +1,5 @@
+import { VerifyGateRequiredError } from "@hobotnica/contracts";
+import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 import { SourceControlProviderKind } from "@hobotnica/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -319,6 +321,7 @@ const sshAliasHost = {
 } as SourceControlProvider["Service"];
 
 function makeService(input: {
+  readonly verification?: Pick<VerificationOracleService["Service"], "requirePolicy">;
   readonly settings?: ServerSettings;
   readonly projects: ReadonlyArray<OrchestrationProjectShell>;
   readonly providers: ReadonlyArray<PullRequestProviderApi>;
@@ -363,6 +366,9 @@ function makeService(input: {
         Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
           resolve: input.resolveRepositoryIdentity ?? (() => Effect.succeed(null)),
         }),
+        input.verification === undefined
+          ? Layer.empty
+          : Layer.mock(VerificationOracleService)(input.verification),
         SourceControlRateLimit.layer,
         Layer.effect(PullRequestReadCache.PullRequestReadCache, PullRequestReadCache.make).pipe(
           Layer.provide(KeyValueStore.layerMemory),
@@ -2872,6 +2878,39 @@ it.effect("close and reopen notify subscribed readers after invalidating their c
       );
     }
     assert.strictEqual(hostCalls, 3);
+  }),
+);
+
+it.effect("checks the fresh forge head and preserves a gate refusal before merging", () =>
+  Effect.gen(function* () {
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const headSha = "a".repeat(40);
+    const required = new VerifyGateRequiredError({
+      action: "pr_merge",
+      gates: [{ gate: "check", status: "failed", reason: "The latest gate failed." }],
+    });
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () => Effect.succeed({ ...hostedChangeRequest("Body"), headSha }),
+          runAction: () => Effect.die("A refused merge must not call the provider mutation."),
+        }),
+      ],
+      verification: {
+        requirePolicy: (input) =>
+          Effect.gen(function* () {
+            assert.strictEqual(yield* input.expectedHead!, headSha);
+            return yield* required;
+          }),
+      },
+    });
+    assert.strictEqual(
+      yield* service
+        .runAction({ ...reference, action: "merge", expectedHeadSha: headSha })
+        .pipe(Effect.flip),
+      required,
+    );
   }),
 );
 

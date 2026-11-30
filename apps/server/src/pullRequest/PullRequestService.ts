@@ -1,3 +1,8 @@
+import { VerifyGateRequiredError } from "@hobotnica/contracts";
+import {
+  VerificationOracleService,
+  type VerifyGateAuthority,
+} from "../vcs/VerificationOracleService.ts";
 import { isSshRemoteUrl } from "@hobotnica/shared/sourceControl";
 import { parseDiffFilePaths } from "@hobotnica/source-control-core/server/diffFileRevisions";
 import * as Cache from "effect/Cache";
@@ -159,7 +164,10 @@ const diffCacheEvictions = (entries: Iterable<readonly [string, PullRequestDiffR
 };
 const VIEWER_CACHE_CAPACITY = 32;
 
+const isVerifyGateRequiredError = Schema.is(VerifyGateRequiredError);
+
 export type PullRequestError = PullRequestUnavailableError | PullRequestOperationError;
+type PullRequestActionError = PullRequestError | VerifyGateRequiredError;
 
 const routingCredential = Context.Reference<{
   readonly credentialFingerprint: string;
@@ -265,7 +273,8 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<PullRequestDiffFileContentsResult, PullRequestError>;
     readonly runAction: (
       input: PullRequestActionInput,
-    ) => Effect.Effect<PullRequestSummary | undefined, PullRequestError>;
+      authority?: VerifyGateAuthority | null,
+    ) => Effect.Effect<PullRequestSummary | undefined, PullRequestActionError>;
     /** Tails of the failing checks' logs, or only the named check's. */
     readonly checkLogs: (
       input: PullRequestRef & { readonly check?: string; readonly tailLines: number },
@@ -764,6 +773,9 @@ export const make = Effect.gen(function* () {
   const requirementOf: UnavailableRequirementOf = (kind) =>
     registry.get(kind)?.unavailableRequirement;
   const toPullRequestError = toPullRequestErrorWith(requirementOf);
+  const verification = Option.getOrUndefined(
+    yield* Effect.serviceOption(VerificationOracleService),
+  );
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
@@ -2159,9 +2171,10 @@ export const make = Effect.gen(function* () {
   };
   const runAction = (
     input: PullRequestActionInput,
-  ): Effect.Effect<ActionOutcome, PullRequestError> =>
+    authority?: VerifyGateAuthority | null,
+  ): Effect.Effect<ActionOutcome, PullRequestActionError> =>
     requireProject(input).pipe(
-      Effect.flatMap((project): Effect.Effect<ActionOutcome, PullRequestError> => {
+      Effect.flatMap((project): Effect.Effect<ActionOutcome, PullRequestActionError> => {
         if (input.action === "delete-branch" && project.api.capabilities.deleteBranch !== true) {
           return Effect.fail(
             new PullRequestOperationError({
@@ -2226,7 +2239,7 @@ export const make = Effect.gen(function* () {
           "runAction",
           input.action === "update-branch",
         ).pipe(
-          Effect.flatMap((viewer): Effect.Effect<ActionOutcome, PullRequestError> => {
+          Effect.flatMap((viewer): Effect.Effect<ActionOutcome, PullRequestActionError> => {
             const stackRebase = input.stackNumber !== undefined && input.action === "update-branch";
             if (
               stackRebase ? viewer.stackRebase !== true : !viewer.actions.includes(input.action)
@@ -2269,14 +2282,65 @@ export const make = Effect.gen(function* () {
                     ),
                   )
                 : Effect.succeed(false);
-            return pinnedHead(project, input, "runAction").pipe(
-              Effect.flatMap((expectedHeadSha) =>
+            const verified =
+              verification !== undefined &&
+              (input.action === "merge" || input.action === "enable-auto-merge")
+                ? verification
+                    .requirePolicy({
+                      action: "pr_merge",
+                      projectId: project.project.id,
+                      threadId: input.threadId,
+                      authority,
+                      deferred:
+                        input.stackNumber !== undefined ||
+                        input.action !== "merge" ||
+                        project.api.kind !== "github",
+                      expectedHead: project.api
+                        .getChangeRequest({
+                          cwd: project.project.workspaceRoot,
+                          repository: project.repository,
+                          host: project.host,
+                          number: input.number,
+                        })
+                        .pipe(
+                          Effect.match({
+                            onFailure: () => null,
+                            onSuccess: (current) =>
+                              current.headSha != null &&
+                              (input.expectedHeadSha === undefined ||
+                                isHeadSha(current.headSha, input.expectedHeadSha))
+                                ? current.headSha
+                                : null,
+                          }),
+                        ),
+                    })
+                    .pipe(
+                      Effect.mapError((cause) =>
+                        cause._tag === "VerifyGateRequiredError"
+                          ? cause
+                          : new PullRequestOperationError({
+                              operation: "runAction",
+                              detail: cause.message,
+                              cause,
+                            }),
+                      ),
+                    )
+                : Effect.succeed(null);
+            return verified.pipe(
+              Effect.flatMap((policy) =>
+                (policy === null
+                  ? pinnedHead(project, input, "runAction")
+                  : Effect.succeed(policy.headSha)
+                ).pipe(Effect.map((expectedHeadSha) => ({ expectedHeadSha, policy }))),
+              ),
+              Effect.flatMap(({ expectedHeadSha, policy }) =>
                 Effect.map(mergeSettings, (removeAgentCreditsOnMerge) => ({
                   expectedHeadSha,
+                  policy,
                   removeAgentCreditsOnMerge,
                 })),
               ),
-              Effect.flatMap(({ expectedHeadSha, removeAgentCreditsOnMerge }) =>
+              Effect.flatMap(({ expectedHeadSha, removeAgentCreditsOnMerge, policy }) =>
                 project.api
                   .runAction({
                     cwd: project.project.workspaceRoot,
@@ -2284,6 +2348,7 @@ export const make = Effect.gen(function* () {
                     host: project.host,
                     number: input.number,
                     action: input.action,
+                    ...(policy === null ? {} : { verificationGates: policy.gates }),
                     ...(removeAgentCreditsOnMerge ? { removeAgentCreditsOnMerge: true } : {}),
                     ...(input.stackNumber === undefined ? {} : { stackNumber: input.stackNumber }),
                     ...(input.expectedStackHeads === undefined
@@ -2301,7 +2366,11 @@ export const make = Effect.gen(function* () {
                         ? Effect.void
                         : refreshAfterTurn(project.project.id),
                     ),
-                    Effect.mapError(toPullRequestError("runAction")),
+                    Effect.mapError((error) =>
+                      isVerifyGateRequiredError(error.cause)
+                        ? error.cause
+                        : toPullRequestError("runAction")(error),
+                    ),
                     observeRead,
                     Effect.map(({ value, observedAt }) => ({
                       repository:
@@ -3917,11 +3986,11 @@ export const make = Effect.gen(function* () {
 
   const runActionAndInvalidate: PullRequestService["Service"]["runAction"] = Effect.fn(
     "PullRequestService.runActionAndInvalidate",
-  )(function* (input) {
+  )(function* (input, authority) {
     const ref = yield* canonicalRef(input);
     yield* readCache.invalidate(refScope(ref));
     // A refusal (e.g. a merge conflict) means readers hold stale state, so refresh them too.
-    const { repository, summary } = yield* runAction(input).pipe(
+    const { repository, summary } = yield* runAction(input, authority).pipe(
       Effect.ensuring(readCache.invalidate(refScope(ref))),
       Effect.tapError(() =>
         Effect.suspend(() => {
