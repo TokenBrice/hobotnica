@@ -1436,7 +1436,14 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn socket_fixture(name: &str) -> (PathBuf, EnvSnapshot, DesktopConfig, PathBuf) {
-        let home = temp_test_dir(name);
+        let base = if env::temp_dir().as_os_str().len() > 32 {
+            PathBuf::from("/tmp")
+        } else {
+            env::temp_dir()
+        };
+        let home = base.join(format!("hbt-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).expect("create socket fixture dir");
         let mut env = base_env(&home);
         env.no_mint = None;
         env.hobotnica_url = Some("http://127.0.0.1:5833/thread/123?foo=1".into());
