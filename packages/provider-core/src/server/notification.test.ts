@@ -160,4 +160,140 @@ describe("notificationTurnItem", () => {
       },
     });
   });
+
+  it("summarizes a settled wave notice using its wave subagents instead of 0 of N", () => {
+    const waveId = "wave:command:mcp:wave:parent:review-1";
+    const waveTasks = [
+      { ...task("seat-1", "Cockpit Roster UI & UX Review", "completed"), waveId, seatIndex: 1 },
+      { ...task("seat-0", "Server & MCP Contracts Review", "completed"), waveId, seatIndex: 0 },
+    ];
+    const waveDelivery = {
+      delegatedCompletion: {
+        parentRunId,
+        generation: 1,
+        taskIds: [],
+        waveNoticeId: `${waveId}:final`,
+      },
+    };
+    const item = notificationTurnItem(
+      {
+        ...userMessage,
+        text: "Wave Light Council settled (2 members):\nServer & MCP Contracts Review: completed\n\nCockpit Roster UI & UX Review: completed",
+      },
+      waveDelivery,
+      waveTasks,
+    );
+    assert.deepInclude(item, {
+      type: "notification",
+      outcome: "completed",
+      summary:
+        "2 delegated tasks finished: Server & MCP Contracts Review, Cockpit Roster UI & UX Review",
+      source: {
+        kind: "delegated_task",
+        taskIds: [NodeId.make("seat-0"), NodeId.make("seat-1")],
+      },
+    });
+
+    const partialItem = notificationTurnItem(
+      {
+        ...userMessage,
+        text: "Wave Light Council settled (2 members):\nServer & MCP Contracts Review: completed\n\nCockpit Roster UI & UX Review: completed",
+      },
+      waveDelivery,
+      [...waveTasks, task("other", "Unrelated task", "running")],
+    );
+    assert.deepInclude(partialItem, {
+      type: "notification",
+      outcome: "completed",
+      summary:
+        "2 of 3 delegated tasks finished: Server & MCP Contracts Review, Cockpit Roster UI & UX Review",
+    });
+
+    const perSeatItem = notificationTurnItem(
+      {
+        ...userMessage,
+        text: "Wave Light Council reported its first failure:\nServer & MCP Contracts Review: failed",
+      },
+      {
+        delegatedCompletion: {
+          parentRunId,
+          generation: 1,
+          taskIds: [],
+          waveNoticeId: `${waveId}:0`,
+        },
+      },
+      [
+        { ...task("seat-0", "Server & MCP Contracts Review", "failed"), waveId, seatIndex: 0 },
+        { ...task("seat-1", "Cockpit Roster UI & UX Review", "running"), waveId, seatIndex: 1 },
+      ],
+    );
+    assert.deepInclude(perSeatItem, {
+      type: "notification",
+      outcome: "failed",
+      summary: 'Delegated task "Server & MCP Contracts Review" failed',
+      source: {
+        kind: "delegated_task",
+        taskIds: [NodeId.make("seat-0")],
+        childThreadId: ThreadId.make("thread:seat-0"),
+      },
+    });
+  });
+
+  it("falls back to the wave notice header when seats failed before launching subagents", () => {
+    const waveId = "wave:command:mcp:wave:parent:refused";
+    const launched = {
+      ...task("seat-0", "Seat 1", "completed"),
+      waveId,
+      seatIndex: 0,
+    };
+    const item = notificationTurnItem(
+      {
+        ...userMessage,
+        text: "Wave Review Council settled (2 members):\nSeat 1: completed\n\nSeat 2: failed",
+      },
+      {
+        delegatedCompletion: {
+          parentRunId,
+          generation: 1,
+          taskIds: [],
+          waveNoticeId: `${waveId}:final`,
+        },
+      },
+      [launched],
+    );
+    assert.deepInclude(item, {
+      type: "notification",
+      outcome: "failed",
+      summary: "Wave Review Council settled (2 members)",
+      source: {
+        kind: "delegated_task",
+        taskIds: [NodeId.make("seat-0")],
+      },
+    });
+
+    const unlaunchedEarlyFailure = notificationTurnItem(
+      {
+        ...userMessage,
+        text: "Wave Review Council reported its first failure:\nSeat 1: failed",
+      },
+      {
+        delegatedCompletion: {
+          parentRunId,
+          generation: 1,
+          taskIds: [],
+          waveNoticeId: `${waveId}:0`,
+        },
+      },
+      [],
+    );
+    assert.deepInclude(unlaunchedEarlyFailure, {
+      type: "notification",
+      outcome: "failed",
+      summary: "Wave Review Council reported its first failure",
+      source: {
+        kind: "delegated_task",
+        taskIds: [],
+      },
+    });
+  });
 });

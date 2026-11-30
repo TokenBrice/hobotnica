@@ -1773,6 +1773,12 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         projection.runs[0]?.delegatedCompletion?.delivery?.waveNotice?.text,
         "settled (2 members)",
       );
+      yield* deliver(projection.runs[0]!);
+      const { turnItems } = yield* orchestrator.getThreadRecords(parent.threadId, ["turnItems"]);
+      const notifications = turnItems.filter((item) => item.type === "notification");
+      assert.lengthOf(notifications, 1);
+      assert.equal(notifications[0]?.outcome, "completed");
+      assert.equal(notifications[0]?.summary, "2 delegated tasks finished: Reviewer 1, Reviewer 2");
     }),
   );
 
