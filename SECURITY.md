@@ -90,7 +90,9 @@ transport protocols. Checkpoint inventory and Git object identifiers stay on the
 owner WebSocket session can request coordinated rewind, checkpoint fork, or
 repair. The durable operation fences the recorded checkouts across restarts.
 The server verifies the expected preimages and native rollback boundary before
-changing workspace files.
+changing workspace files. Restore Green uses the same fence and repair journal.
+It requires an idle linked worktree and verifies the root and populated
+submodule pins against the selected verification receipt.
 
 ## Codex provider worker pilot safeguards
 

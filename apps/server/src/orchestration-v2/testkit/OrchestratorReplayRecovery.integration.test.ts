@@ -651,6 +651,7 @@ it.effect(
             releasedPins++;
           }),
         removeUnsealed: () => Effect.die("preparation already completed"),
+        pinSnapshot: () => Effect.die("preparation already completed"),
         forkWorktree: () => Effect.die("no fork"),
         removeForkWorktree: () => Effect.die("no fork cleanup"),
         files: () => Effect.die("no diff"),

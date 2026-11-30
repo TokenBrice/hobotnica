@@ -1,5 +1,6 @@
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import {
+  ApplyCheckpointError,
   EventId,
   OrchestratorMcpFailure,
   TurnItemId,
@@ -32,6 +33,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Schema from "effect/Schema";
 
 import { ServerConfig } from "../config.ts";
 import { ProcessRunner } from "../processRunner.ts";
@@ -49,6 +51,7 @@ import { VcsDriver } from "./VcsDriver.ts";
 export const verifyGateToolName = "hobotnica_verify_gate";
 const tailBytes = 8192;
 const tailLines = 80;
+const isApplyCheckpointError = Schema.is(ApplyCheckpointError);
 
 const invalidRequest = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -72,7 +75,8 @@ const make = Effect.gen(function* () {
   const threadCommands = yield* ThreadCommandExecutor;
   const processRunner = yield* ProcessRunner;
   const env = yield* HostProcess.Environment;
-  const git = yield* VerificationGit.make(yield* VcsDriver);
+  const driver = yield* VcsDriver;
+  const git = yield* VerificationGit.make(driver);
   const gateLocks = yield* KeyedLock.make<string>();
 
   const inside = (root: string, candidate: string) => {
@@ -117,6 +121,197 @@ const make = Effect.gen(function* () {
     return yield* fs.realPath(thread.worktreePath ?? project.value.workspaceRoot);
   });
 
+  const eligibleGreen = Effect.fn("VerificationOracleService.eligibleGreen")(
+    function* (threadId: ThreadId, expectedResultId: string) {
+      const { thread, runs, providerThreads } = yield* projection.getThreadRecords(threadId, [
+        "runs",
+        "providerThreads",
+      ]);
+      const project = Option.getOrUndefined(yield* projects.get(thread.projectId));
+      if (
+        thread.deletedAt !== null ||
+        thread.linkOrigin != null ||
+        thread.worktreePath === null ||
+        project === undefined
+      ) {
+        return yield* new ApplyCheckpointError({
+          code: "unavailable",
+          detail: "Restore requires an isolated worktree.",
+        });
+      }
+      if (
+        runs.some(
+          (run) =>
+            run.completedAt === null ||
+            run.checkpoint?.state === "pending" ||
+            ["queued", "preparing", "starting", "running", "waiting"].includes(run.status),
+        ) ||
+        providerThreads.some((provider) => (provider.pendingBackgroundTasks?.length ?? 0) > 0)
+      ) {
+        return yield* new ApplyCheckpointError({
+          code: "conflict",
+          detail: "Wait for all queued work and finalization to finish.",
+        });
+      }
+      const cwd = yield* fs.realPath(thread.worktreePath);
+      yield* assertNotStockT3Home(cwd);
+      const root = yield* driver.turnCheckpoints.repository(cwd);
+      if (
+        root?.cwd !== cwd ||
+        root.gitDir === root.commonDir ||
+        cwd === (yield* fs.realPath(project.workspaceRoot))
+      ) {
+        return yield* new ApplyCheckpointError({
+          code: "unavailable",
+          detail: "Restore requires an isolated worktree.",
+        });
+      }
+      const receipt = yield* projection.getLatestRestorableVerification(threadId);
+      if (receipt === null || receipt.resultId !== expectedResultId) {
+        return yield* new ApplyCheckpointError({
+          code: "conflict",
+          detail: "Select the latest eligible verified result.",
+        });
+      }
+      return { cwd, root, receipt };
+    },
+    Effect.mapError((cause) =>
+      isApplyCheckpointError(cause)
+        ? cause
+        : new ApplyCheckpointError({
+            code: "unavailable",
+            detail: "The verified checkout is unavailable.",
+          }),
+    ),
+  );
+
+  const greenRestorePlan = Effect.fn("VerificationOracleService.greenRestorePlan")(
+    function* (threadId: ThreadId, expectedResultId: string) {
+      const { cwd, root, receipt } = yield* eligibleGreen(threadId, expectedResultId);
+      const { result } = receipt;
+      if (result.commitOid === null || result.treeOid === null || result.headSha === null) {
+        return yield* new ApplyCheckpointError({
+          code: "unavailable",
+          detail: "The verified result is missing its Git snapshot.",
+        });
+      }
+      const repositories = [
+        {
+          id: "repository-1",
+          checkout: root,
+          target: {
+            ...(yield* git.restoreHead(cwd, result.headSha)),
+            worktreeTreeOid: result.treeOid,
+          },
+        },
+      ];
+      for (const [relative, module] of Object.entries(result.submoduleOids)) {
+        const childPath = path.join(cwd, relative);
+        if (
+          !inside(cwd, childPath) ||
+          path.relative(cwd, childPath).split(path.sep).join("/") !== relative ||
+          (yield* fs.realPath(childPath)) !== childPath
+        ) {
+          return yield* new ApplyCheckpointError({
+            code: "conflict",
+            detail: "A verified submodule path changed.",
+          });
+        }
+        const child = yield* driver.turnCheckpoints.repository(childPath);
+        if (child?.cwd !== childPath || result.submodulePins?.[relative] === undefined) {
+          return yield* new ApplyCheckpointError({
+            code: "unavailable",
+            detail: "A verified submodule pin is unavailable.",
+          });
+        }
+        const target = yield* git.restoreHead(childPath, module.commitOid);
+        if (target.headOid !== module.commitOid) {
+          return yield* new ApplyCheckpointError({
+            code: "conflict",
+            detail: "A populated submodule HEAD moved since verification.",
+          });
+        }
+        repositories.push({
+          id: `repository-${repositories.length + 1}`,
+          checkout: child,
+          target: { ...target, worktreeTreeOid: module.treeOid },
+        });
+      }
+      return {
+        cwd,
+        receipt: result,
+        repositories,
+        pinDirectories: git.restorePinDirectories(root.commonDir, result.submodulePins ?? {}),
+      };
+    },
+    Effect.mapError((cause) =>
+      isApplyCheckpointError(cause)
+        ? cause
+        : new ApplyCheckpointError({
+            code: "unavailable",
+            detail: "The verified checkout is unavailable.",
+          }),
+    ),
+  );
+
+  const verifyGreenRestorePins = Effect.fn("VerificationOracleService.verifyGreenRestorePins")(
+    function* (plan: Effect.Success<ReturnType<typeof greenRestorePlan>>) {
+      const { cwd, receipt: result, repositories } = plan;
+      const root = repositories[0]!;
+      if (result.commitOid === null || result.treeOid === null || result.headSha === null) {
+        return yield* new ApplyCheckpointError({
+          code: "unavailable",
+          detail: "The verified result is missing its Git snapshot.",
+        });
+      }
+      yield* git.verifyRestoreRoot(root.checkout.commonDir, result.commitOid, {
+        treeOid: result.treeOid,
+        commitOid: result.headSha,
+      });
+      for (const repo of repositories.slice(1)) {
+        const relative = path.relative(cwd, repo.checkout.cwd).split(path.sep).join("/");
+        const pin = result.submodulePins?.[relative];
+        const expected = result.submoduleOids[relative];
+        if (pin === undefined || expected === undefined) {
+          return yield* new ApplyCheckpointError({
+            code: "unavailable",
+            detail: "A verified submodule pin is unavailable.",
+          });
+        }
+        yield* git.verifyRestoreSubmodule(
+          root.checkout.commonDir,
+          repo.checkout.commonDir,
+          pin,
+          expected,
+        );
+      }
+      return yield* Effect.forEach(repositories, (repo) =>
+        Effect.gen(function* () {
+          const exclude = repositories.flatMap(({ checkout }) => {
+            const relative = path.relative(repo.checkout.cwd, checkout.cwd);
+            return relative !== "" && inside(repo.checkout.cwd, checkout.cwd)
+              ? [relative.split(path.sep).join("/")]
+              : [];
+          });
+          const worktreeTreeOid = yield* git.restoreTree(
+            repo.checkout.cwd,
+            repo.checkout.gitDir,
+            repo.target.worktreeTreeOid,
+            exclude,
+          );
+          return { ...repo, target: { ...repo.target, worktreeTreeOid } };
+        }),
+      );
+    },
+    Effect.mapError(
+      () =>
+        new ApplyCheckpointError({
+          code: "unavailable",
+          detail: "A root or submodule pin does not match the verified receipt.",
+        }),
+    ),
+  );
+
   const diff = Effect.fn("VerificationOracleService.diff")(function* (
     input: typeof VerifyGateDiffInput.Type,
   ) {
@@ -134,7 +329,14 @@ const make = Effect.gen(function* () {
     );
     return yield* Effect.gen(function* () {
       const temporary = yield* privateDirectory("verify-tmp", cwd);
-      return yield* git.diff(cwd, temporary, input.treeOid, verified.submoduleOids);
+      const diff = yield* git.diff(cwd, temporary, input.treeOid, verified.submoduleOids);
+      if (input.resultId === undefined) return diff;
+      const eligible = yield* eligibleGreen(input.threadId, input.resultId).pipe(Effect.option);
+      return Option.isSome(eligible) &&
+        eligible.value.receipt.result.treeOid === input.treeOid &&
+        eligible.value.receipt.result.commitOid === verified.commitOid
+        ? { ...diff, restoreResultId: input.resultId }
+        : diff;
     }).pipe(
       Effect.scoped,
       Effect.mapError(() => new VerifyGateError({ code: "diff_unavailable" })),
@@ -787,6 +989,8 @@ const make = Effect.gen(function* () {
   });
 
   return {
+    greenRestorePlan,
+    verifyGreenRestorePins,
     run,
     list,
     diff,

@@ -146,6 +146,11 @@ export interface VcsTurnCheckpointOps {
     repository: VcsTurnRepository,
     ref: string,
   ) => Effect.Effect<void, VcsError>;
+  readonly pinSnapshot: (
+    repository: VcsTurnRepository,
+    ref: string,
+    snapshot: VcsTurnTreeSnapshot,
+  ) => Effect.Effect<void, VcsError>;
   readonly removePin: (
     repository: VcsTurnRepository,
     ref: string,

@@ -471,6 +471,7 @@ const checkpointFixture = (
       repository: (cwd) => Effect.succeed({ cwd, gitDir: cwd + "/.git", commonDir: cwd + "/.git" }),
       submodules,
       capture,
+      pinSnapshot: () => Effect.die("pinSnapshot unused"),
       removePin: () => Effect.void,
       restore: () => Effect.die("restore unused"),
       forkWorktree: () => Effect.die("forkWorktree unused"),

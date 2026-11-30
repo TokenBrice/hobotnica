@@ -175,6 +175,7 @@ export interface VerifyGateDiffTarget {
   readonly gate: string;
   readonly treeOid: string;
   readonly baseCommitOid?: string;
+  readonly resultId?: string;
 }
 
 export interface ChunkReloadState {
@@ -428,6 +429,8 @@ export interface CockpitStoreState {
   readonly chunkReloadRequired: ChunkReloadState | null;
   readonly turnDiffTarget: Pick<WireTurnDiffInput, "threadId" | "runId"> | null;
   readonly verifyGateDiffTarget: VerifyGateDiffTarget | null;
+  readonly verifyGateConfirming: boolean;
+  readonly setVerifyGateConfirming: (confirming: boolean) => void;
 
   readonly initialize: () => Promise<WireLocalAuthSessionState>;
   readonly flushUnsavedWork: () => void;
@@ -2799,6 +2802,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       chunkReloadRequired: null,
       turnDiffTarget: null,
       verifyGateDiffTarget: null,
+      verifyGateConfirming: false,
 
       flushUnsavedWork: () => {
         flushPersistedDrafts();
@@ -2862,9 +2866,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       fetchVerifyGateDiff: (input) =>
         requireConnectedClient().callUnary("threads.verifyGateDiff", input),
 
-      openVerifyGateDiff: (verifyGateDiffTarget) => {
-        set({ verifyGateDiffTarget });
-      },
+      openVerifyGateDiff: (verifyGateDiffTarget) =>
+        set({ verifyGateDiffTarget, verifyGateConfirming: false }),
+      setVerifyGateConfirming: (verifyGateConfirming) => set({ verifyGateConfirming }),
 
       initialize: () => {
         if (initializeInFlight !== null) return initializeInFlight;
@@ -5148,6 +5152,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           lastError: null,
           turnDiffTarget: null,
           verifyGateDiffTarget: null,
+          verifyGateConfirming: false,
         });
       },
     };

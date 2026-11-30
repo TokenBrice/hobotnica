@@ -158,6 +158,7 @@ function layerProjectionStore(
       getVerificationFailures: () => Effect.die("unused getVerificationFailures"),
       getVerificationHistory: () => Effect.die("unused getVerificationHistory"),
       getLatestVerification: () => Effect.die("unused getLatestVerification"),
+      getLatestRestorableVerification: () => Effect.die("unused getLatestRestorableVerification"),
       getVerifiedTree: () => Effect.die("unused getVerifiedTree"),
       listPendingOperatorActions: () => Effect.die("unused listPendingOperatorActions"),
       getThreadShell: () => Effect.die("unused getThreadShell"),

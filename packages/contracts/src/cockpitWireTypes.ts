@@ -889,6 +889,7 @@ export interface WireVerifyGateDiffInput {
   readonly threadId: string;
   readonly treeOid: string;
   readonly baseCommitOid?: string;
+  readonly resultId?: string;
 }
 
 export interface WireVerifyGateDiffResult {
@@ -897,6 +898,7 @@ export interface WireVerifyGateDiffResult {
   readonly treeOid: string;
   readonly headSha: string;
   readonly changedFiles: ReadonlyArray<string>;
+  readonly restoreResultId?: string;
 }
 
 export interface WireOrchestrationProjectShell {

@@ -164,6 +164,7 @@ export const VerifyGateDiffInput = Schema.Struct({
   threadId: ThreadId,
   treeOid: VerifyGateGitOid,
   baseCommitOid: Schema.optionalKey(VerifyGateGitOid),
+  resultId: Schema.optionalKey(TurnItemId),
 });
 export const VerifyGateDiffResult = Schema.Struct({
   diff: Schema.String,
@@ -171,6 +172,7 @@ export const VerifyGateDiffResult = Schema.Struct({
   treeOid: VerifyGateGitOid,
   headSha: VerifyGateGitOid,
   changedFiles: Schema.Array(Schema.String),
+  restoreResultId: Schema.optionalKey(TurnItemId),
 });
 
 export class VerifyGateError extends Schema.TaggedError<VerifyGateError>()("VerifyGateError", {

@@ -511,6 +511,10 @@ describe("App topmost-layer Escape arbiter", () => {
     await pressAlt("r");
     expect(useCockpitStore.getState().attentionReturnPoint).not.toBeNull();
 
+    act(() => useCockpitStore.getState().setVerifyGateConfirming(true));
+    pressEscape();
+    expect(useCockpitStore.getState().verifyGateConfirming).toBe(false);
+    expect(useCockpitStore.getState().verifyGateDiffTarget).not.toBeNull();
     pressEscape();
     expect(useCockpitStore.getState().verifyGateDiffTarget).toBeNull();
     await pressAlt("r");

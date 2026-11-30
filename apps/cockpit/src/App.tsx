@@ -772,7 +772,8 @@ function CockpitWorkspace() {
           return true;
         }
         if (currentState.verifyGateDiffTarget !== null) {
-          currentState.openVerifyGateDiff(null);
+          if (currentState.verifyGateConfirming) currentState.setVerifyGateConfirming(false);
+          else currentState.openVerifyGateDiff(null);
           return true;
         }
         if (currentState.saveRosterTarget !== null) {

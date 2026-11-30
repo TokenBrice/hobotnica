@@ -38,6 +38,7 @@ import * as ServerConfig from "../config.ts";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import { TaskFolderStore } from "../workspace/TaskFolderStore.ts";
 import * as VcsDriver from "../vcs/VcsDriver.ts";
+import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 import {
   canonicalWorkspacePath,
   setCheckpointFence,
@@ -96,6 +97,8 @@ const Journal = Schema.Struct({
   providerThread: Schema.optional(OrchestrationV2ProviderThreadJson),
   forkRoot: Schema.optional(Schema.String),
   taskFolder: Schema.optional(TaskFolder),
+  pinDirectories: Schema.optional(Schema.Array(Schema.String)),
+  greenTargetsPrepared: Schema.optional(Schema.Boolean),
   repairFrom: Schema.optional(CheckpointPhase),
 });
 type Journal = typeof Journal.Type;
@@ -135,8 +138,8 @@ const terminal = (phase: CheckpointPhase) => phase === "completed" || phase === 
 const busy = (run: OrchestrationV2Run) =>
   run.completedAt === null || run.checkpoint?.state === "pending";
 const hex = (id: string) => NodeBuffer.Buffer.from(id).toString("hex");
-const backup = (row: Row, repositoryId: string) =>
-  `refs/hobotnica/checkpoints/t-${hex(row.thread_id)}/o-${hex(row.request_id)}/${repositoryId}/before`;
+const operationPin = (row: Row, repositoryId: string, phase: "before" | "after") =>
+  `refs/hobotnica/checkpoints/t-${hex(row.thread_id)}/o-${hex(row.request_id)}/${repositoryId}/${phase}`;
 const error = (code: ApplyCheckpointError["code"], detail: string) =>
   new ApplyCheckpointError({ code, detail });
 const equalSnapshot = (a: VcsDriver.VcsTurnTreeSnapshot, b: VcsDriver.VcsTurnTreeSnapshot) =>
@@ -180,6 +183,9 @@ const make = Effect.gen(function* () {
   const folders = Option.getOrUndefined(yield* Effect.serviceOption(TaskFolderStore));
   const events = yield* EventSink.EventSinkV2;
   const checkpoints = yield* TurnCheckpointService.TurnCheckpointService;
+  const verification = Option.getOrUndefined(
+    yield* Effect.serviceOption(VerificationOracleService),
+  );
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threadLocks = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -242,6 +248,23 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     request: CheckpointRequest,
   ) {
+    if (request.type === "restore_green") {
+      if (verification === undefined)
+        return yield* error("unavailable", "Verification restore is unavailable.");
+      const { cwd, repositories, pinDirectories } = yield* verification.greenRestorePlan(
+        threadId,
+        request.expectedResultId,
+      );
+      return {
+        request,
+        cwd,
+        repositories,
+        pinDirectories,
+        roots: repositories.map(({ checkout }) => checkout.cwd),
+        checkpointId: CheckpointId.make(`verify:${request.expectedResultId}`),
+        affectedRunIds: [],
+      };
+    }
     const projection = yield* projections.getThreadRecords(threadId, [
       "runs",
       "providerSessions",
@@ -251,9 +274,6 @@ const make = Effect.gen(function* () {
     ]);
     if (projection.thread.deletedAt !== null || projection.thread.linkOrigin != null) {
       return yield* error("unavailable", "Checkpoint operations require a live local thread.");
-    }
-    if (request.type === "restore_green") {
-      return yield* error("unavailable", "Verification restore is unavailable.");
     }
     const selected = projection.runs.find((run) => run.id === request.runId);
     if (selected === undefined || selected.completedAt === null || !isActiveHistoryRun(selected)) {
@@ -899,18 +919,52 @@ const make = Effect.gen(function* () {
     yield* requireInventory(journal);
     yield* assertNoPeers(row, journal);
     if (row.phase === "requested") {
+      if (journal.request.type === "restore_green" && !journal.greenTargetsPrepared) {
+        if (verification === undefined)
+          return yield* error("unavailable", "Verification restore is unavailable.");
+        const plan = yield* verification.greenRestorePlan(
+          row.thread_id,
+          journal.request.expectedResultId,
+        );
+        if (
+          plan.repositories.length !== journal.repositories.length ||
+          plan.repositories.some((repo, index) => {
+            const recorded = journal.repositories[index];
+            return (
+              recorded === undefined ||
+              !equalIdentity(repo.checkout, recorded.checkout) ||
+              !equalSnapshot(repo.target, recorded.target)
+            );
+          })
+        ) {
+          return yield* error(
+            "conflict",
+            "The verified checkout changed after the restore request.",
+          );
+        }
+        const repositories = yield* verification.verifyGreenRestorePins(plan);
+        for (const repo of repositories) {
+          const ref = operationPin(row, repo.id, "after");
+          yield* git.removeUnsealed(repo.checkout, ref);
+          yield* git.pinSnapshot(repo.checkout, ref, repo.target);
+        }
+        journal = { ...journal, repositories, greenTargetsPrepared: true };
+        row = yield* advance(row, "requested", journal);
+      }
       const prepared = { ...journal, repositories: [...journal.repositories] };
       for (const [index, repo] of prepared.repositories.entries()) {
         if (repo.preimage !== undefined) continue;
-        const ref = backup(row, repo.id);
+        const ref = operationPin(row, repo.id, "before");
         yield* git.removeUnsealed(repo.checkout, ref);
         const preimage = yield* observe(journal, repo, ref);
         if (preimage.headOid !== repo.target.headOid || preimage.headRef !== repo.target.headRef) {
           yield* git.removePin(repo.checkout, ref, preimage);
-          return yield* error(
-            "fork_available",
-            "HEAD moved since the checkpoint. Fork at the recorded commit instead.",
-          );
+          return yield* journal.request.type === "restore_green"
+            ? error("conflict", "A checkout HEAD moved after the restore request.")
+            : error(
+                "fork_available",
+                "HEAD moved since the checkpoint. Fork at the recorded commit instead.",
+              );
         }
         prepared.repositories[index] = { ...repo, preimage };
         row = yield* advance(row, "requested", prepared);
@@ -1015,13 +1069,26 @@ const make = Effect.gen(function* () {
     for (const directory of journal.roots) yield* assertNotStockT3Home(directory);
     for (const { checkout } of journal.repositories)
       yield* assertNotStockT3Home(checkout.commonDir);
-    const releaseBackups = (current: Row, saved: Journal) =>
+    const releasePins = (current: Row, saved: Journal) =>
       Effect.forEach(
         saved.repositories,
         (repo) =>
-          repo.preimage === undefined
-            ? Effect.void
-            : git.removePin(repo.checkout, backup(current, repo.id), repo.preimage),
+          Effect.gen(function* () {
+            if (repo.preimage !== undefined) {
+              yield* git.removePin(
+                repo.checkout,
+                operationPin(current, repo.id, "before"),
+                repo.preimage,
+              );
+            }
+            if (saved.greenTargetsPrepared) {
+              yield* git.removePin(
+                repo.checkout,
+                operationPin(current, repo.id, "after"),
+                repo.target,
+              );
+            }
+          }),
         { discard: true },
       );
     const reconcile = Effect.fn("CheckpointOperations.reconcile")(function* (cause: unknown) {
@@ -1053,7 +1120,12 @@ const make = Effect.gen(function* () {
       }
     });
     const keys = [...new Set(journal.repositories.map(({ checkout }) => checkout.cwd))].toSorted();
-    const commonDirs = [...new Set(journal.repositories.map(({ checkout }) => checkout.commonDir))]
+    const commonDirs = [
+      ...new Set([
+        ...journal.repositories.map(({ checkout }) => checkout.commonDir),
+        ...(journal.pinDirectories ?? []),
+      ]),
+    ]
       .filter((directory) => !keys.includes(directory))
       .toSorted();
     const useWorkspace = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -1093,7 +1165,7 @@ const make = Effect.gen(function* () {
     const current = yield* load(requestId);
     if (current !== undefined && terminal(current.phase)) {
       yield* setFence(requestId, null);
-      yield* useWorkspace(releaseBackups(current, yield* decodeJournal(current.journal_json)));
+      yield* useWorkspace(releasePins(current, yield* decodeJournal(current.journal_json)));
     }
   });
 

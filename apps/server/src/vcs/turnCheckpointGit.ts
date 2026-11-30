@@ -138,6 +138,30 @@ export const make = Effect.fn("turnCheckpointGit.make")(function* (
     (effect, cwd) => effect.pipe(Effect.mapError((cause) => unavailable(cwd, cause))),
   );
 
+  const pinSnapshot: VcsTurnCheckpointOps["pinSnapshot"] = Effect.fn(
+    "turnCheckpointGit.pinSnapshot",
+  )(function* (checkout, ref, snapshot) {
+    const { cwd } = checkout;
+    if (
+      !isTurnSlot(ref) ||
+      !isOid(snapshot.indexTreeOid) ||
+      !isOid(snapshot.worktreeTreeOid) ||
+      (snapshot.headOid !== null && !isOid(snapshot.headOid))
+    ) {
+      return yield* unavailable(cwd, "Invalid checkpoint pin");
+    }
+    yield* requireRepository(checkout);
+    yield* run(
+      cwd,
+      ["-c", "core.fsync=loose-object,reference", "update-ref", "--no-deref", "--stdin"],
+      {
+        stdin:
+          `create ${ref}/index ${snapshot.indexTreeOid}\ncreate ${ref}/worktree ${snapshot.worktreeTreeOid}\n` +
+          (snapshot.headOid === null ? "" : `create ${ref}/head ${snapshot.headOid}\n`),
+      },
+    );
+  });
+
   const capture: VcsTurnCheckpointOps["capture"] = Effect.fn("turnCheckpointGit.capture")(
     function* ({ repository: checkout, ref, cacheRef, excludePaths }) {
       const { cwd, gitDir, commonDir } = checkout;
@@ -272,22 +296,14 @@ export const make = Effect.fn("turnCheckpointGit.make")(function* (
       ) {
         return yield* unavailable(cwd, "HEAD moved during capture");
       }
-      if (ref !== undefined)
-        yield* run(
-          cwd,
-          ["-c", "core.fsync=loose-object,reference", "update-ref", "--no-deref", "--stdin"],
-          {
-            stdin:
-              `create ${ref}/index ${indexTreeOid}\ncreate ${ref}/worktree ${worktreeTreeOid}\n` +
-              (headOid === null ? "" : `create ${ref}/head ${headOid}\n`),
-          },
-        );
+      const snapshot = { indexTreeOid, worktreeTreeOid, headOid, headRef };
+      if (ref !== undefined) yield* pinSnapshot(checkout, ref, snapshot);
       if (ref !== undefined && !sparse) {
         yield* cache
           .save({ location, indexFile, tree: worktreeTreeOid, fingerprint })
           .pipe(Effect.ignore);
       }
-      return { indexTreeOid, worktreeTreeOid, headOid, headRef };
+      return snapshot;
     },
     (effect, { repository }) =>
       effect.pipe(
@@ -564,6 +580,7 @@ export const make = Effect.fn("turnCheckpointGit.make")(function* (
     submodules,
     capture,
     removeUnsealed,
+    pinSnapshot,
     removePin,
     forkWorktree,
     removeForkWorktree,

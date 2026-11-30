@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -15,6 +16,7 @@ import {
   VerifyGateGitOid,
   type VerifyGateDefinition,
 } from "@hobotnica/contracts";
+import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
 import * as DateTime from "effect/DateTime";
@@ -35,6 +37,11 @@ import * as WorktreeHandlers from "../mcp/toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "../mcp/toolkits/worktree/tools.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as AccessTestkit from "../mcp/McpToolAccess.testkit.ts";
+import * as CheckpointOperations from "../orchestration-v2/CheckpointOperations.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
+import * as TurnCheckpointService from "../orchestration-v2/TurnCheckpointService.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -90,9 +97,10 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
         },
       }),
   });
+  const primary = options.linked ? yield* fs.realPath(yield* fs.makeTempDirectoryScoped()) : root;
   const recordLayer = EventSink.layer.pipe(
     Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
-    Layer.provide(Sqlite.layerMemory),
+    Layer.provideMerge(Sqlite.layerMemory),
   );
   const config = ServerConfig.layerTest(root, home);
   const dependencies = Layer.mergeAll(
@@ -106,7 +114,7 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
           projectId: testProject,
           title: "Verify",
           hasCustomTitle: false,
-          workspaceRoot: root,
+          workspaceRoot: primary,
           defaultModelSelection: null,
           defaultThreadEnvMode: null,
           autoPull: false,
@@ -153,7 +161,6 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
       "initial",
     );
   });
-  const primary = options.linked ? yield* fs.realPath(yield* fs.makeTempDirectoryScoped()) : root;
   yield* initRepo(primary);
   if (primary !== root) yield* gitAt(primary, "worktree", "add", "-b", "verified", root);
   const verificationGit = yield* VerificationGit.make(driver);
@@ -282,6 +289,22 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
         Layer.fresh(Oracle.layer).pipe(
           Layer.provide(Layer.succeedContext(context)),
           Layer.provide(config),
+        ),
+      ),
+    ),
+    checkpoints: CheckpointOperations.CheckpointOperations.pipe(
+      Effect.provide(
+        CheckpointOperations.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeedContext(context),
+              config,
+              IdAllocator.layer,
+              CommandReceiptStore.layer.pipe(Layer.provide(Layer.succeedContext(context))),
+              Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
+              Layer.mock(TurnCheckpointService.TurnCheckpointService)({}),
+            ),
+          ),
         ),
       ),
     ),
@@ -909,4 +932,166 @@ it.effect.skipIf(!posix)("ignores the provisional failure of a crash-abandoned o
       consecutiveFailures: 0,
     });
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.live.skipIf(!posix)(
+  "restores the newest eligible pinned workspace and index without opening a provider",
+  () =>
+    Effect.gen(function* () {
+      const gate = approve({ name: "test", command: "true" });
+      const { root, fs, path, service, gitAt, projections, checkpoints } = yield* setup({
+        gates: [gate],
+        idle: true,
+        linked: true,
+      });
+      const checkpoint = yield* checkpoints;
+      const put = (file: string, content: string) =>
+        fs.writeFileString(path.join(root, file), content);
+      const first = yield* service.operatorRun(threadId, gate.name);
+      assert.isTrue(first.verifiedGreen);
+      yield* put("tracked", "verified content\n");
+      yield* put("untracked", "verified untracked\n");
+      const second = yield* service.operatorRun(threadId, gate.name);
+      assert.isTrue(second.verifiedGreen);
+      const apply = (id: string, resultId: string) =>
+        checkpoint.request({
+          threadId,
+          commandId: CommandId.make(id),
+          operation: { type: "restore_green", expectedResultId: resultId },
+        });
+      const stale = yield* apply("stale-green", first.receipt.itemId).pipe(Effect.flip);
+      assert.equal(stale.code, "conflict");
+      yield* put("tracked", "staged after verification\n");
+      yield* gitAt(root, "add", "tracked");
+      yield* put("tracked", "working after verification\n");
+      yield* fs.remove(path.join(root, "untracked"));
+      yield* put("extra", "later untracked\n");
+      const head = (yield* gitAt(root, "rev-parse", "HEAD")).stdout;
+      const receipt = yield* apply("restore-green", second.receipt.itemId);
+      const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      yield* checkpoint.apply(receipt.requestId, {
+        providerSessions,
+        dispatch: () => Effect.die("green restore must preserve the conversation"),
+      });
+      assert.equal(
+        (yield* projections.getThread(threadId)).checkpointOperation?.phase,
+        "completed",
+      );
+      assert.deepEqual((yield* projections.getThreadRecords(threadId, ["runs"])).runs, []);
+      assert.equal((yield* gitAt(root, "rev-parse", "HEAD")).stdout, head);
+      assert.equal((yield* gitAt(root, "show", ":tracked")).stdout, "before\n");
+      assert.equal(yield* fs.readFileString(path.join(root, "tracked")), "verified content\n");
+      assert.equal(yield* fs.readFileString(path.join(root, "untracked")), "verified untracked\n");
+      assert.isFalse(yield* fs.exists(path.join(root, "extra")));
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          layerTest,
+          Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
+        ),
+      ),
+    ),
+);
+
+it.live.skipIf(!posix)(
+  "refuses a root checkout and fails safely when its verification pin disappears",
+  () =>
+    Effect.gen(function* () {
+      const gate = approve({ name: "test", command: "true" });
+      const primary = yield* setup({ gates: [gate], idle: true });
+      const primaryResult = yield* primary.service.operatorRun(threadId, gate.name);
+      const rootError = yield* primary.service
+        .greenRestorePlan(threadId, primaryResult.receipt.itemId)
+        .pipe(Effect.flip);
+      assert.match(rootError.detail ?? "", /isolated worktree/);
+
+      const linked = yield* setup({ gates: [gate], idle: true, linked: true });
+      const result = yield* linked.service.operatorRun(threadId, gate.name);
+      const plan = yield* linked.service.greenRestorePlan(threadId, result.receipt.itemId);
+      yield* linked.gitAt(
+        linked.root,
+        "update-ref",
+        "-d",
+        `refs/hobotnica/verify/${result.commitOid}`,
+      );
+      const pinError = yield* linked.service.verifyGreenRestorePins(plan).pipe(Effect.flip);
+      assert.match(pinError.detail ?? "", /does not match the verified receipt/);
+      assert.equal(
+        yield* linked.fs.readFileString(linked.path.join(linked.root, "tracked")),
+        "before\n",
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.live.skipIf(!posix)("restores populated submodules and requires their retained pins", () =>
+  Effect.gen(function* () {
+    const gate = approve({ name: "test", command: "true" });
+    const { root, fs, path, service, gitAt, initRepo, projections, checkpoints } = yield* setup({
+      gates: [gate],
+      idle: true,
+      linked: true,
+    });
+    const source = yield* fs.makeTempDirectoryScoped();
+    yield* initRepo(source);
+    yield* gitAt(root, "-c", "protocol.file.allow=always", "submodule", "add", source, "module");
+    yield* gitAt(
+      root,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-qm",
+      "module",
+    );
+    const module = path.join(root, "module");
+    const file = path.join(module, "tracked");
+    yield* fs.writeFileString(file, "verified module\n");
+    const result = yield* service.operatorRun(threadId, gate.name);
+    assert.isTrue(result.verifiedGreen);
+    const pin = result.submodulePins?.module;
+    assert.exists(pin);
+    const plan = yield* service.greenRestorePlan(threadId, result.receipt.itemId);
+    assert.lengthOf(plan.repositories, 2);
+    const checkpoint = yield* checkpoints;
+    const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const apply = (id: string) =>
+      Effect.gen(function* () {
+        const intent = yield* checkpoint.request({
+          commandId: CommandId.make(id),
+          threadId,
+          operation: { type: "restore_green", expectedResultId: result.receipt.itemId },
+        });
+        yield* checkpoint.apply(intent.requestId, {
+          providerSessions,
+          dispatch: () => Effect.die("green restore must preserve the conversation"),
+        });
+        return (yield* projections.getThread(threadId)).checkpointOperation;
+      });
+    yield* fs.writeFileString(file, "changed module\n");
+    assert.equal((yield* apply("restore-submodule"))?.phase, "completed");
+    assert.equal(yield* fs.readFileString(file), "verified module\n");
+    assert.equal((yield* gitAt(module, "show", ":tracked")).stdout, "before\n");
+    const [retained] = plan.pinDirectories;
+    assert.exists(retained);
+    yield* gitAt(
+      retained!,
+      `--git-dir=${retained!}`,
+      "update-ref",
+      "-d",
+      `refs/hobotnica/verify/${pin!.pinCommitOid}`,
+    );
+    yield* fs.writeFileString(file, "keep when pin is missing\n");
+    const refused = yield* apply("missing-module-pin");
+    assert.equal(refused?.phase, "failed");
+    assert.match(refused?.detail ?? "", /pin does not match/);
+    assert.equal(yield* fs.readFileString(file), "keep when pin is missing\n");
+  }).pipe(
+    Effect.provide(
+      Layer.merge(
+        layerTest,
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
+      ),
+    ),
+  ),
 );

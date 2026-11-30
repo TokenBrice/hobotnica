@@ -395,6 +395,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(layerVerificationOracle),
   Layer.provide(layerTaskFolders),
   Layer.provide(layerVcsDriverRegistry),
   Layer.provide(layerGitWorkflow),

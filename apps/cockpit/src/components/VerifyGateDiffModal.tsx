@@ -2,6 +2,8 @@ import type { WireVerifyGateDiffResult } from "@hobotnica/contracts/cockpitWireT
 import { X } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 
+import { newClientId } from "../state/cockpitHelpers.ts";
+import { CockpitRpcError } from "../wire/rpcClient.ts";
 import { useCockpitStore, type VerifyGateDiffTarget } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { retryableLazy } from "./PanelErrorBoundary.tsx";
@@ -15,7 +17,7 @@ type DiffLoad =
   | { readonly key: string; readonly error: string };
 
 function targetKey(target: VerifyGateDiffTarget): string {
-  return `${target.threadId}:${target.treeOid}:${target.baseCommitOid ?? ""}`;
+  return `${target.threadId}:${target.treeOid}:${target.baseCommitOid ?? ""}:${target.resultId ?? ""}`;
 }
 
 export function VerifyGateDiffModal({ target }: { readonly target: VerifyGateDiffTarget }) {
@@ -23,6 +25,27 @@ export function VerifyGateDiffModal({ target }: { readonly target: VerifyGateDif
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [load, setLoad] = useState<DiffLoad | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const confirming = useCockpitStore((state) => state.verifyGateConfirming);
+  const setConfirming = useCockpitStore((state) => state.setVerifyGateConfirming);
+  const shell = useCockpitStore((state) => state.shell.threadsById[target.threadId]);
+  const projection = useCockpitStore((state) =>
+    state.activeThread.threadId === target.threadId ? state.activeThread.projection : null,
+  );
+  const operation = projection?.thread.checkpointOperation ?? shell?.checkpointOperation;
+  const greenOperation =
+    operation?.kind === "restore_green" && operation.targetId === target.resultId
+      ? operation
+      : undefined;
+  const fenced =
+    operation != null && operation.phase !== "completed" && operation.phase !== "failed";
+  const idle =
+    shell?.activeRunId == null &&
+    (shell?.activityRunStatus ?? null) === null &&
+    !projection?.runs.some(
+      (run) => run.completedAt === null || run.checkpoint?.state === "pending",
+    );
   const key = targetKey(target);
   useRestoreFocus(true, closeRef);
 
@@ -32,6 +55,7 @@ export function VerifyGateDiffModal({ target }: { readonly target: VerifyGateDif
     fetchVerifyGateDiff({
       threadId: target.threadId,
       treeOid: target.treeOid,
+      ...(target.resultId === undefined ? {} : { resultId: target.resultId }),
       ...(target.baseCommitOid === undefined ? {} : { baseCommitOid: target.baseCommitOid }),
     }).then(
       (result) => {
@@ -46,10 +70,49 @@ export function VerifyGateDiffModal({ target }: { readonly target: VerifyGateDif
     return () => {
       cancelled = true;
     };
-  }, [fetchVerifyGateDiff, key, target.baseCommitOid, target.threadId, target.treeOid]);
+  }, [
+    fetchVerifyGateDiff,
+    key,
+    target.baseCommitOid,
+    target.threadId,
+    target.treeOid,
+    target.resultId,
+  ]);
 
   const current = load?.key === key ? load : null;
   const close = () => useCockpitStore.getState().openVerifyGateDiff(null);
+  const eligible =
+    current !== null &&
+    "result" in current &&
+    current.result.restoreResultId !== undefined &&
+    idle &&
+    !fenced;
+  const request = (
+    operation:
+      | { type: "restore_green"; expectedResultId: string }
+      | { type: "resume"; requestId: string },
+  ) => {
+    setConfirming(false);
+    setSubmitting(true);
+    setFailure(undefined);
+    void useCockpitStore
+      .getState()
+      .applyCheckpoint({
+        threadId: target.threadId,
+        commandId: newClientId("checkpoint"),
+        operation,
+      })
+      .catch((cause: unknown) => {
+        const raw =
+          cause instanceof CockpitRpcError
+            ? (cause.rawError as { readonly detail?: string } | undefined)
+            : undefined;
+        setFailure(
+          raw?.detail ?? (cause instanceof Error ? cause.message : "Restore request failed."),
+        );
+      })
+      .finally(() => setSubmitting(false));
+  };
 
   return (
     <div
@@ -88,6 +151,64 @@ export function VerifyGateDiffModal({ target }: { readonly target: VerifyGateDif
           </button>
         </header>
         <div className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto p-4 text-xs">
+          {greenOperation ? (
+            <p role="status">
+              {greenOperation.detail ??
+                (greenOperation.phase === "completed"
+                  ? "Verified workspace restored."
+                  : greenOperation.phase === "failed"
+                    ? "Restore failed."
+                    : greenOperation.phase === "repair_required"
+                      ? "Checkout repair required."
+                      : "Restoring workspace...")}
+            </p>
+          ) : null}
+          {failure ? (
+            <p role="alert" className="text-[var(--status-failed)]">
+              {failure}
+            </p>
+          ) : null}
+          {greenOperation?.phase === "repair_required" ? (
+            <button
+              type="button"
+              disabled={submitting}
+              className="rounded-full bg-[var(--surface-hover)] px-2 py-0.5"
+              onClick={() => request({ type: "resume", requestId: greenOperation.requestId })}
+            >
+              Resume checkpoint repair
+            </button>
+          ) : eligible ? (
+            <div className="space-y-2">
+              {confirming ? (
+                <p role="note">
+                  Restores this repository and its populated submodules. It restores verified
+                  untracked files, removes later non-ignored untracked files, and leaves ignored
+                  files alone. Staging resets to the recorded HEAD. Conversation history is
+                  preserved.
+                </p>
+              ) : null}
+              <button
+                type="button"
+                disabled={submitting}
+                className="rounded-full bg-[var(--surface-hover)] px-2 py-0.5"
+                onClick={() => {
+                  if (confirming && current.result.restoreResultId !== undefined)
+                    request({
+                      type: "restore_green",
+                      expectedResultId: current.result.restoreResultId,
+                    });
+                  else setConfirming(true);
+                }}
+              >
+                {confirming ? "Confirm restore" : "Restore last verified green"}
+              </button>
+              {confirming ? (
+                <button type="button" className="px-2 py-0.5" onClick={() => setConfirming(false)}>
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {current === null ? (
             <p role="status" className="text-[var(--ink-muted)]">
               Loading diff...

@@ -599,6 +599,12 @@ export interface ProjectionStoreV2Shape {
     readonly definitionHash: string;
     readonly approvedAt: string;
   }) => Effect.Effect<VerifyGateResult | null, ProjectionStoreV2Error>;
+  readonly getLatestRestorableVerification: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    { readonly resultId: TurnItemId; readonly result: VerifyGateResult } | null,
+    ProjectionStoreV2Error
+  >;
   readonly getVerificationFailures: (input: {
     readonly threadId: ThreadId;
     readonly gate: string;
@@ -6409,6 +6415,38 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       return item?.type === "dynamic_tool" ? (item.verifyGate ?? null) : null;
     });
 
+    const getLatestRestorableVerification: ProjectionStoreV2Shape["getLatestRestorableVerification"] =
+      Effect.fn("ProjectionStoreV2.getLatestRestorableVerification")(function* (threadId) {
+        const [item] = yield* sql<PayloadRow>`
+          SELECT item.payload_json FROM orchestration_v2_projection_turn_items AS item
+          LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+          WHERE item.thread_id = ${threadId} AND item.type = 'dynamic_tool' AND item.status = 'completed'
+            AND run.status IS NOT 'rolled_back'
+            AND CASE WHEN json_valid(item.payload_json) THEN
+              json_extract(item.payload_json, '$.toolName') = 'hobotnica_verify_gate'
+              AND json_extract(item.payload_json, '$.verifyGate.verifiedGreen') = 1
+              AND json_type(item.payload_json, '$.verifyGate.commitOid') = 'text'
+              AND json_type(item.payload_json, '$.verifyGate.treeOid') = 'text'
+              AND json_type(item.payload_json, '$.verifyGate.headSha') = 'text'
+              AND NOT EXISTS (
+                SELECT 1 FROM json_each(item.payload_json, '$.verifyGate.submoduleOids') AS module
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM json_each(item.payload_json, '$.verifyGate.submodulePins') AS pin
+                  WHERE pin.key = module.key
+                )
+              )
+            END
+          ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
+          LIMIT 1
+        `.pipe(
+          Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)),
+          Effect.mapError(controlReadError(threadId)),
+        );
+        return item?.type === "dynamic_tool" && item.verifyGate !== undefined
+          ? { resultId: item.id, result: item.verifyGate }
+          : null;
+      });
+
     const getVerificationHistory: ProjectionStoreV2Shape["getVerificationHistory"] = (threadIds) =>
       threadIds.length === 0
         ? Effect.succeed([])
@@ -11400,6 +11438,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
       getVerificationHistory: readOnReader(getVerificationHistory),
+      getLatestRestorableVerification: readOnReader(getLatestRestorableVerification),
       getLatestVerification: readOnReader(getLatestVerification),
       getVerificationFailures: readOnReader(getVerificationFailures),
       getVerifiedTree: readOnReader(getVerifiedTree),

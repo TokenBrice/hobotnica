@@ -205,6 +205,7 @@ describe("verification gate timeline item", () => {
       threadId: "thread-1",
       treeOid: TREE,
       baseCommitOid: COMMIT,
+      resultId: makeItem(greenResult).id,
     });
 
     const dialog = () =>
@@ -235,6 +236,45 @@ describe("verification gate timeline item", () => {
       rowRoot.unmount();
     });
     host.remove();
+  });
+
+  it("requires two steps to restore an eligible verification receipt", async () => {
+    const { VerifyGateDiffModal } = await import("./VerifyGateDiffModal.tsx");
+    const resultId = makeItem(greenResult).id;
+    const applyCheckpoint = vi.fn().mockResolvedValue({ requestId: "restore", sequence: 1 });
+    useCockpitStore.setState({
+      applyCheckpoint,
+      fetchVerifyGateDiff: vi.fn().mockResolvedValue({
+        diff: "",
+        truncated: false,
+        treeOid: TREE,
+        headSha: HEAD,
+        changedFiles: [],
+        restoreResultId: resultId,
+      }),
+    });
+    await act(async () => {
+      root.render(
+        <VerifyGateDiffModal
+          target={{ threadId: "thread-1", gate: "check", treeOid: TREE, resultId }}
+        />,
+      );
+    });
+    act(() => findButton(container, "Restore last verified green")!.click());
+    expect(applyCheckpoint).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("populated submodules");
+    expect(container.textContent).toContain("later non-ignored untracked files");
+    expect(container.textContent).toContain("recorded HEAD");
+    act(() => findButton(container, "Cancel")!.click());
+    expect(useCockpitStore.getState().verifyGateConfirming).toBe(false);
+    act(() => findButton(container, "Restore last verified green")!.click());
+    await act(async () => findButton(container, "Confirm restore")!.click());
+    expect(applyCheckpoint).toHaveBeenCalledOnce();
+    expect(applyCheckpoint).toHaveBeenCalledWith({
+      threadId: "thread-1",
+      commandId: expect.any(String),
+      operation: { type: "restore_green", expectedResultId: resultId },
+    });
   });
 
   it("shows the server error when the diff cannot be read", async () => {

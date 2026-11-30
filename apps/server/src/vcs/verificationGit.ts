@@ -554,6 +554,96 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
     return tree;
   });
 
+  const restorePinDirectories = (commonDir: string, pins: VerifyGateSubmodulePins) =>
+    Object.values(pins).map(({ commonDirHash }) =>
+      path.join(commonDir, moduleStore, commonDirHash),
+    );
+
+  const restoreHead = Effect.fn("verificationGit.restoreHead")(function* (
+    cwd: string,
+    recordedHead: string,
+  ) {
+    const headOid = yield* head(cwd);
+    const ref = yield* run(cwd, ["symbolic-ref", "--quiet", "HEAD"], { allowNonZeroExit: true });
+    if (ref.exitCode > 1) return yield* unavailable;
+    return {
+      headOid,
+      headRef: ref.exitCode === 0 ? ref.stdout.trim() : null,
+      indexTreeOid: yield* commitTree(cwd, recordedHead),
+    };
+  });
+
+  const checkRestorePin = Effect.fn("verificationGit.checkRestorePin")(function* (
+    directory: string,
+    pin: string,
+    expected: RepositorySnapshot,
+  ) {
+    if (!isOid(pin) || (yield* fs.realPath(directory)) !== directory) return yield* unavailable;
+    const ref = verificationRefPrefix + pin;
+    const gitDir = (args: ReadonlyArray<string>) => repositoryArgs(directory, args);
+    const symref = yield* run(directory, gitDir(["symbolic-ref", "-q", ref]), {
+      allowNonZeroExit: true,
+    });
+    if (
+      symref.exitCode !== 1 ||
+      (yield* read(directory, gitDir(["show-ref", "--verify", "--hash", ref]))).trim() !== pin ||
+      (yield* read(directory, gitDir(["cat-file", "-t", pin]))).trim() !== "commit" ||
+      (yield* read(directory, gitDir(["rev-list", "--parents", "-n1", pin]))).trim() !==
+        `${pin} ${expected.commitOid}` ||
+      (yield* read(directory, gitDir(["rev-parse", "--verify", pin + "^{tree}"]))).trim() !==
+        expected.treeOid
+    ) {
+      return yield* unavailable;
+    }
+  });
+
+  const verifyRestoreSubmodule = Effect.fn("verificationGit.verifyRestoreSubmodule")(function* (
+    root: string,
+    commonDir: string,
+    pin: VerifyGateSubmodulePins[string],
+    expected: RepositorySnapshot,
+  ) {
+    if ((yield* moduleDirectoryHash(commonDir)) !== pin.commonDirHash)
+      return yield* submoduleUnavailable;
+    const retained = path.join(root, moduleStore, pin.commonDirHash);
+    yield* checkRestorePin(retained, pin.pinCommitOid, expected);
+    const localTree = (yield* read(
+      commonDir,
+      repositoryArgs(commonDir, ["rev-parse", "--verify", pin.pinCommitOid + "^{tree}"]),
+    )).trim();
+    if (localTree !== expected.treeOid) return yield* submoduleUnavailable;
+  });
+
+  const restoreTree = Effect.fn("verificationGit.restoreTree")(function* (
+    cwd: string,
+    gitDir: string,
+    tree: string,
+    exclusions: ReadonlyArray<string>,
+  ) {
+    if (exclusions.length === 0) return tree;
+    const scratch = yield* fs.makeTempDirectoryScoped({
+      directory: gitDir,
+      prefix: "hobotnica-green-",
+    });
+    const options = { env: { GIT_INDEX_FILE: path.join(scratch, "index") } };
+    const entries = yield* readTree(cwd, tree);
+    const modules = new Set(gitlinks(entries));
+    const direct = exclusions.filter((entry) => modules.has(entry));
+    for (const entry of exclusions) {
+      if (!modules.has(entry) && !direct.some((parent) => entry.startsWith(parent + "/"))) {
+        return yield* submoduleUnavailable;
+      }
+    }
+    yield* run(cwd, ["-c", "core.sparseCheckout=false", "read-tree", tree], options);
+    yield* run(cwd, ["update-index", "--force-remove", "-z", "--stdin"], {
+      ...options,
+      stdin: direct.join("\0") + "\0",
+    });
+    const result = (yield* read(cwd, ["write-tree"], options)).trim();
+    if (!isOid(result)) return yield* unavailable;
+    return result;
+  }, Effect.scoped);
+
   const matchesCommit = Effect.fn("verificationGit.matchesCommit")(function* (
     cwd: string,
     snapshot: WorkspaceSnapshot,
@@ -708,5 +798,10 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
     repositoryDirectories,
     prune,
     resolveSubmodulePin,
+    restorePinDirectories,
+    restoreHead,
+    verifyRestoreRoot: checkRestorePin,
+    verifyRestoreSubmodule,
+    restoreTree,
   };
 });

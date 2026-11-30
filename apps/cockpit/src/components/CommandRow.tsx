@@ -1081,6 +1081,7 @@ function VerifyGateCard({
                 threadId,
                 gate: result.gate,
                 treeOid,
+                resultId: itemId,
                 ...(result.commitOid === null ? {} : { baseCommitOid: result.commitOid }),
               })
             }
