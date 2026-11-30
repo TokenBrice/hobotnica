@@ -388,6 +388,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
 
     expect(runPullRequestAction).toHaveBeenCalledWith({
       projectId: "proj-1",
+      threadId: "thread-pr",
       host: "github.com",
       repository: "acme/hobotnica",
       number: 42,
