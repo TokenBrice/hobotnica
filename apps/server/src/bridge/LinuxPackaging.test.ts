@@ -752,10 +752,11 @@ describe("Linux production cutover packaging", () => {
       const nonceLog = NodePath.join(root, "nonce");
       const cli = NodePath.join(root, "stub.mjs");
       const getent = NodePath.join(root, "getent");
+      const id = NodePath.join(root, "id");
       yield* fs.writeFileString(browser, '#!/bin/bash\nprintf \'%s\\n\' "$@" > "$BROWSER_LOG"\n');
       yield* fs.writeFileString(
         getent,
-        "#!/bin/bash\nprintf 'test:x:1000:1000::%s:/bin/bash\\n' \"$ACCOUNT_HOME\"\n",
+        '#!/bin/bash\n[[ -n "$ACCOUNT_HOME" ]] || exit 2\nprintf \'test:x:1000:1000::%s:/bin/bash\\n\' "$ACCOUNT_HOME"\n',
       );
       yield* fs.writeFileString(
         cli,
@@ -775,8 +776,8 @@ describe("Linux production cutover packaging", () => {
         HOBOTNICA_NODE_BIN: process.execPath,
         HOBOTNICA_LAUNCHER: "chrome",
       };
-      const launch = (dataHome: string) =>
-        runScript(OPEN_SCRIPT, [], { ...env, HOBOTNICA_HOME: dataHome });
+      const launch = (dataHome: string, args: ReadonlyArray<string> = []) =>
+        runScript(OPEN_SCRIPT, args, { ...env, HOBOTNICA_HOME: dataHome });
       expect(launch(NodePath.join(stock, "other")).stderr).toMatch(/refusing HOBOTNICA_HOME/i);
       const profile = NodePath.join(data, "chrome-profile");
       for (const target of [stock, missing, home]) {
@@ -786,6 +787,24 @@ describe("Linux production cutover packaging", () => {
         expect(refused.stderr).toMatch(/refusing.*chrome-profile/i);
         yield* fs.remove(profile);
       }
+      for (const option of ["--user-data-dir", "--profile-directory"]) {
+        for (const arg of [option, `${option}=${stock}`, `${option.slice(1)}=${stock}`]) {
+          const refused = launch(data, [arg]);
+          expect(refused.status).toBe(1);
+          expect(refused.stderr).toContain("refusing Chromium profile override");
+        }
+      }
+      yield* fs.writeFileString(id, "#!/bin/bash\nprintf '999999999999999\\n'\n");
+      yield* fs.chmod(id, 0o755);
+      const noAccount = runScript(OPEN_SCRIPT, [], {
+        ...env,
+        ACCOUNT_HOME: "",
+        HOBOTNICA_HOME: data,
+      });
+      yield* fs.remove(id);
+      expect(noAccount.status).toBe(1);
+      expect(noAccount.stderr).toContain("cannot resolve the OS account home");
+      expect(yield* fs.exists(profile)).toBe(false);
       expect(yield* fs.exists(log)).toBe(false);
       expect(yield* fs.exists(nonceLog)).toBe(false);
       expect(yield* fs.exists(missing)).toBe(false);

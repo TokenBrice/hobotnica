@@ -2834,7 +2834,7 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
-  it.live.each(["readable", "permission denied", "missing"] as const)(
+  it.live.each(["readable", "locked offline", "permission denied", "missing"] as const)(
     "preserves recreated worktree metadata when its backlink is %s",
     (backlink) =>
       runCleanupTest(
@@ -2879,7 +2879,12 @@ describe("storage cleanup reports and local file policies", () => {
             const index = yield* fs.readFile(`${adminDir}/index`);
             const head = yield* fs.readFileString(`${adminDir}/HEAD`);
             if (backlink === "missing") yield* fs.remove(`${adminDir}/gitdir`);
-            else deniedPath = `${adminDir}/gitdir`;
+            if (backlink === "permission denied") deniedPath = `${adminDir}/gitdir`;
+            if (backlink === "locked offline") {
+              yield* fixture.command(fixture.repo, ["worktree", "lock", fixture.worktree]);
+              yield* fs.rename(fixture.worktree, `${fixture.worktree}-offline`);
+              expect(yield* fs.exists(fixture.worktree)).toBe(false);
+            }
             for (let sweep = 0; sweep < 2; sweep++) {
               expect((yield* fixture.service.runNow).entries).toContainEqual(
                 expect.objectContaining({ path: fixture.worktree, outcome: "failed" }),
@@ -4127,7 +4132,11 @@ describe("settled worktree rechecks", () => {
       }),
     ),
   );
-  it.effect("keeps a task folder's checkout when settings change while it is measured", () =>
+  it.effect.each([
+    ["settings change", "Settings changed since check"],
+    ["bisect starts", "Repository or branch changed since check"],
+    ["HEAD advances", "Commit changed since check"],
+  ] as const)("keeps a task folder's checkout when %s during measurement", ([change, reason]) =>
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
@@ -4137,6 +4146,7 @@ describe("settled worktree rechecks", () => {
           storageCleanup: {
             ...DEFAULT_SERVER_SETTINGS.storageCleanup,
             worktreeSettledAfterDays: 0,
+            worktreeKeepWhen: "tracked-changes",
           },
         });
         fixture.setThreads([
@@ -4166,15 +4176,22 @@ describe("settled worktree rechecks", () => {
               };
             }),
         });
+        const untracked = `${fixture.worktree}/keep-me`;
+        yield* fixture.fs.writeFileString(untracked, "local data");
         const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
         yield* Deferred.await(fixture.measuring);
-        fixture.setSettings({ autoResumeLimitedThreads: true });
+        if (change === "settings change") fixture.setSettings({ autoResumeLimitedThreads: true });
+        if (change === "bisect starts")
+          yield* fixture.command(fixture.worktree, ["bisect", "start"]);
+        if (change === "HEAD advances")
+          yield* fixture.command(fixture.worktree, ["commit", "--allow-empty", "-m", "later"]);
         yield* Deferred.succeed(fixture.resume, undefined);
         const report = yield* Fiber.join(run);
         expect(report.entries[0]).toMatchObject({
           outcome: "kept",
-          reason: "Settings changed since check",
+          reason,
         });
+        expect(yield* fixture.fs.readFileString(untracked)).toBe("local data");
       }),
     ),
   );

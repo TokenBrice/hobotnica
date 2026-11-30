@@ -1161,16 +1161,17 @@ const make = Effect.gen(function* () {
       const current = yield* worktreeAdminDir(path.dirname(gitFile.value));
       if ((yield* fs.realPath(current)) === (yield* fs.realPath(adminDir))) return false;
     }
-    if (Option.isNone(gitFile)) {
-      for (const marker of ["locked", "HEAD", "index", "index.lock", ...worktreeOperationMarkers]) {
-        if (yield* metadataExists(path.join(adminDir, marker)))
-          return yield* new GitCommandError({
-            operation: "StorageCleanup.removeLeftover",
-            command: "git worktree remove",
-            cwd: adminDir,
-            detail: `Git metadata still contains ${marker} without a gitdir backlink.`,
-          });
-      }
+    const markers = Option.isNone(gitFile)
+      ? ["locked", "HEAD", "index", "index.lock", ...worktreeOperationMarkers]
+      : ["locked"];
+    for (const marker of markers) {
+      if (yield* metadataExists(path.join(adminDir, marker)))
+        return yield* new GitCommandError({
+          operation: "StorageCleanup.removeLeftover",
+          command: "git worktree remove",
+          cwd: adminDir,
+          detail: `Git metadata still contains ${marker}.`,
+        });
     }
     yield* fs.remove(adminDir, { recursive: true });
     return true;
@@ -1302,6 +1303,7 @@ const make = Effect.gen(function* () {
           ((yield* branchChanged(checkoutPath, branch)) ? "repository or branch changed" : null) ??
           (yield* localChangesReason(checkoutPath, rules));
         if (reason !== null) return { keep: reason, force: false, bytes: null };
+        const head = yield* git.resolveCommit({ cwd: checkoutPath, revision: "HEAD" });
         const { bytes, reason: measureReason } = yield* measureWorktreeBounded(checkoutPath, true);
         if (measureReason !== null) return { keep: measureReason, force: false, bytes };
         // Measuring takes time, and what follows deletes ignored files under these rules.
@@ -1313,12 +1315,21 @@ const make = Effect.gen(function* () {
           return { keep: submodules.reason, force: submodules.force, bytes };
         const lock = yield* inspectWorktreeLock(checkoutPath);
         if (lock.adminDir === null) return { keep: lock.keep, force: false, bytes };
+        if (submodules.force) {
+          const changes = yield* localChangesReason(checkoutPath, rules);
+          if (changes !== null) return { keep: changes, force: false, bytes };
+        }
+        if (yield* branchChanged(checkoutPath, branch))
+          return { keep: "repository or branch changed since check", force: false, bytes };
+        if (
+          (yield* git.resolveCommit({ cwd: checkoutPath, revision: "HEAD" })).commitSha !==
+          head.commitSha
+        )
+          return { keep: "commit changed since check", force: false, bytes };
         if (rules.worktreeKeepWhen === "tracked-changes" && !submodules.force)
           yield* cleanupGit(checkoutPath, ["clean", "-ffdx"], "git clean");
         return {
-          keep:
-            submodules.reason ??
-            (submodules.force ? yield* localChangesReason(checkoutPath, rules) : null),
+          keep: null,
           force: submodules.force,
           bytes,
           adminDir: lock.adminDir,

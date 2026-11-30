@@ -6758,14 +6758,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const sparsePatterns = yield* readWorktreeSparsePatterns(input.cwd, input.refName);
     const newRefName = input.newRefName;
     // Older Git still creates worktrees normally, but cannot prove ownership for cancellation.
-    const addHelp = newRefName
-      ? yield* executeGit(
-          "GitVcsDriver.createWorktree.capabilities",
-          input.cwd,
-          ["worktree", "add", "-h"],
-          { allowNonZeroExit: true },
-        )
-      : null;
+    const addHelp =
+      newRefName || sparsePatterns !== null
+        ? yield* executeGit(
+            "GitVcsDriver.createWorktree.capabilities",
+            input.cwd,
+            ["worktree", "add", "-h"],
+            { allowNonZeroExit: true },
+          )
+        : null;
     const lockReason =
       addHelp && `${addHelp.stdout}\n${addHelp.stderr}`.includes("--reason")
         ? `t3-create-${yield* random.uuidV4()}`
@@ -6803,39 +6804,40 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const fastCheckout =
       checkoutCache !== undefined && options?.fastCheckout === true && sparsePatterns === null;
     const cacheGeneration = fastCheckout ? yield* checkoutCache.currentGeneration : 0;
+    const checkoutBranchRef = `refs/heads/${checkoutRef}`;
     let expectedCommit: string | undefined;
+    if (newRefName === undefined && lockReason !== undefined) {
+      const existing = yield* resolveCommit({ cwd: input.cwd, revision: checkoutBranchRef }).pipe(
+        Effect.option,
+      );
+      expectedCommit = Option.getOrUndefined(existing)?.commitSha;
+    }
     let sparseCheckoutStarted = false;
     // Set inside the claim's uninterruptible region: a pending cancel still surfaces as it ends.
     let claimed = false;
     yield* Effect.addFinalizer((exit) =>
       Effect.gen(function* () {
         const failed = Exit.isFailure(exit) && !claimed;
-        const ref = newRefName ? `refs/heads/${newRefName}` : undefined;
         const discard =
           failed &&
           (Cause.hasInterrupts(exit.cause) || sparseCheckoutStarted) &&
-          ref !== undefined &&
           expectedCommit !== undefined
-            ? { path: worktreePath, ref, commit: expectedCommit }
+            ? { path: worktreePath, ref: checkoutBranchRef, commit: expectedCommit }
             : undefined;
-        if (lockReason && expectedCommit !== undefined)
+        if (lockReason && (newRefName === undefined || expectedCommit !== undefined))
           yield* releaseWorktreeRegistration(input.cwd, lockReason, discard);
-        if (!failed || ref === undefined || expectedCommit === undefined) return;
-        const checkedOut = yield* executeGit("GitVcsDriver.createWorktree.checkedOut", input.cwd, [
-          "for-each-ref",
-          "--format=%(worktreepath)",
-          ref,
-        ]);
-        if (
-          checkedOut.stdoutTruncated ||
-          checkedOut.stderr !== "" ||
-          checkedOut.stdout.trim() !== ""
-        )
-          return;
+        if (!failed || newRefName === undefined || expectedCommit === undefined) return;
+        const current = yield* executeGit(
+          "GitVcsDriver.createWorktree.branchCommit",
+          input.cwd,
+          ["show-ref", "--verify", "--hash", "--", checkoutBranchRef],
+          { allowNonZeroExit: true },
+        );
+        if (current.exitCode !== 0 || current.stdout.trim() !== expectedCommit) return;
         yield* executeGit(
           "GitVcsDriver.createWorktree.deleteBranch",
           input.cwd,
-          ["update-ref", "--no-deref", "-d", ref, expectedCommit],
+          ["branch", "-d", "--", newRefName],
           { allowNonZeroExit: true },
         );
       }).pipe(

@@ -8703,6 +8703,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isFalse(yield* fileSystem.exists(failed));
         assert.notInclude(yield* git(repo, ["worktree", "list", "--porcelain"]), "feature/failed");
         assert.equal(yield* git(repo, ["branch", "--list", "feature/failed"]), "");
+
+        const existing = pathService.join(worktrees, "existing-failed");
+        const previousCommit = yield* git(repo, ["rev-parse", "refs/heads/previous"]);
+        yield* Effect.flip(driver.createWorktree({ cwd, path: existing, refName: "previous" }));
+        assert.isFalse(yield* fileSystem.exists(existing));
+        assert.notInclude(yield* git(repo, ["worktree", "list", "--porcelain"]), existing);
+        assert.equal(yield* git(repo, ["rev-parse", "refs/heads/previous"]), previousCommit);
       }),
     );
 

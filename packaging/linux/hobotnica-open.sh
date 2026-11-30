@@ -155,8 +155,15 @@ mint_launch_url() {
   fi
 }
 
-ACCOUNT_HOME="$(getent passwd "$(id -u)" | cut -d: -f6 || true)"
-ACCOUNT_HOME="${ACCOUNT_HOME:-$HOME}"
+ACCOUNT_UID="$(id -u)"
+ACCOUNT_HOME="$(getent passwd "$ACCOUNT_UID" 2>/dev/null | cut -d: -f6)" || ACCOUNT_HOME=""
+if [[ "$ACCOUNT_HOME" != /* ]]; then
+  ACCOUNT_HOME="$(awk -F: -v uid="$ACCOUNT_UID" '$3 == uid { print $6; exit }' /etc/passwd 2>/dev/null)" || ACCOUNT_HOME=""
+fi
+if [[ "$ACCOUNT_HOME" != /* || "$ACCOUNT_HOME" == *$'\n'* ]]; then
+  printf 'Error: cannot resolve the OS account home for UID %s.\n' "$ACCOUNT_UID" >&2
+  exit 1
+fi
 CANONICAL_HOME="$(resolve_canonical_path "$HOBOTNICA_HOME")"
 reject_stock_t3_path HOBOTNICA_HOME "$HOBOTNICA_HOME" "$CANONICAL_HOME"
 
@@ -204,6 +211,15 @@ if [[ -n "$DESKTOP_BIN" ]]; then
   fi
   exec "$DESKTOP_BIN" "$@"
 fi
+
+for arg in "$@"; do
+  case "$arg" in
+    --user-data-dir|--user-data-dir=*|--profile-directory|--profile-directory=*|-user-data-dir|-user-data-dir=*|-profile-directory|-profile-directory=*)
+      printf 'Error: refusing Chromium profile override %s.\n' "${arg%%=*}" >&2
+      exit 1
+      ;;
+  esac
+done
 
 RAW_PROFILE_DIR="${CANONICAL_HOME%/}/chrome-profile"
 PROFILE_DIR="$(resolve_canonical_path "$RAW_PROFILE_DIR")"

@@ -1,14 +1,33 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as SqlClient from "effect/sql/SqlClient";
+import { vi } from "vite-plus/test";
 
 import { runMigrations } from "../src/persistence/Migrations.ts";
+import { holdServerOwnershipLock } from "../src/serverOwnership.ts";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import { dropResumableFamilies, runMigrateDevDb } from "./migrate-dev-db.ts";
+
+const account = vi.hoisted(() => ({ home: undefined as string | null | undefined }));
+vi.mock("node:os", async (importOriginal) => {
+  const os = await importOriginal<typeof import("node:os")>();
+  return {
+    ...os,
+    userInfo: () => {
+      if (account.home === null) throw new Error("OS account lookup failed");
+      const info = os.userInfo();
+      return account.home === undefined ? info : { ...info, homedir: account.home };
+    },
+  };
+});
 
 const withDatabase = <A, E, R>(
   databasePath: string,
@@ -272,6 +291,23 @@ it.layer(NodeServices.layer)("migrate-dev-db", (it) => {
         const refused = yield* Effect.flip(dropResumableFamilies(link, { sharedHome }));
         assert.equal(refused._tag, "MigrateDevDbSharedHomeError", link);
       }
+      yield* fs.remove(hardLink);
+      const copy = yield* createFixtureSource(elsewhere);
+      for (const name of [
+        "statev2.sqlite-wal",
+        "statev2.sqlite-shm",
+        "statev2.sqlite-journal",
+        "server-owner.sqlite",
+        "server-owner.sqlite-wal",
+        "server-owner.sqlite-shm",
+        "server-owner.sqlite-journal",
+      ]) {
+        const alias = path.join(path.dirname(copy), name);
+        yield* fs.link(live, alias);
+        const refused = yield* Effect.flip(dropResumableFamilies(copy, { sharedHome }));
+        assert.equal(refused._tag, "MigrateDevDbSharedHomeError", name);
+        yield* fs.remove(alias);
+      }
       const threads = yield* withDatabase(
         live,
         Effect.gen(function* () {
@@ -282,6 +318,49 @@ it.layer(NodeServices.layer)("migrate-dev-db", (it) => {
         }),
       );
       assert.equal(threads, 10, "the shared database is untouched");
+    }),
+  );
+
+  it.effect("protects the OS account's database when HOME is overridden", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const accountHome = path.join(root, "account");
+      const override = path.join(root, "override");
+      const sharedHome = path.join(accountHome, ".local", "share", "hobotnica");
+      const source = yield* createFixtureSource(override);
+      const database = yield* createFixtureSource(sharedHome);
+      const before = yield* fs.readFile(database);
+      yield* Effect.acquireRelease(
+        Effect.sync(() => (account.home = accountHome)),
+        () => Effect.sync(() => (account.home = undefined)),
+      );
+      const migrate = runMigrateDevDb({
+        baseDir: sharedHome,
+        source,
+        projects: 5,
+        threadsPerProject: 10,
+      });
+      const errors = yield* Effect.all([
+        Effect.flip(migrate),
+        Effect.flip(dropResumableFamilies(database)),
+      ]).pipe(Effect.provideService(HostProcess.HomeDirectory, override));
+      assert.deepStrictEqual(
+        errors.map((error) => error._tag),
+        ["MigrateDevDbSharedHomeError", "MigrateDevDbSharedHomeError"],
+      );
+      account.home = null;
+      const unavailable = yield* Effect.all([
+        Effect.flip(migrate),
+        Effect.flip(dropResumableFamilies(database)),
+      ]).pipe(Effect.provideService(HostProcess.HomeDirectory, override));
+      assert.deepStrictEqual(
+        unavailable.map((error) => error._tag),
+        ["MigrateDevDbAccountHomeUnavailableError", "MigrateDevDbAccountHomeUnavailableError"],
+      );
+      assert.deepStrictEqual(yield* fs.readFile(database), before);
+      assert.deepStrictEqual(yield* fs.readDirectory(path.dirname(database)), ["statev2.sqlite"]);
     }),
   );
 
@@ -395,22 +474,285 @@ it.layer(NodeServices.layer)("migrate-dev-db", (it) => {
     }),
   );
 
+  it.effect("preserves committed WAL rows when replacing the destination fails", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sourceDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-src-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-dest-" });
+      const source = yield* createFixtureSource(sourceDir);
+      const stateDir = path.join(baseDir, "userdata");
+      const database = path.join(stateDir, "statev2.sqlite");
+      yield* fs.makeDirectory(stateDir);
+      yield* withDatabase(
+        path.join(sourceDir, "wal-fixture.sqlite"),
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`CREATE TABLE original (value TEXT)`;
+          yield* sql`PRAGMA journal_mode = WAL`;
+          yield* fs.copyFile(path.join(sourceDir, "wal-fixture.sqlite"), database);
+          yield* sql`INSERT INTO original VALUES ('committed in WAL')`;
+          yield* fs.copyFile(path.join(sourceDir, "wal-fixture.sqlite-wal"), `${database}-wal`);
+        }),
+      );
+      const original = yield* fs.stat(database);
+      const platform = yield* HostProcess.Platform;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const node = yield* HostProcess.ExecutablePath;
+      const writeDuringRename = spawner
+        .exitCode(
+          ChildProcess.make(node, [
+            "--input-type=module",
+            "-e",
+            `import { DatabaseSync } from "node:sqlite";
+         const db = new DatabaseSync(process.argv[1]);
+         try {
+           db.exec("PRAGMA busy_timeout = 0; INSERT INTO original VALUES ('racing writer')");
+           process.exitCode = 2;
+         } catch (error) {
+           if (error.errcode !== 5) throw error;
+         } finally {
+           db.close();
+         }`,
+            database,
+          ]),
+        )
+        .pipe(
+          Effect.orDie,
+          Effect.map((code) => assert.equal(code, 0)),
+        );
+      const failingRename = FileSystem.make({
+        ...fs,
+        rename: (from, to) =>
+          to === database
+            ? (platform === "win32" ? Effect.void : writeDuringRename).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "rename",
+                      pathOrDescriptor: from,
+                    }),
+                  ),
+                ),
+              )
+            : fs.rename(from, to),
+      });
+      const error = yield* runMigrateDevDb(
+        { baseDir, source, projects: 5, threadsPerProject: 10 },
+        { sharedHome: sourceDir },
+      ).pipe(Effect.provideService(FileSystem.FileSystem, failingRename), Effect.flip);
+      assert.equal(error._tag, "MigrateDevDbPhaseError");
+      if (error._tag === "MigrateDevDbPhaseError") assert.equal(error.phase, "compact");
+      assert.deepStrictEqual((yield* fs.stat(database)).ino, original.ino);
+      const rows = yield* withDatabase(
+        database,
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.deepStrictEqual(yield* sql`PRAGMA journal_mode`, [{ journal_mode: "wal" }]);
+          return yield* sql<{ value: string }>`SELECT value FROM original`;
+        }),
+      );
+      assert.deepStrictEqual(rows, [{ value: "committed in WAL" }]);
+      assert.deepStrictEqual((yield* fs.readDirectory(stateDir)).sort(), [
+        "server-owner.sqlite",
+        "statev2.sqlite",
+      ]);
+    }),
+  );
+
+  it.effect.each(["linux", "win32"] as const)(
+    "publishes even when directory fsync is unavailable (%s)",
+    (platform) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sourceDir = yield* fs.makeTempDirectoryScoped();
+        const baseDir = yield* fs.makeTempDirectoryScoped();
+        const source = yield* createFixtureSource(sourceDir);
+        const stateDir = path.join(yield* fs.realPath(baseDir), "userdata");
+        let attempts = 0;
+        const noDirectorySync = FileSystem.make({
+          ...fs,
+          open: (file, options) =>
+            file !== stateDir
+              ? fs.open(file, options)
+              : Effect.gen(function* () {
+                  attempts += 1;
+                  return yield* PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "open",
+                    pathOrDescriptor: file,
+                  });
+                }),
+        });
+        const result = yield* runMigrateDevDb(
+          { baseDir, source, projects: 5, threadsPerProject: 10 },
+          { sharedHome: sourceDir },
+        ).pipe(
+          Effect.provideService(HostProcess.Platform, platform),
+          Effect.provideService(FileSystem.FileSystem, noDirectorySync),
+        );
+        assert.isTrue(yield* fs.exists(result.databasePath));
+        assert.equal(attempts, platform === "win32" ? 0 : 2);
+      }),
+  );
+
+  it.effect("refuses an overlapping migration while the first owns its staging files", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sourceDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-src-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-dest-" });
+      const source = yield* createFixtureSource(sourceDir);
+      const stateDir = path.join(baseDir, "userdata");
+      const legacySnapshot = "statev2.sqlite.migrate-dev-db-tmp";
+      yield* fs.makeDirectory(stateDir);
+      yield* fs.writeFileString(path.join(stateDir, legacySnapshot), "left by an earlier run");
+      const orphans = ["snapshot", "compacted"].flatMap((kind) =>
+        ["", "-wal", "-shm", "-journal"].map(
+          (suffix) =>
+            `statev2.sqlite.migrate-9b99ee64-3054-452a-ac6c-a574ee714a92.${kind}${suffix}`,
+        ),
+      );
+      for (const orphan of orphans) yield* fs.writeFileString(path.join(stateDir, orphan), "");
+      const ready = yield* Deferred.make<void>();
+      const replace = yield* Deferred.make<void>();
+      const pausedRename = FileSystem.make({
+        ...fs,
+        rename: (from, to) =>
+          Deferred.succeed(ready, undefined).pipe(
+            Effect.andThen(Deferred.await(replace).pipe(Effect.interruptible)),
+            Effect.andThen(fs.rename(from, to)),
+          ),
+      });
+      const migrate = runMigrateDevDb(
+        { baseDir, source, projects: 5, threadsPerProject: 10 },
+        { sharedHome: sourceDir },
+      );
+      const first = yield* migrate.pipe(
+        Effect.provideService(FileSystem.FileSystem, pausedRename),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Effect.raceFirst(Deferred.await(ready), Fiber.join(first).pipe(Effect.asVoid));
+      const staging = (yield* fs.readDirectory(stateDir)).sort();
+      for (const orphan of orphans) assert.notInclude(staging, orphan);
+      const stagedDatabases = staging.filter((name) => /\.(compacted|snapshot)$/.test(name));
+      assert.lengthOf(stagedDatabases, 2);
+      for (const name of stagedDatabases) {
+        assert.match(name, /^statev2\.sqlite\.migrate-[0-9a-f-]{36}\.(compacted|snapshot)$/);
+        assert.equal((yield* fs.stat(path.join(stateDir, name))).mode & 0o777, 0o600);
+      }
+      const error = yield* Effect.flip(migrate);
+      assert.equal(error._tag, "ServerAlreadyRunningError");
+      assert.deepStrictEqual((yield* fs.readDirectory(stateDir)).sort(), staging);
+      yield* Deferred.succeed(replace, undefined);
+      const { databasePath } = yield* Fiber.join(first);
+      const { integrity, mode } = yield* withDatabase(
+        databasePath,
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          return {
+            integrity: yield* sql`PRAGMA integrity_check`,
+            mode: yield* sql`PRAGMA journal_mode`,
+          };
+        }),
+      );
+      assert.deepStrictEqual(integrity, [{ integrity_check: "ok" }]);
+      assert.deepStrictEqual(mode, [{ journal_mode: "wal" }]);
+      assert.deepStrictEqual((yield* fs.readDirectory(stateDir)).sort(), [
+        "server-owner.sqlite",
+        "statev2.sqlite",
+        legacySnapshot,
+      ]);
+      assert.equal(
+        yield* fs.readFileString(path.join(stateDir, legacySnapshot)),
+        "left by an earlier run",
+      );
+    }),
+  );
+
+  it.effect("preserves the destination when the ownership lock or a WAL reader is active", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sourceDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-src-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-dest-" });
+      const source = yield* createFixtureSource(sourceDir);
+      const database = yield* createFixtureSource(baseDir);
+      const migrate = runMigrateDevDb(
+        { baseDir, source, projects: 5, threadsPerProject: 10 },
+        { sharedHome: sourceDir },
+      );
+      const original = yield* fs.readFile(database);
+      const owned = yield* holdServerOwnershipLock(
+        path.join(path.dirname(database), "server-runtime.json"),
+      ).pipe(
+        Effect.andThen(
+          Effect.all([
+            Effect.flip(migrate),
+            Effect.flip(dropResumableFamilies(database, { sharedHome: sourceDir })),
+          ]),
+        ),
+        Effect.scoped,
+      );
+      assert.deepStrictEqual(
+        owned.map((error) => error._tag),
+        ["ServerAlreadyRunningError", "ServerAlreadyRunningError"],
+      );
+      assert.deepStrictEqual(yield* fs.readFile(database), original);
+
+      yield* withDatabase(
+        database,
+        Effect.gen(function* () {
+          const writer = yield* SqlClient.SqlClient;
+          yield* writer`PRAGMA journal_mode = WAL`;
+          yield* writer`CREATE TABLE original (value TEXT)`;
+          yield* withDatabase(
+            database,
+            Effect.gen(function* () {
+              const reader = yield* SqlClient.SqlClient;
+              yield* reader`BEGIN`;
+              yield* reader`SELECT * FROM original`;
+              yield* writer`INSERT INTO original VALUES ('held in WAL')`;
+              const [main, wal] = yield* Effect.all([
+                fs.readFile(database),
+                fs.readFile(`${database}-wal`),
+              ]);
+              const busy = yield* Effect.flip(migrate);
+              assert.equal(busy._tag, "MigrateDevDbDestinationBusyError");
+              if (busy._tag === "MigrateDevDbDestinationBusyError")
+                assert.equal(busy.reason, "wal-held");
+              assert.deepStrictEqual(yield* fs.readFile(database), main);
+              assert.deepStrictEqual(yield* fs.readFile(`${database}-wal`), wal);
+              assert.deepStrictEqual(yield* writer`SELECT value FROM original`, [
+                { value: "held in WAL" },
+              ]);
+            }),
+          );
+        }),
+      );
+    }),
+  );
+
   it.effect("refuses a source that resolves to a destination path", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const sharedDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-overlap-" });
       const destDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-overlap-dest-" });
-      const leftoverSnapshot = path.join(destDir, "userdata", "statev2.sqlite.migrate-dev-db-tmp");
-      yield* fs.makeDirectory(path.dirname(leftoverSnapshot), { recursive: true });
-      yield* fs.writeFileString(leftoverSnapshot, "not a real db");
+      const destination = path.join(destDir, "userdata", "statev2.sqlite");
+      yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
+      yield* fs.writeFileString(destination, "original database bytes");
 
       const error = yield* runMigrateDevDb(
-        { baseDir: destDir, source: leftoverSnapshot, projects: 5, threadsPerProject: 10 },
+        { baseDir: destDir, source: destination, projects: 5, threadsPerProject: 10 },
         { sharedHome: sharedDir },
       ).pipe(Effect.flip);
       assert.equal(error._tag, "MigrateDevDbSourceIsDestinationError");
-      assert.equal(yield* fs.exists(leftoverSnapshot), true);
+      assert.equal(yield* fs.readFileString(destination), "original database bytes");
     }),
   );
 
@@ -426,6 +768,48 @@ it.layer(NodeServices.layer)("migrate-dev-db", (it) => {
       ).pipe(Effect.flip);
       assert.equal(error._tag, "MigrateDevDbSharedHomeError");
     }),
+  );
+
+  it.effect(
+    "refuses a shared userdata symlink or hardlinked SQLite file before acquiring ownership",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sharedHome = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-shared-" });
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-dest-" });
+        const source = yield* createFixtureSource(path.join(baseDir, "source"));
+        const sharedDatabase = yield* createFixtureSource(sharedHome);
+        const sharedStateDir = path.dirname(sharedDatabase);
+        const stateDir = path.join(baseDir, "userdata");
+        const migrate = runMigrateDevDb(
+          { baseDir, source, projects: 5, threadsPerProject: 10 },
+          { sharedHome },
+        );
+        const bytes = yield* fs.readFile(sharedDatabase);
+        yield* fs.symlink(sharedStateDir, stateDir);
+        assert.equal((yield* Effect.flip(migrate))._tag, "MigrateDevDbSharedHomeError");
+        assert.deepStrictEqual(yield* fs.readDirectory(sharedStateDir), ["statev2.sqlite"]);
+        assert.deepStrictEqual(yield* fs.readFile(sharedDatabase), bytes);
+
+        yield* fs.remove(stateDir);
+        yield* fs.makeDirectory(stateDir);
+        for (const name of [
+          "server-owner.sqlite",
+          "server-owner.sqlite-journal",
+          "statev2.sqlite",
+          "statev2.sqlite-wal",
+          "statev2.sqlite-shm",
+          "statev2.sqlite-journal",
+        ]) {
+          const link = path.join(stateDir, name);
+          yield* fs.link(sharedDatabase, link);
+          assert.equal((yield* Effect.flip(migrate))._tag, "MigrateDevDbSharedHomeError", name);
+          assert.deepStrictEqual(yield* fs.readDirectory(stateDir), [name]);
+          assert.deepStrictEqual(yield* fs.readFile(sharedDatabase), bytes);
+          yield* fs.remove(link);
+        }
+      }),
   );
 
   it.effect("requires an explicit source and rejects any stock ~/.t3 path before I/O", () =>
@@ -481,6 +865,29 @@ it.layer(NodeServices.layer)("migrate-dev-db", (it) => {
       ).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.flip);
       assert.equal(dropErr._tag, "StockT3HomeForbiddenError");
       assert.isFalse(yield* fs.exists(stockT3));
+
+      const stockDatabase = path.join(stockT3, "userdata", "statev2.sqlite");
+      const destStateDir = path.join(safeDestDir, "userdata");
+      const lockJournal = path.join(destStateDir, "server-owner.sqlite-journal");
+      yield* fs.makeDirectory(path.dirname(stockDatabase), { recursive: true });
+      yield* fs.makeDirectory(destStateDir, { recursive: true });
+      yield* fs.writeFileString(stockDatabase, "protected stock fixture");
+      yield* fs.link(stockDatabase, lockJournal);
+      const stockHardlink = yield* runMigrateDevDb({
+        baseDir: safeDestDir,
+        source: safeSource,
+        projects: 5,
+        threadsPerProject: 10,
+      }).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.flip);
+      assert.equal(stockHardlink._tag, "StockT3HomeForbiddenError");
+      const dropHardlink = yield* dropResumableFamilies(
+        path.join(destStateDir, "statev2.sqlite"),
+      ).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.flip);
+      assert.equal(dropHardlink._tag, "StockT3HomeForbiddenError");
+      assert.deepStrictEqual(yield* fs.readDirectory(destStateDir), [
+        "server-owner.sqlite-journal",
+      ]);
+      assert.equal(yield* fs.readFileString(stockDatabase), "protected stock fixture");
     }),
   );
 });

@@ -2,8 +2,13 @@
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeOS from "node:os";
 import * as NodeURL from "node:url";
-import { assertNotStockT3Home, resolveWorktreeHobotnicaHome } from "@hobotnica/shared/devHome";
+import {
+  assertNoStockSqliteHardlink,
+  assertNotStockT3Home,
+  resolveWorktreeHobotnicaHome,
+} from "@hobotnica/shared/devHome";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -13,10 +18,13 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Command, Flag } from "effect/cli";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { rebuildMessageSearch } from "../src/orchestration-v2/messageSearchIndex.ts";
 import { runMigrations } from "../src/persistence/Migrations.ts";
+import { holdServerOwnershipLock } from "../src/serverOwnership.ts";
+import { ownershipLockPath } from "../src/serverOwnershipLock.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 
@@ -44,6 +52,24 @@ export class MigrateDevDbSharedHomeError extends Schema.TaggedError<MigrateDevDb
 ) {
   override get message(): string {
     return "Refusing to modify the shared home database. Use an isolated --base-dir.";
+  }
+}
+
+class MigrateDevDbAccountHomeUnavailableError extends Schema.TaggedError<MigrateDevDbAccountHomeUnavailableError>()(
+  "MigrateDevDbAccountHomeUnavailableError",
+  {},
+) {
+  override get message(): string {
+    return "Could not resolve the OS account home. The database was left untouched.";
+  }
+}
+
+class MigrateDevDbUnsafeDestinationError extends Schema.TaggedError<MigrateDevDbUnsafeDestinationError>()(
+  "MigrateDevDbUnsafeDestinationError",
+  { path: Schema.String },
+) {
+  override get message(): string {
+    return `Refusing to use '${this.path}' for the dev database migration. Use an isolated --base-dir with regular, unlinked database files.`;
   }
 }
 
@@ -106,7 +132,7 @@ export class MigrateDevDbDestinationBusyError extends Schema.TaggedError<Migrate
       this.reason === "write-locked"
         ? "the database is write-locked"
         : "another connection is holding its WAL";
-    return `Dev database at '${this.databasePath}' looks in use (${detail}). Stop the dev server first; if none is running, delete the -wal/-shm files next to it.`;
+    return `Dev database at '${this.databasePath}' looks in use (${detail}). Close all connections to it, then retry.`;
   }
 }
 
@@ -140,11 +166,19 @@ interface KeptProject {
   readonly threads: number;
 }
 
-const removeDatabaseFiles = Effect.fn("removeDatabaseFiles")(function* (databasePath: string) {
+const SQLITE_SIDECARS = ["-wal", "-shm", "-journal"] as const;
+const sqlitePaths = (databasePath: string) => [
+  databasePath,
+  ...SQLITE_SIDECARS.map((suffix) => `${databasePath}${suffix}`),
+];
+
+const reserveTemporaryDatabase = Effect.fn("reserveTemporaryDatabase")(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
-  for (const suffix of ["", "-wal", "-shm"]) {
-    yield* fs.remove(`${databasePath}${suffix}`).pipe(Effect.orElseSucceed(() => undefined));
-  }
+  yield* Effect.acquireRelease(fs.open(file, { flag: "wx", mode: 0o600 }).pipe(Effect.scoped), () =>
+    Effect.forEach(sqlitePaths(file), (entry) =>
+      fs.remove(entry, { force: true }).pipe(Effect.ignore({ log: true })),
+    ),
+  );
 });
 
 const ServerRuntimeState = Schema.fromJsonString(Schema.Struct({ pid: Schema.Number }));
@@ -160,8 +194,7 @@ const isProcessAlive = (pid: number): boolean => {
   }
 };
 
-// The runtime PID catches idle servers; leftover -shm files can come from read-only connections.
-const ensureNotInUse = Effect.fn("ensureDevDbNotInUse")(function* (databasePath: string) {
+const ensureServerStopped = Effect.fn("ensureDevDbServerStopped")(function* (databasePath: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
@@ -175,34 +208,45 @@ const ensureNotInUse = Effect.fn("ensureDevDbNotInUse")(function* (databasePath:
       pid: runtimeState.value.pid,
     });
   }
+});
 
-  if (!(yield* fs.exists(databasePath))) {
-    return;
-  }
-  const checkpoint = yield* Effect.gen(function* () {
+const checkpointDatabase = Effect.fn("checkpointDevDb")(
+  function* (databasePath: string, replacing: boolean) {
     const sql = yield* SqlClient.SqlClient;
     yield* sql.unsafe("PRAGMA busy_timeout = 0").unprepared;
     yield* sql.unsafe("BEGIN IMMEDIATE").unprepared;
     yield* sql.unsafe("ROLLBACK").unprepared;
-    return yield* sql.unsafe<{ busy: number }>("PRAGMA wal_checkpoint(TRUNCATE)").unprepared;
-  }).pipe(
-    Effect.provide(NodeSqliteClient.layer({ filename: databasePath })),
-    Effect.mapError(
-      (cause) =>
-        new MigrateDevDbDestinationBusyError({
-          databasePath,
-          reason: "write-locked",
-          cause,
-        }),
+    if (replacing) {
+      // A busy checkpoint can still write pages. First get exclusive access without checkpointing.
+      yield* sql.unsafe("PRAGMA locking_mode = EXCLUSIVE").unprepared;
+      yield* sql
+        .unsafe("BEGIN EXCLUSIVE")
+        .unprepared.pipe(
+          Effect.mapError(
+            (cause) =>
+              new MigrateDevDbDestinationBusyError({ databasePath, reason: "wal-held", cause }),
+          ),
+        );
+      yield* sql.unsafe("ROLLBACK").unprepared;
+    }
+    const [checkpoint] = yield* sql.unsafe<{ busy: number; log: number }>(
+      "PRAGMA wal_checkpoint(TRUNCATE)",
+    ).unprepared;
+    if (checkpoint?.busy !== 0) {
+      return yield* new MigrateDevDbDestinationBusyError({ databasePath, reason: "wal-held" });
+    }
+    return checkpoint.log >= 0;
+  },
+  (effect, databasePath) =>
+    effect.pipe(
+      Effect.catchTags({
+        SqlError: (cause) =>
+          Effect.fail(
+            new MigrateDevDbDestinationBusyError({ databasePath, reason: "write-locked", cause }),
+          ),
+      }),
     ),
-  );
-  if (checkpoint[0] !== undefined && Number(checkpoint[0].busy) !== 0) {
-    return yield* new MigrateDevDbDestinationBusyError({
-      databasePath,
-      reason: "wal-held",
-    });
-  }
-});
+);
 
 // Every kind startup recovery resumes, so a copied family never starts work by itself. The record
 // fails typecheck when a kind is added and not listed here.
@@ -387,6 +431,97 @@ const isSameOrInside = (
   );
 };
 
+const fileIdentity = (info: FileSystem.File.Info) =>
+  Option.map(info.ino, (ino) => `${info.dev}:${ino}`);
+
+const statIfPresent = (fs: FileSystem.FileSystem, file: string) =>
+  fs.stat(file).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.undefined,
+    ),
+  );
+
+const makeDestinationGuard = Effect.fn("makeDevDbDestinationGuard")(function* (
+  options: RunMigrateDevDbOptions,
+  source?: { path: string; canonicalPath: string; identity: string | undefined },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const homeDir = yield* HostProcess.HomeDirectory;
+  const accountHome = yield* Effect.try({
+    try: () => NodeOS.userInfo().homedir,
+    catch: () => new MigrateDevDbAccountHomeUnavailableError(),
+  });
+  if (!path.isAbsolute(accountHome)) return yield* new MigrateDevDbAccountHomeUnavailableError();
+  const sharedHomes = new Set(
+    [homeDir, accountHome]
+      .filter((home) => path.isAbsolute(home))
+      .map((home) => path.join(home, ".local", "share", "hobotnica")),
+  );
+  if (options.sharedHome !== undefined) sharedHomes.add(path.resolve(options.sharedHome));
+
+  const protectedPaths = new Set<string>();
+  const protectedIdentities = new Set<string>();
+  for (const sharedHome of sharedHomes) {
+    const canonicalHome = yield* assertNotStockT3Home(sharedHome);
+    protectedPaths.add(sharedHome);
+    protectedPaths.add(canonicalHome);
+    for (const name of ["userdata", "dev"]) {
+      const dir = path.join(canonicalHome, name);
+      for (const file of [
+        dir,
+        ...sqlitePaths(path.join(dir, "statev2.sqlite")),
+        ...sqlitePaths(ownershipLockPath(dir)),
+      ]) {
+        const info = yield* statIfPresent(fs, file);
+        if (info === undefined) continue;
+        const identity = Option.getOrUndefined(fileIdentity(info));
+        if (identity !== undefined) protectedIdentities.add(identity);
+      }
+    }
+  }
+
+  return Effect.fn("checkDevDbDestination")(function* (
+    file: string,
+    type: "directory" | "database" | "temporary",
+  ) {
+    const resolved = yield* assertNotStockT3Home(file);
+    const info = yield* statIfPresent(fs, resolved);
+    const identity = info === undefined ? undefined : Option.getOrUndefined(fileIdentity(info));
+    if (
+      [...protectedPaths].some(
+        (home) =>
+          isSameOrInside(path, file, home, platform) ||
+          isSameOrInside(path, resolved, home, platform),
+      ) ||
+      (identity !== undefined && protectedIdentities.has(identity))
+    ) {
+      return yield* new MigrateDevDbSharedHomeError();
+    }
+    if (type === "directory") return;
+    yield* assertNoStockSqliteHardlink(resolved);
+    if (
+      source !== undefined &&
+      (isSameOrInside(path, resolved, source.canonicalPath, platform) ||
+        (identity !== undefined && identity === source.identity))
+    ) {
+      return yield* new MigrateDevDbSourceIsDestinationError({ sourcePath: source.path });
+    }
+    // SQLite derives sidecar names from its resolved database path. Reject aliases and unknown hard links.
+    if (
+      resolved !== file ||
+      (info !== undefined &&
+        (type === "temporary" ||
+          info.type !== "File" ||
+          Option.getOrElse(info.nlink, () => 0n) > 1n))
+    ) {
+      return yield* new MigrateDevDbUnsafeDestinationError({ path: file });
+    }
+  });
+});
+
 /**
  * Drops, in place, every thread family a server started on `databasePath` would resume, and fails
  * if any remain. A database seeded by an older checkout can miss a recovery kind added since.
@@ -395,57 +530,22 @@ export const dropResumableFamilies = Effect.fn("dropResumableDevDbFamilies")(fun
   databasePath: string,
   options: RunMigrateDevDbOptions = {},
 ) {
-  yield* assertNotStockT3Home(databasePath);
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const platform = yield* HostProcess.Platform;
-  // A symlink, `..` or another letter case can name the live database; compare where they lead.
-  const resolve = (file: string) =>
-    fs.realPath(file).pipe(
-      Effect.catch(() =>
-        fs
-          .realPath(path.dirname(file))
-          .pipe(Effect.map((dir) => path.join(dir, path.basename(file)))),
-      ),
-      Effect.orElseSucceed(() => path.resolve(file)),
-    );
-  const comparable = (resolved: string) =>
-    platform === "linux" ? resolved : resolved.toLowerCase();
-  // A hard link has its own path, so the file itself is compared too.
-  const identity = (file: string) =>
-    fs.stat(file).pipe(
-      Effect.map((info) => Option.map(info.ino, (ino) => `${info.dev}:${ino}`)),
-      Effect.orElseSucceed(() => Option.none<string>()),
-    );
-  const homeDir = yield* HostProcess.HomeDirectory;
-  const sharedHome = path.resolve(
-    options.sharedHome ?? path.join(homeDir, ".local", "share", "hobotnica"),
-  );
-  const liveDatabase = path.join(sharedHome, "userdata", "statev2.sqlite");
-  const [target, live, canonicalSharedHome] = yield* Effect.all([
-    resolve(databasePath),
-    resolve(liveDatabase),
-    resolve(sharedHome),
-  ]);
-  yield* assertNotStockT3Home(target);
-  const targetIdentity = yield* identity(target);
-  const liveIdentities = yield* Effect.forEach(
-    [liveDatabase, `${liveDatabase}-wal`, `${liveDatabase}-shm`],
-    identity,
-  );
-  if (
-    isSameOrInside(path, target, canonicalSharedHome, platform) ||
-    comparable(target) === comparable(live) ||
-    (Option.isSome(targetIdentity) &&
-      liveIdentities.some(
-        (candidate) => Option.isSome(candidate) && candidate.value === targetIdentity.value,
-      ))
-  ) {
-    return yield* new MigrateDevDbSharedHomeError();
+  const requested = yield* assertNotStockT3Home(databasePath);
+  const requestedStateDir = path.dirname(path.resolve(databasePath));
+  const stateDir = yield* assertNotStockT3Home(requestedStateDir);
+  const target = path.join(stateDir, path.basename(path.resolve(databasePath)));
+  const checkDestination = yield* makeDestinationGuard(options);
+  yield* checkDestination(requestedStateDir, "directory");
+  for (const file of [...sqlitePaths(ownershipLockPath(stateDir)), ...sqlitePaths(target)]) {
+    yield* checkDestination(file, "database");
   }
-  // Beside the real file, where a running server keeps its runtime state.
-  yield* ensureNotInUse(target);
+  if (requested !== target) return yield* new MigrateDevDbUnsafeDestinationError({ path: target });
+  yield* ensureServerStopped(target);
+  yield* holdServerOwnershipLock(path.join(stateDir, "server-runtime.json"));
+  for (const file of sqlitePaths(target)) yield* checkDestination(file, "database");
   return yield* Effect.gen(function* () {
+    yield* checkpointDatabase(target, false);
     const sql = yield* SqlClient.SqlClient;
     const resumable = yield* resumableThreadIds();
     if (resumable.length > 0) {
@@ -489,7 +589,7 @@ export const dropResumableFamilies = Effect.fn("dropResumableDevDbFamilies")(fun
       ProjectionStore.layer.pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: target }))),
     ),
   );
-});
+}, Effect.scoped);
 
 const pruneSnapshot = Effect.fn("pruneDevDbSnapshot")(function* (input: RunMigrateDevDbInput) {
   const sql = yield* SqlClient.SqlClient;
@@ -610,85 +710,92 @@ const pruneSnapshot = Effect.fn("pruneDevDbSnapshot")(function* (input: RunMigra
   };
 });
 
-export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
-  input: RunMigrateDevDbInput,
-  options: RunMigrateDevDbOptions = {},
-) {
-  // Negative SQLite LIMITs mean unlimited; validate direct callers as well as CLI flags.
-  if (input.projects < 1 || input.threadsPerProject < 0) {
-    return yield* Effect.die("projects must be >= 1 and threadsPerProject >= 0");
-  }
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const platform = yield* HostProcess.Platform;
-  const homeDir = yield* HostProcess.HomeDirectory;
-
-  const rawSource = input.source.trim();
-  if (rawSource.length === 0) {
-    return yield* new MigrateDevDbSourceRequiredError();
-  }
-  yield* assertNotStockT3Home(rawSource);
-  const sourcePath = path.resolve(rawSource);
-  yield* assertNotStockT3Home(sourcePath);
-
-  if (input.baseDir !== undefined) {
-    yield* assertNotStockT3Home(input.baseDir);
-  }
-  const baseDir =
-    input.baseDir !== undefined
-      ? path.resolve(input.baseDir)
-      : yield* resolveWorktreeHobotnicaHome(yield* HostProcess.WorkingDirectory);
-  if (baseDir === undefined) {
-    return yield* new MigrateDevDbNotInWorktreeError();
-  }
-  const stateDir = path.join(baseDir, "userdata");
-  const databasePath = path.join(stateDir, "statev2.sqlite");
-  const snapshotPath = `${databasePath}.migrate-dev-db-tmp`;
-
-  yield* assertNotStockT3Home(baseDir);
-  yield* assertNotStockT3Home(stateDir);
-  yield* assertNotStockT3Home(databasePath);
-  yield* assertNotStockT3Home(snapshotPath);
-
-  const sharedHome = path.resolve(
-    options.sharedHome ?? path.join(homeDir, ".local", "share", "hobotnica"),
-  );
-  if (!(yield* fs.exists(sourcePath))) {
-    return yield* new MigrateDevDbSourceMissingError({ sourcePath });
-  }
-  const [canonicalBaseDir, canonicalSharedHome] = yield* Effect.all([
-    fs.realPath(baseDir).pipe(Effect.orElseSucceed(() => baseDir)),
-    fs.realPath(sharedHome).pipe(Effect.orElseSucceed(() => sharedHome)),
-  ]);
-  if (isSameOrInside(path, canonicalBaseDir, canonicalSharedHome, platform)) {
-    return yield* new MigrateDevDbSharedHomeError();
-  }
-  // Both destination and snapshot are deleted below; reject sources resolving to either.
-  const canonicalSourcePath = yield* fs
-    .realPath(sourcePath)
-    .pipe(Effect.orElseSucceed(() => sourcePath));
-  for (const destination of [databasePath, snapshotPath]) {
-    const canonicalDestination = yield* fs
-      .realPath(destination)
-      .pipe(Effect.orElseSucceed(() => destination));
-    if (canonicalSourcePath === canonicalDestination) {
-      return yield* new MigrateDevDbSourceIsDestinationError({ sourcePath });
+export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(
+  function* (input: RunMigrateDevDbInput, options: RunMigrateDevDbOptions = {}) {
+    // Negative SQLite LIMITs mean unlimited; validate direct callers as well as CLI flags.
+    if (input.projects < 1 || input.threadsPerProject < 0) {
+      return yield* Effect.die("projects must be >= 1 and threadsPerProject >= 0");
     }
-  }
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
 
-  yield* fs.makeDirectory(stateDir, { recursive: true });
+    const rawSource = input.source.trim();
+    if (rawSource.length === 0) {
+      return yield* new MigrateDevDbSourceRequiredError();
+    }
+    yield* assertNotStockT3Home(rawSource);
+    const sourcePath = path.resolve(rawSource);
+    yield* assertNotStockT3Home(sourcePath);
 
-  const wrapPhase =
-    (phase: MigrateDevDbPhaseError["phase"], phaseDatabasePath: string) =>
-    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      effect.pipe(
-        Effect.mapError(
-          (cause) => new MigrateDevDbPhaseError({ phase, databasePath: phaseDatabasePath, cause }),
-        ),
-      );
+    if (input.baseDir !== undefined) {
+      yield* assertNotStockT3Home(input.baseDir);
+    }
+    const baseDir =
+      input.baseDir !== undefined
+        ? path.resolve(input.baseDir)
+        : yield* resolveWorktreeHobotnicaHome(yield* HostProcess.WorkingDirectory);
+    if (baseDir === undefined) {
+      return yield* new MigrateDevDbNotInWorktreeError();
+    }
+    const canonicalBaseDir = yield* assertNotStockT3Home(baseDir);
+    const requestedStateDir = path.join(baseDir, "userdata");
+    const stateDir = yield* assertNotStockT3Home(requestedStateDir);
+    const databasePath = path.join(stateDir, "statev2.sqlite");
+    const lockPath = ownershipLockPath(stateDir);
+    const runtimeStatePath = path.join(stateDir, "server-runtime.json");
+    const runId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+    const snapshotPath = `${databasePath}.migrate-${runId}.snapshot`;
+    const compactedPath = `${databasePath}.migrate-${runId}.compacted`;
+    const source = yield* statIfPresent(fs, sourcePath);
+    if (source === undefined) {
+      return yield* new MigrateDevDbSourceMissingError({ sourcePath });
+    }
+    const canonicalSourcePath = yield* assertNotStockT3Home(sourcePath);
+    yield* assertNoStockSqliteHardlink(canonicalSourcePath);
+    const checkDestination = yield* makeDestinationGuard(options, {
+      path: sourcePath,
+      canonicalPath: canonicalSourcePath,
+      identity: Option.getOrUndefined(fileIdentity(source)),
+    });
 
-  yield* removeDatabaseFiles(snapshotPath);
-  const { executedMigrations, pruned } = yield* Effect.gen(function* () {
+    yield* checkDestination(baseDir, "directory");
+    yield* checkDestination(requestedStateDir, "directory");
+    if (!isSameOrInside(path, stateDir, canonicalBaseDir, platform)) {
+      return yield* new MigrateDevDbUnsafeDestinationError({ path: requestedStateDir });
+    }
+    for (const file of [...sqlitePaths(lockPath), ...sqlitePaths(databasePath)]) {
+      yield* checkDestination(file, "database");
+    }
+    for (const file of [...sqlitePaths(snapshotPath), ...sqlitePaths(compactedPath)]) {
+      yield* checkDestination(file, "temporary");
+    }
+
+    const wrapPhase =
+      (phase: MigrateDevDbPhaseError["phase"], phaseDatabasePath: string) =>
+      <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.mapError(
+            (cause) =>
+              new MigrateDevDbPhaseError({ phase, databasePath: phaseDatabasePath, cause }),
+          ),
+        );
+
+    yield* ensureServerStopped(databasePath);
+    yield* holdServerOwnershipLock(runtimeStatePath);
+    const sourceFiles = new Set([...sqlitePaths(sourcePath), ...sqlitePaths(canonicalSourcePath)]);
+    for (const entry of yield* fs.readDirectory(stateDir)) {
+      const file = path.join(stateDir, entry);
+      if (
+        /^statev2\.sqlite\.migrate-.+\.(snapshot|compacted)(-wal|-shm|-journal)?$/.test(entry) &&
+        !entry.startsWith(`statev2.sqlite.migrate-${runId}.`) &&
+        !sourceFiles.has(file)
+      ) {
+        yield* fs.remove(file, { force: true });
+      }
+    }
+    yield* reserveTemporaryDatabase(snapshotPath).pipe(wrapPhase("snapshot", snapshotPath));
+
     yield* Console.log(`Copying visible threads from ${sourcePath} (read-only)...`);
     yield* copySourceSlice(sourcePath).pipe(
       Effect.provide(NodeSqliteClient.layer({ filename: snapshotPath })),
@@ -699,12 +806,9 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
           ),
       }),
     );
-    // Checkpoints the destination, so it runs after the copy's legacy guard.
-    yield* ensureNotInUse(databasePath);
-
     // Migrate first so prune queries can use columns missing from older sources.
     yield* Console.log("Running migrations on the snapshot...");
-    const executed = yield* Effect.gen(function* () {
+    const executedMigrations = yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* sql.unsafe("PRAGMA foreign_keys = ON").unprepared;
       return yield* runMigrations();
@@ -716,7 +820,7 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
     yield* Console.log(
       `Pruning to ${input.projects} projects, ${input.threadsPerProject} stopped threads each...`,
     );
-    const result = yield* pruneSnapshot(input).pipe(
+    const pruned = yield* pruneSnapshot(input).pipe(
       Effect.provide(
         ProjectionStore.layer.pipe(
           Layer.provideMerge(NodeSqliteClient.layer({ filename: snapshotPath })),
@@ -725,39 +829,129 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
       wrapPhase("prune", snapshotPath),
     );
 
-    yield* Console.log(`Compacting into ${databasePath}...`);
-    // A server may have started during pruning; re-check before replacing its database.
-    yield* ensureNotInUse(databasePath);
-    yield* removeDatabaseFiles(databasePath);
+    yield* Console.log(`Compacting the snapshot for ${databasePath}...`);
+    yield* reserveTemporaryDatabase(compactedPath).pipe(wrapPhase("compact", compactedPath));
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* sql`VACUUM INTO ${databasePath}`;
+      yield* sql`VACUUM INTO ${compactedPath}`;
     }).pipe(
       Effect.provide(NodeSqliteClient.layer({ filename: snapshotPath })),
-      wrapPhase("compact", databasePath),
+      wrapPhase("compact", compactedPath),
     );
-    return { executedMigrations: executed, pruned: result };
-  }).pipe(Effect.ensuring(removeDatabaseFiles(snapshotPath)));
-  yield* fs.chmod(databasePath, 0o600);
 
-  yield* Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
     // VACUUM INTO loses WAL mode; restore the server boot setting.
-    yield* sql.unsafe("PRAGMA journal_mode = WAL").unprepared;
-  }).pipe(
-    Effect.provide(NodeSqliteClient.layer({ filename: databasePath })),
-    wrapPhase("compact", databasePath),
-  );
+    const [mode] = yield* Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql<{ journal_mode: string }>`PRAGMA journal_mode = WAL`,
+    ).pipe(
+      Effect.provide(NodeSqliteClient.layer({ filename: compactedPath })),
+      wrapPhase("compact", compactedPath),
+    );
+    if (mode?.journal_mode !== "wal") {
+      return yield* new MigrateDevDbPhaseError({
+        phase: "compact",
+        databasePath: compactedPath,
+        cause: new Error("Could not enable WAL on the compacted database."),
+      });
+    }
+    const integrity = yield* Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql<{ integrity_check: string }>`PRAGMA integrity_check`,
+    ).pipe(
+      Effect.provide(NodeSqliteClient.layer({ filename: compactedPath, readonly: true })),
+      wrapPhase("compact", compactedPath),
+    );
+    if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok") {
+      return yield* new MigrateDevDbPhaseError({
+        phase: "compact",
+        databasePath: compactedPath,
+        cause: new Error(integrity.map((row) => row.integrity_check).join("\n")),
+      });
+    }
+    const size = yield* Effect.gen(function* () {
+      yield* fs.chmod(compactedPath, 0o600);
+      const file = yield* fs.open(compactedPath, { flag: "r" });
+      yield* file.sync;
+      return (yield* file.stat).size;
+    }).pipe(Effect.scoped, wrapPhase("compact", compactedPath));
 
-  const size = (yield* fs.stat(databasePath)).size;
-  return {
-    databasePath,
-    sizeBytes: Number(size),
-    projects: pruned.projects,
-    eventCount: pruned.eventCount,
-    executedMigrations: executedMigrations.map(([id, name]) => `${id}_${name}`),
-  };
-});
+    for (const file of sqlitePaths(databasePath)) {
+      yield* checkDestination(file, "database");
+    }
+    yield* ensureServerStopped(databasePath);
+    const syncDirectory =
+      platform === "win32"
+        ? Effect.void
+        : fs.open(stateDir, { flag: "r" }).pipe(
+            Effect.flatMap((directory) => directory.sync),
+            Effect.scoped,
+            Effect.catchIf(
+              (error) => {
+                const code = (error.reason.cause as NodeJS.ErrnoException | undefined)?.code;
+                return (
+                  error.reason._tag === "PermissionDenied" ||
+                  code === "EINVAL" ||
+                  code === "ENOTSUP" ||
+                  code === "ENOSYS"
+                );
+              },
+              (error) => Effect.logWarning(error),
+            ),
+            wrapPhase("compact", databasePath),
+          );
+    const removeOldSidecars = Effect.forEach(SQLITE_SIDECARS, (suffix) =>
+      fs.remove(`${databasePath}${suffix}`, { force: true }),
+    ).pipe(Effect.andThen(syncDirectory), wrapPhase("compact", databasePath));
+    const rename = fs.rename(compactedPath, databasePath).pipe(wrapPhase("compact", databasePath));
+    yield* Effect.gen(function* () {
+      if (!(yield* fs.exists(databasePath))) {
+        return yield* removeOldSidecars.pipe(Effect.andThen(rename));
+      }
+      const oldDatabase = NodeSqliteClient.layer({ filename: databasePath });
+      if (platform === "win32") {
+        // Windows can reject renaming an open database. Let SQLite remove its own sidecars.
+        yield* checkpointDatabase(databasePath, true).pipe(Effect.provide(oldDatabase));
+        for (const suffix of SQLITE_SIDECARS) {
+          if (yield* fs.exists(`${databasePath}${suffix}`)) {
+            return yield* new MigrateDevDbDestinationBusyError({
+              databasePath,
+              reason: "wal-held",
+            });
+          }
+        }
+        return yield* rename;
+      }
+      yield* Effect.gen(function* () {
+        const wasWal = yield* checkpointDatabase(databasePath, true);
+        const sql = yield* SqlClient.SqlClient;
+        // Closing the old handle must not unlink a sidecar opened by the replacement.
+        const [mode] = yield* sql
+          .unsafe<{ journal_mode: string }>("PRAGMA journal_mode=MEMORY")
+          .unprepared.pipe(wrapPhase("compact", databasePath));
+        if (mode?.journal_mode !== "memory") {
+          return yield* new MigrateDevDbDestinationBusyError({ databasePath, reason: "wal-held" });
+        }
+        yield* removeOldSidecars.pipe(
+          Effect.andThen(rename),
+          Effect.onError(() =>
+            wasWal
+              ? sql.unsafe("PRAGMA journal_mode=WAL").unprepared.pipe(Effect.ignore({ log: true }))
+              : Effect.void,
+          ),
+        );
+      }).pipe(Effect.provide(oldDatabase));
+    }).pipe(Effect.andThen(syncDirectory), Effect.uninterruptible);
+    return {
+      databasePath,
+      sizeBytes: Number(size),
+      projects: pruned.projects,
+      eventCount: pruned.eventCount,
+      executedMigrations: executedMigrations.map(([id, name]) => `${id}_${name}`),
+    };
+  },
+  Effect.scoped,
+  Effect.provide(SecureRandom.layerWebCrypto),
+);
 
 const formatSize = (bytes: number): string =>
   bytes >= 1024 * 1024
