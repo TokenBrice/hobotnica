@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-30
+
+### Security
+
+- **Owner-private Unix control socket for local auth (`local-control.sock`):** Server control routes and launch-nonce minting now authenticate over a `0600` Unix domain socket (inside a `0700` state directory) with `SO_PEERCRED` peer verification on Linux, so neither `hobotnica-desktop` nor local CLI clients transmit the durable owner bearer token over plain loopback TCP. The desktop shell now targets the verified runtime's exact advertised origin for nonce handoff, opens unassociated loopback HTTPS proxies via browser auth without reading the owner token, and checks both `$HOME` and the effective UID's account home (`getpwuid_r`) against `~/.t3`.
+- **Connected-socket Linux peer-UID verification for ClaudeVille:** Authenticated outbound ClaudeVille POST calls verify the reverse established 4-tuple peer UID in `/proc/net/tcp{,6}` before sending any HTTP bytes and cap POST acknowledgements at 64 KiB.
+- **FD-pinned workspace HTML previews and server hardening:** Workspace HTML and dependency previews now serve from request-scoped open file descriptors, session logout revokes in memory immediately and retains cookies until disk persistence succeeds, custom trace files stay `0600` across rotation, text-generator HTTP responses cancel past 8 MiB, `DELETE` is advertised for approved CORS origins, and secret cleanup preserves entries on transient store read errors.
+- **Hardened CLI, launcher, and desktop persistence:** CLI clients validate Unix socket ancestor permissions and active server ownership locks (refusing plain-HTTP bearer transmission), `hobotnica-open` checks both `$HOME` and account home plus canonical `chrome-profile` paths while rejecting caller profile overrides, and desktop zoom persistence uses atomic `O_CREAT|O_EXCL` `0600` files with bounded non-blocking reads.
+
+### Fixed
+
+- **Cockpit multi-tab drafts and launch idempotency:** Persisted drafts per thread key with dirty-key flushing (eliminating cross-tab clobber and preserving drafts across sign-out), removed empty post-send residuals from the 100-entry LRU cap, and made `NewThreadDraft` launches receipt-idempotent across disconnects, timeouts, reloads, and edited retries without spawning duplicate agents.
+- **Cockpit races, error feedback, and UI stability:** Scoped `/clear` (`freshContext`) per thread in memory, gave `<Timeline>` and `<Composer>` distinct sibling keys to prevent React 19 per-frame Timeline remounts, deduplicated in-flight `initialize()` with `storeEpoch` guards, added a 5-second `AbortController` timeout on reconnect session probes, made board operator-note clearing atomic, prevented duplicate `NeedsYouTray` fetches and missed `CouncilCompare` terminal reports, honored stale HTTP `401`s on history loaders, shared invalid-cursor recovery across active and inspected history, and routed rejected Stop/Fork/Settle/mode commands to the error banner.
+- **Data-loss prevention and atomic dev DB migration:** Guarded paused Git operations (attached and detached HEAD) and locked worktrees before `git clean -ffdx` in storage cleanup, preserved hook edits and advanced/checked-out branches when worktree creation is cancelled (plus `:/` revision-search handling), and rewrote `migrate-dev-db.ts` to hold ownership and exclusive SQLite locks through integrity-checked atomic POSIX replacement.
+- **Staged updates, drain recovery, and SQLite orchestration:** Prevented self-SIGTERM drain rollbacks during staged handoff, moved backup `PRAGMA integrity_check` off the lock-heartbeat thread before stopping the service, bumped migration readiness timeout to 10 minutes (`TimeoutStartSec=630s` in `install-user-service.sh`) with fast rollback on failed starts, added startup reconciliation for drain-held queued runs outside the drain fence, rejected SQLite migration history gaps, cleared stale `RunLedger` rows on rewind, validated both `threadId` and `commandType` on command receipt replay, and prevented `doctor --dry-run` from creating directories or claiming "Nothing to repair" against an active WAL.
+- **Codex worker pilot, GitHub auth, and provider protocols:** Drained worker event queues on app-server exit and allowed post-exit `attach`/`read`/`ack` through the final sequence, switched `Journal.replay` to O(limit), keyed worker MCP write claims by proxy-verified SHA-256 JSON-RPC invocation IDs with terminal/recovery cleanup and worker protocol v2 fencing, made GitHub App token refresh atomic under the settings lock, propagated `ServerSettingsError` instead of falling back to ambient `GH_TOKEN`/`gh`, handled truncated 1,000-repo GitHub App installations and failed legacy secret migrations safely, fixed ACP lazy line routing and terminal pump cleanup, ignored omitted stdin in `ProcessRunner`, closed Codex raw-protocol queues on EOF, fixed Codex/Claude/ACP steered token-usage accounting, fixed cancellation cleanup in `ManagedProjectFolders` and `IssueTrackerConnections`, normalized Windows nested checkout/worktree paths, fixed WebSocket provider-status subscription ordering, and disposed `bootstrap.ts` readline streams on all exits.
+- **CI suite repairs and release gating:** Fixed all five failing CI suites (offline dependency staging via shared `scripts/lib/stage-runtime-deps.ts`, MCP tool presentations, `OrchestratorMcpToolkit` mock, `setup-worktree` offline fixture, and headless Chrome per-command CDP timeouts), gated `release.yml` on verified `main` CI runs for `HEAD^{commit}`, removed duplicate `v*` tag CI runs, rebalanced all 359 server test files across 4 shards, and switched `smoke-installed-artifact.ts` to independent offline staged runtime dependencies.
+
+### Changed
+
+- **Desktop runtime efficiency and server cleanup:** Connected desktop sessions no longer spawn periodic Node readiness subprocesses, `CodexDriver` prepares ordinary shadow homes once per driver creation, read-only `IssueTrackerBindings` and `DatabaseStorage` queries route through `NodeSqliteClient.readOnly`, `Send`/`Queue`/`Steer` share one dispatch builder in Cockpit, and unreachable legacy provider-history migration code was removed from `serverSettings.ts`.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added
@@ -111,7 +133,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/TokenBrice/hobotnica/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/TokenBrice/hobotnica/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/TokenBrice/hobotnica/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/TokenBrice/hobotnica/compare/v0.1.1...v0.1.2
