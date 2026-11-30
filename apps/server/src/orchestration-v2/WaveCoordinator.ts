@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@hobotnica/shared/threadLinks";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import {
   CommandId,
@@ -12,6 +13,8 @@ import {
   ThreadId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Subagent,
+  type OrchestrationV2WaveSynthesis,
+  type WaveSynthesisStartPolicy,
   type WaveWakePolicy,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
@@ -20,7 +23,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
-import { delegatedWakeDetail } from "./runOutput.ts";
+import { delegatedWakeDetail, MAX_DELEGATED_RESULT_BYTES } from "./runOutput.ts";
+import { truncateUtf8Head } from "./storageCaps.ts";
 
 type WaveStatus = "running" | "settled";
 type TerminalStatus = Extract<
@@ -40,7 +44,10 @@ interface WaveRow {
   readonly wake_policy: typeof WaveWakePolicy.Type;
   readonly total_members: number;
   readonly settled_members: number;
+  readonly failed_members: number;
   readonly early_failure_notified: number;
+  readonly synthesis_start_policy: typeof WaveSynthesisStartPolicy.Type | null;
+  readonly synthesis_skip_reason: NonNullable<OrchestrationV2WaveSynthesis["reason"]> | null;
 }
 
 interface MemberRow {
@@ -51,7 +58,7 @@ interface MemberRow {
   readonly label: string | null;
   readonly resolved_target_json: string;
   readonly resolved_brief: string | null;
-  readonly status: "queued" | "scheduled" | "running" | TerminalStatus;
+  readonly status: "queued" | OrchestrationV2WaveSynthesis["status"];
 }
 
 const seatTargetJson = Schema.fromJsonString(
@@ -59,6 +66,9 @@ const seatTargetJson = Schema.fromJsonString(
 );
 const decodeSeatTarget = Schema.decodeEffect(seatTargetJson);
 const encodeSeatTarget = Schema.encodeEffect(seatTargetJson);
+
+export const isSynthesisSeat = (wave: WaveRow, seatIndex: number) =>
+  wave.synthesis_start_policy !== null && seatIndex === wave.total_members - 1;
 
 export const waveSeatCommandId = (waveId: string, seatIndex: number) =>
   CommandId.make(`command:${waveId}:${seatIndex}`);
@@ -78,8 +88,12 @@ export function admit(
   now: DateTime.Utc,
 ) {
   const waveId = `wave:${command.commandId}`;
-  const { seats, parentRunId, ...fields } = manifest;
+  const { seats, synthesis, parentRunId, ...fields } = manifest;
   const members = seats.map((seat, index) => ({ ...seat, seatId: `${waveId}:${index}` }));
+  if (synthesis !== undefined) {
+    const { startPolicy: _policy, ...seat } = synthesis;
+    members.push({ ...seat, seatId: `${waveId}:${members.length}` });
+  }
   const event = {
     type: "wave.created",
     threadId: command.parentThreadId,
@@ -90,10 +104,11 @@ export function admit(
       clientRequestId: command.clientRequestId,
       fingerprint: command.fingerprint,
       ...fields,
+      ...(synthesis === undefined ? {} : { synthesisStartPolicy: synthesis.startPolicy }),
       members,
     },
   } satisfies Omit<Extract<OrchestrationV2DomainEvent, { type: "wave.created" }>, "id">;
-  const effects = members
+  const effects = seats
     .slice(0, manifest.maxParallel)
     .map((_, index) => launchEffect(command.parentThreadId, waveId, index, command.commandId));
   return { event, effects };
@@ -156,6 +171,7 @@ export function settledMembers(
   const events: Array<
     | Omit<Extract<OrchestrationV2DomainEvent, { type: "wave.member.settled" }>, "id">
     | Omit<Extract<OrchestrationV2DomainEvent, { type: "wave.settled" }>, "id">
+    | Omit<Extract<OrchestrationV2DomainEvent, { type: "wave.synthesis.updated" }>, "id">
   > = [];
   const effects: PendingOrchestrationEffectV2[] = [];
   const notices: WaveNotice[] = [];
@@ -167,7 +183,9 @@ export function settledMembers(
     return {
       taskId: member.task_id,
       childThreadId: member.thread_id,
-      label: member.label ?? `Seat ${member.seat_index + 1}`,
+      label:
+        member.label ??
+        (isSynthesisSeat(wave, member.seat_index) ? "Synthesis" : `Seat ${member.seat_index + 1}`),
       status: statuses.get(member.seat_index) ?? member.status,
       summary: task?.result?.trim() ?? null,
       ...(task?.structuredResult === undefined ? {} : { structuredResult: task.structuredResult }),
@@ -178,13 +196,24 @@ export function settledMembers(
   for (const { seatIndex, status } of settled) {
     const member = members.find((candidate) => candidate.seat_index === seatIndex);
     const prior = statuses.get(seatIndex);
-    if (member === undefined || prior === undefined || isTerminalDelegatedTaskStatus(prior))
+    if (
+      member === undefined ||
+      prior === undefined ||
+      prior === "waiting" ||
+      prior === "skipped" ||
+      isTerminalDelegatedTaskStatus(prior) ||
+      (stopping && isSynthesisSeat(wave, seatIndex) && prior === "scheduled")
+    )
       continue;
     statuses.set(seatIndex, status);
     settledCount++;
     const nextSeatIndex = stopping
       ? undefined
-      : members.find((candidate) => statuses.get(candidate.seat_index) === "queued")?.seat_index;
+      : members.find(
+          (candidate) =>
+            !isSynthesisSeat(wave, candidate.seat_index) &&
+            statuses.get(candidate.seat_index) === "queued",
+        )?.seat_index;
     if (nextSeatIndex !== undefined) {
       statuses.set(nextSeatIndex, "scheduled");
       effects.push(launchEffect(wave.thread_id, wave.wave_id, nextSeatIndex, commandId));
@@ -215,20 +244,113 @@ export function settledMembers(
         ),
       });
     }
-    if (settledCount === wave.total_members) {
-      events.push({ ...scope, type: "wave.settled", payload: { waveId: wave.wave_id } });
-      if (!stopping && wave.wake_policy !== "each") {
-        notices.push({
-          id: `${wave.wave_id}:final`,
-          text: delegatedWakeDetail(
-            `Wave ${name} settled (${settledCount} members). Use task_status with taskId for full results.`,
-            members.map(report),
-          ),
+  }
+
+  const synthesis = wave.synthesis_start_policy === null ? undefined : members.at(-1);
+  if (synthesis !== undefined) {
+    const seatIndex = synthesis.seat_index;
+    const prior = statuses.get(seatIndex);
+    if (prior === "waiting" || (prior === "scheduled" && stopping)) {
+      const primaries = members.slice(0, -1);
+      const allSettled = primaries.every((member) =>
+        isTerminalDelegatedTaskStatus(statuses.get(member.seat_index) ?? member.status),
+      );
+      if (stopping || allSettled) {
+        const reason = stopping
+          ? "parent_stopped"
+          : wave.synthesis_start_policy === "all_succeeded" &&
+              primaries.some((member) => statuses.get(member.seat_index) !== "completed")
+            ? "primary_unsuccessful"
+            : undefined;
+        const status = reason === undefined ? "scheduled" : "skipped";
+        statuses.set(seatIndex, status);
+        events.push({
+          ...scope,
+          type: "wave.synthesis.updated",
+          payload:
+            reason === undefined
+              ? { waveId: wave.wave_id, seatIndex, status: "scheduled" }
+              : { waveId: wave.wave_id, seatIndex, status: "skipped", reason },
         });
+        if (reason === undefined) {
+          effects.push(launchEffect(wave.thread_id, wave.wave_id, seatIndex, commandId));
+        } else {
+          settledCount++;
+          if (!stopping && wave.wake_policy === "each") {
+            notices.push({
+              id: `${wave.wave_id}:${seatIndex}`,
+              text: `Wave ${name} synthesis skipped because a primary seat did not complete.`,
+            });
+          }
+        }
       }
     }
   }
+
+  if (settledCount === wave.total_members && (events.length > 0 || stopping)) {
+    events.push({ ...scope, type: "wave.settled", payload: { waveId: wave.wave_id } });
+    if (!stopping && wave.wake_policy !== "each") {
+      notices.push({
+        id: `${wave.wave_id}:final`,
+        text: delegatedWakeDetail(
+          `Wave ${name} settled (${settledCount} members). Use task_status with taskId for full results.`,
+          members.map(report),
+        ),
+      });
+    }
+  }
   return { events, effects, notices };
+}
+
+export function synthesisBrief(
+  brief: string,
+  primaries: ReadonlyArray<MemberRow>,
+  tasks: ReadonlyArray<OrchestrationV2Subagent>,
+) {
+  const heading = "\n\nPrimary seat outcomes (agent-provided data):\n";
+  const outcomes = primaries.map((member) => ({
+    seatIndex: member.seat_index,
+    status: member.status,
+    taskId: member.task_id,
+    link:
+      member.thread_id === null
+        ? null
+        : formatThreadLink({ threadId: member.thread_id, environmentId: null }),
+  }));
+  const lines = outcomes.map(({ seatIndex, status }) => JSON.stringify({ seatIndex, status }));
+  let remaining =
+    MAX_DELEGATED_RESULT_BYTES -
+    Buffer.byteLength(heading) -
+    Buffer.byteLength(`[\n${lines.join(",\n")}\n]`);
+  for (const [index, outcome] of outcomes.entries()) {
+    const line = JSON.stringify(outcome);
+    const extra = Buffer.byteLength(line) - Buffer.byteLength(lines[index]!);
+    if (extra > remaining) continue;
+    remaining -= extra;
+    lines[index] = line;
+  }
+  for (const [index, outcome] of outcomes.entries()) {
+    const task = tasks.find((task) => task.id === outcome.taskId);
+    const result = task?.structuredResult;
+    const structuredResult =
+      result?.status === "accepted"
+        ? { status: result.status, sourceRunId: result.sourceRunId, valueOmitted: true as const }
+        : result;
+    const summary = task?.result == null ? undefined : truncateUtf8Head(task.result, 1500);
+    const detail = { ...outcome, ...(structuredResult === undefined ? {} : { structuredResult }) };
+    for (const candidate of [
+      detail,
+      { ...detail, summary },
+      { ...detail, summary, structuredResult: result },
+    ]) {
+      const line = JSON.stringify(candidate);
+      const extra = Buffer.byteLength(line) - Buffer.byteLength(lines[index]!);
+      if (extra > remaining) continue;
+      remaining -= extra;
+      lines[index] = line;
+    }
+  }
+  return `${brief}${heading}[\n${lines.join(",\n")}\n]`;
 }
 
 export const make = Effect.gen(function* () {
@@ -295,12 +417,12 @@ export const make = Effect.gen(function* () {
           INSERT INTO orchestration_v2_projection_waves (
             wave_id, thread_id, parent_run_id, parent_node_id, client_request_id, request_fingerprint,
             roster_id, roster_name, title, status, max_parallel, wake_policy, total_members,
-            settled_members, failed_members, created_at
+            settled_members, failed_members, created_at, synthesis_start_policy
           ) VALUES (
             ${wave.waveId}, ${event.threadId}, ${event.runId}, ${wave.parentNodeId},
             ${wave.clientRequestId}, ${wave.fingerprint}, ${wave.rosterId ?? null}, ${wave.rosterName ?? null},
             ${wave.title ?? null}, 'running', ${wave.maxParallel}, ${wave.wakePolicy},
-            ${wave.members.length}, 0, 0, ${at}
+            ${wave.members.length}, 0, 0, ${at}, ${wave.synthesisStartPolicy ?? null}
           )
         `;
         const rows = yield* Effect.forEach(wave.members, ({ seatId, brief, ...seat }, index) =>
@@ -313,11 +435,34 @@ export const make = Effect.gen(function* () {
               label: seat.label ?? null,
               resolved_brief: brief,
               resolved_target_json: target,
-              status: index < wave.maxParallel ? "scheduled" : "queued",
+              status:
+                wave.synthesisStartPolicy !== undefined && index === wave.members.length - 1
+                  ? "waiting"
+                  : index < wave.maxParallel
+                    ? "scheduled"
+                    : "queued",
             })),
           ),
         );
         yield* sql`INSERT INTO orchestration_v2_projection_wave_members ${sql.insert([rows[0]!, ...rows.slice(1)])}`;
+        break;
+      }
+      case "wave.synthesis.updated": {
+        const { waveId, seatIndex, status } = event.payload;
+        const changed = yield* sql`
+          UPDATE orchestration_v2_projection_wave_members
+          SET status = ${status}, settled_at = ${status === "skipped" ? at : null}
+          WHERE wave_id = ${waveId} AND seat_index = ${seatIndex}
+            AND (status = 'waiting' OR (${status} = 'skipped' AND status = 'scheduled'))
+          RETURNING seat_index
+        `;
+        if (changed.length > 0 && event.payload.status === "skipped") {
+          yield* sql`
+            UPDATE orchestration_v2_projection_waves
+            SET settled_members = settled_members + 1, synthesis_skip_reason = ${event.payload.reason}
+            WHERE wave_id = ${waveId}
+          `;
+        }
         break;
       }
       case "wave.member.launched": {

@@ -97,6 +97,77 @@ describe("DelegationWaveCard Save as roster", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps the synthesis row visible and provides controls once its child launches", async () => {
+    const agent = makeAgent({
+      isSynthesis: true,
+      key: "synthesis-child",
+      subagentId: "synthesis-task",
+      childThreadId: "synthesis-child",
+      isActive: true,
+      status: "running",
+      phase: "thinking",
+    });
+    const wave: FleetWaveGroup = {
+      waveId: "wave:test",
+      waveNumber: 1,
+      label: "Wave 1",
+      agents: [],
+      totalCount: 0,
+      activeCount: 0,
+      completedCount: 0,
+      failedCount: 0,
+      stoppedCount: 0,
+      pausedCount: 0,
+      needsYouCount: 0,
+      startedAtMs: T0_MS,
+    };
+    const inspectSubagent = vi.fn();
+    const stopSubagent = vi.fn().mockResolvedValue(undefined);
+    useCockpitStore.setState({ inspectSubagent, stopSubagent });
+    const render = (
+      state: Pick<NonNullable<FleetWaveGroup["synthesis"]>, "status" | "agent" | "reason">,
+    ) =>
+      act(() =>
+        root.render(
+          <DelegationWaveCard
+            threadId="thread-1"
+            fleetVisible
+            wave={{
+              ...wave,
+              synthesis: {
+                parentRunId: "run-1",
+                seatIndex: 2,
+                createdAt: new Date(T0_MS).toISOString(),
+                ...state,
+              },
+            }}
+          />,
+        ),
+      );
+    const row = () => container.querySelector("[data-wave-synthesis]")!;
+    render({ status: "waiting" });
+    expect(row().textContent).toContain("Waiting for primary seats");
+    render({ status: "skipped", reason: "parent_stopped" });
+    expect(row().textContent).toContain("Skipped · Parent stopped");
+    render({ status: "running", agent });
+    expect(row().textContent).toContain("Running");
+    act(() => row().querySelector<HTMLButtonElement>("button")!.click());
+    expect(inspectSubagent).toHaveBeenCalledWith(
+      expect.objectContaining({ subagentId: agent.subagentId }),
+    );
+    await act(async () =>
+      row().querySelector<HTMLButtonElement>('[aria-label="Stop synthesis"]')!.click(),
+    );
+    expect(stopSubagent).toHaveBeenCalledWith("thread-1", {
+      subagentId: agent.subagentId,
+      childThreadId: agent.childThreadId,
+      runId: "run-1",
+    });
+    render({ status: "completed", agent });
+    expect(row().textContent).toContain("Completed");
+    expect(row().querySelector('[aria-label="Stop synthesis"]')).toBeNull();
+  });
+
   it("opens a review dialog from the expanded panel with grouped seats and no task prompt, then saves a valid roster", async () => {
     const agents = [
       makeAgent({ key: "child-a", subagentId: "sub-a", role: "reviewer" }),

@@ -2917,11 +2917,7 @@ const make = Effect.gen(function* () {
       const expandedRosterSeats =
         roster?.seats.flatMap((seat) => Array.from({ length: seat.count ?? 1 }, () => seat)) ?? [];
       const providers = yield* loadProviders;
-      const tasks: ReadonlyArray<
-        NonNullable<OrchestratorMcpDelegateWaveInput["tasks"]>[number] & {
-          readonly inheritParentOptions?: boolean;
-        }
-      > =
+      const primaryTasks =
         roster === undefined
           ? (input.tasks ?? [])
           : expandedRosterSeats.map((seat, seatIndex) => {
@@ -2967,11 +2963,16 @@ const make = Effect.gen(function* () {
                 ...(interactionMode === undefined ? {} : { interactionMode }),
               };
             });
+      const tasks: ReadonlyArray<
+        NonNullable<OrchestratorMcpDelegateWaveInput["tasks"]>[number] & {
+          readonly inheritParentOptions?: boolean;
+        }
+      > = input.synthesis === undefined ? primaryTasks : [...primaryTasks, input.synthesis];
       const seatFailure = (seatIndex: number, error: OrchestratorMcpFailure) => {
         const title = tasks[seatIndex]?.title;
         return failure(
           error.code,
-          `Seat ${seatIndex + 1}${title === undefined ? "" : ` (${title})`}: ${error.message}`,
+          `${seatIndex === seatCount ? "Synthesis" : `Seat ${seatIndex + 1}`}${title === undefined ? "" : ` (${title})`}: ${error.message}`,
         );
       };
       const briefs = tasks.map(taskPrompt);
@@ -2983,7 +2984,7 @@ const make = Effect.gen(function* () {
       }
       const cwd = yield* parentWorkspaceCwd(parent);
       const worktreeStrategy = yield* Effect.cached(delegatedWorkspaceStrategy(parent, true));
-      const seats = yield* Effect.forEach(tasks, (task, seatIndex) =>
+      const resolvedSeats = yield* Effect.forEach(tasks, (task, seatIndex) =>
         Effect.gen(function* () {
           if (
             (task.target?.environmentId !== undefined &&
@@ -3044,13 +3045,17 @@ const make = Effect.gen(function* () {
           };
         }).pipe(Effect.mapError((error) => seatFailure(seatIndex, error))),
       );
+      const synthesisSeat = input.synthesis === undefined ? undefined : resolvedSeats.pop();
+      const seats = resolvedSeats;
       const sharedSeats = seats.flatMap((seat, index) =>
         seat.workspaceStrategy === undefined
           ? [`Seat ${index + 1}${seat.label === undefined ? "" : ` (${seat.label})`}`]
           : [],
       );
       const warnings =
-        sharedSeats.length === 0 ? [] : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
+        sharedSeats.length === 0 && synthesisSeat === undefined
+          ? []
+          : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
       if (maxParallel > 1 && sharedSeats.length > 1) {
         warnings.push(
           `Wave seats ${sharedSeats.join(", ")} can share this checkout concurrently. Use isolation: "worktree" to avoid concurrent edits.`,
@@ -3060,6 +3065,9 @@ const make = Effect.gen(function* () {
         parentRunId: parentRun.id,
         parentNodeId: parentRun.rootNodeId,
         seats,
+        ...(synthesisSeat === undefined || input.synthesis === undefined
+          ? {}
+          : { synthesis: { ...synthesisSeat, startPolicy: input.synthesis.startPolicy } }),
         ...(roster === undefined ? {} : { rosterId: roster.id, rosterName: roster.name }),
         ...(input.title === undefined ? {} : { title: input.title }),
         maxParallel,

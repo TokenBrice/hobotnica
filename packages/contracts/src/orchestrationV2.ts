@@ -1,4 +1,4 @@
-import { WaveWakePolicy } from "./settings.ts";
+import { WaveSynthesisStartPolicy, WaveWakePolicy } from "./settings.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
@@ -2169,6 +2169,23 @@ export const OrchestrationV2WaveSeat = Schema.Struct({
 });
 export type OrchestrationV2WaveSeat = typeof OrchestrationV2WaveSeat.Type;
 
+const WaveMemberOutcome = Schema.Literals(["completed", "failed", "cancelled", "interrupted"]);
+const WaveSynthesisSkipReason = Schema.Literals(["primary_unsuccessful", "parent_stopped"]);
+
+export const OrchestrationV2WaveSynthesis = Schema.Struct({
+  parentRunId: RunId,
+  seatIndex: NonNegativeInt,
+  createdAt: IsoDateTime,
+  title: Schema.optionalKey(Schema.String),
+  status: Schema.Union([
+    Schema.Literals(["waiting", "scheduled", "running", "skipped"]),
+    WaveMemberOutcome,
+  ]),
+  reason: Schema.optionalKey(WaveSynthesisSkipReason),
+  taskId: Schema.optionalKey(NodeId),
+});
+export type OrchestrationV2WaveSynthesis = typeof OrchestrationV2WaveSynthesis.Type;
+
 const WaveCreatedPayload = Schema.Struct({
   waveId: Schema.String,
   clientRequestId: TrimmedNonEmptyString,
@@ -2179,14 +2196,28 @@ const WaveCreatedPayload = Schema.Struct({
   maxParallel: PositiveInt,
   wakePolicy: WaveWakePolicy,
   parentNodeId: NodeId,
+  synthesisStartPolicy: Schema.optionalKey(WaveSynthesisStartPolicy),
   members: Schema.Array(
     Schema.Struct({ ...OrchestrationV2WaveSeat.fields, seatId: Schema.String }),
-  ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(21)),
 });
 export type OrchestrationV2WaveCreated = typeof WaveCreatedPayload.Type;
 
 const waveEventPayloads = {
   "wave.created": WaveCreatedPayload,
+  "wave.synthesis.updated": Schema.Union([
+    Schema.Struct({
+      waveId: Schema.String,
+      seatIndex: NonNegativeInt,
+      status: Schema.Literal("scheduled"),
+    }),
+    Schema.Struct({
+      waveId: Schema.String,
+      seatIndex: NonNegativeInt,
+      status: Schema.Literal("skipped"),
+      reason: WaveSynthesisSkipReason,
+    }),
+  ]),
   "wave.member.launched": Schema.Struct({
     waveId: Schema.String,
     seatIndex: NonNegativeInt,
@@ -2196,7 +2227,7 @@ const waveEventPayloads = {
   "wave.member.settled": Schema.Struct({
     waveId: Schema.String,
     seatIndex: NonNegativeInt,
-    status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
+    status: WaveMemberOutcome,
     nextSeatIndex: Schema.optional(NonNegativeInt),
     earlyFailureNotified: Schema.optional(Schema.Literal(true)),
   }),
@@ -2220,6 +2251,11 @@ export const OrchestrationV2DomainEvent = Schema.Union([
     type: Schema.Literal("wave.created"),
     runId: RunId,
     payload: waveEventPayloads["wave.created"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("wave.synthesis.updated"),
+    payload: waveEventPayloads["wave.synthesis.updated"],
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
@@ -2402,6 +2438,7 @@ export type RunLedgerRollup = typeof RunLedgerRollup.Type;
 export const OrchestrationV2ThreadProjection = Schema.Struct({
   runLedger: Schema.optionalKey(RunLedgerRollup),
   waveRunLedgers: Schema.optionalKey(Schema.Record(Schema.String, RunLedgerRollup)),
+  waveSynthesis: Schema.optionalKey(Schema.Record(Schema.String, OrchestrationV2WaveSynthesis)),
   thread: OrchestrationV2AppThread,
   runs: Schema.Array(OrchestrationV2Run),
   attempts: Schema.Array(OrchestrationV2RunAttempt),
@@ -3223,6 +3260,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
     type: Schema.Literal("wave.created"),
     runId: RunId,
     payload: waveEventPayloads["wave.created"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("wave.synthesis.updated"),
+    payload: waveEventPayloads["wave.synthesis.updated"],
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
@@ -4076,6 +4118,12 @@ const OrchestrationV2InternalCommand = Schema.Union([
         title: Schema.optional(TrimmedNonEmptyString),
         maxParallel: PositiveInt,
         wakePolicy: WaveWakePolicy,
+        synthesis: Schema.optionalKey(
+          Schema.Struct({
+            ...OrchestrationV2WaveSeat.fields,
+            startPolicy: WaveSynthesisStartPolicy,
+          }),
+        ),
         seats: Schema.Array(OrchestrationV2WaveSeat).check(
           Schema.isMinLength(1),
           Schema.isMaxLength(20),

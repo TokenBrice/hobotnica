@@ -153,6 +153,11 @@ it.effect("agent context stays within the committed budget", () =>
       codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
       mcpToolListJsonBytes: utf8Bytes(JSON.stringify(advertisedTools)),
     };
+    const wave = advertisedTools.find((tool) => tool.name === "delegate_wave");
+    expect(wave).toBeDefined();
+    expect(
+      JSON.stringify(wave?.inputSchema.properties?.synthesis).match(/WaveTaskTarget/g),
+    ).toHaveLength(1);
     const verifyGate = advertisedTools.find((tool) => tool.name === "hobotnica_verify_gate");
     expect(verifyGate).toBeDefined();
     expect(utf8Bytes(JSON.stringify(verifyGate))).toBeLessThanOrEqual(620);

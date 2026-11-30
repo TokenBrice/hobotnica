@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { DelegatedTaskPause } from "./subagentTelemetry.ts";
-import { WaveWakePolicy } from "./settings.ts";
+import { WaveSynthesisStartPolicy, WaveWakePolicy } from "./settings.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
@@ -225,7 +225,7 @@ const WaveTaskTarget = Schema.Struct({
   options: Schema.optional(OrchestratorMcpTargetOptions),
   environmentId: Schema.optional(EnvironmentId),
   projectId: Schema.optional(ProjectId),
-});
+}).annotate({ identifier: "WaveTaskTarget" });
 
 const WaveTask = Schema.Struct({
   outputSchema: DelegateOutputSchema,
@@ -249,6 +249,15 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
   ),
   tasks: Schema.optional(
     Schema.Array(WaveTask).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  ),
+  synthesis: Schema.optionalKey(
+    Schema.Struct({
+      task: OrchestratorMcpPrompt,
+      title: Schema.optional(OrchestratorMcpTitle),
+      target: Schema.optional(WaveTaskTarget),
+      startPolicy: WaveSynthesisStartPolicy,
+      outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+    }).annotate({ description: "One synthesis task after the primary seats settle." }),
   ),
   maxParallel: Schema.optional(PositiveInt),
   wakePolicy: Schema.optional(WaveWakePolicy),

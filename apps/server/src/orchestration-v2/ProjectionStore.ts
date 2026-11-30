@@ -57,6 +57,7 @@ import type {
   OrchestrationV2ShellThreadStatus,
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2WaveSynthesis,
   OrchestrationV2TurnItem,
   GuestShareId,
   ProviderThreadId,
@@ -1071,6 +1072,7 @@ export function applyToProjection(
 
   switch (event.type) {
     case "wave.created":
+    case "wave.synthesis.updated":
     case "wave.member.launched":
     case "wave.member.settled":
     case "wave.settled":
@@ -7795,6 +7797,46 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
     );
 
+    const readWaveSynthesis = Effect.fn("ProjectionStore.readWaveSynthesis")(function* (
+      threadId: ThreadId,
+    ) {
+      const rows = yield* sql<{
+        wave_id: string;
+        parent_run_id: OrchestrationV2WaveSynthesis["parentRunId"];
+        created_at: string;
+        title: string | null;
+        seat_index: number;
+        status: OrchestrationV2WaveSynthesis["status"];
+        task_id: OrchestrationV2WaveSynthesis["taskId"] | null;
+        reason: OrchestrationV2WaveSynthesis["reason"] | null;
+      }>`
+        SELECT wave.wave_id, wave.parent_run_id, wave.created_at,
+          COALESCE(wave.title, wave.roster_name) AS title, member.seat_index,
+          member.status, member.task_id, wave.synthesis_skip_reason AS reason
+        FROM orchestration_v2_projection_waves AS wave
+        JOIN orchestration_v2_projection_wave_members AS member
+          ON member.wave_id = wave.wave_id AND member.seat_index = wave.total_members - 1
+        WHERE wave.thread_id = ${threadId} AND wave.synthesis_start_policy IS NOT NULL
+      `;
+      if (rows.length === 0) return {};
+      return {
+        waveSynthesis: Object.fromEntries(
+          rows.map((row) => [
+            row.wave_id,
+            {
+              parentRunId: row.parent_run_id,
+              seatIndex: row.seat_index,
+              createdAt: row.created_at,
+              status: row.status,
+              ...(row.title == null ? {} : { title: row.title }),
+              ...(row.task_id == null ? {} : { taskId: row.task_id }),
+              ...(row.reason == null ? {} : { reason: row.reason }),
+            } satisfies OrchestrationV2WaveSynthesis,
+          ]),
+        ),
+      };
+    });
+
     const getThreadSnapshot: ProjectionStoreV2Shape["getThreadSnapshot"] = (threadId) =>
       sql
         .withTransaction(
@@ -7813,7 +7855,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             return {
               schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
               snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
-              projection: { ...projection, ...(yield* readRunLedger(sql, threadId)) },
+              projection: {
+                ...projection,
+                ...(yield* readRunLedger(sql, threadId)),
+                ...(yield* readWaveSynthesis(threadId)),
+              },
             };
           }),
         )
@@ -9241,6 +9287,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               projection: {
                 ...windowProjection,
                 ...(display ? yield* readRunLedger(sql, threadId) : {}),
+                ...(display ? yield* readWaveSynthesis(threadId) : {}),
               },
             };
           }),

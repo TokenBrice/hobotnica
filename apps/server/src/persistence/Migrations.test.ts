@@ -69,7 +69,7 @@ describe("runMigrations", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations({ toMigrationInclusive: 5 });
-      assert.deepEqual(yield* runMigrations(), [[6, "DrainState"]]);
+      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 6 }), [[6, "DrainState"]]);
       assert.deepEqual(yield* sql`SELECT * FROM server_drain_state`, [
         {
           id: 1,
@@ -83,6 +83,41 @@ describe("runMigrations", () => {
       ]);
       assert.isTrue(
         yield* sql`INSERT INTO server_drain_state (id) VALUES (2)`.pipe(Effect.isFailure),
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("upgrades a migration 006 database with a live wave", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 6 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_waves (
+          wave_id, thread_id, parent_run_id, parent_node_id, client_request_id, request_fingerprint,
+          status, max_parallel, wake_policy, total_members, settled_members, failed_members, created_at
+        ) VALUES ('legacy-wave', 'parent', 'run', 'node', 'request', 'hash',
+          'running', 1, 'all_settled', 1, 0, 0, '2026-01-01T00:00:00Z')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_wave_members (
+          wave_id, seat_index, seat_id, parent_thread_id, resolved_target_json, status
+        ) VALUES ('legacy-wave', 0, 'legacy-wave:0', 'parent', '{}', 'scheduled')
+      `;
+      assert.deepEqual(yield* runMigrations(), [[7, "WaveSynthesis"]]);
+      assert.deepEqual(
+        yield* sql`
+        SELECT wave.status, wave.synthesis_start_policy, wave.synthesis_skip_reason, member.status AS member_status
+        FROM orchestration_v2_projection_waves wave
+        JOIN orchestration_v2_projection_wave_members member USING (wave_id)
+      `,
+        [
+          {
+            status: "running",
+            synthesis_start_policy: null,
+            synthesis_skip_reason: null,
+            member_status: "scheduled",
+          },
+        ],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -110,6 +145,7 @@ describe("runMigrations", () => {
       assert.deepEqual(yield* runMigrations(), [
         [5, "RunLedger"],
         [6, "DrainState"],
+        [7, "WaveSynthesis"],
       ]);
       assert.deepEqual(
         yield* sql`
@@ -256,7 +292,7 @@ describe("runMigrations", () => {
         yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 5`;
         const gap = sql`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
         const before = yield* gap;
-        assert.lengthOf(before, 5);
+        assert.lengthOf(before, migrationManifest.length - 1);
         const gapError = yield* runMigrations().pipe(Effect.flip);
         assert.equal(gapError._tag, "MigrationError");
         assert.include(gapError.message, "6:DrainState (expected migration 5)");

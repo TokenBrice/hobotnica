@@ -158,6 +158,7 @@ const KNOWN_DOMAIN_EVENT_TYPES = {
   "subagent.updated": true,
   "delegated_task.paused": true,
   "wave.created": true,
+  "wave.synthesis.updated": true,
   "wave.member.launched": true,
   "wave.member.settled": true,
   "wave.settled": true,

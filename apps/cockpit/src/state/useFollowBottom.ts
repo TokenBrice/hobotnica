@@ -139,6 +139,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
   const lastContentSignatureRef = useRef("");
   const lastTopSignatureRef = useRef("");
   const heldAnchorRef = useRef<ScrollAnchor | null>(null);
+  const lastScrollAnchorRef = useRef<ScrollAnchor | null>(null);
   const lastProgrammaticScrollTopRef = useRef<number | null>(null);
   const showJumpLatestRef = useRef(false);
   const hasNewActivityRef = useRef(false);
@@ -200,13 +201,12 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
   );
 
   const reapplyHeldAnchor = useCallback(
-    (el: HTMLDivElement) => {
-      const anchor = heldAnchorRef.current;
+    (el: HTMLDivElement, anchor = heldAnchorRef.current) => {
       const content = contentRef.current;
       if (anchor === null || content === null) return false;
       const anchorEl = findAnchorElement(content, anchor.itemKey);
       if (anchorEl === null) {
-        heldAnchorRef.current = null;
+        if (anchor === heldAnchorRef.current) heldAnchorRef.current = null;
         return false;
       }
       const delta =
@@ -275,6 +275,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
         : undefined;
     if (restoredForScopeRef.current !== scopeKey || restore !== undefined) {
       restoredForScopeRef.current = scopeKey;
+      lastScrollAnchorRef.current = null;
       lastContentSignatureRef.current = contentSignature;
       lastTopSignatureRef.current = topSignature;
       heldAnchorRef.current = null;
@@ -314,16 +315,21 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       pinToBottom(el);
       return;
     }
-    if (!reapplyHeldAnchor(el) && topChanged) {
+    const pending = pendingPersistRef.current;
+    const capturedAnchor =
+      contentChanged && !topChanged
+        ? ((pending?.scopeKey === scopeKey ? pending.position.anchor : undefined) ??
+          lastScrollAnchorRef.current)
+        : null;
+    if (!reapplyHeldAnchor(el, heldAnchorRef.current ?? capturedAnchor) && topChanged) {
       writeScrollTop(el, state.scrollTop + Math.max(0, el.scrollHeight - state.lastScrollHeight));
       state.scrollTop = el.scrollTop;
-      const pending = pendingPersistRef.current;
-      if (pending !== null) {
-        pendingPersistRef.current = {
-          scopeKey: pending.scopeKey,
-          position: { ...pending.position, scrollTop: el.scrollTop },
-        };
-      }
+    }
+    if (pending?.scopeKey === scopeKey && pending.position.scrollTop !== el.scrollTop) {
+      pendingPersistRef.current = {
+        scopeKey,
+        position: { ...pending.position, scrollTop: el.scrollTop },
+      };
     }
     if (contentChanged && !topChanged && showJumpLatestRef.current) {
       syncNewActivityState(true);
@@ -450,11 +456,12 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     syncJumpLatestState(shouldShowJumpLatest);
     if (!shouldShowJumpLatest) syncNewActivityState(false);
 
+    const anchor =
+      nextFollowing || contentRef.current === null
+        ? undefined
+        : captureScrollAnchor(el, contentRef.current);
+    lastScrollAnchorRef.current = anchor ?? null;
     if (onPersistScrollRef.current) {
-      const anchor =
-        nextFollowing || contentRef.current === null
-          ? undefined
-          : captureScrollAnchor(el, contentRef.current);
       pendingPersistRef.current = {
         scopeKey,
         position: anchor
@@ -483,6 +490,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     const el = scrollerRef.current;
     if (!el) return;
     heldAnchorRef.current = null;
+    lastScrollAnchorRef.current = null;
     pinToBottom(el);
     syncJumpLatestState(false);
     syncNewActivityState(false);

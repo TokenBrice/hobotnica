@@ -167,6 +167,28 @@ const request = (
   },
 });
 
+const synthesisRequest = (
+  parent: Effect.Success<ReturnType<typeof seed>>,
+  wakePolicy: "all_settled" | "first_failure_or_all" | "each",
+  startPolicy: "all_succeeded" | "all_settled",
+  count = 2,
+) => {
+  const command = request(parent, "synthesis", wakePolicy, count, 1);
+  return {
+    ...command,
+    manifest: {
+      ...command.manifest,
+      synthesis: {
+        ...command.manifest.seats[0]!,
+        label: "Combine findings",
+        brief: "Summarize the primary results.",
+        startPolicy,
+        outputSchema: { type: "object" },
+      },
+    },
+  };
+};
+
 const launch = Effect.fn("WaveTest.launch")(function* (
   parentThreadId: ThreadId,
   waveId: string,
@@ -186,7 +208,7 @@ const launch = Effect.fn("WaveTest.launch")(function* (
 
 const finish = Effect.fn("WaveTest.finish")(function* (
   threadId: ThreadId,
-  status: "completed" | "interrupted" | "failed" = "completed",
+  status: "completed" | "interrupted" | "failed" | "cancelled" | "rolled_back" = "completed",
   recorded?: Deferred.Deferred<void>,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1690,6 +1712,312 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }),
   );
 
+  it.effect("admits 20 primary seats and keeps the 21st seat behind the barrier", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const parent = yield* seed("synthesis-capacity");
+      const request = synthesisRequest(parent, "all_settled", "all_settled", 20);
+      const { wave } = yield* orchestrator.dispatch({
+        ...request,
+        manifest: { ...request.manifest, maxParallel: 21 },
+      });
+      assert.equal(wave?.memberCount, 21);
+      assert.deepEqual(
+        (yield* sink.waves!.members(wave!.waveId)).map(({ status }) => status),
+        [...Array.from({ length: 20 }, () => "scheduled"), "waiting"],
+      );
+      assert.deepEqual((yield* orchestrator.dispatch(request)).wave, wave);
+    }),
+  );
+
+  it.effect.each([
+    { wakePolicy: "all_settled", startPolicy: "all_succeeded", outcome: "completed" },
+    { wakePolicy: "first_failure_or_all", startPolicy: "all_settled", outcome: "failed" },
+    { wakePolicy: "each", startPolicy: "all_succeeded", outcome: "cancelled" },
+    { wakePolicy: "each", startPolicy: "all_succeeded", outcome: "rolled_back" },
+    { wakePolicy: "each", startPolicy: "all_settled", outcome: "failed" },
+  ] as const)("settles serial synthesis with $wakePolicy, $startPolicy and $outcome", (scenario) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const parent = yield* seed(
+        `synthesis-${scenario.wakePolicy}-${scenario.outcome}-${scenario.startPolicy}`,
+      );
+      const command = synthesisRequest(parent, scenario.wakePolicy, scenario.startPolicy);
+      const { wave } = yield* orchestrator.dispatch({
+        ...command,
+        manifest: {
+          ...command.manifest,
+          seats: command.manifest.seats.map((seat) => ({
+            ...seat,
+            outputSchema: { type: "object" },
+          })),
+        },
+      });
+      const waveId = wave!.waveId;
+      assert.equal(wave?.memberCount, 3);
+      assert.deepEqual((yield* orchestrator.dispatch(command)).wave, wave);
+      const members = sink.waves!.members(waveId);
+      const getStatus = () => Effect.map(members, (rows) => rows.map(({ status }) => status));
+      const snapshot = () =>
+        Effect.map(
+          orchestrator.getThreadSnapshot(parent.threadId),
+          (snapshot) => snapshot.projection.waveSynthesis?.[waveId],
+        );
+      const getParentRun = orchestrator
+        .getThreadRecords(parent.threadId, ["runs"])
+        .pipe(Effect.map(({ runs }) => runs.find(({ id }) => id === parent.runId)!));
+      const synthEffect = outbox.get(`effect:${waveId}:seat:2`);
+      assert.deepEqual(yield* getStatus(), ["scheduled", "queued", "waiting"]);
+      assert.deepInclude(yield* snapshot(), {
+        status: "waiting",
+        parentRunId: parent.runId,
+        seatIndex: 2,
+      });
+      assert.isTrue(Option.isNone(yield* synthEffect));
+      const first = childId(yield* launch(parent.threadId, waveId, 0));
+      const accepted = { summary: "Primary finding" };
+      if (scenario.outcome === "completed") {
+        const { runs } = yield* orchestrator.getThreadRecords(first, ["runs"]);
+        yield* orchestrator.dispatch({
+          type: "run.output.submit",
+          commandId: CommandId.make("command:synthesis-primary-output"),
+          threadId: first,
+          runId: runs[0]!.id,
+          value: accepted,
+        });
+      }
+      yield* finish(first, scenario.outcome);
+      const outcome = scenario.outcome === "rolled_back" ? "interrupted" : scenario.outcome;
+      assert.deepEqual(yield* getStatus(), [outcome, "scheduled", "waiting"]);
+      assert.isEmpty((yield* launch(parent.threadId, waveId, 2)).storedEvents);
+      assert.isTrue(Option.isNone(yield* synthEffect));
+      const second = childId(yield* launch(parent.threadId, waveId, 1));
+      yield* finish(second);
+      const skipped = scenario.startPolicy === "all_succeeded" && outcome !== "completed";
+      if (skipped) {
+        assert.deepInclude(yield* snapshot(), {
+          status: "skipped",
+          reason: "primary_unsuccessful",
+        });
+        assert.isTrue(Option.isNone(yield* synthEffect));
+      } else {
+        assert.equal((yield* snapshot())?.status, "scheduled");
+        assert.deepEqual(Option.getOrThrow(yield* synthEffect).request, {
+          type: "wave.member.launch",
+          waveId,
+          seatIndex: 2,
+        });
+        assert.notInclude(
+          (yield* getParentRun).delegatedCompletion?.pendingWaveNotices?.map(({ id }) => id) ?? [],
+          `${waveId}:final`,
+        );
+        const synthesis = childId(yield* launch(parent.threadId, waveId, 2));
+        assert.isTrue((yield* launch(parent.threadId, waveId, 2)).replayed);
+        assert.equal((yield* snapshot())?.status, "running");
+        const { runs, messages } = yield* orchestrator.getThreadRecords(synthesis, [
+          "runs",
+          "messages",
+        ]);
+        assert.deepEqual(runs[0]?.outputSchema, command.manifest.synthesis.outputSchema);
+        const text = messages.find(({ role }) => role === "user")?.text ?? "";
+        assert.isTrue(text.startsWith(command.manifest.synthesis.brief));
+        assert.isAtMost(
+          Buffer.byteLength(text.slice(command.manifest.synthesis.brief.length)),
+          16_000,
+        );
+        const details = JSON.parse(text.slice(text.indexOf("[\n"))) as Array<{
+          seatIndex: number;
+          status: string;
+          link: string;
+          structuredResult: { status: string; value?: unknown };
+        }>;
+        assert.deepEqual(
+          details.map(({ seatIndex, status }) => [seatIndex, status]),
+          [
+            [0, outcome],
+            [1, "completed"],
+          ],
+        );
+        assert.include(details[0]?.link, first);
+        assert.include(details[1]?.link, second);
+        assert.equal(details[1]?.structuredResult.status, "missing");
+        if (outcome === "completed") {
+          assert.deepInclude(details[0]?.structuredResult, { status: "accepted", value: accepted });
+        }
+        yield* finish(synthesis);
+        assert.equal((yield* snapshot())?.status, "completed");
+      }
+      const durable = yield* sink.waves!.find(parent.threadId, { waveId });
+      assert.deepInclude(durable, {
+        status: "settled",
+        settled_members: 3,
+        failed_members: Number(outcome !== "completed"),
+      });
+      const expected =
+        scenario.wakePolicy === "each"
+          ? [0, 1, 2]
+          : scenario.wakePolicy === "first_failure_or_all"
+            ? [0, "final"]
+            : ["final"];
+      const cohort = (yield* getParentRun).delegatedCompletion;
+      assert.deepEqual(
+        [cohort?.delivery?.waveNotice, ...(cohort?.pendingWaveNotices ?? [])].map(
+          (notice) => notice?.id,
+        ),
+        expected.map((suffix) => `${waveId}:${suffix}`),
+      );
+      if (skipped) assert.include(cohort?.pendingWaveNotices?.at(-1)?.text, "synthesis skipped");
+    }),
+  );
+
+  it.effect("holds synthesis across task_resume until the resumed primary settles", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const parent = yield* seed("synthesis-pause");
+      const { wave } = yield* orchestrator.dispatch(
+        synthesisRequest(parent, "all_settled", "all_succeeded", 1),
+      );
+      const waveId = wave!.waveId;
+      const child = childId(yield* launch(parent.threadId, waveId, 0));
+      const source = yield* capRun(child, "Partial primary result");
+      const getTask = orchestrator
+        .getThreadRecords(parent.threadId, ["subagents"])
+        .pipe(Effect.map(({ subagents }) => subagents[0]!));
+      const paused = yield* getTask;
+      assert.equal(paused.workState, "paused");
+      assert.equal((yield* sink.waves!.members(waveId))[1]?.status, "waiting");
+      yield* OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
+        mcp.resumeTask(mcpScope(parent.threadId), {
+          taskId: paused.id,
+          expectedSourceRunId: source.id,
+          clientRequestId: "resume",
+        }),
+      ).pipe(Effect.provide(makeMcpLayer(orchestrator)));
+      assert.equal((yield* getTask).status, "running");
+      assert.equal((yield* sink.waves!.members(waveId))[1]?.status, "waiting");
+      yield* finish(child);
+      assert.equal((yield* sink.waves!.members(waveId))[1]?.status, "scheduled");
+    }),
+  );
+
+  it.effect("settles a paused primary when rollback removes its resumable run", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const parent = yield* seed("synthesis-rollback-pause");
+      const { wave } = yield* orchestrator.dispatch(
+        synthesisRequest(parent, "all_settled", "all_settled", 1),
+      );
+      const waveId = wave!.waveId;
+      const child = childId(yield* launch(parent.threadId, waveId, 0));
+      yield* capRun(child, "Partial primary result");
+      assert.equal((yield* sink.waves!.members(waveId))[1]?.status, "waiting");
+      yield* finish(child, "rolled_back");
+      assert.deepEqual(
+        (yield* sink.waves!.members(waveId)).map(({ status }) => status),
+        ["interrupted", "scheduled"],
+      );
+    }),
+  );
+
+  it.effect.each(["waiting", "leased", "running"] as const)(
+    "suppresses synthesis wakes when the parent stops with synthesis %s",
+    (phase) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const parent = yield* seed(`synthesis-stop-${phase}`);
+        const { wave } = yield* orchestrator.dispatch(
+          synthesisRequest(parent, "all_settled", "all_settled", 1),
+        );
+        const waveId = wave!.waveId;
+        const launchId = `effect:${waveId}:seat:1`;
+        let child: ThreadId | undefined;
+        if (phase !== "waiting") {
+          yield* finish(childId(yield* launch(parent.threadId, waveId, 0)));
+          if (phase === "running") child = childId(yield* launch(parent.threadId, waveId, 1));
+          else {
+            yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded' WHERE effect_id != ${launchId}`;
+            const leased = Option.getOrThrow(yield* outbox.claimNext({ workerId: "leased" }));
+            assert.equal(leased.id, launchId);
+          }
+        }
+        const commandId = CommandId.make(`command:synthesis-stop-${phase}`);
+        yield* orchestrator.dispatch({ type: "thread.stop", commandId, threadId: parent.threadId });
+        if (child === undefined) {
+          assert.isEmpty((yield* launch(parent.threadId, waveId, 1)).storedEvents);
+          if (phase === "leased")
+            assert.isTrue(yield* outbox.succeed({ effectId: launchId, workerId: "leased" }));
+          assert.deepInclude(yield* sink.waves!.find(parent.threadId, { waveId }), {
+            status: "settled",
+            synthesis_skip_reason: "parent_stopped",
+          });
+          assert.equal((yield* sink.waves!.members(waveId))[1]?.status, "skipped");
+        } else {
+          const stopEffect = `effect:${commandId}:delegated-tasks.stop`;
+          assert.isTrue(Option.isSome(yield* outbox.get(stopEffect)));
+          yield* ThreadManagementService.ThreadManagementService.use((threads) =>
+            threads.stopDelegatedTasks({ threadId: parent.threadId, commandId }),
+          ).pipe(
+            Effect.provide(
+              ThreadManagementService.layer.pipe(Layer.provide(CommandReceiptStore.layer)),
+            ),
+          );
+          const { turnItems } = yield* orchestrator.getThreadRecords(child, ["turnItems"]);
+          assert.isTrue(turnItems.some(({ type }) => type === "run_interrupt_request"));
+          yield* finish(child, "interrupted");
+          assert.equal((yield* sink.waves!.members(waveId))[1]?.status, "interrupted");
+        }
+        const { runs, messages } = yield* orchestrator.getThreadRecords(parent.threadId, [
+          "runs",
+          "messages",
+        ]);
+        assert.isUndefined(runs[0]?.delegatedCompletion?.delivery?.waveNotice);
+        assert.isFalse(
+          messages.some(
+            ({ delegatedCompletion }) => delegatedCompletion?.waveNoticeId !== undefined,
+          ),
+        );
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("requeues a lost synthesis lease and settles a rolled-back synthesis once", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const sql = yield* SqlClient.SqlClient;
+      const parent = yield* seed("synthesis-replay");
+      const { wave } = yield* orchestrator.dispatch(
+        synthesisRequest(parent, "all_settled", "all_settled", 1),
+      );
+      const waveId = wave!.waveId;
+      yield* finish(parent.threadId);
+      yield* finish(childId(yield* launch(parent.threadId, waveId, 0)));
+      const effectId = `effect:${waveId}:seat:1`;
+      yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'running', lease_owner = 'lost-worker' WHERE effect_id = ${effectId}`;
+      yield* recovery.recover;
+      assert.equal(Option.getOrThrow(yield* outbox.get(effectId)).status, "pending");
+      const child = childId(yield* launch(parent.threadId, waveId, 1));
+      assert.isTrue((yield* launch(parent.threadId, waveId, 1)).replayed);
+      yield* finish(child, "rolled_back");
+      yield* orchestrator.recoverDelegatedTask(child);
+      assert.deepInclude(yield* sink.waves!.find(parent.threadId, { waveId }), {
+        status: "settled",
+        settled_members: 2,
+        failed_members: 1,
+      });
+      assert.equal((yield* sink.waves!.members(waveId))[1]?.status, "interrupted");
+    }),
+  );
+
   it.effect(
     "admits six members once and only reserves a consolidated wake after the last one settles",
     () =>
@@ -2581,6 +2909,23 @@ it("validates the mutually exclusive wave inputs at the MCP schema boundary", ()
     2,
   );
   assert.throws(() => decode({ ...key, tasks: [{ task: "Review" }], maxAutoContinuations: 3 }));
+  const tasks = Array.from({ length: 20 }, () => ({ task: "Review" }));
+  assert.throws(() => decode({ ...key, tasks, synthesis: { task: "Summarize" } }));
+  assert.throws(() =>
+    decode({
+      ...key,
+      tasks: [...tasks, tasks[0]],
+      synthesis: { task: "Summarize", startPolicy: "all_settled" },
+    }),
+  );
+  assert.deepInclude(
+    decode({
+      ...key,
+      tasks,
+      synthesis: { task: "Summarize", startPolicy: "all_succeeded", target: { model: "gpt-5.4" } },
+    }).synthesis,
+    { startPolicy: "all_succeeded", task: "Summarize" },
+  );
 });
 
 it.effect(

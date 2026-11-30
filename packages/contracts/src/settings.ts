@@ -1336,6 +1336,7 @@ const UsageHistoryRetentionDays = Schema.Union([
   Schema.Literal("unlimited"),
 ]);
 
+export const WaveSynthesisStartPolicy = Schema.Literals(["all_succeeded", "all_settled"]);
 export const WaveWakePolicy = Schema.Literals(["all_settled", "first_failure_or_all", "each"]);
 
 export const TeamRosterSeat = Schema.Struct({

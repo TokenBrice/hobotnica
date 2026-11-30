@@ -7,6 +7,7 @@ import type {
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2SubagentTurnItem,
   WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2WaveSynthesis,
   WireOrchestrationV2ThreadShell,
   WireOrchestrationV2TurnItem,
   WireSubagentActivityPhase,
@@ -27,6 +28,7 @@ import { resolveProviderVisualMeta } from "./providerOptions.ts";
 export type FleetFilterMode = "active" | "all" | "failed" | "attention";
 
 export interface FleetAgentEntry {
+  readonly isSynthesis?: true;
   readonly key: string;
   readonly subagentId: string;
   readonly owningThreadId: string;
@@ -81,6 +83,7 @@ export interface FleetWaveGroup {
   readonly rosterName?: string;
   readonly waveNumber: number;
   readonly agents: ReadonlyArray<FleetAgentEntry>;
+  readonly synthesis?: WireOrchestrationV2WaveSynthesis & { readonly agent?: FleetAgentEntry };
   readonly totalCount: number;
   readonly activeCount: number;
   readonly completedCount: number;
@@ -302,7 +305,10 @@ interface FleetInputs {
 const MAX_FLEET_CACHE_THREADS = 64;
 const fleetByThread = new Map<
   string,
-  FleetInputs & { readonly agents: ReadonlyArray<FleetAgentEntry> }
+  FleetInputs & {
+    readonly agents: ReadonlyArray<FleetAgentEntry>;
+    readonly waveSynthesis: WireOrchestrationV2ThreadProjection["waveSynthesis"];
+  }
 >();
 type FleetBySummaries = WeakMap<FleetInputs["summaries"], ReadonlyArray<FleetAgentEntry>>;
 const fleetByVersion = new WeakMap<
@@ -356,12 +362,14 @@ export function selectFleetAgentsForThread(input: {
   const telemetry = selectThreadTelemetry(telemetryByKey, threadId);
   const subagents = projection?.subagents ?? EMPTY_FLEET_INPUT;
   const turnItems = projection === null ? EMPTY_FLEET_INPUT : collectSubagentTurnItems(projection);
+  const waveSynthesis = projection?.waveSynthesis;
   const previous = fleetByThread.get(threadId);
   let agents: ReadonlyArray<FleetAgentEntry>;
   if (
     previous !== undefined &&
     previous.summaries === summaries &&
     previous.subagents === subagents &&
+    previous.waveSynthesis === waveSynthesis &&
     shallow(previous.telemetry, telemetry) &&
     shallow(previous.turnItems, turnItems)
   ) {
@@ -369,7 +377,13 @@ export function selectFleetAgentsForThread(input: {
   } else {
     const previousByKey = new Map(previous?.agents.map((agent) => [agent.key, agent]));
     const next = deriveFleetAgents(threadId, { telemetry, summaries, subagents, turnItems }).map(
-      (agent) => {
+      (entry) => {
+        const synthesis = waveSynthesis?.[entry.waveId];
+        const agent: FleetAgentEntry =
+          synthesis !== undefined &&
+          (entry.subagentId === synthesis.taskId || entry.seatIndex === synthesis.seatIndex)
+            ? { ...entry, isSynthesis: true }
+            : entry;
         const existing = previousByKey.get(agent.key);
         if (existing === undefined) return agent;
         const nextAgent = shallow(existing.operatorPendingActions, agent.operatorPendingActions)
@@ -386,7 +400,14 @@ export function selectFleetAgentsForThread(input: {
           : next;
   }
   fleetByThread.delete(threadId);
-  fleetByThread.set(threadId, { telemetry, summaries, subagents, turnItems, agents });
+  fleetByThread.set(threadId, {
+    telemetry,
+    summaries,
+    subagents,
+    turnItems,
+    agents,
+    waveSynthesis,
+  });
   if (fleetByThread.size > MAX_FLEET_CACHE_THREADS)
     fleetByThread.delete(fleetByThread.keys().next().value!);
   cache.set(summaries, agents);
@@ -941,14 +962,18 @@ export function groupFleetAgentsByWave(
   agents: ReadonlyArray<FleetAgentEntry>,
   filter: FleetFilterMode = "all",
   threadsById?: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
+  waveSynthesis?: WireOrchestrationV2ThreadProjection["waveSynthesis"],
 ): ReadonlyArray<FleetWaveGroup> {
-  if (agents.length === 0) return [];
-
   const resolveChildShell = (agent: FleetAgentEntry): WireOrchestrationV2ThreadShell | null =>
     agent.childThreadId !== null ? (threadsById?.[agent.childThreadId] ?? null) : null;
 
   const buckets = new Map<string, FleetAgentEntry[]>();
+  const synthesisAgents = new Map<string, FleetAgentEntry>();
   for (const agent of agents) {
+    if (agent.isSynthesis === true) {
+      synthesisAgents.set(agent.waveId, agent);
+      continue;
+    }
     const existing = buckets.get(agent.waveId);
     if (existing === undefined) {
       buckets.set(agent.waveId, [agent]);
@@ -957,6 +982,9 @@ export function groupFleetAgentsByWave(
     }
   }
 
+  for (const waveId of Object.keys(waveSynthesis ?? {})) {
+    if (!buckets.has(waveId)) buckets.set(waveId, []);
+  }
   const chronologicalWaves = [...buckets.entries()]
     .map(([waveId, waveAgents]) => {
       const sortedAgents = waveAgents.toSorted((left, right) => {
@@ -970,8 +998,11 @@ export function groupFleetAgentsByWave(
         if (left.startedAtMs !== right.startedAtMs) return left.startedAtMs - right.startedAtMs;
         return left.key.localeCompare(right.key);
       });
-      let startedAtMs = Number.POSITIVE_INFINITY;
-      let waveOrder = Number.POSITIVE_INFINITY;
+      const synthesis = waveSynthesis?.[waveId];
+      const synthesisAgent = synthesisAgents.get(waveId);
+      let startedAtMs =
+        synthesis === undefined ? Number.POSITIVE_INFINITY : Date.parse(synthesis.createdAt);
+      let waveOrder = startedAtMs;
       let activeCount = 0;
       let completedCount = 0;
       let failedCount = 0;
@@ -1002,7 +1033,9 @@ export function groupFleetAgentsByWave(
         waveOrder: Number.isFinite(waveOrder) ? waveOrder : 0,
         startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : 0,
         allAgents: sortedAgents,
-        totalCount: sortedAgents.length,
+        synthesis,
+        synthesisAgent,
+        totalCount: synthesis?.seatIndex ?? sortedAgents.length,
         activeCount,
         completedCount,
         failedCount,
@@ -1021,28 +1054,36 @@ export function groupFleetAgentsByWave(
   for (let index = 0; index < chronologicalWaves.length; index += 1) {
     const wave = chronologicalWaves[index]!;
     const waveNumber = index + 1;
-    const filteredAgents =
+    const matches = (agent: FleetAgentEntry) =>
       filter === "active"
-        ? wave.allAgents.filter((agent) => agent.isActive)
+        ? agent.isActive
         : filter === "failed"
-          ? wave.allAgents.filter((agent) => agent.isFailed)
+          ? agent.isFailed
           : filter === "attention"
-            ? wave.allAgents.filter((agent) =>
-                doesFleetAgentNeedAttention(agent, resolveChildShell(agent)),
-              )
-            : wave.allAgents;
-
-    if (filter !== "all" && filteredAgents.length === 0) {
-      continue;
-    }
+            ? doesFleetAgentNeedAttention(agent, resolveChildShell(agent))
+            : true;
+    const filteredAgents = filter === "all" ? wave.allAgents : wave.allAgents.filter(matches);
+    const synthesisAgent =
+      wave.synthesisAgent !== undefined && matches(wave.synthesisAgent)
+        ? wave.synthesisAgent
+        : undefined;
+    if (filter !== "all" && filteredAgents.length === 0 && synthesisAgent === undefined) continue;
 
     const rosterName = wave.allAgents[0]?.rosterName;
     numberedWaves.push({
       waveId: wave.waveId,
-      label: rosterName ?? `Wave ${waveNumber}`,
+      label: wave.synthesis?.title ?? rosterName ?? `Wave ${waveNumber}`,
       ...(rosterName === undefined ? {} : { rosterName }),
       waveNumber,
       agents: filteredAgents,
+      ...(wave.synthesis === undefined
+        ? {}
+        : {
+            synthesis: {
+              ...wave.synthesis,
+              ...(synthesisAgent === undefined ? {} : { agent: synthesisAgent }),
+            },
+          }),
       totalCount: wave.totalCount,
       activeCount: wave.activeCount,
       completedCount: wave.completedCount,
@@ -1194,7 +1235,9 @@ export function buildDelegationWaveLookups(
   const ambiguousRunIds = new Set<string>();
 
   for (const wave of waves) {
-    for (const agent of wave.agents) {
+    const agents =
+      wave.synthesis?.agent === undefined ? wave.agents : [...wave.agents, wave.synthesis.agent];
+    for (const agent of agents) {
       waveBySubagentId.set(agent.subagentId, wave);
       if (agent.childThreadId !== null) {
         waveByChildThreadId.set(agent.childThreadId, wave);
@@ -1318,7 +1361,7 @@ export function resolveCompareCandidateKeys(
   }
 
   const waves = groupFleetAgentsByWave(agents, "all");
-  const latestWaveAgents = waves[0]?.agents ?? agents;
+  const latestWaveAgents = waves[0]?.agents ?? EMPTY_FLEET_AGENTS;
 
   if (validPinnedKeys.length === 1) {
     const pinnedKey = validPinnedKeys[0]!;

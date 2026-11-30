@@ -2879,7 +2879,18 @@ export interface WireRunLedgerRollup {
   readonly ackRuns: number;
 }
 
+export interface WireOrchestrationV2WaveSynthesis {
+  readonly parentRunId: string;
+  readonly seatIndex: number;
+  readonly createdAt: string;
+  readonly title?: string;
+  readonly status: "waiting" | "scheduled" | "running" | "skipped" | WireWaveMemberOutcome;
+  readonly reason?: WireWaveSynthesisSkipReason;
+  readonly taskId?: string;
+}
+
 export interface WireOrchestrationV2ThreadProjection {
+  readonly waveSynthesis?: Readonly<Record<string, WireOrchestrationV2WaveSynthesis>>;
   readonly runLedger?: WireRunLedgerRollup;
   readonly waveRunLedgers?: Readonly<Record<string, WireRunLedgerRollup>>;
   readonly thread: WireOrchestrationV2AppThread;
@@ -2970,6 +2981,8 @@ export type WireOrchestrationV2ThreadStateEventType =
   | "thread.provider-switched"
   | "thread.guest-share-updated";
 
+type WireWaveMemberOutcome = "completed" | "failed" | "cancelled" | "interrupted";
+type WireWaveSynthesisSkipReason = "primary_unsuccessful" | "parent_stopped";
 type WireWaveWakePolicy = "all_settled" | "first_failure_or_all" | "each";
 
 export type WireOrchestrationV2DomainEvent =
@@ -2985,6 +2998,7 @@ export type WireOrchestrationV2DomainEvent =
         readonly title?: string;
         readonly maxParallel: number;
         readonly wakePolicy: WireWaveWakePolicy;
+        readonly synthesisStartPolicy?: "all_succeeded" | "all_settled";
         readonly parentNodeId: string;
         readonly members: ReadonlyArray<{
           readonly seatId: string;
@@ -3000,6 +3014,16 @@ export type WireOrchestrationV2DomainEvent =
       };
     })
   | (WireOrchestrationV2DomainEventBase & {
+      readonly type: "wave.synthesis.updated";
+      readonly payload: {
+        readonly waveId: string;
+        readonly seatIndex: number;
+      } & (
+        | { readonly status: "scheduled" }
+        | { readonly status: "skipped"; readonly reason: WireWaveSynthesisSkipReason }
+      );
+    })
+  | (WireOrchestrationV2DomainEventBase & {
       readonly type: "wave.member.launched";
       readonly payload: {
         readonly waveId: string;
@@ -3013,7 +3037,7 @@ export type WireOrchestrationV2DomainEvent =
       readonly payload: {
         readonly waveId: string;
         readonly seatIndex: number;
-        readonly status: "completed" | "failed" | "cancelled" | "interrupted";
+        readonly status: WireWaveMemberOutcome;
         readonly nextSeatIndex?: number;
         readonly earlyFailureNotified?: true;
       };

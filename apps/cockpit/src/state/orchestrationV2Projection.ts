@@ -351,6 +351,44 @@ export function applyOrchestrationV2ProjectionEvent(
   const latestLocalTurnOrdinal = options?.latestLocalTurnOrdinal;
   const base = { ...projection, updatedAt: event.occurredAt };
   switch (event.type) {
+    case "wave.created": {
+      if (event.payload.synthesisStartPolicy === undefined) return projection;
+      const title = event.payload.title ?? event.payload.rosterName;
+      return {
+        ...base,
+        waveSynthesis: {
+          ...base.waveSynthesis,
+          [event.payload.waveId]: {
+            parentRunId: event.runId,
+            seatIndex: event.payload.members.length - 1,
+            createdAt: event.occurredAt,
+            status: "waiting",
+            ...(title === undefined ? {} : { title }),
+          },
+        },
+      };
+    }
+    case "wave.synthesis.updated":
+    case "wave.member.launched":
+    case "wave.member.settled": {
+      const { waveId, seatIndex } = event.payload;
+      const synthesis = base.waveSynthesis?.[waveId];
+      if (synthesis?.seatIndex !== seatIndex) return projection;
+      return {
+        ...base,
+        waveSynthesis: {
+          ...base.waveSynthesis,
+          [waveId]:
+            event.type === "wave.member.launched"
+              ? { ...synthesis, status: "running", taskId: event.payload.taskId }
+              : {
+                  ...synthesis,
+                  status: event.payload.status,
+                  ...("reason" in event.payload ? { reason: event.payload.reason } : {}),
+                },
+        },
+      };
+    }
     case "thread.pull-request-link-updated":
       return {
         ...base,

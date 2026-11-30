@@ -2102,7 +2102,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         delivery == null ||
         (delivery.taskIds.length === 0 && delivery.waveNotice === undefined) ||
         controls.thread.archivedAt !== null ||
-        controls.thread.deletedAt !== null
+        controls.thread.deletedAt !== null ||
+        (delivery.waveNotice !== undefined &&
+          (yield* projectionStore.hasRunInterruptRequest(threadId, parentRunId)))
       )
         return;
       const messages = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
@@ -10566,7 +10568,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (
-      manifest.seats.some(
+      [...manifest.seats, ...(manifest.synthesis === undefined ? [] : [manifest.synthesis])].some(
         (seat) =>
           isRuntimeModeAbove(seat.runtimeMode, parent.thread.runtimeMode) ||
           (parent.thread.interactionMode === "plan" && seat.interactionMode !== "plan"),
@@ -10605,14 +10607,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     );
     const stopping =
+      input.parentRun === undefined ||
       thread.archivedAt !== null ||
       thread.deletedAt !== null ||
+      wave.synthesis_skip_reason === "parent_stopped" ||
+      (yield* projectionStore.hasRunInterruptRequest(input.threadId, wave.parent_run_id)) ||
       (input.parentRun?.delegatedCompletion !== undefined &&
         input.parentRun.delegatedCompletion.disposition !== "open");
     const statuses = [{ seatIndex: input.seatIndex, status: input.status }];
     if (stopping) {
       for (const member of members) {
-        if (member.status === "scheduled" || member.status === "queued") {
+        if (
+          !WaveCoordinator.isSynthesisSeat(wave, member.seat_index) &&
+          (member.status === "scheduled" || member.status === "queued")
+        ) {
           statuses.push({ seatIndex: member.seat_index, status: "cancelled" });
         }
       }
@@ -10639,18 +10647,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
-    if (eventSink.waves === undefined) return;
+    const waves = eventSink.waves;
+    if (waves === undefined) return;
     const wave = yield* mapDispatchError(command)(
-      eventSink.waves.find(command.parentThreadId, { waveId: command.waveId }),
+      waves.find(command.parentThreadId, { waveId: command.waveId }),
     );
     if (wave?.status !== "running") return;
     const seat =
       command.launchFailed === true
         ? undefined
-        : yield* mapDispatchError(command)(eventSink.waves.seat(command.waveId, command.seatIndex));
+        : yield* mapDispatchError(command)(waves.seat(command.waveId, command.seatIndex));
     if (seat === undefined) {
       if (command.launchFailed !== true) return;
-      const members = yield* mapDispatchError(command)(eventSink.waves.members(command.waveId));
+      const members = yield* mapDispatchError(command)(waves.members(command.waveId));
       if (members.find((member) => member.seat_index === command.seatIndex)?.status !== "scheduled")
         return;
     }
@@ -10658,7 +10667,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projectionStore.getRun(command.parentThreadId, wave.parent_run_id),
     );
     const stopping =
-      run === undefined || (yield* stopReachedRun(command, command.parentThreadId, run.id));
+      run === undefined ||
+      (run.delegatedCompletion !== undefined && run.delegatedCompletion.disposition !== "open") ||
+      (yield* stopReachedRun(command, command.parentThreadId, run.id));
     const refusal =
       stopping || seat === undefined
         ? undefined
@@ -10693,6 +10704,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const seatEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const seatEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
       const { brief, label, ...target } = seat.target;
+      const isSynthesis = WaveCoordinator.isSynthesisSeat(wave, command.seatIndex);
+      const title = label ?? (isSynthesis ? "Synthesis" : undefined);
+      const task = isSynthesis
+        ? yield* mapDispatchError(command)(
+            Effect.gen(function* () {
+              const primaries = (yield* waves.members(command.waveId)).slice(0, -1);
+              const { subagents } = yield* projectionStore.getThreadRecords(
+                command.parentThreadId,
+                ["subagents"],
+                { subagentIds: primaries.flatMap((primary) => primary.task_id ?? []) },
+              );
+              return WaveCoordinator.synthesisBrief(brief, primaries, subagents);
+            }),
+          )
+        : brief;
       const result = yield* Effect.exit(
         dispatchDelegatedTaskRequest(
           {
@@ -10704,8 +10730,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             parentNodeId: wave.parent_node_id,
             createdBy: "agent",
             creationSource: "mcp",
-            task: brief,
-            ...(label === undefined ? {} : { title: label }),
+            task,
+            ...(title === undefined ? {} : { title }),
           },
           seatEvents,
           seatEffects,
@@ -10758,7 +10784,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.type === "run.interrupt" && wave.parent_run_id !== command.runId) continue;
       const members = yield* mapDispatchError(command)(eventSink.waves.members(wave.wave_id));
       const queued = members.flatMap((member) =>
-        member.status === "queued" || member.status === "scheduled"
+        !WaveCoordinator.isSynthesisSeat(wave, member.seat_index) &&
+        (member.status === "queued" || member.status === "scheduled")
           ? [{ seatIndex: member.seat_index, status: "cancelled" as const }]
           : [],
       );
@@ -15701,19 +15728,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
       const taskRuns = delegatedTaskRuns(childControls, options.task.id);
-      const childRun =
+      let childRun =
         taskRuns.length === 0
           ? options.task.id === forkedFrom.nodeId
             ? options.resultRun
             : undefined
           : delegatedTaskResultRun(taskRuns);
       if (childRun === undefined) return;
-      if (options.task.workState === "paused" && options.task.cancelledRunId === undefined) {
+      const isWaveSeat = options.task.completionWake === "wave_barrier";
+      const rolledBackPause =
+        isWaveSeat &&
+        childControls.runs.some(
+          (run) => run.id === options.task.pause?.sourceRunId && run.status === "rolled_back",
+        );
+      if (
+        options.task.workState === "paused" &&
+        options.task.cancelledRunId === undefined &&
+        !rolledBackPause
+      ) {
         yield* tryAutoResume(options.task);
         return;
       }
-      let outcome = runOutcome(childRun);
-      if (outcome === "rolled_back" && options.task.completionWake === "wave_barrier") return;
+      if (childRun.status === "rolled_back" && isWaveSeat) {
+        childRun =
+          delegatedTaskResultRun(taskRuns.filter((run) => run.status !== "rolled_back")) ??
+          childRun;
+      }
+      const rolledBackWaveSeat = childRun.status === "rolled_back" && isWaveSeat;
+      let outcome = rolledBackWaveSeat ? ("interrupted" as const) : runOutcome(childRun);
       let terminalStatus = delegatedTaskTerminalStatus(outcome);
       if (terminalStatus === null) {
         if (childRun.delegatedTaskId === undefined || childRun.id !== options.syncRunId) return;
@@ -15894,7 +15936,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         task,
         childResult.providerTurns,
       );
-      if (task.cancelledRunId === undefined && (capped || startupFailed)) {
+      if (!rolledBackWaveSeat && task.cancelledRunId === undefined && (capped || startupFailed)) {
         const previous = task.pause;
         const sessionId =
           providerTurnForRun(childProjection, childRun)?.nativeThreadRef?.nativeId ??
@@ -16187,17 +16229,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const cancelAwaitsWork = progress.state === "working" && !progress.onlyAwaitsUserRun;
     for (const task of openTasks) {
+      const rolledBack =
+        task.id === forkedFrom.nodeId &&
+        task.completionWake === "wave_barrier" &&
+        progress.resultRun === undefined
+          ? childControls.runs.find(
+              (run) =>
+                run.status === "rolled_back" &&
+                (run.ordinal === 1 || run.delegatedTaskId === task.id),
+            )
+          : undefined;
+      const taskProgress =
+        rolledBack === undefined
+          ? progress
+          : delegatedTaskProgress({
+              ...childControls,
+              runs: childControls.runs.map((run) =>
+                run.id === rolledBack.id ? { ...run, status: "interrupted" } : run,
+              ),
+            });
       // A cancelled task does not wait for the work its cancel is stopping.
       const cancelled = task.cancelledRunId !== undefined;
       if (
         task.id === forkedFrom.nodeId &&
-        (cancelled ? cancelAwaitsWork : progress.state !== "result_available")
+        (cancelled
+          ? taskProgress.state === "working" && !taskProgress.onlyAwaitsUserRun
+          : taskProgress.state !== "result_available")
       )
         continue;
+      const taskResultRun = rolledBack ?? progress.resultRun;
       yield* finalizeAppOwnedSubagentTask(childControls, {
         ...options,
         task,
-        ...(progress.resultRun === undefined ? {} : { resultRun: progress.resultRun }),
+        ...(taskResultRun === undefined ? {} : { resultRun: taskResultRun }),
       });
     }
 
@@ -17175,6 +17239,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
     if (plan.events.length === 0 && plan.effects.length === 0 && cancelledTask === undefined) {
+      if (command.type === "wave.member.launch") {
+        // A launch that arrived before its release must not consume the seat's command ID.
+        return {
+          sequence: yield* mapDispatchError(command)(
+            eventSink.latestSequence({ threadId: command.parentThreadId }),
+          ),
+          storedEvents: [],
+        };
+      }
       // A settle that ended nothing still records its receipt: a replayed Stop
       // effect then finds it instead of settling work that appeared since.
       const { resultSequence, inserted } = yield* Effect.gen(function* () {
@@ -17301,7 +17374,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
-    if (command.type === "wave.member.launch") {
+    if (
+      command.type === "wave.member.launch" &&
+      committed.storedEvents.some(({ event }) => event.type === "wave.member.settled")
+    ) {
       yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.parentThreadId));
     }
     if (

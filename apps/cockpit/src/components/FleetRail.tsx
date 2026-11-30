@@ -365,7 +365,9 @@ const FleetAgentRow = memo(function FleetAgentRow({
               statusRingClass="ring-[var(--surface-rail)]"
             />
             <span className="min-w-0 flex-1 truncate text-ui font-medium text-[var(--ink-primary)]/90">
-              {agent.title}
+              {agent.isSynthesis === true && agent.title !== "Synthesis"
+                ? `Synthesis · ${agent.title}`
+                : agent.title}
             </span>
             {isPinned ? (
               <Pin
@@ -715,6 +717,11 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const subagentsCache = useCockpitStore(
     (state) => state.threadSubagentsByThreadId[threadId] ?? null,
   );
+  const waveSynthesis = useCockpitStore((state) =>
+    state.activeThread.threadId === threadId
+      ? state.activeThread.projection?.waveSynthesis
+      : undefined,
+  );
   const projectedThread = useCockpitStore((state) =>
     state.activeThread.threadId === threadId
       ? (state.activeThread.projection?.thread ?? null)
@@ -781,12 +788,19 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   );
 
   const [lastRevealedHighlightId, setLastRevealedHighlightId] = useState<string | null>(null);
+  const allWaves = useMemo(
+    () => groupFleetAgentsByWave(allAgents, "all", shellThreadsById, waveSynthesis),
+    [allAgents, shellThreadsById, waveSynthesis],
+  );
   const rawWaves = useMemo(
-    () => groupFleetAgentsByWave(allAgents, filterSelection.mode, shellThreadsById),
-    [allAgents, filterSelection.mode, shellThreadsById],
+    () =>
+      filterSelection.mode === "all"
+        ? allWaves
+        : groupFleetAgentsByWave(allAgents, filterSelection.mode, shellThreadsById, waveSynthesis),
+    [allAgents, allWaves, filterSelection.mode, shellThreadsById, waveSynthesis],
   );
   const highlightedExistsInAll =
-    highlightedWaveId !== null && allAgents.some((agent) => agent.waveId === highlightedWaveId);
+    highlightedWaveId !== null && allWaves.some((wave) => wave.waveId === highlightedWaveId);
   const revealHighlightedWave =
     highlightedExistsInAll &&
     filterSelection.forHighlightId !== highlightedWaveId &&
@@ -812,11 +826,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     }
   }
   const filter: FleetFilterMode = revealHighlightedWave ? "all" : filterSelection.mode;
-  const waves = useMemo(
-    () =>
-      revealHighlightedWave ? groupFleetAgentsByWave(allAgents, "all", shellThreadsById) : rawWaves,
-    [allAgents, rawWaves, revealHighlightedWave, shellThreadsById],
-  );
+  const waves = revealHighlightedWave ? allWaves : rawWaves;
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
   const validPinnedCount = useMemo(() => {
@@ -971,7 +981,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     }
   };
 
-  if (allAgents.length === 0) {
+  if (allWaves.length === 0) {
     return (
       <aside
         ref={railRef}
@@ -1120,6 +1130,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
             const defaultExpanded =
               filter !== "all" ||
               index === 0 ||
+              wave.synthesis?.agent?.isActive === true ||
               wave.activeCount > 0 ||
               wave.needsYouCount > 0 ||
               wave.pausedCount > 0;
@@ -1129,9 +1140,13 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                 : (override?.expanded ?? defaultExpanded);
             const failureBanner = waveFailuresById[wave.waveId] ?? null;
             const isStoppingWave = stoppingWaveIds[wave.waveId] === true;
-            const waveAllAgentKeys = allAgents
-              .filter((agent) => agent.waveId === wave.waveId)
-              .map((agent) => agent.key);
+            const waveAllAgentKeys =
+              allWaves
+                .find((group) => group.waveId === wave.waveId)
+                ?.agents.map((agent) => agent.key) ?? [];
+            const synthesisAgent = wave.synthesis?.agent;
+            const visibleAgents =
+              synthesisAgent === undefined ? wave.agents : [...wave.agents, synthesisAgent];
             const waveDisplayLabel = deriveWaveDisplayLabel(wave);
             const showTopic = waveDisplayLabel !== wave.label;
             const waveCompletedAtMs = resolveWaveCompletedAtMs(wave);
@@ -1144,8 +1159,12 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
             ]
               .filter((part) => part !== null)
               .join(" · ");
-            const showCompare = wave.totalCount >= 2;
-            const showStopWave = wave.activeCount > 0 || wave.pausedCount > 0;
+            const showCompare = waveAllAgentKeys.length >= 2;
+            const showStopWave =
+              wave.activeCount > 0 ||
+              wave.pausedCount > 0 ||
+              synthesisAgent?.isActive === true ||
+              synthesisAgent?.isPaused === true;
 
             return (
               <section
@@ -1298,7 +1317,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
 
                 {isExpanded ? (
                   <div className="space-y-0.5 pt-0.5">
-                    {wave.agents.map((agent) => {
+                    {visibleAgents.map((agent) => {
                       const childShell =
                         agent.childThreadId !== null
                           ? (shellThreadsById[agent.childThreadId] ?? null)

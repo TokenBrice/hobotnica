@@ -793,6 +793,15 @@ describe("GoldenSchema", () => {
         [...EXPECTED_TRIGGERS].toSorted(),
       );
 
+      const synthesisColumns = yield* sql`
+        SELECT name, type, "notnull" FROM pragma_table_info('orchestration_v2_projection_waves')
+        WHERE name LIKE 'synthesis_%' ORDER BY name
+      `;
+      assert.deepStrictEqual(synthesisColumns, [
+        { name: "synthesis_skip_reason", type: "TEXT", notnull: 0 },
+        { name: "synthesis_start_policy", type: "TEXT", notnull: 0 },
+      ]);
+
       const matchCount = (query: string) =>
         sql<{ readonly count: number }>`
           SELECT COUNT(*) AS count

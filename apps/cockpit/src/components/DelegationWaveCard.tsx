@@ -11,6 +11,7 @@ import {
   Columns2,
   Crosshair,
   Save,
+  Square,
   Wrench,
 } from "lucide-react";
 import { memo, useMemo, useRef, useState } from "react";
@@ -646,6 +647,79 @@ function SaveRosterDialog({
   );
 }
 
+function SynthesisRow({
+  synthesis,
+  threadId,
+  onInspect,
+}: {
+  readonly synthesis: NonNullable<FleetWaveGroup["synthesis"]>;
+  readonly threadId: string;
+  readonly onInspect: (agent: FleetAgentEntry) => void;
+}) {
+  const stopSubagent = useCockpitStore((state) => state.stopSubagent);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+  const { agent, status } = synthesis;
+  const label = {
+    waiting: "Waiting for primary seats",
+    scheduled: "Scheduled",
+    running: agent?.isPaused === true ? "Paused" : "Running",
+    skipped:
+      synthesis.reason === "parent_stopped"
+        ? "Skipped · Parent stopped"
+        : "Skipped · A primary seat did not complete",
+    completed: "Completed",
+    failed: "Failed",
+    cancelled: "Cancelled",
+    interrupted: "Interrupted",
+  }[status];
+  const stop = async () => {
+    if (agent === undefined || stopping) return;
+    setStopping(true);
+    setStopError(null);
+    try {
+      await stopSubagent(threadId, {
+        subagentId: agent.subagentId,
+        childThreadId: agent.childThreadId,
+        runId: synthesis.parentRunId,
+      });
+    } catch (error) {
+      setStopError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setStopping(false);
+    }
+  };
+  return (
+    <div data-wave-synthesis="" className="px-2.5 py-1 text-2xs text-[var(--ink-muted)]">
+      <div className="flex items-center gap-2">
+        <span className="font-medium text-[var(--ink-primary)]">Synthesis</span>
+        <span>{label}</span>
+        {agent !== undefined ? (
+          <button
+            type="button"
+            onClick={() => onInspect(agent)}
+            className="cursor-pointer rounded-md px-2 py-1 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            Inspect
+          </button>
+        ) : null}
+        {status === "running" && agent !== undefined ? (
+          <button
+            type="button"
+            aria-label="Stop synthesis"
+            disabled={stopping}
+            onClick={() => void stop()}
+            className="cursor-pointer rounded-md px-2 py-1 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
+          >
+            <Square className="h-3 w-3" />
+          </button>
+        ) : null}
+      </div>
+      {stopError === null ? null : <p role="alert">{stopError}</p>}
+    </div>
+  );
+}
+
 export const DelegationWaveCard = memo(function DelegationWaveCard({
   threadId,
   wave,
@@ -784,7 +858,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     );
   };
 
-  const totalForBar = Math.max(1, wave.agents.length || wave.totalCount);
+  const totalForBar = Math.max(1, wave.totalCount);
   const donePercent = Math.round((waveSummary.done / totalForBar) * 100);
   const failedPercent = Math.round((waveSummary.failed / totalForBar) * 100);
   const needsYouPercent = Math.round((waveSummary.needsYou / totalForBar) * 100);
@@ -929,7 +1003,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
               </button>
             ) : null}
 
-            {wave.totalCount >= 2 ? (
+            {wave.agents.length >= 2 ? (
               <button
                 type="button"
                 onClick={(event) => {
@@ -944,6 +1018,10 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
             ) : null}
           </div>
         </div>
+
+        {wave.synthesis === undefined ? null : (
+          <SynthesisRow synthesis={wave.synthesis} threadId={threadId} onInspect={handleInspect} />
+        )}
 
         {ledgerText !== null ? (
           <div
