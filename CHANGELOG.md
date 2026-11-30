@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-11-30
+
+### Fixed
+
+- **Paused delegated tasks mislabeled as `Approval` and `Interrupted` in Cockpit:** Fixed `deriveFleetAgents` wiping `pause` metadata when server telemetry or subagent summaries emit `phase: "interrupted"` alongside `workState: "paused"` (such as when a GLM/ACP delegated agent hits `max_turn_requests`), so paused tasks now render as `Paused` in Fleet (`Attention` count, wave counts, and paused badge) and surface in the **Needs You** tray and **Live Child Inspector** instead of appearing as `Interrupted` with `Attention 0`.
+- **Dedicated `Paused` thread status badge:** Added a `"paused"` `ThreadCardStatusKind` in `shellReducer` and `NavRail` (`CirclePause` icon and amber accent/subagent chip) so parent threads with `paused_task` operator actions show `Paused` instead of falling through to the `Approval` shield warning, while preserving `Approval > Input > Paused` priority.
+- **Stopping paused delegated tasks and frozen elapsed timers:** Enabled **Stop** controls for paused delegated tasks in the **Needs You** tray (`PausedTaskContinue`), **Fleet Rail** (row actions and **Stop Wave**), and **Live Child Inspector** (propagating parent `subagent.stop` failures and avoiding duplicate pending-request banners), and froze per-agent elapsed timers at the pause timestamp instead of ticking indefinitely.
+
 ## [0.2.2] - 2026-11-30
 
 ### Added
@@ -149,7 +157,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/TokenBrice/hobotnica/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/TokenBrice/hobotnica/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/TokenBrice/hobotnica/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/TokenBrice/hobotnica/compare/v0.1.3...v0.2.0

@@ -1,6 +1,6 @@
 [package]
 name = "hobotnica-desktop"
-version = "0.2.2"
+version = "0.2.3"
 description = "Thin Linux/Hyprland Tauri v2 desktop shell for Hobotnica"
 edition = "2021"
 rust-version = "1.90"
