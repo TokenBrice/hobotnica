@@ -162,8 +162,8 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
     const throughRuns = source.runs
       .filter(
         (run) =>
-          run.ordinal <= throughRun.ordinal &&
-          (inheritedRunIds?.has(run.id) ?? run.status !== "rolled_back"),
+          inheritedRunIds?.has(run.id) ??
+          (run.ordinal <= throughRun.ordinal && run.status !== "rolled_back"),
       )
       .map((run) =>
         run.status === "rolled_back" && inheritedRunIds !== null

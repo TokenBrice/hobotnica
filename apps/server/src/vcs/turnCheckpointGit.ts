@@ -5,11 +5,16 @@ import {
   VerifyGateGitOid,
   VcsCheckpointStorageError,
 } from "@hobotnica/contracts";
+import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
 
+import * as ServerConfig from "../config.ts";
+import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { canonicalWorkspacePath } from "../workspace/workspaceLease.ts";
 import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import { makeManagedGit } from "./managedGit.ts";
 import type { VcsDriver, VcsTurnCheckpointOps, VcsTurnRepository } from "./VcsDriver.ts";
@@ -40,6 +45,7 @@ export const make = Effect.fn("turnCheckpointGit.make")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   const {
     run,
     hostEnv,
@@ -55,6 +61,23 @@ export const make = Effect.fn("turnCheckpointGit.make")(function* (
     run(cwd, args, { outputMode: "error", ...options }).pipe(Effect.map((result) => result.stdout));
   const unavailable = (cwd: string, cause: unknown) =>
     new VcsCheckpointStorageError({ operation, cwd, stage: "isolate", cause });
+  const assertSafePath = Effect.fn("turnCheckpointGit.assertSafePath")(function* (
+    directory: string,
+  ) {
+    const resolved = yield* assertNotStockT3Home(directory).pipe(
+      Effect.mapError((cause) => unavailable(directory, cause)),
+    );
+    if (
+      config !== undefined &&
+      isWithinRoot(path, resolved, yield* canonicalWorkspacePath(fs, path, config.stateDir))
+    ) {
+      return yield* unavailable(directory, "Checkout overlaps server state");
+    }
+  });
+  const assertSafeRepository = (checkout: VcsTurnRepository) =>
+    Effect.forEach(new Set([checkout.cwd, checkout.gitDir, checkout.commonDir]), assertSafePath, {
+      discard: true,
+    });
   const oid = (cwd: string, raw: string) => {
     const value = raw.trim();
     return isOid(value) ? Effect.succeed(value) : Effect.fail(unavailable(cwd, "Invalid tree OID"));
@@ -91,6 +114,7 @@ export const make = Effect.fn("turnCheckpointGit.make")(function* (
   const requireRepository = Effect.fn("turnCheckpointGit.requireRepository")(function* (
     recorded: VcsTurnRepository,
   ) {
+    yield* assertSafeRepository(recorded);
     const current = yield* repository(recorded.cwd);
     if (
       current?.cwd !== recorded.cwd ||
@@ -318,6 +342,7 @@ export const make = Effect.fn("turnCheckpointGit.make")(function* (
     options?: Parameters<typeof run>[2],
   ) {
     const cwd = checkout.commonDir;
+    yield* assertSafeRepository(checkout);
     const real = yield* fs.realPath(cwd).pipe(Effect.mapError((cause) => unavailable(cwd, cause)));
     if (real !== cwd) return yield* unavailable(cwd, "Git object store is redirected");
     return yield* run(cwd, [`--git-dir=${cwd}`, ...args], options);
@@ -361,6 +386,7 @@ export const make = Effect.fn("turnCheckpointGit.make")(function* (
   )(
     function* (source, cwd, commit) {
       if (!isOid(commit)) return yield* unavailable(cwd, "Invalid fork commit");
+      yield* assertSafePath(cwd);
       const present = yield* fs.exists(path.join(cwd, ".git"));
       if (!present) {
         yield* runRecorded(source, [

@@ -1760,21 +1760,17 @@ function makeForkMarkerTurnItem(input: {
   };
 }
 
-function isTurnItemAtOrBeforeRun(input: {
+function isInheritedTurnItem(input: {
   readonly historyOrigin: OrchestrationV2ThreadProjection["thread"]["historyOrigin"];
   readonly itemRunId: OrchestrationV2TurnItem["runId"];
-  readonly runOrdinalById: ReadonlyMap<NonNullable<OrchestrationV2TurnItem["runId"]>, number>;
-  readonly sourceRunOrdinal: number;
+  readonly inheritedRunIds: ReadonlySet<RunId>;
 }): boolean {
-  if (input.itemRunId === null) {
-    return input.historyOrigin === "v1_import";
-  }
-  const ordinal = input.runOrdinalById.get(input.itemRunId);
-  return ordinal !== undefined && ordinal <= input.sourceRunOrdinal;
+  return input.itemRunId === null
+    ? input.historyOrigin === "v1_import"
+    : input.inheritedRunIds.has(input.itemRunId);
 }
 
-// Run ordinals enforce the fork cutoff; this keeps later rollbacks from hiding
-// inherited history while retaining cancellation evidence for undelivered input.
+// Keep later rollbacks from hiding inherited history while retaining evidence of undelivered input.
 function createInheritedTurnItemVisibility(
   source: Parameters<typeof createOrchestrationV2TurnItemVisibility>[0],
 ) {
@@ -1817,14 +1813,6 @@ export function forkInheritedRunOrdinals(
   );
 }
 
-function forkMemberRunOrdinals(
-  runs: ReadonlyArray<OrchestrationV2Run>,
-  inheritedRunIds: ReadonlyArray<RunId>,
-): Map<RunId, number> {
-  const membership = new Set(inheritedRunIds);
-  return new Map(runs.filter((run) => membership.has(run.id)).map((run) => [run.id, run.ordinal]));
-}
-
 function visibleTurnItemsThroughRun(input: {
   readonly sourceProjection: OrchestrationV2ThreadProjection;
   readonly sourceRunId: NonNullable<OrchestrationV2TurnItem["runId"]>;
@@ -1835,7 +1823,7 @@ function visibleTurnItemsThroughRun(input: {
     return [];
   }
 
-  const runOrdinalById = forkMemberRunOrdinals(input.sourceProjection.runs, input.inheritedRunIds);
+  const inheritedRunIds = new Set(input.inheritedRunIds);
   const isVisible = createInheritedTurnItemVisibility({
     runs: input.sourceProjection.runs,
     attempts: input.sourceProjection.attempts,
@@ -1855,11 +1843,10 @@ function visibleTurnItemsThroughRun(input: {
     input.sourceProjection.turnItems.filter(
       (item) =>
         isVisible(item) &&
-        isTurnItemAtOrBeforeRun({
+        isInheritedTurnItem({
           historyOrigin: input.sourceProjection.thread.historyOrigin,
           itemRunId: item.runId,
-          runOrdinalById,
-          sourceRunOrdinal: sourceRun.ordinal,
+          inheritedRunIds,
         }),
     ),
   );
@@ -2443,9 +2430,9 @@ function itemCountThroughRun(input: {
     const itemRun = input.state.runsById.get(runId);
     if (
       itemRun !== undefined &&
-      itemRun.ordinal <= runOrdinal &&
       (input.inheritedRunIds?.has(runId) ??
-        !isRolledBackBeforeFork(itemRun.rolledBackAt, input.forkCreatedAt))
+        (itemRun.ordinal <= runOrdinal &&
+          !isRolledBackBeforeFork(itemRun.rolledBackAt, input.forkCreatedAt)))
     ) {
       count += itemCount;
     }
@@ -2675,7 +2662,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
 
     // An ended task whose completion was acknowledged, delivered or disposed, outside an active run.
     const settledSubagent = (row: Statement.Fragment) => sql`(
-      ${row}.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+      ${row}.status IN ('completed', 'failed', 'cancelled', 'interrupted', 'rolled_back')
       AND COALESCE(${row}.completion_delivery_state, '') IN ('acknowledged', 'delivered', 'disposed')
       AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_runs AS run
@@ -2922,7 +2909,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 const fork = event.payload.forkedFrom;
                 yield* sql`
                   UPDATE orchestration_v2_projection_threads
-                  SET fork_run_ids_json = (
+                  SET fork_run_ids_json = ${
+                    event.forkSourceRunIds === undefined
+                      ? sql`(
                     SELECT json_group_array(run_id)
                     FROM orchestration_v2_projection_runs
                     WHERE thread_id = ${fork.threadId}
@@ -2931,7 +2920,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                         WHERE thread_id = ${fork.threadId} AND run_id = ${fork.runId}
                       )
                       AND status <> 'rolled_back'
-                  )
+                  )`
+                      : yield* encodeForkRunIds(event.forkSourceRunIds)
+                  }
                   WHERE thread_id = ${event.threadId} AND fork_run_ids_json IS NULL
                 `;
               }
@@ -3807,16 +3798,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                             AND ${displayJsonField("source_thread.payload_json", "$.historyOrigin")} = 'v1_import'
                         )
                       )
-                      OR (
-                        run.ordinal <= (
-                          SELECT required_run.ordinal
-                          FROM orchestration_v2_projection_runs AS required_run
-                          WHERE required_run.thread_id = item.thread_id
-                            AND required_run.run_id = ${window.requiredRunId ?? null}
-                          LIMIT 1
-                        )
-                        AND run.run_id IN (SELECT value FROM json_each(${window.forkRunIdsJson ?? "[]"}))
-                      )
+                      OR run.run_id IN (SELECT value FROM json_each(${window.forkRunIdsJson ?? "[]"}))
                     )
                     AND NOT (
                       item.type = 'run_interrupt_result'
@@ -5139,32 +5121,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             : yield* Effect.gen(function* () {
                 const historyAnchor = window.historyAnchor;
                 const anchorBelongsToSource = historyAnchor?.threadId === forkedFrom.threadId;
+                const forkRunIdsJson = yield* encodeForkRunIds(inheritedRunIds);
                 const rows = yield* sql<{ readonly turn_item_id: string }>`
-                  WITH fork_run AS (
-                    SELECT ordinal
-                    FROM orchestration_v2_projection_runs
-                    WHERE thread_id = ${forkedFrom.threadId}
-                      AND run_id = ${forkedFrom.runId}
-                    LIMIT 1
-                  ), fork_boundary AS (
-                    SELECT (
+                  WITH fork_boundary AS (
+                    SELECT MAX((
                       SELECT item.ordinal
                       FROM orchestration_v2_projection_turn_items AS item
-                      WHERE item.run_id = run.run_id
+                      WHERE item.run_id = member.value
                       ORDER BY item.ordinal DESC
                       LIMIT 1
-                    ) AS ordinal
-                    FROM orchestration_v2_projection_runs AS run
-                    WHERE run.thread_id = ${forkedFrom.threadId}
-                      AND run.ordinal <= (SELECT ordinal FROM fork_run)
-                      AND EXISTS (
-                        SELECT 1
-                        FROM orchestration_v2_projection_turn_items AS item
-                        WHERE item.run_id = run.run_id
-                        LIMIT 1
-                      )
-                    ORDER BY run.ordinal DESC
-                    LIMIT 1
+                    )) AS ordinal
+                    FROM json_each(${forkRunIdsJson}) AS member
                   ), effective_boundary AS (
                     SELECT COALESCE(
                       (SELECT ordinal FROM fork_boundary),
@@ -5211,7 +5178,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   userTurnLimit: window.userTurnLimit,
                   deferWork: window.deferWork,
                   requiredRunId: forkedFrom.runId,
-                  forkRunIdsJson: yield* encodeForkRunIds(inheritedRunIds),
+                  forkRunIdsJson,
                   suppressLocal: anchor === undefined || anchorIsInDescendant,
                   ...(anchor === undefined || anchorIsInDescendant
                     ? {}
@@ -7738,7 +7705,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const lastRunsShownByLiveForks = (threadId: ThreadId, leavingForkId: ThreadId) =>
       sql<{ with_fork: number | null; without_fork: number | null }>`
         WITH RECURSIVE showing(thread_id, deleted_at, through) AS (
-          SELECT fork.thread_id, fork.deleted_at, fork_run.ordinal
+          SELECT fork.thread_id, fork.deleted_at, MAX(fork_run.ordinal, COALESCE((
+            SELECT MAX(member.ordinal)
+            FROM json_each(fork.fork_run_ids_json) AS id
+            JOIN orchestration_v2_projection_runs AS member ON member.run_id = id.value
+          ), fork_run.ordinal))
           FROM orchestration_v2_projection_context_transfers AS transfer
           JOIN orchestration_v2_projection_threads AS fork
             ON fork.thread_id = transfer.target_thread_id
@@ -8180,10 +8151,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const sourceRun = source.records.runs.find((run) => run.id === fork.runId);
         let inherited: Array<TimelineIndexRow> = [];
         if (sourceRun !== undefined) {
-          const ordinals = forkMemberRunOrdinals(
-            source.records.runs,
-            yield* getForkSourceRunIds(threadId),
-          );
+          const inheritedRunIds = new Set(yield* getForkSourceRunIds(threadId));
           const isInheritedVisible = createInheritedTurnItemVisibility({
             runs: source.records.runs,
             attempts: source.records.attempts,
@@ -8196,11 +8164,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             ...source.local.filter(
               (row) =>
                 isInheritedVisible(row.item) &&
-                isTurnItemAtOrBeforeRun({
+                isInheritedTurnItem({
                   historyOrigin: source.records.thread.historyOrigin,
                   itemRunId: row.item.runId,
-                  runOrdinalById: ordinals,
-                  sourceRunOrdinal: sourceRun.ordinal,
+                  inheritedRunIds,
                 }),
             ),
           ].map((row) => ({ ...row, visibility: "inherited" }));
@@ -10287,7 +10254,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     SELECT 1 FROM orchestration_v2_projection_subagents task
                     WHERE task.child_thread_id = t.thread_id
                       AND (
-                        task.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
+                        task.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted', 'rolled_back')
                         OR task.completion_delivery_state IN ('pending', 'claimed')
                       )
                   )

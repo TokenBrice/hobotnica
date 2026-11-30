@@ -1,7 +1,9 @@
+import type { TaskFolder } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 const leases = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
@@ -53,6 +55,12 @@ export const workspaceRootsOverlap = (
   second: ReadonlyArray<string>,
 ) => first.some((a) => second.some((b) => contains(path, a, b) || contains(path, b, a)));
 
+export const taskFolderWorkspaceRoots = (folder: TaskFolder) => [
+  folder.root,
+  folder.projectPath,
+  ...folder.repositories.map(({ worktreePath }) => worktreePath),
+];
+
 const notifyReservationReleased = () => {
   const released = reservationReleased;
   reservationReleased = Deferred.makeUnsafe<void>();
@@ -70,18 +78,28 @@ const conflicts = (path: Path.Path, a: Reservation, b: Reservation) =>
   (a.kind !== "turn-start" || b.kind !== "turn-start") &&
   workspaceRootsOverlap(path, a.roots, b.roots);
 
-const reserve = (path: Path.Path, reservation: Reservation): Effect.Effect<void> =>
+export class WorkspaceCheckpointFenceError extends Schema.TaggedError<WorkspaceCheckpointFenceError>()(
+  "WorkspaceCheckpointFenceError",
+  {},
+) {
+  override get message() {
+    return "A checkpoint operation fences this workspace.";
+  }
+}
+
+const reserve = (path: Path.Path, reservation: Reservation): Effect.Effect<boolean> =>
   Effect.suspend(() => {
     const fenced =
       reservation.kind !== "restore" &&
       [...checkpointFences.values()].some((roots) =>
         workspaceRootsOverlap(path, reservation.roots, roots),
       );
+    if (fenced && reservation.kind === "cleanup") return Effect.succeed(false);
     if (fenced || [...reservations].some((held) => conflicts(path, held, reservation))) {
       return Deferred.await(reservationReleased).pipe(Effect.andThen(reserve(path, reservation)));
     }
     reservations.add(reservation);
-    return Effect.void;
+    return Effect.succeed(true);
   });
 
 const release = (reservation: Reservation) =>
@@ -110,31 +128,33 @@ export const canonicalWorkspacePath = (
   );
 
 const withReservation =
-  (kind: Reservation["kind"]) =>
+  <F>(kind: Reservation["kind"], refused: Effect.Effect<never, F>) =>
   <A, E, R>(
     fileSystem: FileSystem.FileSystem,
     path: Path.Path,
     cwd: string | ReadonlyArray<string>,
     effect: Effect.Effect<A, E, R>,
-  ): Effect.Effect<A, E, R> =>
+  ): Effect.Effect<A, E | F, R> =>
     Effect.forEach(typeof cwd === "string" ? [cwd] : cwd, (root) =>
       canonicalWorkspacePath(fileSystem, path, root),
     ).pipe(
       Effect.flatMap((roots) => {
         const reservation: Reservation = { roots, kind };
         return reserve(path, reservation).pipe(
-          Effect.andThen(effect),
+          Effect.flatMap((reserved): Effect.Effect<A, E | F, R> => (reserved ? effect : refused)),
           Effect.ensuring(release(reservation)),
         );
       }),
     );
 
 /** Exclusive over every overlapping workspace while checkpoint files are restored. */
-export const withCheckpointRestoreReservation = withReservation("restore");
+export const withCheckpointRestoreReservation = withReservation("restore", Effect.never);
 
-/** Waits out overlapping restores; turn startups never wait on each other. */
-export const withWorkspaceCleanupReservation = withReservation("cleanup");
+export const withWorkspaceCleanupReservation = withReservation(
+  "cleanup",
+  Effect.fail(new WorkspaceCheckpointFenceError()),
+);
 
-export const withTurnStartReservation = withReservation("turn-start");
+export const withTurnStartReservation = withReservation("turn-start", Effect.never);
 
-export const withVerificationReservation = withReservation("verification");
+export const withVerificationReservation = withReservation("verification", Effect.never);

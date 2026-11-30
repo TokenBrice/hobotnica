@@ -42,7 +42,11 @@ import {
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
 } from "./Adapters/ClaudeAdapterV2.ts";
 import { TaskFolderStore } from "../workspace/TaskFolderStore.ts";
-import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import {
+  taskFolderWorkspaceRoots,
+  withTurnStartReservation,
+  withWorkspaceLease,
+} from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
@@ -2608,7 +2612,7 @@ export const layer: Layer.Layer<
                   path.resolve(cwd),
                   ...(taskFolder === null
                     ? (project?.trackedFolders?.map(({ path }) => path) ?? [])
-                    : taskFolder.repositories.map(({ worktreePath }) => worktreePath)),
+                    : taskFolderWorkspaceRoots(taskFolder)),
                 ];
           // Settling a turn a restart cut off changes what a start reads, so it starts once more.
           const startSettled = start(input, captureStartingRun).pipe(

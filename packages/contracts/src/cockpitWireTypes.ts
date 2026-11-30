@@ -3162,6 +3162,7 @@ export type WireOrchestrationV2DomainEvent =
     })
   | (WireOrchestrationV2DomainEventBase & {
       readonly type: "thread.created";
+      readonly forkSourceRunIds?: ReadonlyArray<string>;
       readonly payload: WireOrchestrationV2AppThread;
     })
   | (WireOrchestrationV2DomainEventBase & {

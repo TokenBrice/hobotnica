@@ -151,6 +151,15 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
 
+export const CHECKPOINT_BLOCKED_EFFECT_TYPES = [
+  "provider-turn.start",
+  "provider-turn.restart",
+  "provider-turn.steer",
+  "provider-runtime.continue",
+  "run.workspace.prepare",
+  "wave.member.prepare",
+] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
+
 export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "checkpoint.apply",
   "checkpoint.cleanup",
@@ -453,10 +462,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       )
     `;
     const waitsForCheckpoint = sql`
-      candidate.effect_type IN (
-        'provider-turn.start', 'provider-turn.restart', 'provider-turn.steer',
-        'provider-runtime.continue', 'run.workspace.prepare', 'wave.member.prepare'
-      )
+      candidate.effect_type IN ${sql.in(CHECKPOINT_BLOCKED_EFFECT_TYPES)}
       AND (${pendingCheckpoint} OR EXISTS (
         SELECT 1 FROM orchestration_v2_checkpoint_operations AS checkpoint
         WHERE checkpoint.thread_id = candidate.thread_id AND checkpoint.phase NOT IN ('completed', 'failed')
@@ -488,10 +494,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 AND active.rowid < candidate.rowid
                 AND ${drainEligible("active")}
                 AND NOT (candidate.effect_type = 'run.finalize' AND ${pendingCheckpoint})
-                AND NOT (candidate.effect_type = 'checkpoint.apply' AND active.effect_type IN (
-                  'provider-turn.start', 'provider-turn.restart', 'provider-turn.steer',
-                  'provider-runtime.continue', 'run.workspace.prepare', 'wave.member.prepare'
-                ))
+                AND NOT (
+                  candidate.effect_type = 'checkpoint.apply'
+                  AND active.effect_type IN ${sql.in(CHECKPOINT_BLOCKED_EFFECT_TYPES)}
+                )
                 AND ${
                   excludeRestartContinuations
                     ? sql`active.effect_type != 'provider-runtime.continue'`

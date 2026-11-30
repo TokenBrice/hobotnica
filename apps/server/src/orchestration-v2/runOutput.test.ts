@@ -1,10 +1,12 @@
 import { assert, it } from "@effect/vitest";
-import { ThreadId } from "@hobotnica/contracts";
+import { MessageId, NodeId, ProviderInstanceId, RunId, ThreadId } from "@hobotnica/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 
 import {
   checkOutput,
+  delegatedStructuredResult,
   delegatedWakeDetail,
   outputRequestProblem,
   rejectionText,
@@ -76,5 +78,34 @@ it("reports overflow when the task handles alone exceed the wake budget", () => 
   assert.deepEqual(
     lines.slice(1, -1).map((line) => JSON.parse(line).taskId),
     seats.slice(0, lines.length - 2).map(({ taskId }) => taskId),
+  );
+});
+
+it("ignores the output request of a rolled-back delegate run", () => {
+  const taskId = NodeId.make("structured-task");
+  const providerInstanceId = ProviderInstanceId.make("codex");
+  const now = DateTime.makeUnsafe(0);
+  assert.deepEqual(
+    delegatedStructuredResult(taskId, [
+      {
+        id: RunId.make("rewound-result-run"),
+        threadId: ThreadId.make("delegate"),
+        providerInstanceId,
+        modelSelection: { instanceId: providerInstanceId, model: "test" },
+        userMessageId: MessageId.make("delegate-input"),
+        ordinal: 1,
+        providerThreadId: null,
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "rolled_back",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: now,
+        contextHandoffId: null,
+        delegatedTaskId: taskId,
+        outputSchema: open,
+      },
+    ]),
+    { status: "not_requested", sourceRunId: null },
   );
 });

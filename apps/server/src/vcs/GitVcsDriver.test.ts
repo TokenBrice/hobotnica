@@ -3351,6 +3351,83 @@ it.effect("git metrics count fsync fallback and transient retry subprocesses sep
   ),
 );
 
+it.effect("suppresses configured reference hooks during capture and recorded cleanup", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    const linked = path.join(yield* fs.makeTempDirectoryScoped(), "linked");
+    yield* git(["worktree", "add", "--detach", linked, "HEAD"]);
+    yield* git(["config", "hook.checkpoint-test.event", "reference-transaction"]);
+    yield* git(["config", "hook.checkpoint-test.command", "false"]);
+    const { turnCheckpoints } = driver;
+    const repository = (yield* turnCheckpoints.repository(linked))!;
+    const ref = "refs/hobotnica/checkpoints/t-a/r-a/repository-0/before";
+    const snapshot = yield* turnCheckpoints.capture({
+      repository,
+      cacheRef: "",
+      ref,
+      excludePaths: [],
+    });
+    assert.equal((yield* git(["rev-parse", ref + "/index"])).stdout.trim(), snapshot.indexTreeOid);
+
+    // Cleanup uses the recorded common directory after the linked checkout is gone.
+    yield* git(["-c", "hook.checkpoint-test.enabled=false", "worktree", "remove", linked]);
+    yield* git([
+      "-c",
+      "hook.checkpoint-test.enabled=false",
+      "update-ref",
+      ref + "/index",
+      snapshot.headOid!,
+      snapshot.indexTreeOid,
+    ]);
+    yield* turnCheckpoints.removePin(repository, ref, snapshot);
+    assert.equal(
+      (yield* git(["for-each-ref", "--format=%(refname)", ref])).stdout.trim(),
+      ref + "/index",
+    );
+    yield* turnCheckpoints.removePin(repository, ref, {
+      ...snapshot,
+      indexTreeOid: snapshot.headOid!,
+    });
+    assert.equal((yield* git(["for-each-ref", ref])).stdout, "");
+  }).pipe(Effect.provide(layerGitContract)),
+);
+
+it.effect(
+  "refuses checkpoint writes when the private Git directory resolves into stock state",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const cwd = path.join(home, "checkout");
+      const gitDir = path.join(home, "private-git");
+      const commonDir = path.join(home, "common-git");
+      const stock = path.join(home, ".t3");
+      yield* fs.symlink(stock, gitDir);
+      const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: () => Effect.die("Protected checkpoint must not spawn Git"),
+        }),
+      );
+      const { turnCheckpoints } = driver;
+      const repository = { cwd, gitDir, commonDir };
+      const ref = "refs/hobotnica/checkpoints/t-a/r-a/repository-0/before";
+      const capture = yield* turnCheckpoints
+        .capture({ repository, cacheRef: "", ref, excludePaths: [] })
+        .pipe(Effect.provideService(HostProcess.HomeDirectory, home), Effect.result);
+      assert.equal(capture._tag, "Failure");
+      const cleanup = yield* turnCheckpoints
+        .removeUnsealed(repository, ref)
+        .pipe(Effect.provideService(HostProcess.HomeDirectory, home), Effect.result);
+      assert.equal(cleanup._tag, "Failure");
+      assert.deepEqual(yield* fs.readDirectory(home), ["private-git"]);
+    }).pipe(Effect.provide(layerGitContract)),
+);
+
 it.effect(
   "captures immutable turn index and worktree trees without filters and bounds literal diffs",
   () =>

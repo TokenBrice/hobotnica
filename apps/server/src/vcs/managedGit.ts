@@ -1,3 +1,4 @@
+import { VcsProcessExitError } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
@@ -23,12 +24,50 @@ export const makeManagedGit = Effect.fn("makeManagedGit")(function* <E>(
     GIT_ALLOW_PROTOCOL: allowLocalTransport ? "file" : "",
     GIT_TERMINAL_PROMPT: "0",
   };
-  const run = (
+  const run = Effect.fn("managedGit.run")(function* (
     cwd: string,
     args: ReadonlyArray<string>,
     options: Omit<Parameters<Execute>[0], "operation" | "cwd" | "args"> = {},
-  ) =>
-    execute({
+  ) {
+    const environment = { ...env, ...options.env };
+    const [first] = args;
+    const target = first?.startsWith("--git-dir=") ? [first] : [];
+    const configArgs = [
+      ...target,
+      "config",
+      "--null",
+      "--name-only",
+      "--get-regexp",
+      "^hook\\..+\\.(command|event|enabled)$",
+    ];
+    const listed = yield* execute({
+      operation,
+      cwd,
+      args: configArgs,
+      env: environment,
+      allowNonZeroExit: true,
+      outputMode: "error",
+    });
+    if (
+      listed.stdoutTruncated ||
+      listed.stdoutInvalidUtf8 ||
+      (listed.exitCode !== 0 && (listed.exitCode !== 1 || listed.stdout !== ""))
+    ) {
+      return yield* new VcsProcessExitError({
+        operation,
+        command: "git config",
+        cwd,
+        exitCode: listed.exitCode,
+        detail: "Could not read the hooks in Git's configuration.",
+      });
+    }
+    const hooks = new Set(
+      listed.stdout.split("\0").flatMap((key) => {
+        const match = /^hook\.(.+)\.(command|event|enabled)$/s.exec(key);
+        return match === null ? [] : [match[1]!];
+      }),
+    );
+    return yield* execute({
       ...options,
       operation,
       cwd,
@@ -41,10 +80,12 @@ export const makeManagedGit = Effect.fn("makeManagedGit")(function* <E>(
         "submodule.recurse=false",
         "-c",
         "core.untrackedCache=false",
+        ...[...hooks].flatMap((name) => ["-c", `hook.${name}.enabled=false`]),
         ...args,
       ],
-      env: { ...env, ...options.env },
+      env: environment,
     });
+  });
   const config = Effect.fn("managedGit.config")(function* (
     cwd: string,
     args: ReadonlyArray<string>,

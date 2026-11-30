@@ -8,6 +8,7 @@ import type {
   ProjectId,
 } from "@hobotnica/contracts";
 import {
+  isActiveHistoryRun,
   latestExecutedRun,
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
@@ -6193,6 +6194,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.targetThreadId,
       providerInstanceId: targetThread.providerInstanceId,
       occurredAt: now,
+      ...(command.workspaceOverride === undefined || sourceRun === null
+        ? {}
+        : {
+            forkSourceRunIds: sourceProjection.runs
+              .filter((run) => isActiveHistoryRun(run) && !runRanAfter(run, sourceRun))
+              .map(({ id }) => id),
+          }),
       payload: targetThread,
     });
     yield* emitEvent({

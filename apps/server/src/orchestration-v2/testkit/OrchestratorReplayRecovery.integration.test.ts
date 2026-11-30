@@ -9,11 +9,13 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as CodexReplay from "effect-codex-app-server/replay";
 import {
   type OrchestrationV2ThreadProjection,
+  CheckpointId,
   CommandId,
   EventId,
   MessageId,
@@ -62,6 +64,7 @@ import {
   runOrchestratorV2ProviderReplayScenario,
 } from "./ProviderReplayHarness.ts";
 import * as ServerConfig from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import {
   VcsDriver,
   type VcsCheckpointOps,
@@ -75,12 +78,21 @@ import {
 import * as CheckpointOperations from "../CheckpointOperations.ts";
 import * as CommandReceiptStore from "../CommandReceiptStore.ts";
 import * as EventSink from "../EventSink.ts";
+import * as EffectOutbox from "../EffectOutbox.ts";
 import * as EventStore from "../EventStore.ts";
 import { ProviderSessionManagerV2 } from "../ProviderSessionManager.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 import * as RuntimePolicy from "../RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
 import * as TurnCheckpointService from "../TurnCheckpointService.ts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as TaskFolders from "../../workspace/TaskFolders.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
+import {
+  layerThreadWorktreeRestore,
+  ThreadWorktreeRestore,
+} from "../../workspace/restoreMissingWorktree.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import {
   materializeReplayTranscriptWorkspace,
@@ -522,12 +534,13 @@ describe("orchestrator replay recovery", () => {
   );
 });
 
-it.effect("hydrates a checkpoint repair fence for both startup and overlapping cleanup", () =>
+it.effect("hydrates a checkpoint repair fence for startup and refuses overlapping mutations", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
     const nested = path.join(root, "nested");
+    const missing = path.join(root, "missing");
     yield* fs.makeDirectory(nested);
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
@@ -535,7 +548,7 @@ it.effect("hydrates a checkpoint repair fence for both startup and overlapping c
         (request_id, thread_id, kind, phase, journal_json)
       VALUES ('pending-rewind', 'thread', 'rewind', 'repair_required', ${JSON.stringify({
         request: { type: "rewind", runId: "run", expectedLatestRunId: "run" },
-        roots: [root, nested],
+        roots: [nested],
         cwd: root,
         checkpointId: "checkpoint",
         repositories: [],
@@ -544,8 +557,7 @@ it.effect("hydrates a checkpoint repair fence for both startup and overlapping c
       })})
     `;
     const entering = yield* Deferred.make<void>();
-    const cleaning = yield* Deferred.make<void>();
-    const [start, cleanup] = yield* Effect.scoped(
+    const start = yield* Effect.scoped(
       Effect.gen(function* () {
         yield* Layer.build(
           CheckpointOperations.layer.pipe(
@@ -577,17 +589,57 @@ it.effect("hydrates a checkpoint repair fence for both startup and overlapping c
           fs,
           path,
           root,
-          Deferred.succeed(cleaning, undefined),
-        ).pipe(Effect.forkDetach({ startImmediately: true }));
-        const unrelated = yield* fs.makeTempDirectoryScoped();
-        yield* withTurnStartReservation(fs, path, unrelated, Effect.void);
+          Effect.die("Cleanup entered a fenced task folder"),
+        ).pipe(Effect.result);
+        assert.equal(cleanup._tag, "Failure");
+        if (cleanup._tag === "Failure") {
+          assert.equal(cleanup.failure._tag, "WorkspaceCheckpointFenceError");
+        }
+        const restore = yield* ThreadWorktreeRestore.pipe(
+          Effect.provide(
+            layerThreadWorktreeRestore.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  ServerConfig.layerTest(root, { prefix: "hobotnica-fenced-restore-" }),
+                  Layer.mock(ProjectService.ProjectService)({}),
+                  Layer.mock(ServerSettings.ServerSettingsService)({}),
+                  Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+                  Layer.mock(TaskFolders.TaskFolders)({
+                    find: () =>
+                      Effect.succeed({
+                        root,
+                        projectId: ProjectId.make("project"),
+                        projectRoot: root,
+                        anchor: root,
+                        projectPath: missing,
+                        projectIsWorktree: true,
+                        repositories: [],
+                      }),
+                    restore: () => Effect.die("Recreation entered a fenced task folder"),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+        const blocked = yield* restore
+          .restore({
+            id: ThreadId.make("send-on-peer"),
+            projectId: ProjectId.make("project"),
+            worktreePath: missing,
+            branch: "feature",
+          })
+          .pipe(Effect.result);
+        assert.equal(blocked._tag, "Failure");
+        if (blocked._tag === "Failure") {
+          assert.equal(blocked.failure._tag, "WorkspaceCheckpointFenceError");
+        }
+        assert.isFalse(yield* fs.exists(missing));
         assert.isFalse(yield* Deferred.isDone(entering));
-        assert.isFalse(yield* Deferred.isDone(cleaning));
-        return [start, cleanup] as const;
+        return start;
       }),
     );
     yield* Fiber.join(start);
-    yield* Fiber.join(cleanup);
   }).pipe(
     Effect.provide(
       SqlitePersistence.layerMemory.pipe(
@@ -597,9 +649,17 @@ it.effect("hydrates a checkpoint repair fence for both startup and overlapping c
   ),
 );
 
-it.effect(
-  "keeps a partially restored submodule fenced and audits the explicit rewind suffix after repair",
-  () =>
+const checkpointRecoveryScenarios = [
+  "interrupted restore",
+  "prepared divergence",
+  "invalid path",
+  "claimed start",
+  "retained fork pin",
+] as const;
+
+it.effect.each(checkpointRecoveryScenarios)(
+  "keeps the checkpoint fence and recovery journal consistent after %s",
+  (scenario) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -608,6 +668,7 @@ it.effect(
       yield* fs.makeDirectory(nested);
       const sql = yield* SqlClient.SqlClient;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
       const providerSessions = yield* ProviderSessionManagerV2;
       const sink = yield* EventSink.EventSinkV2;
       const midway = yield* Deferred.make<void>();
@@ -675,7 +736,22 @@ it.effect(
                       interactionMode: "default",
                     }),
                 }),
-                Layer.mock(TurnCheckpointService.TurnCheckpointService)({}),
+                Layer.mock(TurnCheckpointService.TurnCheckpointService)({
+                  readManifest: () =>
+                    Effect.succeed({
+                      checkpointId: CheckpointId.make("rewind-checkpoint"),
+                      manifest: {
+                        cwd: root,
+                        repositories: inventory.map(({ id, checkout }) => ({
+                          id,
+                          name: id,
+                          checkout,
+                          before: target,
+                          after: target,
+                        })),
+                      },
+                    }),
+                }),
                 ThreadCommandExecutor.layer,
                 CommandReceiptStore.layer,
                 IdAllocator.layer,
@@ -751,6 +827,109 @@ it.effect(
           })),
         ],
       });
+      if (scenario === "claimed start") {
+        const claimed = yield* Deferred.make<void>();
+        const proceed = yield* Deferred.make<void>();
+        const entered = yield* Deferred.make<void>();
+        const commandId = CommandId.make("claimed-provider-start");
+        yield* outbox.enqueue([
+          {
+            id: "claimed-provider-start",
+            commandId,
+            threadId,
+            request: { type: "provider-turn.start", runId: queued.id },
+          },
+        ]);
+        const startup = yield* Effect.gen(function* () {
+          const effect = Option.getOrThrow(yield* outbox.claimNext({ workerId: "startup-worker" }));
+          assert.equal(effect.request.type, "provider-turn.start");
+          yield* Deferred.succeed(claimed, undefined);
+          yield* Deferred.await(proceed);
+          yield* withTurnStartReservation(fs, path, root, Deferred.succeed(entered, undefined));
+          yield* outbox.succeed({ effectId: effect.id, workerId: "startup-worker" });
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(claimed);
+        const result = yield* checkpoints
+          .request({
+            threadId,
+            commandId: requestId,
+            operation: {
+              type: "fork",
+              runId: selected.id,
+              targetThreadId: ThreadId.make("target-fork"),
+            },
+          })
+          .pipe(Effect.result);
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") assert.equal(result.failure.code, "conflict");
+        assert.deepEqual(
+          yield* sql`SELECT request_id FROM orchestration_v2_checkpoint_operations`,
+          [],
+        );
+        yield* Deferred.succeed(proceed, undefined);
+        yield* Fiber.join(startup);
+        assert.isTrue(yield* Deferred.isDone(entered));
+        const accepted = yield* checkpoints.request({
+          threadId,
+          commandId: requestId,
+          operation: {
+            type: "fork",
+            runId: selected.id,
+            targetThreadId: ThreadId.make("target-fork"),
+          },
+        });
+        assert.equal(accepted.requestId, requestId);
+        return;
+      }
+      if (scenario === "retained fork pin") {
+        yield* sql`INSERT INTO orchestration_v2_turn_checkpoints
+        (thread_id, run_id, scope_id, checkpoint_id, state, manifest_json, capture_session)
+        VALUES (${threadId}, ${selected.id}, 'scope', 'retained-pin', 'ready', ${JSON.stringify({
+          repositories: inventory.map(({ id, checkout }) => ({ id, checkout, after: target })),
+        })}, 'capture-session')
+      `;
+        const source = yield* projections.getThread(threadId);
+        const forkId = ThreadId.make("retaining-fork");
+        const fork = {
+          ...source,
+          id: forkId,
+          forkedFrom: { type: "run" as const, threadId, runId: selected.id },
+        };
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("retaining-fork-created"),
+              type: "thread.created",
+              threadId: forkId,
+              occurredAt: now,
+              payload: fork,
+            },
+            {
+              id: EventId.make("pin-source-deleted"),
+              type: "thread.deleted",
+              threadId,
+              occurredAt: now,
+              payload: { ...source, deletedAt: now },
+            },
+          ],
+        });
+        yield* checkpoints.cleanup(threadId);
+        assert.equal(releasedPins, 0);
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("retaining-fork-deleted"),
+              type: "thread.deleted",
+              threadId: forkId,
+              occurredAt: now,
+              payload: { ...fork, deletedAt: now },
+            },
+          ],
+        });
+        yield* checkpoints.cleanup(threadId);
+        assert.equal(releasedPins, inventory.length);
+        return;
+      }
       const driver = ProviderDriverKind.make("codex");
       const pointer = yield* encodeProviderThread({
         id: providerThreadId,
@@ -769,11 +948,13 @@ it.effect(
         createdAt: now,
         updatedAt: now,
       });
+      const phase = scenario === "interrupted restore" ? "restoring" : "prepared";
       yield* sql`INSERT INTO orchestration_v2_checkpoint_operations
       (request_id, thread_id, kind, phase, journal_json)
-      VALUES (${requestId}, ${threadId}, 'rewind', 'restoring', ${JSON.stringify({
+      VALUES (${requestId}, ${threadId}, 'rewind', ${phase}, ${JSON.stringify({
         request: { type: "rewind", runId: selected.id, expectedLatestRunId: queued.id },
-        roots: [root, nested],
+        roots:
+          scenario === "invalid path" ? [root, nested, path.join(root, ".t3")] : [root, nested],
         cwd: root,
         checkpointId: "rewind-checkpoint",
         repositories: inventory,
@@ -786,11 +967,15 @@ it.effect(
         providerSessions,
         dispatch: () => Effect.die("unexpected fork"),
       });
-      const running = yield* apply.pipe(Effect.forkChild({ startImmediately: true }));
-      yield* Deferred.await(midway);
-      yield* Fiber.interrupt(running);
-      assert.deepEqual(snapshots.get(root), target);
-      yield* apply;
+      if (scenario === "interrupted restore") {
+        const running = yield* apply.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(midway);
+        yield* Fiber.interrupt(running);
+        assert.deepEqual(snapshots.get(root), target);
+      } else if (scenario === "prepared divergence") {
+        snapshots.set(nested, { ...preimage, worktreeTreeOid: oid("f") });
+      }
+      yield* apply.pipe(Effect.provideService(HostProcess.HomeDirectory, root));
       assert.equal(
         (yield* projections.getThread(threadId)).checkpointOperation?.phase,
         "repair_required",
@@ -802,6 +987,13 @@ it.effect(
         commandId: CommandId.make("resume-rewind"),
         operation: { type: "resume", requestId },
       });
+      if (scenario !== "interrupted restore") {
+        assert.equal(
+          (yield* projections.getThread(threadId)).checkpointOperation?.phase,
+          "prepared",
+        );
+        return;
+      }
       yield* TestClock.adjust("4 seconds");
       yield* apply;
       const final = yield* projections.getThreadRecords(threadId, ["runs"]);
@@ -823,6 +1015,7 @@ it.effect(
             Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
           ),
           Layer.mock(ProviderSessionManagerV2)({ shutdown: Effect.void }),
+          EffectOutbox.layer,
         ).pipe(
           Layer.provideMerge(SqlitePersistence.layerMemory),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

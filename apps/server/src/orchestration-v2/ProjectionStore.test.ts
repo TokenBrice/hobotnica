@@ -41,12 +41,14 @@ import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import * as Stream from "effect/Stream";
 import { projectThreadAwarenessV2 } from "@hobotnica/shared/agentAwareness";
 import { MCP_APP_OUTPUT_KEY } from "@hobotnica/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as EventStore from "./EventStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import {
   buildBoundedThreadProjection,
@@ -287,6 +289,160 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
 
   return threadId;
 });
+
+it.effect("inherits the recorded checkpoint fork membership when run 3 executes before run 2", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const events = yield* EventStore.EventStoreV2;
+    const threadId = yield* addRolledBackRecoveryCandidate("execution-order");
+    const source = yield* store.getThreadProjection(threadId);
+    const now = source.thread.createdAt;
+    const runs = [3, 2].map((ordinal, executionIndex) => ({
+      ...source.runs[0]!,
+      id: RunId.make(`run:execution-order:${ordinal}`),
+      userMessageId: MessageId.make(`message:execution-order:${ordinal}`),
+      ordinal,
+      status: "completed" as const,
+      completedAt: DateTime.add(now, { seconds: executionIndex + 1 }),
+    }));
+    for (const [index, run] of runs.entries()) {
+      yield* store.apply({
+        id: EventId.make(`event:${run.id}`),
+        type: "run.created",
+        threadId,
+        occurredAt: run.completedAt,
+        payload: run,
+      });
+      yield* store.apply({
+        id: EventId.make(`event:${run.id}:item`),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: run.completedAt,
+        payload: {
+          ...source.turnItems[0]!,
+          id: TurnItemId.make(`item:${run.id}`),
+          runId: run.id,
+          ordinal: index + 2,
+          status: "completed",
+          completedAt: run.completedAt,
+        },
+      });
+    }
+    const sourceHistory = yield* store.getThreadRecords(threadId, ["runs", "attempts"]);
+    for (const [index, run] of runs.entries()) {
+      const forkId = ThreadId.make(`fork:${run.id}`);
+      const runIds = runs.slice(0, index + 1).map(({ id }) => id);
+      const fork = {
+        ...source.thread,
+        id: forkId,
+        lineage: {
+          parentThreadId: threadId,
+          relationshipToParent: "fork" as const,
+          rootThreadId: threadId,
+        },
+        forkedFrom: { type: "run" as const, threadId, runId: run.id },
+      };
+      yield* events.append({
+        events: [
+          {
+            id: EventId.make(`event:${forkId}`),
+            type: "thread.created",
+            threadId: forkId,
+            occurredAt: now,
+            forkSourceRunIds: runIds,
+            payload: fork,
+          },
+        ],
+      });
+      const [recorded] = yield* events.read({ threadId: forkId }).pipe(Stream.runCollect);
+      assert.isDefined(recorded);
+      yield* store.apply(recorded.event);
+      const full = yield* store.getThreadProjection(forkId);
+      const { projection: window } = yield* store.getThreadSnapshotWindow(forkId, { rowLimit: 20 });
+      for (const { visibleTurnItems } of [full, window]) {
+        assert.deepEqual(
+          visibleTurnItems
+            .filter(({ visibility }) => visibility === "inherited")
+            .map(({ item }) => item.runId),
+          runIds,
+        );
+      }
+      const handoff = yield* ContextHandoffService.readForkHistoryItems(
+        store,
+        sourceHistory,
+        run,
+        fork,
+      );
+      assert.deepEqual(
+        handoff.map(({ runId }) => runId),
+        runIds,
+      );
+      const shell = (yield* store.getShellSnapshot()).threads.find(({ id }) => id === forkId);
+      assert.equal(shell?.visibleItemCount, runIds.length + 1);
+    }
+  }).pipe(Effect.provide(EventStore.layer.pipe(Layer.provideMerge(layerTest)))),
+);
+
+it.effect("settles a rewound delegate with an open parent and omits the disposed task", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const parentId = yield* addRolledBackRecoveryCandidate("rewound-delegate-parent");
+    const childId = yield* addRolledBackRecoveryCandidate("rewound-delegate-child");
+    const parent = yield* store.getThreadProjection(parentId);
+    const child = yield* store.getThread(childId);
+    const now = child.updatedAt;
+    yield* store.apply({
+      id: EventId.make("event:rewound-delegate:child"),
+      type: "thread.metadata-updated",
+      threadId: childId,
+      occurredAt: now,
+      payload: {
+        ...child,
+        lineage: {
+          parentThreadId: parentId,
+          relationshipToParent: "subagent",
+          rootThreadId: parentId,
+        },
+      },
+    });
+    const id = NodeId.make("node:rewound-delegate");
+    yield* store.apply({
+      id: EventId.make("event:rewound-delegate:task"),
+      type: "subagent.updated",
+      threadId: parentId,
+      nodeId: id,
+      occurredAt: now,
+      payload: {
+        id,
+        threadId: parentId,
+        runId: parent.runs[0]!.id,
+        parentNodeId: parent.runs[0]!.rootNodeId!,
+        origin: "app_owned",
+        createdBy: "agent",
+        driver,
+        providerInstanceId,
+        providerThreadId: null,
+        childThreadId: childId,
+        nativeTaskRef: null,
+        prompt: "Check the changes",
+        title: "Rewound delegate",
+        model: null,
+        status: "rolled_back",
+        completionDelivery: { state: "disposed", observedByRunId: null },
+        result: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      },
+    });
+    assert.lengthOf(yield* store.getSettlementCandidates(childId), 1);
+    assert.deepEqual(
+      (yield* store.getThreadRecords(parentId, ["subagents"], { omitSettledSubagents: true }))
+        .subagents,
+      [],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect("routes full projection reads to readers and retains uncommitted writer state", () =>
   Effect.gen(function* () {

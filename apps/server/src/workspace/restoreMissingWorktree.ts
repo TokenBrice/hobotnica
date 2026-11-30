@@ -17,7 +17,12 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
-import { withWorkspaceLease } from "./workspaceLease.ts";
+import {
+  taskFolderWorkspaceRoots,
+  withWorkspaceCleanupReservation,
+  withWorkspaceLease,
+  type WorkspaceCheckpointFenceError,
+} from "./workspaceLease.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 
 export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateError>()(
@@ -190,67 +195,94 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     });
   });
 
-  return Effect.fn("restoreMissingWorktree")(function* (thread: WorktreeThread) {
+  return Effect.fn("restoreMissingWorktree")(function* (
+    thread: WorktreeThread,
+    reserveMutation = false,
+  ) {
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return;
-    if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
     // A task folder can miss one repository's worktree while the thread's own folder is there.
-    const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
-    if (taskFolder !== null) {
-      return yield* taskFolders
-        .restore({
-          taskFolder,
-          branch,
-          projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
-          recreate: (checkout) =>
-            Effect.logWarning("recreating missing worktree", {
-              threadId: thread.id,
-              worktreePath: checkout.worktreePath,
-              branch,
-            }).pipe(
-              Effect.andThen(isLeftoverFolder(checkout.worktreePath)),
-              Effect.flatMap((leftover) =>
-                leftover ? clearLeftovers(checkout.worktreePath) : Effect.void,
+    const taskFolder =
+      branch === null
+        ? null
+        : yield* taskFolders
+            .find(worktreePath)
+            .pipe(
+              Effect.mapError(
+                (cause) => new WorktreeRecreateError({ worktreePath, branch, cause }),
               ),
-              Effect.andThen(
-                recreateMissingWorktree({
-                  cwd: checkout.repositoryPath,
-                  worktreePath: checkout.worktreePath,
-                  branch,
-                }),
+            );
+    const recreate = Effect.gen(function* () {
+      if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
+      if (taskFolder !== null) {
+        return yield* taskFolders
+          .restore({
+            taskFolder,
+            branch,
+            projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
+            recreate: (checkout) =>
+              Effect.logWarning("recreating missing worktree", {
+                threadId: thread.id,
+                worktreePath: checkout.worktreePath,
+                branch,
+              }).pipe(
+                Effect.andThen(isLeftoverFolder(checkout.worktreePath)),
+                Effect.flatMap((leftover) =>
+                  leftover ? clearLeftovers(checkout.worktreePath) : Effect.void,
+                ),
+                Effect.andThen(
+                  recreateMissingWorktree({
+                    cwd: checkout.repositoryPath,
+                    worktreePath: checkout.worktreePath,
+                    branch,
+                  }),
+                ),
               ),
+          })
+          .pipe(
+            Effect.mapError((cause) =>
+              cause._tag === "WorktreeRecreateNoBaseError"
+                ? cause
+                : new WorktreeRecreateError({ worktreePath, branch, cause }),
             ),
-        })
-        .pipe(
-          Effect.mapError((cause) =>
-            cause._tag === "WorktreeRecreateNoBaseError"
-              ? cause
-              : new WorktreeRecreateError({ worktreePath, branch, cause }),
-          ),
-        );
-    }
-    const exists = yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
-    const leftover = exists && (yield* isLeftoverFolder(worktreePath));
-    if ((exists && !leftover) || !(yield* isManagedWorktreePath(worktreePath))) return;
-    const project = yield* projects.getById(thread.projectId).pipe(
-      Effect.map(Option.getOrUndefined),
-      Effect.orElseSucceed(() => undefined),
-    );
-    if (project === undefined) return;
-    yield* Effect.logWarning("recreating missing worktree", {
-      threadId: thread.id,
-      worktreePath,
-      branch,
+          );
+      }
+      const exists = yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
+      const leftover = exists && (yield* isLeftoverFolder(worktreePath));
+      if ((exists && !leftover) || !(yield* isManagedWorktreePath(worktreePath))) return;
+      const project = yield* projects.getById(thread.projectId).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (project === undefined) return;
+      yield* Effect.logWarning("recreating missing worktree", {
+        threadId: thread.id,
+        worktreePath,
+        branch,
+      });
+      yield* (leftover ? clearLeftovers(worktreePath) : Effect.void).pipe(
+        Effect.andThen(
+          recreateMissingWorktree({ cwd: project.workspaceRoot, worktreePath, branch }),
+        ),
+        Effect.mapError((cause) =>
+          cause._tag === "WorktreeRecreateNoBaseError"
+            ? cause
+            : new WorktreeRecreateError({ worktreePath, branch, cause }),
+        ),
+      );
+      return { project, worktreePath };
     });
-    yield* (leftover ? clearLeftovers(worktreePath) : Effect.void).pipe(
-      Effect.andThen(recreateMissingWorktree({ cwd: project.workspaceRoot, worktreePath, branch })),
-      Effect.mapError((cause) =>
-        cause._tag === "WorktreeRecreateNoBaseError"
-          ? cause
-          : new WorktreeRecreateError({ worktreePath, branch, cause }),
-      ),
+    if (!reserveMutation) return yield* recreate;
+    const roots =
+      taskFolder === null
+        ? [worktreePath]
+        : [worktreePath, ...taskFolderWorkspaceRoots(taskFolder)];
+    return yield* withWorkspaceCleanupReservation(
+      fileSystem,
+      path,
+      roots,
+      withWorkspaceLease(path.resolve(worktreePath), recreate),
     );
-    return { project, worktreePath };
   });
 });
 
@@ -259,7 +291,10 @@ export class ThreadWorktreeRestore extends Context.Service<
   {
     readonly restore: (
       thread: WorktreeThread,
-    ) => Effect.Effect<void, WorktreeRecreateError | WorktreeRecreateNoBaseError>;
+    ) => Effect.Effect<
+      void,
+      WorktreeRecreateError | WorktreeRecreateNoBaseError | WorkspaceCheckpointFenceError
+    >;
     /** A checkout this service recreated for the thread whose setup has not run yet. */
     readonly takeRecreated: (threadId: ThreadId) => Effect.Effect<RecreatedWorktree | undefined>;
   }
@@ -269,24 +304,21 @@ export class ThreadWorktreeRestore extends Context.Service<
 export const layerThreadWorktreeRestore = Layer.effect(
   ThreadWorktreeRestore,
   Effect.gen(function* () {
-    const path = yield* Path.Path;
     const restore = yield* makeRestoreMissingWorktree;
     // Sends restore before dispatch, so turn start finds the checkout present and runs setup from here.
     const recreated = new Map<ThreadId, RecreatedWorktree>();
     return {
       restore: Effect.fn("ThreadWorktreeRestore.restore")(function* (thread: WorktreeThread) {
-        const result = yield* thread.worktreePath === null
-          ? restore(thread)
-          : withWorkspaceLease(path.resolve(thread.worktreePath), restore(thread));
+        const result = yield* restore(thread, true);
         if (result !== undefined) recreated.set(thread.id, result);
       }),
-      takeRecreated: Effect.fn("ThreadWorktreeRestore.takeRecreated")(function* (
-        threadId: ThreadId,
-      ) {
-        const result = recreated.get(threadId);
-        recreated.delete(threadId);
-        return result;
-      }),
+      takeRecreated: Effect.fn("ThreadWorktreeRestore.takeRecreated")((threadId: ThreadId) =>
+        Effect.sync(() => {
+          const result = recreated.get(threadId);
+          recreated.delete(threadId);
+          return result;
+        }),
+      ),
     };
   }),
 );

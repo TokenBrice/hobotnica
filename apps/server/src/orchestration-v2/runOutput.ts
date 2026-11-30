@@ -129,11 +129,15 @@ export function delegatedStructuredResult(
   let requested = false;
   let accepted: OrchestrationV2Run | undefined;
   for (const run of runs) {
-    if (run.delegatedTaskId !== taskId || run.outputSchema === undefined) continue;
+    if (
+      run.status === "rolled_back" ||
+      run.delegatedTaskId !== taskId ||
+      run.outputSchema === undefined
+    )
+      continue;
     requested = true;
     if (
       run.output !== undefined &&
-      run.status !== "rolled_back" &&
       (accepted === undefined || run.ordinal > accepted.ordinal) &&
       !delegatedOutputTooLarge(run.output.value)
     ) {

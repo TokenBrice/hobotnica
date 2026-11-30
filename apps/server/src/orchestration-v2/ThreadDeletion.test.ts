@@ -228,9 +228,14 @@ it.effect("cancels active work without reviving a run while disposing delegated 
 it.effect("queues provider and resource cleanup and preserves an earlier deletion timestamp", () =>
   Effect.gen(function* () {
     const base = makeProjection();
+    const sourceId = ThreadId.make("thread:deleted-fork-source");
     const projection: OrchestrationV2ThreadProjection = {
       ...base,
-      thread: { ...base.thread, deletedAt: createdAt },
+      thread: {
+        ...base.thread,
+        deletedAt: createdAt,
+        forkedFrom: { type: "run", threadId: sourceId, runId: RunId.make("retained-source-run") },
+      },
       providerSessions: ["running", "stopped", "error"].map((status) => ({
         id: ProviderSessionId.make(`session:delete-plan:${status}`),
         driver,
@@ -299,8 +304,15 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
         { type: "preview.cleanup" },
         { type: "attachment.cleanup", attachmentIds: ["shared_file"] },
         { type: "checkpoint.cleanup" },
+        { type: "checkpoint.cleanup" },
         { type: "thread-content.purge" },
       ],
+    );
+    assert.deepEqual(
+      plan.effects
+        .filter(({ request }) => request.type === "checkpoint.cleanup")
+        .map(({ threadId }) => threadId),
+      [threadId, sourceId],
     );
   }).pipe(Effect.provide(IdAllocator.layer)),
 );

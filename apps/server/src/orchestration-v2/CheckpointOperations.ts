@@ -35,7 +35,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
-import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import { assertNotStockT3Home, StockT3HomeForbiddenError } from "@hobotnica/shared/devHome";
 import { TaskFolderStore } from "../workspace/TaskFolderStore.ts";
 import * as VcsDriver from "../vcs/VcsDriver.ts";
 import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
@@ -47,7 +47,10 @@ import {
   workspaceRootsOverlap,
 } from "../workspace/workspaceLease.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
-import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
+import {
+  CHECKPOINT_BLOCKED_EFFECT_TYPES,
+  type PendingOrchestrationEffectV2,
+} from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import { providerTurnForRun } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -106,6 +109,7 @@ const decodeJournal = Schema.decodeEffect(Schema.fromJsonString(Journal));
 const encodeJournal = Schema.encodeSync(Schema.fromJsonString(Journal));
 
 const isApplyError = Schema.is(ApplyCheckpointError);
+const isForbiddenPath = Schema.is(StockT3HomeForbiddenError);
 
 const decodeManifestPins = Schema.decodeEffect(
   Schema.fromJsonString(
@@ -437,6 +441,7 @@ const make = Effect.gen(function* () {
         journal_json: encodeJournal(journal),
       };
       const event = yield* operationEvent(row, journal);
+      let installed = false;
       const commit = events.withProviderBatch(
         Effect.gen(function* () {
           if (operation.type === "resume") {
@@ -445,6 +450,19 @@ const make = Effect.gen(function* () {
               AND phase = 'repair_required' RETURNING request_id`;
             if (updated.length !== 1) return yield* error("conflict", "Checkpoint phase changed.");
           } else {
+            // This transaction serializes with outbox claims before installing the fence.
+            const [starting] = yield* sql`
+              SELECT 1 FROM orchestration_v2_effect_outbox
+              WHERE thread_id = ${threadId} AND status = 'running'
+                AND effect_type IN ${sql.in(CHECKPOINT_BLOCKED_EFFECT_TYPES)}
+              LIMIT 1
+            `;
+            if (starting !== undefined) {
+              return yield* error(
+                "conflict",
+                "A provider start or workspace preparation is in flight.",
+              );
+            }
             for (const pending of yield* active) {
               if (
                 pending.thread_id === threadId ||
@@ -463,6 +481,10 @@ const make = Effect.gen(function* () {
             yield* sql`INSERT INTO orchestration_v2_checkpoint_operations
             (request_id, thread_id, phase, kind, journal_json)
             VALUES (${requestId}, ${threadId}, ${phase}, ${journal.request.type}, ${row.journal_json})`;
+          }
+          if (!fenced.has(requestId)) {
+            yield* setFence(requestId, journal.roots);
+            installed = true;
           }
           const result = yield* events.commitCommand({
             commandId,
@@ -484,13 +506,10 @@ const make = Effect.gen(function* () {
           return result;
         }),
       );
-      const committed = yield* Effect.gen(function* () {
-        const installed = !fenced.has(requestId);
-        if (installed) yield* setFence(requestId, journal.roots);
-        return yield* commit.pipe(
-          Effect.onError(() => (installed ? setFence(requestId, null) : Effect.void)),
-        );
-      }).pipe(Effect.uninterruptible);
+      const committed = yield* commit.pipe(
+        Effect.onError(() => (installed ? setFence(requestId, null) : Effect.void)),
+        Effect.uninterruptible,
+      );
       return { requestId, sequence: committed.receipt.resultSequence };
     },
     (effect, { threadId }) =>
@@ -979,7 +998,14 @@ const make = Effect.gen(function* () {
           repo.preimage === undefined ||
           classify(current, repo.preimage, repo.target) === "divergent"
         ) {
-          return yield* error("conflict", "A repository changed after its backup was recorded.");
+          yield* advance(
+            row,
+            "repair_required",
+            { ...journal, repairFrom: row.phase },
+            [],
+            error("conflict", "A repository changed after its backup was recorded."),
+          );
+          return;
         }
         yield* git.restore({
           repository: repo.checkout,
@@ -1066,9 +1092,6 @@ const make = Effect.gen(function* () {
     const row = yield* load(requestId);
     if (row === undefined || row.phase === "repair_required") return;
     const journal = yield* decodeJournal(row.journal_json);
-    for (const directory of journal.roots) yield* assertNotStockT3Home(directory);
-    for (const { checkout } of journal.repositories)
-      yield* assertNotStockT3Home(checkout.commonDir);
     const releasePins = (current: Row, saved: Journal) =>
       Effect.forEach(
         saved.repositories,
@@ -1095,7 +1118,8 @@ const make = Effect.gen(function* () {
       const current = yield* load(requestId);
       if (current === undefined || terminal(current.phase)) return;
       const saved = yield* decodeJournal(current.journal_json);
-      const failed = current.phase === "requested" || current.phase === "prepared";
+      const failed =
+        !isForbiddenPath(cause) && (current.phase === "requested" || current.phase === "prepared");
       if (!isApplyError(cause))
         yield* Effect.logWarning("Checkpoint operation failed", { requestId, cause });
       yield* advance(
@@ -1115,6 +1139,18 @@ const make = Effect.gen(function* () {
     });
     const locked = Effect.gen(function* () {
       if (!terminal(row.phase)) {
+        const directories = new Set([
+          ...journal.roots,
+          ...(journal.pinDirectories ?? []),
+          ...journal.repositories.flatMap(({ checkout }) => [
+            checkout.cwd,
+            checkout.gitDir,
+            checkout.commonDir,
+          ]),
+        ]);
+        yield* Effect.forEach(directories, (directory) => assertNotStockT3Home(directory), {
+          discard: true,
+        });
         if (journal.request.type === "fork") return yield* prepareFork(row, journal);
         yield* work(row, journal, dependencies);
       }
@@ -1174,6 +1210,10 @@ const make = Effect.gen(function* () {
       SELECT checkpoint.run_id, checkpoint.manifest_json
       FROM orchestration_v2_turn_checkpoints AS checkpoint
       WHERE checkpoint.thread_id = ${threadId}
+        AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads AS source
+          WHERE source.thread_id = ${threadId} AND source.deleted_at IS NOT NULL
+        )
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_threads AS child
           WHERE child.deleted_at IS NULL AND json_extract(child.payload_json, '$.forkedFrom.threadId') = ${threadId}

@@ -60,7 +60,11 @@ import { isNonRepositoryGitStderr, worktreeOperationMarkers } from "./vcs/GitVcs
 import * as VerificationGit from "./vcs/verificationGit.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
-import { withWorkspaceCleanupReservation, withWorkspaceLease } from "./workspace/workspaceLease.ts";
+import {
+  taskFolderWorkspaceRoots,
+  withWorkspaceCleanupReservation,
+  withWorkspaceLease,
+} from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import { isNetworkPath } from "@hobotnica/shared/path";
@@ -342,8 +346,11 @@ const make = Effect.gen(function* () {
   const reconcileBranch = yield* WorktreeBranchSync.makeReconcile;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const withRemovalLease = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
-    withWorkspaceCleanupReservation(fs, path, cwd, withWorkspaceLease(cwd, effect));
+  const withRemovalLease = <A, E, R>(
+    cwd: string,
+    effect: Effect.Effect<A, E, R>,
+    roots: string | ReadonlyArray<string> = cwd,
+  ) => withWorkspaceCleanupReservation(fs, path, roots, withWorkspaceLease(cwd, effect));
   const taskFolders = yield* TaskFolders.TaskFolders;
   const orphanSizes = new Map<string, number | null>();
 
@@ -1743,6 +1750,7 @@ const make = Effect.gen(function* () {
                 kept: result.kept.length,
               });
             }),
+            [worktreePath, ...taskFolderWorkspaceRoots(taskFolder)],
           );
         }
         const pathReason = yield* worktreePathReason(worktreePath);
@@ -1961,6 +1969,7 @@ const make = Effect.gen(function* () {
       }).pipe(
         Effect.catch((error) =>
           Effect.gen(function* () {
+            if (error._tag === "WorkspaceCheckpointFenceError") return keep(error.message);
             entries.push({
               ...entry,
               outcome: "failed",
