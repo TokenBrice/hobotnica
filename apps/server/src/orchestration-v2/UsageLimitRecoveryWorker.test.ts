@@ -14,6 +14,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -210,7 +211,7 @@ it.effect(
     }),
 );
 
-it.effect("falls back to a single timer continuation when the switch chain is spent", () =>
+it.effect("delivers a due timer continuation during the switch cooldown", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(nowMs);
     const dispatches = yield* Queue.unbounded<OrchestrationV2ServerCommand>();
@@ -218,6 +219,7 @@ it.effect("falls back to a single timer continuation when the switch chain is sp
     const resetAt = source.usageLimitResetAt!;
     const armed = {
       ...source,
+      nextEligibleSwitchAt: nowMs + 30_000,
       limitRecovery: {
         runId: source.latestRunId!,
         resetAt,
@@ -234,12 +236,14 @@ it.effect("falls back to a single timer continuation when the switch chain is sp
             getLimitRecoveryCandidates: () => Effect.sync(() => (continued ? [] : [armed])),
             getLimitRecoveryWakeAt: (now) =>
               Effect.succeed(
-                DateTime.toEpochMillis(now) < Date.parse(resetAt) ? Date.parse(resetAt) : null,
+                DateTime.toEpochMillis(now) < Date.parse(resetAt)
+                  ? Date.parse(resetAt)
+                  : armed.nextEligibleSwitchAt,
               ),
           }),
           Layer.mock(Orchestrator.OrchestratorV2)({
             streamDomainEvents: Stream.never,
-            autoSwitchLimitRecovery: () => Effect.succeed(false),
+            autoSwitchLimitRecovery: () => Effect.die("Switch cooldown is still active"),
           }),
           Layer.mock(ThreadManagement.ThreadManagementService)({
             dispatch: (command) =>
@@ -268,7 +272,8 @@ it.effect("falls back to a single timer continuation when the switch chain is sp
       yield* TestClock.adjust("5 seconds");
       assert.equal(yield* Queue.size(dispatches), 0);
       yield* TestClock.adjust("5 seconds");
-      const command = yield* Queue.take(dispatches);
+      const command = Option.getOrThrow(yield* Queue.poll(dispatches));
+      assert.equal(yield* Clock.currentTimeMillis, nowMs + 10_000);
       assert(command.type === "message.dispatch");
       assert.equal(command.usageLimitContinuationOfRunId, armed.latestRunId);
       yield* TestClock.adjust("15 seconds");

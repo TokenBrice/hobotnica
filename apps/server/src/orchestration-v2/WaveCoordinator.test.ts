@@ -66,6 +66,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
+import { effectiveQuotaPolicy } from "./QuotaRoutingService.ts";
 import { matchedRosterContext } from "./MatchedRosterContext.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as SubagentActivityHub from "./SubagentActivityHub.ts";
@@ -472,6 +473,10 @@ it.effect(
       );
       const settings = ServerSettings.layerTest({
         quotaAccountPools: { codex: [backupId, instanceId, reserveId] },
+        quotaFailoverMode: "same-driver",
+        quotaFailoverChains: {
+          [instanceId]: [{ ...modelSelection, instanceId: backupId }],
+        },
         providerInstances: {
           [backupId]: { driver: adapter.driver, enabled: true },
           [reserveId]: { driver: adapter.driver, enabled: true },
@@ -525,12 +530,17 @@ it.effect(
             ),
           ),
       });
-      const runtime = ProviderReplayHarness.layerWithRegistry({ name: "wave-quota" }, adapters, {
-        databaseLayer: database,
-        runEffectWorker: false,
-        serverSettingsLayer: settings,
-        providerRegistryLayer: registry,
-      });
+      const cwd = "/wave-quota";
+      const runtime = ProviderReplayHarness.layerWithRegistry(
+        { name: "wave-quota", runtimePolicyOverride: { cwd } },
+        adapters,
+        {
+          databaseLayer: database,
+          runEffectWorker: false,
+          serverSettingsLayer: settings,
+          providerRegistryLayer: registry,
+        },
+      );
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const sink = yield* EventSink.EventSinkV2;
@@ -577,6 +587,10 @@ it.effect(
         const members = sink.waves!.members(waveId);
         const targets = (yield* members).map(({ resolved_target_json }) => resolved_target_json);
         const decoded = yield* Effect.forEach(targets, (target) => decodeSeatTarget(target));
+        assert.deepEqual(
+          decoded.map(({ quotaPoolSourceSelection }) => quotaPoolSourceSelection),
+          [modelSelection, modelSelection, modelSelection, undefined],
+        );
         assert.deepEqual(
           decoded.map(({ modelSelection, alternates }) => [
             modelSelection.instanceId,
@@ -632,11 +646,86 @@ it.effect(
         assert.isNull((yield* members)[2]!.thread_id);
         const pinned = childId(yield* launch(parent.threadId, waveId, 3));
         assert.equal((yield* readSelection(pinned)).instanceId, instanceId);
-        yield* finish(pinned);
+        yield* Ref.set(providers, yield* snapshots([instanceId]));
+        const { thread, runs, attempts } = yield* orchestrator.getThreadRecords(pinned, [
+          "runs",
+          "attempts",
+        ]);
+        const pinnedRun = runs[0]!;
+        const attempt = attempts.find(({ id }) => id === pinnedRun.activeAttemptId)!;
+        const now = yield* DateTime.now;
+        const timed = { threadId: pinned, runId: pinnedRun.id, occurredAt: now };
+        yield* sink.write({
+          events: [
+            {
+              ...timed,
+              id: EventId.make(`${pinnedRun.id}:attempt`),
+              type: "run-attempt.updated",
+              payload: {
+                ...attempt,
+                status: "failed",
+                startedAt: now,
+                completedAt: now,
+                quotaPolicyAtStart: effectiveQuotaPolicy({
+                  runtimeMode: thread.runtimeMode,
+                  interactionMode: thread.interactionMode,
+                  cwd,
+                })!,
+              },
+            },
+            {
+              ...timed,
+              id: EventId.make(`${pinnedRun.id}:limit`),
+              type: "turn-item.updated",
+              payload: {
+                id: TurnItemId.make(`${pinnedRun.id}:limit`),
+                threadId: pinned,
+                runId: pinnedRun.id,
+                nodeId: pinnedRun.rootNodeId,
+                providerThreadId: pinnedRun.providerThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                type: "error",
+                status: "failed",
+                title: "Usage limit reached",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  code: "usage_limit",
+                  message: "Plan limit reached.",
+                  retryable: null,
+                },
+              },
+            },
+            {
+              ...timed,
+              id: EventId.make(`${pinnedRun.id}:started-and-failed`),
+              type: "run.updated",
+              payload: { ...pinnedRun, status: "failed", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const candidates = yield* projectionStore.getLimitRecoveryCandidates({
+          now,
+          autoSwitch: true,
+          autoResume: false,
+          snooze: false,
+        });
+        assert.isNotNull(yield* orchestrator.getQuotaSwitchOffer(pinned));
+        const candidate = candidates.find(({ id }) => id === pinned);
+        assert.isDefined(candidate);
+        assert.isFalse(yield* orchestrator.autoSwitchLimitRecovery(candidate));
+        assert.lengthOf((yield* orchestrator.getThreadRecords(pinned, ["runs"])).runs, 1);
+        yield* orchestrator.recoverDelegatedTask(pinned, { completedRunId: pinnedRun.id });
         assert.include(yield* sink.waves!.find(parent.threadId, { waveId }), {
           status: "settled",
           settled_members: 4,
-          failed_members: 1,
+          failed_members: 2,
         });
 
         yield* Ref.set(providers, yield* snapshots([]));

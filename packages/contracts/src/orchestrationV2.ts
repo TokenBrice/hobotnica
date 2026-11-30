@@ -1445,6 +1445,7 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   model: Schema.optional(TrimmedNonEmptyString),
   /** True when the provider dropped this turn's request before persisting it to native history. */
   promptDropped: Schema.optional(Schema.Literal(true)),
+  quotaPolicyConfirmed: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2ProviderTurn = typeof OrchestrationV2ProviderTurn.Type;
 
@@ -2183,6 +2184,7 @@ export const OrchestrationV2WaveSeat = Schema.Struct({
     Schema.Array(ModelSelection).check(Schema.isMaxLength(MAX_WAVE_SEAT_ALTERNATES)),
   ),
   quotaPoolDriver: Schema.optionalKey(ProviderDriverKind),
+  quotaPoolSourceSelection: Schema.optionalKey(ModelSelection),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),

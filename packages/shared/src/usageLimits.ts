@@ -40,22 +40,52 @@ function usageWindowsForModel(provider: ServerProvider | undefined, model?: stri
 
 const isCursorAutoModel = (model: string) => /^(auto|default|grok|composer)/.test(model);
 
+function isExhausted(window: ServerProviderUsageWindow, now: number) {
+  const reset = Date.parse(window.resetsAt ?? "");
+  return window.usedPercent >= 100 && (!Number.isFinite(reset) || reset > now);
+}
+
+function cursorExhaustedAllowances(exhausted: readonly ServerProviderUsageWindow[]) {
+  const auto = exhausted.find(({ id }) => id === "autoPercentUsed");
+  const api = exhausted.find(({ id }) => id === "apiPercentUsed");
+  return auto && api ? ([auto, api] as const) : undefined;
+}
+
+export function cursorProviderBlockedUntil(
+  windows: readonly ServerProviderUsageWindow[],
+  now: number,
+) {
+  const unscoped = windows.filter(
+    ({ modelIds, providerIds }) => modelIds === undefined && providerIds === undefined,
+  );
+  const exhausted = unscoped.filter((window) => isExhausted(window, now));
+  const hasSplitAllowances = unscoped.some(
+    ({ id }) => id === "autoPercentUsed" || id === "apiPercentUsed",
+  );
+  const blocked = hasSplitAllowances
+    ? cursorExhaustedAllowances(exhausted)
+    : exhausted.filter(({ id }) => id === "totalPercentUsed");
+  if (!blocked?.length) return undefined;
+  // Either allowance resetting lets Cursor's own models run again.
+  const resets = blocked.flatMap(({ resetsAt }) => {
+    const reset = Date.parse(resetsAt ?? "");
+    return Number.isFinite(reset) ? [reset] : [];
+  });
+  return resets.length === 0 ? null : DateTime.formatIso(DateTime.makeUnsafe(Math.min(...resets)));
+}
+
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
   model?: string,
 ) {
-  const exhausted = usageWindowsForModel(provider, model).filter(
-    (window) =>
-      window.usedPercent >= 100 &&
-      (!window.resetsAt ||
-        !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
+  const exhausted = usageWindowsForModel(provider, model).filter((window) =>
+    isExhausted(window, now),
   );
   if (provider?.driver === "cursor" && model !== undefined) {
-    const api = exhausted.find((window) => window.id === "apiPercentUsed");
-    const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-    return isCursorAutoModel(model) ? auto && api : api;
+    return isCursorAutoModel(model)
+      ? cursorExhaustedAllowances(exhausted)?.[1]
+      : exhausted.find(({ id }) => id === "apiPercentUsed");
   }
   return exhausted[0];
 }

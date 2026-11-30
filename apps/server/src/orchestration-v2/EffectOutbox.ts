@@ -260,6 +260,7 @@ export interface EffectOutboxV2Shape {
     readonly threadId: ThreadId;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
+    readonly preserveUnclaimedQuotaStarts?: boolean;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly awaitCancellation: (effectId: string) => Effect.Effect<void>;
@@ -391,6 +392,15 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     );
 
     const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
+    const unclaimedQuotaStart = sql`
+      status = 'pending' AND attempt_count = 0 AND effect_type = 'provider-turn.start'
+      AND EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs run
+        WHERE run.run_id = json_extract(orchestration_v2_effect_outbox.payload_json, '$.runId')
+          AND run.status = 'starting'
+          AND json_type(run.payload_json, '$.usageLimitContinuationOfRunId') = 'text'
+      )
+    `;
     const settledSignals = new Map<string, Deferred.Deferred<void>>();
     const signalSettled = (effectIds: ReadonlyArray<string>) =>
       Effect.forEach(
@@ -637,7 +647,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, effectTypes, reason }) {
+        function* ({ threadId, effectTypes, reason, preserveUnclaimedQuotaStarts }) {
           if (effectTypes.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* sql<{ readonly effect_id: string }>`
@@ -651,6 +661,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE thread_id = ${threadId}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
+              ${preserveUnclaimedQuotaStarts ? sql`AND NOT (${unclaimedQuotaStart})` : sql``}
             RETURNING effect_id
           `;
           return rows.map(({ effect_id }) => effect_id);
@@ -759,15 +770,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             last_error = 'Cancelled because the server process ended before the effect completed.'
           WHERE status IN ('pending', 'running')
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
-            AND NOT (
-              status = 'pending' AND attempt_count = 0 AND effect_type = 'provider-turn.start'
-              AND EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_runs run
-                WHERE run.run_id = json_extract(orchestration_v2_effect_outbox.payload_json, '$.runId')
-                  AND run.status = 'starting'
-                  AND json_type(run.payload_json, '$.usageLimitContinuationOfRunId') = 'text'
-              )
-            )
+            AND NOT (${unclaimedQuotaStart})
             ${sql.join(" ")(protectedEffects)}
           RETURNING effect_id
         `;

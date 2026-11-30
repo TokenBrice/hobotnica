@@ -109,6 +109,7 @@ export const balanceSeats = Effect.fn("WaveCoordinator.balanceSeats")(function* 
         : {
             ...seat,
             modelSelection,
+            quotaPoolSourceSelection: seat.modelSelection,
             quotaPoolDriver: pool.driver,
             alternates: pool.candidates
               .filter((candidate) => candidate !== primary)

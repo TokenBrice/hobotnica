@@ -10,7 +10,12 @@ import {
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
-import { selectQuotaFailoverCandidates, selectWavePoolCandidates } from "./QuotaRoutingService.ts";
+import {
+  providerQuotaBlockedUntil,
+  recheckWavePoolSelection,
+  selectQuotaFailoverCandidates,
+  selectWavePoolCandidates,
+} from "./QuotaRoutingService.ts";
 import { providerRuntimeMode } from "./RuntimePolicy.ts";
 
 const codex = ProviderInstanceId.make("codex");
@@ -75,6 +80,42 @@ const select = (overrides: Partial<Parameters<typeof selectQuotaFailoverCandidat
     now: Date.parse(start),
     ...overrides,
   });
+
+it("reports a Cursor-wide block only when neither split allowance has headroom", () => {
+  const blocked = (apiUsed: number) =>
+    providerQuotaBlockedUntil(
+      provider(ProviderInstanceId.make("cursor"), 100, {
+        driver: ProviderDriverKind.make("cursor"),
+        usageLimits: {
+          checkedAt: start,
+          windows: [
+            ...(apiUsed === 100
+              ? []
+              : [
+                  {
+                    id: "totalPercentUsed",
+                    kind: "monthly" as const,
+                    label: "Total",
+                    usedPercent: 100,
+                    resetsAt: reset,
+                  },
+                ]),
+            {
+              id: "autoPercentUsed",
+              kind: "monthly",
+              label: "Cursor",
+              usedPercent: 100,
+              resetsAt: reset,
+            },
+            { id: "apiPercentUsed", kind: "monthly", label: "API", usedPercent: apiUsed },
+          ],
+        },
+      }),
+      Date.parse(start),
+    );
+  assert.equal(blocked(100), reset);
+  assert.isUndefined(blocked(20));
+});
 
 it.effect("only offers expired and failed quota observations for manual routing", () =>
   Effect.gen(function* () {
@@ -271,7 +312,8 @@ it.effect(
         interactionMode: "default",
         cwd: "/repo",
       } as const;
-      const onClaude = provider(claude, 50);
+      const modes = { supportedRuntimeModes: ["approval-required", "full-access"] } as const;
+      const onClaude = provider(claude, 50, modes);
       const input = {
         sourceSelection,
         sameDriver: false,
@@ -282,22 +324,38 @@ it.effect(
           quotaFailoverChains: { [codex]: [{ poolId: "claude", model: "model" }] },
           quotaAccountPools: { claude: [claude] },
         },
-        providers: [provider(codex, 100), onClaude],
+        providers: [provider(codex, 100, modes), onClaude],
         projectId,
         now: Date.parse(start),
         policyFor: () => Effect.succeed(policy),
         runtimeModeAvailable: () => Effect.succeed(true),
       };
-      assert.deepEqual((yield* selectWavePoolCandidates(input))?.candidates, [fallback]);
+      const launch = {
+        ...input,
+        primary: fallback,
+        alternates: [],
+        driver: onClaude.driver,
+      };
+      assert.deepEqual((yield* selectWavePoolCandidates(input))?.candidates, []);
+      assert.isUndefined(yield* recheckWavePoolSelection(launch));
+      const fullAccess = { ...policy, runtimeMode: "full-access" } as const;
+      const unrestricted = { ...input, policyFor: () => Effect.succeed(fullAccess) };
+      assert.deepEqual((yield* selectWavePoolCandidates(unrestricted))?.candidates, [fallback]);
+      assert.deepEqual(
+        yield* recheckWavePoolSelection({ ...launch, policyFor: unrestricted.policyFor }),
+        fallback,
+      );
       assert.isUndefined(yield* selectWavePoolCandidates({ ...input, sameDriver: true }));
       const differentPolicy = yield* selectWavePoolCandidates({
-        ...input,
+        ...unrestricted,
         policyFor: ({ instanceId }) =>
-          Effect.succeed(instanceId === claude ? { ...policy, sandboxPolicy: "override" } : policy),
+          Effect.succeed(
+            instanceId === claude ? { ...fullAccess, sandboxPolicy: "override" } : fullAccess,
+          ),
       });
       assert.isEmpty(differentPolicy?.candidates ?? []);
       const projectDisabled = yield* selectWavePoolCandidates({
-        ...input,
+        ...unrestricted,
         settings: {
           ...input.settings,
           projectSettingsOverrides: {
@@ -306,6 +364,53 @@ it.effect(
         },
       });
       assert.deepEqual(projectDisabled?.candidates, []);
+    }),
+);
+
+it.effect(
+  "refuses an alternate if either the original or balanced primary policy is unresolved",
+  () =>
+    Effect.gen(function* () {
+      const policy = {
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: "/repo",
+      } as const;
+      const mode = { supportedRuntimeModes: ["full-access"] } as const;
+      const primary = { ...sourceSelection, instanceId: personal };
+      const alternate = { ...sourceSelection, instanceId: alias };
+      const input = {
+        sourceSelection,
+        primary,
+        alternates: [alternate],
+        driver,
+        settings: { ...settings, quotaAccountPools: { backup: [codex, personal, alias] } },
+        providers: [
+          provider(codex, 50, mode),
+          provider(personal, 100, mode),
+          provider(alias, 50, mode),
+        ],
+        projectId,
+        now: Date.parse(start),
+        policyFor: () => Effect.succeed(policy),
+        runtimeModeAvailable: () => Effect.succeed(true),
+      };
+      assert.deepEqual(yield* recheckWavePoolSelection(input), alternate);
+      for (const unavailable of [sourceSelection, primary]) {
+        assert.isUndefined(
+          yield* recheckWavePoolSelection({
+            ...input,
+            policyFor: ({ instanceId }) =>
+              Effect.succeed(instanceId === unavailable.instanceId ? undefined : policy),
+          }),
+        );
+      }
+      assert.isUndefined(
+        yield* recheckWavePoolSelection({
+          ...input,
+          runtimeModeAvailable: (instanceId) => Effect.succeed(instanceId !== codex),
+        }),
+      );
     }),
 );
 

@@ -5277,6 +5277,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             AND json_valid(item.payload_json)
             AND ${displayJsonField("item.payload_json", "$.failure.class")} = 'usage_limit'
             AND (
+              ${displayJsonField("t.payload_json", "$.lineage.relationshipToParent")} IS NOT 'subagent'
+              OR ${displayJsonField("t.payload_json", "$.lineage.parentThreadId")} IS NULL
+              OR EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_threads parent
+                WHERE parent.thread_id = ${displayJsonField("t.payload_json", "$.lineage.parentThreadId")}
+                  AND parent.archived_at IS NULL AND parent.deleted_at IS NULL
+                  AND ${displayJsonField("parent.payload_json", "$.settledOverride")} IS NOT 'settled'
+              )
+            )
+            AND (
               ${booleanInt(options.autoSwitch === true)}
               OR (
             ${displayJsonField("item.payload_json", "$.failure.resetAt")} IS NOT NULL
@@ -5300,17 +5310,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 AND (
                   ${booleanInt(options.autoResume)}
                   OR (${booleanInt(options.snooze)} AND julianday(${displayJsonField("item.payload_json", "$.failure.resetAt")}) > julianday(${DateTime.formatIso(options.now)}))
-                )
-                -- A subagent of a settled, archived or deleted parent is abandoned work.
-                AND NOT EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_threads parent
-                  WHERE ${displayJsonField("t.payload_json", "$.lineage.relationshipToParent")} = 'subagent'
-                    AND parent.thread_id = ${displayJsonField("t.payload_json", "$.lineage.parentThreadId")}
-                    AND (
-                      ${displayJsonField("parent.payload_json", "$.settledOverride")} = 'settled'
-                      OR ${displayJsonField("parent.payload_json", "$.archivedAt")} IS NOT NULL
-                      OR parent.deleted_at IS NOT NULL
-                    )
                 )
               )
             )

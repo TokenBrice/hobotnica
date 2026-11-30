@@ -31,6 +31,7 @@ import {
   isDeliveredProviderTurn,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
+  isDelegatedAppThread,
   MessageId,
   type NodeId,
   type ModelSelection,
@@ -244,6 +245,7 @@ import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderA
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import {
   effectiveQuotaPolicy,
+  equivalentQuotaDrivers,
   QUOTA_SWITCH_COOLDOWN_MS,
   resolveQuotaBucketKeys,
   selectQuotaFailoverCandidates,
@@ -7236,6 +7238,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return thread;
   });
 
+  const limitRecoveryParentIsOpen = Effect.fnUntraced(function* (thread: OrchestrationV2AppThread) {
+    const { relationshipToParent, parentThreadId } = thread.lineage;
+    if (relationshipToParent !== "subagent" || parentThreadId === null) return true;
+    const parent = yield* findThread(parentThreadId);
+    return (
+      parent !== null &&
+      parent.archivedAt === null &&
+      parent.deletedAt === null &&
+      parent.settledOverride !== "settled"
+    );
+  });
+
   const quotaSwitchCandidates = Effect.fn("Orchestrator.quotaSwitchCandidates")(function* (
     threadId: ThreadId,
     command?: ObservedQuotaFailure & {
@@ -7271,6 +7285,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       thread.settledOverride === "settled" ||
       (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > now) ||
       isProviderNativeSubagentThread(thread) ||
+      (automatic &&
+        isDelegatedAppThread(thread) &&
+        runs.some(({ startedAt }) => startedAt !== null)) ||
       run.requiredNativeSessionId !== undefined ||
       !modelSelectionsEqual(thread.modelSelection, run.modelSelection) ||
       (command !== undefined && command.expectedRunId !== run.id) ||
@@ -7280,6 +7297,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.selectionRevision !== thread.quotaSelectionRevision)) ||
       (run.quotaRecovery !== undefined && run.quotaRecovery.nextEligibleSwitchAt > now) ||
       runs.some(isActiveRun) ||
+      runs.some(
+        (candidate) =>
+          candidate.status === "queued" && candidate.usageLimitContinuationOfRunId === run.id,
+      ) ||
       runtimeRequests.some((request) => request.status === "pending") ||
       projection.subagents.some(
         (task) => task.origin === "provider_native" && !isTerminalDelegatedTaskStatus(task.status),
@@ -7313,19 +7334,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       attempt.quotaSelectionRevision !== thread.quotaSelectionRevision
     )
       return null;
-    if (
-      thread.lineage.relationshipToParent === "subagent" &&
-      thread.lineage.parentThreadId !== null
-    ) {
-      const parent = yield* findThread(thread.lineage.parentThreadId);
-      if (
-        parent === null ||
-        parent.archivedAt !== null ||
-        parent.deletedAt !== null ||
-        parent.settledOverride === "settled"
-      )
-        return null;
-    }
+    if (!(yield* limitRecoveryParentIsOpen(thread))) return null;
     for (const session of providerSessions) {
       if (yield* sessionHasBackgroundWork(session, providerThreads)) return null;
     }
@@ -7348,8 +7357,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const sourceDriver = providerThreads.find(({ id }) => id === run.providerThreadId)?.driver;
     if (
       requiredPolicy !== undefined &&
-      sourceDriver !==
-        providers.find(({ instanceId }) => instanceId === run.providerInstanceId)?.driver
+      (sourceDriver !==
+        providers.find(({ instanceId }) => instanceId === run.providerInstanceId)?.driver ||
+        (sourceDriver === "claudeAgent" &&
+          providerTurnForRun(projection, run)?.quotaPolicyConfirmed !== true))
     )
       return null;
     const candidates = yield* selectQuotaFailoverCandidates({
@@ -7392,16 +7403,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const targetDriver = providers.find(
           ({ instanceId }) => instanceId === candidate.selection.instanceId,
         )?.driver;
-        // Restricted modes are implemented differently across drivers.
-        const equivalent =
-          sourceDriver === targetDriver
-            ? sourceDriver === "codex" || sourceDriver === "claudeAgent"
-            : policy.runtimeMode === "full-access" &&
-              policy.interactionMode === "default" &&
-              policy.workspace === undefined &&
-              (sourceDriver === "codex" || sourceDriver === "claudeAgent") &&
-              (targetDriver === "codex" || targetDriver === "claudeAgent");
-        if (!equivalent || effectiveQuotaPolicy(targetPolicy.value) !== requiredPolicy) continue;
+        if (
+          !equivalentQuotaDrivers(sourceDriver, targetDriver, policy) ||
+          effectiveQuotaPolicy(targetPolicy.value) !== requiredPolicy
+        )
+          continue;
       }
       const plan = yield* Effect.option(
         providerSwitchService.plan({
@@ -7551,9 +7557,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.deletedAt !== null ||
         projection.thread.settledOverride === "settled" ||
         projection.thread.providerInstanceId !== run.providerInstanceId ||
+        projection.runs.some(
+          (candidate) =>
+            candidate.status === "queued" && candidate.usageLimitContinuationOfRunId === run.id,
+        ) ||
         projection.runtimeRequests.some((request) => request.status === "pending") ||
         (projection.thread.snoozedUntil != null &&
-          DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
+          DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now)) ||
+        !(yield* limitRecoveryParentIsOpen(projection.thread))
       ) {
         yield* emit(
           events,
@@ -11099,16 +11110,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             )
               return { refusal: "A wave seat exceeds the parent thread's current mode." };
             const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
-            const { modelSelection, alternates, quotaPoolDriver } = seat.target;
+            const { modelSelection, alternates, quotaPoolDriver, quotaPoolSourceSelection } =
+              seat.target;
             if (alternates !== undefined) {
               const context = yield* waveQuotaContext(parent);
-              const selected = yield* recheckWavePoolSelection({
-                ...context(seat.target),
-                settings,
-                primary: modelSelection,
-                alternates,
-                driver: quotaPoolDriver,
-              });
+              const selected =
+                quotaPoolSourceSelection === undefined
+                  ? undefined
+                  : yield* recheckWavePoolSelection({
+                      ...context(seat.target),
+                      settings,
+                      primary: modelSelection,
+                      sourceSelection: quotaPoolSourceSelection,
+                      alternates,
+                      driver: quotaPoolDriver,
+                    });
               return selected === undefined
                 ? {
                     refusal:
@@ -11142,6 +11158,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         label,
         alternates: _alternates,
         quotaPoolDriver: _poolDriver,
+        quotaPoolSourceSelection: _poolSourceSelection,
         ...target
       } = seat.target;
       const isSynthesis = WaveCoordinator.isSynthesisSeat(wave, command.seatIndex);
@@ -18731,34 +18748,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
-      return threadDispatch.withLock(
+      return withSubagentParentLock(
         input.threadId,
-        Effect.gen(function* () {
-          const thread = yield* projectionStore
-            .getThread(input.threadId)
-            .pipe(
-              Effect.mapError(
-                (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
-              ),
+        threadDispatch.withLock(
+          input.threadId,
+          Effect.gen(function* () {
+            const thread = yield* projectionStore
+              .getThread(input.threadId)
+              .pipe(
+                Effect.mapError(
+                  (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
+                ),
+              );
+            // Stop or an explicit recovery choice can commit after the sweep reads its candidate.
+            if (
+              (thread.limitRecovery?.runId === input.limitRecovery.runId &&
+                thread.limitRecovery.resetAt === input.limitRecovery.resetAt) ||
+              !(yield* limitRecoveryParentIsOpen(thread))
+            )
+              return;
+            const command = { type: "thread.metadata.update", ...input } as const;
+            // A Stop that reached the run before its limit failure landed had nothing to disarm.
+            const stopped = yield* stopReachedRun(
+              command,
+              input.threadId,
+              input.limitRecovery.runId,
             );
-          // Stop or an explicit recovery choice can commit after the sweep reads its candidate.
-          if (
-            thread.limitRecovery?.runId === input.limitRecovery.runId &&
-            thread.limitRecovery.resetAt === input.limitRecovery.resetAt
-          )
-            return;
-          const command = { type: "thread.metadata.update", ...input } as const;
-          // A Stop that reached the run before its limit failure landed had nothing to disarm.
-          const stopped = yield* stopReachedRun(command, input.threadId, input.limitRecovery.runId);
-          yield* dispatchWithReceiptEffect(
-            stopped
-              ? {
-                  ...command,
-                  limitRecovery: { ...input.limitRecovery, autoResume: false, snooze: false },
-                }
-              : command,
-          );
-        }),
+            yield* dispatchWithReceiptEffect(
+              stopped
+                ? {
+                    ...command,
+                    limitRecovery: { ...input.limitRecovery, autoResume: false, snooze: false },
+                  }
+                : command,
+            );
+          }),
+        ),
       );
     }),
     searchThreadStream: (input) =>

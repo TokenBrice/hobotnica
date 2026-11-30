@@ -21,6 +21,7 @@ import { modelSelectionsEqual, withLegacyUltracodeEffort } from "@hobotnica/shar
 import {
   collectLimitAccounts,
   collectLimitPools,
+  cursorProviderBlockedUntil,
   resolveProviderQuotaBuckets,
   usageHeadroom,
 } from "@hobotnica/shared/usageLimits";
@@ -93,6 +94,7 @@ export function providerQuotaBlockedUntil(provider: ServerProvider, now: number)
   const limits = provider.usageLimits;
   if (!limits || limits.unavailable || limits.lastProbeFailed) return undefined;
   if (limits.zeroSpendCap) return null;
+  if (provider.driver === "cursor") return cursorProviderBlockedUntil(limits.windows, now);
   const hasCodexPlanWindows =
     provider.driver === "codex" &&
     limits.windows.some(({ id }) => id === "primary" || id === "secondary");
@@ -103,9 +105,7 @@ export function providerQuotaBlockedUntil(provider: ServerProvider, now: number)
       window.providerIds !== undefined ||
       window.usedPercent < 100 ||
       (hasCodexPlanWindows && window.id === "individual") ||
-      (provider.driver === "opencode" && window.id.startsWith("go_")) ||
-      (provider.driver === "cursor" &&
-        (window.id === "autoPercentUsed" || window.id === "apiPercentUsed"))
+      (provider.driver === "opencode" && window.id.startsWith("go_"))
     )
       continue;
     if (window.resetsAt === undefined) return null;
@@ -182,6 +182,25 @@ type WavePoolContext = {
 
 const samePolicy = Schema.toEquivalence(ProviderAdapterV2RuntimePolicy);
 
+export function equivalentQuotaDrivers(
+  source: ProviderDriverKind | undefined,
+  target: ProviderDriverKind | undefined,
+  policy: ProviderAdapterV2RuntimePolicy,
+) {
+  if (
+    (source !== "codex" && source !== "claudeAgent") ||
+    (target !== "codex" && target !== "claudeAgent")
+  )
+    return false;
+  // Restricted modes are implemented differently across drivers.
+  return (
+    source === target ||
+    (policy.runtimeMode === "full-access" &&
+      policy.interactionMode === "default" &&
+      policy.workspace === undefined)
+  );
+}
+
 export const selectWavePoolCandidates = Effect.fn("QuotaRoutingService.selectWavePoolCandidates")(
   function* (
     input: WavePoolContext & {
@@ -221,6 +240,7 @@ export const selectWavePoolCandidates = Effect.fn("QuotaRoutingService.selectWav
     const source = byInstance.get(sourceSelection.instanceId);
     if (
       source === undefined ||
+      !source.supportedRuntimeModes?.includes(policy.runtimeMode) ||
       hasNativeModePick(source, sourceSelection, policy.cwd) ||
       !(yield* input.runtimeModeAvailable(source.instanceId, policy))
     )
@@ -244,6 +264,7 @@ export const selectWavePoolCandidates = Effect.fn("QuotaRoutingService.selectWav
       )
         continue;
       matchedPool = true;
+      if (!equivalentQuotaDrivers(source.driver, driver, policy)) continue;
       const seen = new Set<string>();
       const candidates: ModelSelection[] = [];
       for (const instanceId of members) {
@@ -289,31 +310,40 @@ export const recheckWavePoolSelection = Effect.fn("QuotaRoutingService.recheckWa
   function* (
     input: WavePoolContext & {
       readonly primary: ModelSelection;
+      readonly sourceSelection: ModelSelection;
       readonly alternates: readonly ModelSelection[];
       readonly driver: ProviderDriverKind | undefined;
     },
   ) {
-    const { primary, alternates, settings, projectId, now } = input;
+    const { primary, sourceSelection, alternates, settings, projectId, now } = input;
     const pools = Object.values(settings.quotaAccountPools).filter((members) =>
       members.includes(primary.instanceId),
     );
-    const primaryPolicy = yield* input.policyFor(primary);
+    const sourcePolicy = yield* input.policyFor(sourceSelection);
+    if (sourcePolicy === undefined || !allowsQuotaRouting(sourcePolicy)) return;
+    const providers = withWorkspaceModels(input.providers, sourcePolicy.cwd ?? undefined);
+    const source = providers.find(({ instanceId }) => instanceId === sourceSelection.instanceId);
+    if (
+      source === undefined ||
+      !source.supportedRuntimeModes?.includes(sourcePolicy.runtimeMode) ||
+      hasNativeModePick(source, sourceSelection, sourcePolicy.cwd) ||
+      !(yield* input.runtimeModeAvailable(sourceSelection.instanceId, sourcePolicy))
+    )
+      return;
+    const primaryPolicy = modelSelectionsEqual(primary, sourceSelection)
+      ? sourcePolicy
+      : yield* input.policyFor(primary);
+    if (primaryPolicy === undefined || !samePolicy(sourcePolicy, primaryPolicy)) return;
     for (const selection of [primary, ...alternates]) {
       if (selection !== primary && !pools.some((members) => members.includes(selection.instanceId)))
         continue;
       const policy = selection === primary ? primaryPolicy : yield* input.policyFor(selection);
-      if (
-        policy === undefined ||
-        !allowsQuotaRouting(policy) ||
-        (primaryPolicy !== undefined && !samePolicy(primaryPolicy, policy))
-      )
-        continue;
-      const provider = withWorkspaceModels(input.providers, policy.cwd ?? undefined).find(
-        ({ instanceId }) => instanceId === selection.instanceId,
-      );
+      if (policy === undefined || !samePolicy(sourcePolicy, policy)) continue;
+      const provider = providers.find(({ instanceId }) => instanceId === selection.instanceId);
       if (
         provider === undefined ||
-        (input.driver !== undefined && provider.driver !== input.driver)
+        (input.driver !== undefined && provider.driver !== input.driver) ||
+        !equivalentQuotaDrivers(source.driver, provider.driver, policy)
       )
         continue;
       const candidate = quotaCandidate(provider, selection, policy, settings, projectId, now);

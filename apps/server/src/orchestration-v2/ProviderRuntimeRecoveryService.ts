@@ -1016,12 +1016,16 @@ export const make = Effect.gen(function* () {
       ).length;
       let retiredEffects: number;
       let cancelledEffectIds: ReadonlyArray<string> = [];
+      const cancelUnsettledEffects = {
+        effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
+        reason: detail,
+        preserveUnclaimedQuotaStarts: true,
+      };
       if (events.length === 0) {
         const retiredEffectIds = yield* outbox
           .cancelUnsettled({
             threadId: projection.thread.id,
-            effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
-            reason: detail,
+            ...cancelUnsettledEffects,
           })
           .pipe(
             Effect.mapError(
@@ -1044,10 +1048,7 @@ export const make = Effect.gen(function* () {
             acceptedAt: now,
             events,
             effects,
-            cancelUnsettledEffects: {
-              effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
-              reason: detail,
-            },
+            cancelUnsettledEffects,
           })
           .pipe(
             Effect.mapError(

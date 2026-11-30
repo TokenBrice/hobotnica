@@ -2216,6 +2216,7 @@ export interface WireOrchestrationV2ProviderTurn {
   readonly turnTokenUsage?: WireTurnTokenUsage;
   readonly model?: string;
   readonly promptDropped?: true;
+  readonly quotaPolicyConfirmed?: true;
 }
 
 export type WireOrchestrationV2RuntimeRequestResponseCapability =
@@ -3056,6 +3057,7 @@ export type WireOrchestrationV2DomainEvent =
           readonly modelSelection: WireModelSelection;
           readonly alternates?: ReadonlyArray<WireModelSelection>;
           readonly quotaPoolDriver?: string;
+          readonly quotaPoolSourceSelection?: WireModelSelection;
           readonly runtimeMode: WireRuntimeMode;
           readonly interactionMode: WireProviderInteractionMode;
           readonly maxAutoContinuations?: number;

@@ -5676,6 +5676,7 @@ interface ActiveClaudeTurnContext {
   // A completed result whose turn stays open while Claude still holds a steer; it settles the
   // turn if Claude drops that steer instead of starting it.
   heldResult: SDKResultMessage | undefined;
+  quotaPolicyConfirmed?: boolean;
   // Claude can run another model than requested, such as when an organization disallows it.
   executedModel: string | undefined;
 }
@@ -5727,6 +5728,7 @@ interface ClaudeLiveQueryContext {
   readonly requestedPermissionMode: PermissionMode;
   // The CLI may fall back from the requested mode on its first init frame.
   openedPermissionMode: PermissionMode;
+  openedPermissionModeReported: boolean;
   receivedInit: boolean;
   // Init listed a server still connecting or needing a sign-in; a result checks which it was.
   checkMcpSignIns: boolean;
@@ -6497,6 +6499,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             bypassCache.availability,
           );
         });
+        const observeQuotaPolicy = (
+          turn: ActiveClaudeTurnContext,
+          live: ClaudeLiveQueryContext,
+        ) => {
+          if (live.openedPermissionModeReported && turn.quotaPolicyConfirmed !== false) {
+            const expected = permissionModeForClaudeRuntimePolicy(turn.input.runtimePolicy);
+            turn.quotaPolicyConfirmed =
+              live.queryPolicy.permissionMode === expected &&
+              live.requestedPermissionMode === expected &&
+              live.openedPermissionMode === expected &&
+              live.permissionMode === expected;
+          }
+        };
         // Claude says at init whether it runs in auto mode; settings are only one of its reasons.
         const announceAutoFallback = Effect.fnUntraced(function* (
           turn: ActiveClaudeTurnContext,
@@ -10407,6 +10422,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     status: input.status,
                     completedAt: input.completedAt,
                   }),
+                  ...(input.status === "failed" && input.context.quotaPolicyConfirmed === true
+                    ? { quotaPolicyConfirmed: true as const }
+                    : {}),
                   turnTokenUsage: normalizeClaudeTurnTokenUsage(
                     input.result,
                     input.context.subagentsByTaskId.size > 0 ||
@@ -14210,6 +14228,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             promptEchoMode: "unknown",
             requestedPermissionMode: queryOptions.permissionMode,
             openedPermissionMode: queryOptions.permissionMode,
+            openedPermissionModeReported: false,
             receivedInit: false,
             checkMcpSignIns: false,
             capabilities: new Set(),
@@ -14264,6 +14283,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     firstInit = true;
                     context.openedPermissionMode =
                       message.permissionMode ?? context.openedPermissionMode;
+                    context.openedPermissionModeReported = message.permissionMode !== undefined;
                     context.receivedInit = true;
                     context.capabilities = new Set(message.capabilities ?? []);
                     context.claudeCodeVersion = message.claude_code_version;
@@ -14298,6 +14318,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     message.permissionMode !== undefined
                   ) {
                     context.permissionMode = message.permissionMode;
+                    if (context.lastTurn !== null) observeQuotaPolicy(context.lastTurn, context);
                   }
                   if (message.type === "result") {
                     const ledger = claudeModelLedger(message.modelUsage);
@@ -14596,6 +14617,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   return [false, current];
                 }
                 querySession.lastTurn = context;
+                observeQuotaPolicy(context, querySession);
                 return [true, current];
               });
               if (!attached) {

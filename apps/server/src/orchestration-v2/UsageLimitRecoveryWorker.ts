@@ -168,8 +168,7 @@ const makeSweep = Effect.gen(function* () {
     });
     let acted = false;
     for (const thread of candidates) {
-      if (autoSwitch) {
-        if ((thread.nextEligibleSwitchAt ?? 0) > nowMs) continue;
+      if (autoSwitch && (thread.nextEligibleSwitchAt ?? 0) <= nowMs) {
         const result = yield* orchestrator.autoSwitchLimitRecovery(thread).pipe(Effect.result);
         if (result._tag === "Failure") {
           acted = true;

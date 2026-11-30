@@ -9686,7 +9686,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
-  it.effect("does not freshly arm limit recovery for a subagent of a put-away parent", () =>
+  it.effect("excludes children of put-away parents from automatic limit recovery", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const now = yield* DateTime.now;
@@ -9815,6 +9815,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       for (const options of [
         { now, autoResume: true, snooze: false },
         { now, autoResume: false, snooze: true },
+        { now, autoResume: true, snooze: false, autoSwitch: true },
       ]) {
         const armed = (yield* store.getLimitRecoveryCandidates(options))
           .filter((row) => children.includes(row.id))
@@ -9834,7 +9835,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           `only the child of the open parent is armed (${JSON.stringify(options)})`,
         );
       }
-      // A recovery armed before the parent settled still resumes at its reset.
       yield* store.apply({
         id: EventId.make("event:settled-parent-limit:settled:armed"),
         type: "thread.metadata-updated",
@@ -9858,16 +9858,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         now: afterReset,
         autoResume: true,
         snooze: false,
+        autoSwitch: true,
       })).find((row) => row.id === settledParentChild);
-      assert.isDefined(resumed);
-      assert.isTrue(
-        limitRecoveryCommand(
-          resumed,
-          true,
-          DateTime.toEpochMillis(afterReset),
-          false,
-        )?.commandId.startsWith("limit-resume:"),
-      );
+      assert.isUndefined(resumed);
     }),
   );
 

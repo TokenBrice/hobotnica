@@ -14207,17 +14207,31 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   it.effect.each([
     {
       windowStatus: "allowed",
+      permissionMode: undefined,
       expectedClass: "provider_error",
       expectedMessage: "Claude stopped: the prompt exceeds the model's context window.",
     },
     {
       windowStatus: "rejected",
+      permissionMode: "auto",
+      expectedClass: "usage_limit",
+      expectedMessage: "Claude usage limit reached. Send the message again once the limit resets.",
+    },
+    {
+      windowStatus: "rejected",
+      permissionMode: "default",
+      expectedClass: "usage_limit",
+      expectedMessage: "Claude usage limit reached. Send the message again once the limit resets.",
+    },
+    {
+      windowStatus: "rejected",
+      permissionMode: undefined,
       expectedClass: "usage_limit",
       expectedMessage: "Claude usage limit reached. Send the message again once the limit resets.",
     },
   ] as const)(
-    "classifies blocking_limit by its rate-limit evidence ($windowStatus window)",
-    ({ windowStatus, expectedClass, expectedMessage }) =>
+    "classifies blocking_limit ($windowStatus window, $permissionMode mode) and records confirmed permissions",
+    ({ windowStatus, permissionMode, expectedClass, expectedMessage }) =>
       Effect.gen(function* () {
         const harness = yield* makeWakeHarness;
         yield* harness.runtime.startTurn(
@@ -14228,8 +14242,16 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             attemptId: RunAttemptId.make(`attempt-blocking-limit-${windowStatus}`),
             text: "Continue.",
             attachments: [],
+            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              ...CLAUDE_TEST_RUNTIME_POLICY,
+              runtimeMode: "auto",
+            }),
           }),
         );
+        assert.equal(harness.getOpenedOptions()?.permissionMode, "auto");
+        if (permissionMode !== undefined) {
+          yield* harness.offerAndWait(claudeSdkFrame({ ...wakeTurnInit, permissionMode }));
+        }
         yield* Queue.offerAll(harness.sdkMessages, [
           claudeSdkFrame({
             type: "rate_limit_event",
@@ -14256,6 +14278,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(terminal.failure.class, expectedClass);
         assert.include(terminal.failure.message, expectedMessage);
         assert.equal(terminal.failure.code, "blocking_limit");
+        const providerTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "failed",
+        );
+        assert(providerTurn?.type === "provider_turn.updated");
+        assert.equal(
+          providerTurn.providerTurn.quotaPolicyConfirmed,
+          permissionMode === "auto" ? true : undefined,
+        );
         if (expectedClass === "provider_error") {
           assert.include(terminal.failure.message, "/compact");
         }
