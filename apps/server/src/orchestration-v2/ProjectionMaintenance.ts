@@ -143,6 +143,35 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       return referenced;
     });
 
+    // Appends after the reader scan can borrow an anchor until the writer transaction starts.
+    const deleteUnreferencedEvents = Effect.fnUntraced(function* (
+      candidates: ReadonlyArray<number>,
+      references: { readonly anchors: Set<number>; through: number },
+    ) {
+      const appended = yield* sql<{
+        readonly sequence: number;
+        readonly prompt_sequence: number | null;
+      }>`
+        SELECT
+          sequence,
+          CASE
+            WHEN event_type IN ('subagent.updated', 'turn-item.updated') AND json_valid(payload_json)
+            THEN CASE WHEN json_type(payload_json, '$.promptSequence') = 'integer'
+              THEN json_extract(payload_json, '$.promptSequence') END
+          END AS prompt_sequence
+        FROM orchestration_events
+        WHERE sequence > ${references.through}
+      `;
+      for (const row of appended) {
+        if (row.prompt_sequence !== null) references.anchors.add(row.prompt_sequence);
+        references.through = Math.max(references.through, row.sequence);
+      }
+      const obsolete = candidates.filter((sequence) => !references.anchors.has(sequence));
+      if (obsolete.length === 0) return 0;
+      yield* sql`DELETE FROM orchestration_events WHERE sequence IN ${sql.in(obsolete)}`;
+      return obsolete.length;
+    }, sql.withTransaction);
+
     const pruneEvents = Effect.fnUntraced(function* (
       throughSequence: number,
       head: number,
@@ -165,7 +194,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       `.pipe(NodeSqliteClient.readOnly);
       for (const row of keptHeadReferences) referenced.add(row.prompt_sequence);
       yield* betweenPages;
-      let referencesThrough = head;
+      const references = { anchors: referenced, through: head };
       let deleted = 0;
       let cursor = 0;
       while (cursor < throughSequence) {
@@ -197,33 +226,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         // Never hold a transaction or the reader lock across a yield or a rest.
         yield* Effect.yieldNow;
         if (candidates.length > 0) {
-          deleted += yield* sql.withTransaction(
-            Effect.gen(function* () {
-              // Rows appended since the reference scan may borrow a prompt from a candidate.
-              const appended = yield* sql<{
-                readonly sequence: number;
-                readonly prompt_sequence: number | null;
-              }>`
-                SELECT
-                  sequence,
-                  CASE
-                    WHEN event_type IN ('subagent.updated', 'turn-item.updated') AND json_valid(payload_json)
-                    THEN CASE WHEN json_type(payload_json, '$.promptSequence') = 'integer'
-                      THEN json_extract(payload_json, '$.promptSequence') END
-                  END AS prompt_sequence
-                FROM orchestration_events
-                WHERE sequence > ${referencesThrough}
-              `;
-              for (const row of appended) {
-                if (row.prompt_sequence !== null) referenced.add(row.prompt_sequence);
-                referencesThrough = Math.max(referencesThrough, row.sequence);
-              }
-              const obsolete = candidates.filter((sequence) => !referenced.has(sequence));
-              if (obsolete.length === 0) return 0;
-              yield* sql`DELETE FROM orchestration_events WHERE sequence IN ${sql.in(obsolete)}`;
-              return obsolete.length;
-            }),
-          );
+          deleted += yield* deleteUnreferencedEvents(candidates, references);
           yield* Effect.yieldNow;
         }
         // Rest after every page, including the last, so the next loop starts a fresh slice.
@@ -241,8 +244,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
     ) {
       let deleted = 0;
       let cursor = 0;
-      let referenced: Set<number> | undefined;
-      let referencesThrough = head;
+      let references: { readonly anchors: Set<number>; through: number } | undefined;
       while (cursor < head) {
         const rows = yield* sql<{ readonly sequence: number; readonly superseded: number }>`
           WITH candidates AS MATERIALIZED (
@@ -283,37 +285,12 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           if (rows.length < PAGE_SIZE) break;
           continue;
         }
-        if (referenced === undefined) {
-          referenced = yield* readPromptReferences(candidates[0]!, head, betweenPages);
-          referencesThrough = head;
-        }
+        references ??= {
+          anchors: yield* readPromptReferences(candidates[0]!, head, betweenPages),
+          through: head,
+        };
         yield* Effect.yieldNow;
-        deleted += yield* sql.withTransaction(
-          Effect.gen(function* () {
-            const appended = yield* sql<{
-              readonly sequence: number;
-              readonly prompt_sequence: number | null;
-            }>`
-              SELECT
-                sequence,
-                CASE
-                  WHEN event_type IN ('subagent.updated', 'turn-item.updated') AND json_valid(payload_json)
-                  THEN CASE WHEN json_type(payload_json, '$.promptSequence') = 'integer'
-                    THEN json_extract(payload_json, '$.promptSequence') END
-                END AS prompt_sequence
-              FROM orchestration_events
-              WHERE sequence > ${referencesThrough}
-            `;
-            for (const row of appended) {
-              if (row.prompt_sequence !== null) referenced!.add(row.prompt_sequence);
-              referencesThrough = Math.max(referencesThrough, row.sequence);
-            }
-            const obsolete = candidates.filter((sequence) => !referenced!.has(sequence));
-            if (obsolete.length === 0) return 0;
-            yield* sql`DELETE FROM orchestration_events WHERE sequence IN ${sql.in(obsolete)}`;
-            return obsolete.length;
-          }),
-        );
+        deleted += yield* deleteUnreferencedEvents(candidates, references);
         yield* Effect.yieldNow;
         yield* betweenPages;
         if (rows.length < PAGE_SIZE) break;

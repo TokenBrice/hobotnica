@@ -338,9 +338,10 @@ it.effect("keeps the anchor a retained stream head borrows from", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("keeps an anchor that a row appended during the pass borrows from", () =>
+it.effect.each(["age-based", "streaming"])("keeps an anchor borrowed during %s pruning", (mode) =>
   Effect.scoped(
     Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
       const sink = yield* EventSink.EventSinkV2;
       const eventStore = yield* EventStore.EventStoreV2;
       const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
@@ -348,16 +349,26 @@ it.effect("keeps an anchor that a row appended during the pass borrows from", ()
       const threadId = ThreadId.make("thread:prune-race");
       yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
       yield* sink.write({ events: subagentEvents(threadId, now, 0) });
-      yield* maintenance.pruneEventStore();
-      yield* sink.write({ events: [itemEvent(threadId, now, itemSpecs[0], 0)] });
-      yield* TestClock.adjust("1 day");
+      const streamingAnchor = "event:turn-item-compaction:subagent-item:0";
+      if (mode === "age-based") {
+        yield* maintenance.pruneEventStore();
+        yield* sink.write({ events: [itemEvent(threadId, now, itemSpecs[0], 0)] });
+        yield* TestClock.adjust("1 day");
+      } else {
+        yield* sink.write({ events: subagentEvents(threadId, now, 1) });
+        yield* sql`
+          UPDATE orchestration_events SET payload_json = json_set(payload_json, '$.streaming', 1)
+          WHERE event_id = ${streamingAnchor}
+        `;
+      }
 
       const scanStarted = yield* Deferred.make<void>();
       const releaseScan = yield* Deferred.make<void>();
       let blocked = false;
       const blockFirstScanPage: Statement.Transformer = (statement) => {
         const [query] = statement.compile();
-        if (!blocked && query.includes("END AS prunable")) {
+        const scan = mode === "age-based" ? "END AS prunable" : "WITH candidates AS MATERIALIZED";
+        if (!blocked && query.includes(scan)) {
           blocked = true;
           return Deferred.succeed(scanStarted, undefined).pipe(
             Effect.andThen(Deferred.await(releaseScan)),
@@ -374,6 +385,13 @@ it.effect("keeps an anchor that a row appended during the pass borrows from", ()
         );
       yield* Deferred.await(scanStarted);
       yield* sink.write({ events: subagentEvents(threadId, now, 0, "late") });
+      if (mode === "streaming") {
+        yield* sql`
+          UPDATE orchestration_events SET payload_json = json_set(payload_json, '$.prompt', '',
+            '$.promptSequence', (SELECT sequence FROM orchestration_events WHERE event_id = ${streamingAnchor}))
+          WHERE event_id = 'event:turn-item-compaction:subagent:late'
+        `;
+      }
       yield* Deferred.succeed(releaseScan, undefined);
       assert.equal((yield* Fiber.join(pass)).deletedEventCount, 0);
 
@@ -384,7 +402,11 @@ it.effect("keeps an anchor that a row appended during the pass borrows from", ()
         Array.from(late, (stored) =>
           stored.event.type === "subagent.updated" ? stored.event.payload.prompt : null,
         ),
-        ["Review prompt A. ".repeat(40), "Review prompt A. ".repeat(40)],
+        [
+          "Review prompt A. ".repeat(40),
+          ...(mode === "streaming" ? ["Review prompt B. ".repeat(40)] : []),
+          "Review prompt A. ".repeat(40),
+        ],
       );
     }),
   ).pipe(Effect.provide(layerTest)),

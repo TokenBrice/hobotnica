@@ -3,6 +3,8 @@ import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
   CommandId,
+  IssueTrackerAccountId,
+  IssueTrackerKind,
   MessageId,
   ProjectId,
   ProviderDriverKind,
@@ -24,6 +26,7 @@ import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 import type * as Tracer from "effect/Tracer";
 
+import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DrainService from "./DrainService.ts";
@@ -54,6 +57,7 @@ it.effect("reports live provider work at the deadline and holds until the operat
           restarts += 1;
         }),
       resumeQueuedRuns: Effect.sync(() => ++resumes),
+      resumeQueuedRun: () => Effect.void,
       buildInfo,
     });
     yield* service.request({ deadlineMs: 5_000 });
@@ -139,6 +143,7 @@ it.effect("serializes the final drain check with a queued start and a PR-watch w
           Effect.andThen(Effect.fail(new ServerDrainError({ message: "fixture refused restart" }))),
         ),
       resumeQueuedRuns: engine.resumeQueuedRuns.pipe(Effect.orDie),
+      resumeQueuedRun: engine.resumeQueuedRun,
       buildInfo,
     });
     yield* service.request({});
@@ -216,6 +221,7 @@ it.effect("cannot restart when its last blocker finishes at the deadline", () =>
       liveProviderWork: Effect.sync(() => blockers),
       validateRelease: () => Effect.void,
       resumeQueuedRuns: Effect.void,
+      resumeQueuedRun: () => Effect.void,
       restart: () =>
         Effect.sync(() => {
           restarts++;
@@ -247,6 +253,7 @@ it.effect("reports secret cards and finalization separately while allowing final
       validateRelease: () => Effect.void,
       restart: () => Effect.die("Cannot restart with pending work"),
       resumeQueuedRuns: Effect.void,
+      resumeQueuedRun: () => Effect.void,
       buildInfo,
     });
     yield* sql`
@@ -348,21 +355,109 @@ it.effect("holds a fresh agent delegation until managed restart clears the drain
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect("reconciles a drain-held run after restart intent was already cleared", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const workerOutbox = yield* EffectOutbox.EffectOutboxV2;
+    const { service, reconcileDrainHeld } = yield* DrainService.make({
+      liveProviderWork: Effect.succeed([]),
+      validateRelease: () => Effect.void,
+      restart: () => Effect.void,
+      resumeQueuedRuns: engine.resumeQueuedRuns.pipe(Effect.orDie),
+      resumeQueuedRun: engine.resumeQueuedRun,
+      buildInfo,
+    });
+    yield* service.request({});
+    const held = ThreadId.make("thread:startup-drain-held");
+    const ordinary = ThreadId.make("thread:startup-ordinary-held");
+    const runs = new Map<ThreadId, RunId>();
+    for (const threadId of [held, ordinary]) {
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:${threadId}`),
+        threadId,
+        projectId: ProjectId.make("project:startup-drain"),
+        title: threadId,
+        modelSelection: { instanceId, model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* engine.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`submit:${threadId}`),
+        threadId,
+        messageId: MessageId.make(`message:${threadId}`),
+        text: "A held message",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const [run] = (yield* engine.getThreadProjection(threadId)).runs;
+      assert.deepInclude(run, { status: "queued", queueHeld: true, drainHeld: true });
+      runs.set(threadId, run!.id);
+    }
+    yield* sql`
+      UPDATE orchestration_v2_projection_runs
+      SET payload_json = json_set(payload_json, '$.drainHeld', json('false'))
+      WHERE thread_id = ${ordinary}
+    `;
+    yield* reconcileDrainHeld();
+    assert.equal((yield* engine.getThreadProjection(held)).runs[0]?.status, "queued");
+    yield* sql`
+      UPDATE server_drain_state SET draining = 0, requested_at = NULL, deadline_at = NULL
+      WHERE id = 1
+    `;
+    yield* reconcileDrainHeld();
+    yield* reconcileDrainHeld();
+    const heldStarts = yield* workerOutbox.listByCommandId(
+      CommandId.make(`command:system:start-queued:${runs.get(held)}`),
+    );
+    const ordinaryStarts = yield* workerOutbox.listByCommandId(
+      CommandId.make(`command:system:start-queued:${runs.get(ordinary)}`),
+    );
+    assert.deepEqual(
+      heldStarts.map((effect) => effect.request),
+      [{ type: "provider-turn.start", runId: runs.get(held)! }],
+    );
+    assert.deepEqual(ordinaryStarts, []);
+    assert.deepInclude((yield* engine.getThreadProjection(ordinary)).runs[0], {
+      status: "queued",
+      queueHeld: true,
+      drainHeld: false,
+    });
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect(
-  "routes DrainService.snapshot reads to the reader connection while a writer holds the database",
+  "routes drain snapshots and issue tracker bindings to the reader while a writer holds the database",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const filename = path.join(yield* fs.makeTempDirectoryScoped(), "drain-reader.sqlite");
-      const fileOutbox = EffectOutbox.layer.pipe(
+      const fileOutbox = Layer.merge(EffectOutbox.layer, IssueTrackerBindings.layer).pipe(
         Layer.provideMerge(SqlitePersistence.layerFromPath(filename)),
       );
       yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
+        const bindings = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
+        const projectId = ProjectId.make("project:reader");
+        const accountId = IssueTrackerAccountId.make("reader");
+        const tracker = IssueTrackerKind.make("linear");
+        const updatedAt = "2026-06-20T12:00:00Z";
+        const binding = { tracker, accountId, scope: "team" };
+        yield* bindings.addAccount({ tracker, accountId, createdAt: updatedAt });
+        yield* bindings.set({ projectId, binding, updatedAt });
         const { service } = yield* DrainService.make({
           liveProviderWork: Effect.succeed([]),
           resumeQueuedRuns: Effect.void,
+          resumeQueuedRun: () => Effect.void,
           validateRelease: () => Effect.void,
           restart: () => Effect.void,
           buildInfo,
@@ -399,6 +494,9 @@ it.effect(
           Effect.provideService(Statement.CurrentTransformer, observe),
           Effect.provideService(Statement.SpanPropagationEnabled, true),
         );
+        assert.deepEqual(yield* bindings.list(), new Map([[projectId, binding]]));
+        assert.deepEqual(yield* bindings.list(projectId), new Map([[projectId, binding]]));
+        assert.deepEqual(yield* bindings.listAccounts, [{ tracker, accountId }]);
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.join(writer);
         assert.isFalse(idleSnapshot.draining);

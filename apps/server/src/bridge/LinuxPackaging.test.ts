@@ -218,6 +218,7 @@ describe("Linux production cutover packaging", () => {
         );
         expect(serviceText).toContain(`Environment="HOBOTNICA_HOME=${customDataHome}"`);
         expect(serviceText).toContain('Environment="PATH=');
+        expect(serviceText).not.toContain("TimeoutStartSec=");
         expect(desktopText).toContain(`Exec="${openBinPath}"`);
         expect(desktopText).toContain("StartupWMClass=chrome-127.0.0.1__-Hobotnica");
         expect(serviceText).not.toMatch(/@[A-Z_]+@/);

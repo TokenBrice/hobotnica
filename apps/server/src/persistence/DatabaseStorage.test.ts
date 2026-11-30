@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -14,6 +15,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import * as DatabaseStorage from "./DatabaseStorage.ts";
 import * as Sqlite from "./Sqlite.ts";
@@ -37,6 +39,44 @@ const storageLayer = <E>(
   );
 
 const testConfig = ServerConfig.layerTest(process.cwd(), { prefix: "database-storage-" });
+
+it.effect("publishes a storage snapshot while the writer transaction is held", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const activate = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const storage = yield* DatabaseStorage.DatabaseStorage;
+      const held = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const writer = yield* sql
+        .withTransaction(
+          sql`SELECT 1`.pipe(
+            Effect.andThen(Deferred.succeed(held, undefined)),
+            Effect.andThen(Deferred.await(release)),
+          ),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(held);
+      yield* Deferred.succeed(activate, undefined);
+      const status = yield* storage.status.pipe(
+        Stream.filter((value) => value !== null),
+        Stream.runHead,
+      );
+      assert.isAbove(Option.getOrThrow(status)!.databaseBytes, 0);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(writer);
+    }).pipe(
+      Effect.provide(
+        DatabaseStorage.layer.pipe(
+          Layer.provide(ProjectionMaintenance.layer),
+          Layer.provideMerge(Sqlite.layerFromPath(config.dbPath)),
+        ),
+      ),
+      Effect.provideService(ServerActivation, Deferred.await(activate)),
+    );
+  }).pipe(Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
 
 it.effect("a new database returns freed pages online without losing data", () =>
   Effect.gen(function* () {

@@ -1,9 +1,18 @@
 # Restarts and crash recovery
 
 Hobotnica runs as either a foreground CLI process (`hobotnica` / `hobotnica serve`) or an opt-in
-Linux `systemd --user` service ([Linux packaging](../../packaging/linux/README.md)). There is no
-in-app self-updater or bundled launcher supervisor; upgrades rebuild or reinstall the server bundle
-and restart the process or user unit.
+Linux `systemd --user` service ([Linux packaging](../../packaging/linux/README.md)). Staged upgrades
+build and select local release artifacts. A managed drain can hand off to a staged release through
+the user unit's startup hooks.
+
+- Before a rollback stops the service, the updater validates the previous artifact and checks any
+  pre-migration SQLite backup using an immutable connection. If an offline check refuses the
+  rollback before restoring state, the updater starts the previously selected managed release.
+- Startup readiness allows 90 seconds normally and 10 minutes when activation saved a migration
+  backup. The staged unit allows 630 seconds for startup. Failed managed starts can roll back
+  before the readiness deadline.
+- A handoff is ready once the selected release serves its loopback readiness endpoint. The next
+  handoff or startup check can clear a marker left by a crash after readiness was recorded.
 
 ## Server ownership and database maintenance
 
@@ -25,6 +34,8 @@ reconciles in-flight orchestration work on shutdown and startup:
   new work.
 - Persist restart-continuation intent in the durable outbox and wait for activation before running
   it so slow providers never delay HTTP/WebSocket readiness.
+- On activation, reconcile queued runs held by a drain even if the previous process already cleared
+  the restart intent.
 - Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.
 - Never auto-continue a turn that is archived, settled, snoozed, user-stopped, or waiting on a
   blocking user action (approval, question, or secret).

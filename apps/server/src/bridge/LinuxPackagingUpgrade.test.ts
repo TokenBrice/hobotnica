@@ -118,6 +118,7 @@ if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodeP
     expect(stagedCli).toContain(`_default_node_bin='${realNodePath}'`);
     expect(stagedUnit).toContain("update check-handoff");
     expect(stagedUnit).toContain("update recover-handoff");
+    expect(stagedUnit).toContain("TimeoutStartSec=630s");
 
     const sentinel = NodePath.join(home, "sentinel");
     NodeFS.linkSync(desktop + ".bak", sentinel);

@@ -378,12 +378,13 @@ export class OrchestratorCommandIdConflictError extends Schema.TaggedError<Orche
   {
     commandId: CommandId,
     commandType: Schema.String,
+    receiptCommandType: Schema.String,
     receiptThreadId: ThreadId,
     commandThreadId: ThreadId,
   },
 ) {
   override get message(): string {
-    return `Command ${this.commandId} was already handled for thread ${this.receiptThreadId} and cannot be replayed for ${this.commandThreadId}.`;
+    return `Command ${this.commandId} was already handled as ${this.receiptCommandType} for thread ${this.receiptThreadId} and cannot be replayed as ${this.commandType} for thread ${this.commandThreadId}.`;
   }
 }
 
@@ -418,6 +419,7 @@ type OrchestratorDispatchCommand = OrchestrationV2ServerCommand & {
 
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
+  readonly resumeQueuedRun: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
     threadId: ThreadId,
@@ -3731,25 +3733,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  const resumeQueuedRun = Effect.fn("Orchestrator.resumeQueuedRun")(
+    function* (threadId: ThreadId) {
+      if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
+      yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+      return true;
+    },
+    (effect, threadId) =>
+      Effect.catch(effect, (cause) =>
+        Effect.logWarning("Failed to resume queued V2 run after recovery", {
+          threadId,
+          cause,
+        }).pipe(Effect.as(false)),
+      ),
+  );
+
   const resumeQueuedRuns = Effect.gen(function* () {
     const threadIds = yield* projectionStore.getRecoveryThreadIds("queued-runs");
     let resumed = 0;
     for (const threadId of threadIds) {
-      const resumedThread = yield* Effect.gen(function* () {
-        if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
-        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
-        return true;
-      }).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Failed to resume queued V2 run after recovery", {
-            threadId,
-            cause,
-          }).pipe(Effect.as(false)),
-        ),
-      );
-      if (resumedThread) {
-        resumed += 1;
-      }
+      if (yield* resumeQueuedRun(threadId)) resumed += 1;
     }
     return resumed;
   }).pipe(
@@ -16841,10 +16844,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     };
   });
 
-  const replayCommandReceipt = Effect.fn("orchestrationV2.dispatch.replayReceipt")(function* (
+  const validateCommandReceipt = Effect.fn("orchestrationV2.dispatch.validateReceipt")(function* (
     command: OrchestrationV2ServerCommand,
     receipt: CommandReceiptV2,
   ) {
+    const dispatchThreadId = commandThreadId(command);
+    if (receipt.threadId !== dispatchThreadId || receipt.commandType !== command.type) {
+      return yield* new OrchestratorCommandIdConflictError({
+        commandId: command.commandId,
+        commandType: command.type,
+        receiptCommandType: receipt.commandType,
+        receiptThreadId: receipt.threadId,
+        commandThreadId: dispatchThreadId,
+      });
+    }
+  });
+  const validateAcceptedCommandReceipt = Effect.fn(
+    "orchestrationV2.dispatch.validateAcceptedReceipt",
+  )(function* (command: OrchestrationV2ServerCommand, receipt: CommandReceiptV2) {
+    yield* validateCommandReceipt(command, receipt);
     if (receipt.status === "rejected") {
       return yield* new OrchestratorCommandPreviouslyRejectedError({
         commandId: command.commandId,
@@ -16852,16 +16870,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         detail: receipt.error ?? "Previously rejected.",
       });
     }
-    const dispatchThreadId = commandThreadId(command);
-    // Receipts only prove execution for the thread they were recorded against.
-    if (receipt.threadId !== dispatchThreadId) {
-      return yield* new OrchestratorCommandIdConflictError({
-        commandId: command.commandId,
-        commandType: command.type,
-        receiptThreadId: receipt.threadId,
-        commandThreadId: dispatchThreadId,
-      });
-    }
+  });
+  const replayCommandReceipt = Effect.fn("orchestrationV2.dispatch.replayReceipt")(function* (
+    command: OrchestrationV2ServerCommand,
+    receipt: CommandReceiptV2,
+  ) {
+    yield* validateAcceptedCommandReceipt(command, receipt);
     const storedEvents = yield* eventSink.readByCommandId({ commandId: command.commandId }).pipe(
       Stream.runCollect,
       Effect.map((events): ReadonlyArray<OrchestrationV2StoredEvent> => Array.from(events)),
@@ -17062,6 +17076,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   }),
               ),
             );
+          yield* validateCommandReceipt(command, receipt);
           if (
             command.type === "queued-run.edit" &&
             receipt.status === "rejected" &&
@@ -17160,23 +17175,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
-    if (committed.receipt.status === "rejected") {
-      return yield* new OrchestratorCommandPreviouslyRejectedError({
-        commandId: command.commandId,
-        commandType: command.type,
-        detail: committed.receipt.error ?? "Previously rejected.",
-      });
-    }
-    // A concurrent command with this id for another thread can commit first,
-    // under that thread's lock; its receipt is not this command's result.
-    if (committed.receipt.threadId !== commandThreadId(command)) {
-      return yield* new OrchestratorCommandIdConflictError({
-        commandId: command.commandId,
-        commandType: command.type,
-        receiptThreadId: committed.receipt.threadId,
-        commandThreadId: commandThreadId(command),
-      });
-    }
+    yield* validateAcceptedCommandReceipt(command, committed.receipt);
     if (
       command.type === "queue.resume" ||
       command.type === "queued-run.start" ||
@@ -17911,6 +17910,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     new OrchestratorProjectionError({ threadId: ThreadId.make("thread:shell"), cause });
 
   return OrchestratorV2.of({
+    resumeQueuedRun,
     resumeQueuedRuns,
     recoverDelegatedTasks,
     recoverDelegatedTask,

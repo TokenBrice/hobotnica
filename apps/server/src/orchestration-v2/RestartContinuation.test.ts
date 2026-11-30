@@ -26,6 +26,7 @@ import { restartContinuationRun, continueRestartedRun } from "./RestartContinuat
 import { continuationStartRetryDelayMs } from "./RestartBackgroundNote.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -149,6 +150,11 @@ it("continues a live turn whose session the adapter never marked running", () =>
     assert.isUndefined(restartContinuationRun(withSessionStatus(status), now), status);
 });
 
+const makeRecovery = Effect.gen(function* () {
+  const sqlite = yield* Layer.buildWithScope(SqlitePersistence.layerMemory, yield* Effect.scope);
+  return yield* ProviderRuntimeRecovery.make.pipe(Effect.provideContext(sqlite));
+});
+
 it.effect("recovers an admitted continuation after another crash before provider start", () =>
   Effect.gen(function* () {
     const projection = makeProjection();
@@ -176,7 +182,7 @@ it.effect("recovers an admitted continuation after another crash before provider
       providerTurns: [],
     } as unknown as OrchestrationV2ThreadProjection;
     const commits: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0][] = [];
-    const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+    const recovery = yield* makeRecovery.pipe(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -290,7 +296,7 @@ it.effect.each([
   ([enabled, projectOverride]) =>
     Effect.gen(function* () {
       let committed: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | undefined;
-      const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+      const recovery = yield* makeRecovery.pipe(
         Effect.provide(
           Layer.mergeAll(
             ServerSettings.layerTest({
@@ -364,7 +370,7 @@ it.effect("lets a cut blocking delegate_task wake its parent like an async task"
       ],
     } as unknown as OrchestrationV2ThreadProjection;
     let committed: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | undefined;
-    const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+    const recovery = yield* makeRecovery.pipe(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -429,7 +435,7 @@ it.effect.each(["running", "waiting"])(
         ],
       } as unknown as OrchestrationV2ThreadProjection;
       let committed: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | undefined;
-      const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+      const recovery = yield* makeRecovery.pipe(
         Effect.provide(
           Layer.mergeAll(
             ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -554,7 +560,7 @@ it.effect("prepares no continuation for background work another provider thread 
       ],
     } as unknown as OrchestrationV2ThreadProjection;
     const writes: Parameters<EventSink.EventSinkV2["Service"]["writeWithEffects"]>[0][] = [];
-    const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+    const recovery = yield* makeRecovery.pipe(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -581,7 +587,7 @@ it.effect("prepares no continuation for background work another provider thread 
       ...projection,
       turnItems: [{ ...projection.turnItems[0]!, providerThreadId }],
     } as OrchestrationV2ThreadProjection;
-    const ownRecovery = yield* ProviderRuntimeRecovery.make.pipe(
+    const ownRecovery = yield* makeRecovery.pipe(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -696,7 +702,7 @@ it.effect.each([
       for (const trigger of ["startup", "shutdown"] as const) {
         const commits: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0][] = [];
         const writes: Parameters<EventSink.EventSinkV2["Service"]["writeWithEffects"]>[0][] = [];
-        const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+        const recovery = yield* makeRecovery.pipe(
           Effect.provide(
             Layer.mergeAll(
               ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -867,7 +873,7 @@ it.effect("does not cancel or resume a run that completes while shutdown intent 
   Effect.gen(function* () {
     let projection = makeProjection();
     const commits: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0][] = [];
-    const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+    const recovery = yield* makeRecovery.pipe(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -977,7 +983,7 @@ it.effect.each([
       turnItems: status === "running" ? [] : [backgroundSubagent.turnItem],
     } as unknown as OrchestrationV2ThreadProjection;
     const commits: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0][] = [];
-    const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+    const recovery = yield* makeRecovery.pipe(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -1322,7 +1328,7 @@ it.effect("prepares later threads' continuations when one thread fails", () =>
   Effect.gen(function* () {
     const brokenThreadId = ThreadId.make("thread:broken");
     const writes: Parameters<EventSink.EventSinkV2["Service"]["writeWithEffects"]>[0][] = [];
-    const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+    const recovery = yield* makeRecovery.pipe(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -1458,7 +1464,7 @@ it.effect("prepares independent continuations together and waits for durable wri
     const committed = yield* Deferred.make<void>();
     let reads = 0;
     let writes = 0;
-    const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+    const recovery = yield* makeRecovery.pipe(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
@@ -1496,7 +1502,7 @@ it.effect("prepares independent continuations together and waits for durable wri
 
 it.effect("skips restart discovery when no project enables continuation", () =>
   Effect.gen(function* () {
-    const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+    const recovery = yield* makeRecovery.pipe(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ continueThreadsAfterServerUpdate: false }),

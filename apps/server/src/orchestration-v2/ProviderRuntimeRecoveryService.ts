@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -175,6 +176,7 @@ const cancelledItem = (
       };
 
 export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const settings = yield* ServerSettings.ServerSettingsService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
@@ -1106,6 +1108,18 @@ export const make = Effect.gen(function* () {
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
   ) {
+    if (trigger === "startup") {
+      yield* sql`
+        DELETE FROM orchestration_v2_run_ledger WHERE run_id IN (
+          SELECT run_id FROM orchestration_v2_projection_runs
+          WHERE json_extract(payload_json, '$.startedAt') IS NULL
+        )
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile", cause }),
+        ),
+      );
+    }
     const adopted = yield* AdoptedWork;
     const adoptedSessions = new Set([...adopted.values()].map((work) => work.providerSessionId));
     const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));

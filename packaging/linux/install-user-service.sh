@@ -463,9 +463,9 @@ SD_WORKDIR="$(escape_systemd_unquoted_path "$HOBOTNICA_WORKDIR")"
 RELEASE_HOOKS=""
 if ((STAGED == 1)); then
   RELEASE_HOOKS="$(cat <<'EOF'
-ExecStartPost=:/bin/sh -c 'if test -f ../handoff.pending; then exec "$1" ../previousRelease/dist/bin.mjs update check-handoff; fi' hobotnica "@NODE_BIN@"
+ExecStartPost=:/bin/sh -c 'if test -f ../handoff.pending; then exec "$1" ./dist/bin.mjs update check-handoff; fi' hobotnica "@NODE_BIN@"
 ExecStopPost=:/bin/sh -c 'if test "$SERVICE_RESULT" != success && test -f ../handoff.pending; then exec "$1" ../previousRelease/dist/bin.mjs update recover-handoff; fi' hobotnica "@NODE_BIN@"
-TimeoutStartSec=120s
+TimeoutStartSec=630s
 EOF
 )"
 fi

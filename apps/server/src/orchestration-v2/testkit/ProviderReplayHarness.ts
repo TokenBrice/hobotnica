@@ -552,7 +552,13 @@ export function layerWithRegistry<Error>(
   const layerReplayRuntime = Layer.mergeAll(
     ProviderRuntimeRecoveryService.layer.pipe(
       Layer.provide(
-        Layer.mergeAll(layerStores, layerEventSinkProvided, IdAllocator.layer, layerServerSettings),
+        Layer.mergeAll(
+          layerDatabase,
+          layerStores,
+          layerEventSinkProvided,
+          IdAllocator.layer,
+          layerServerSettings,
+        ),
       ),
     ),
     layerRunExecutionServiceProvided,
@@ -588,6 +594,7 @@ export function layerWithRegistry<Error>(
           Layer.provide(ProviderRuntimeRecoveryService.layer),
           Layer.provide(
             Layer.mergeAll(
+              layerDatabase,
               layerStores,
               layerEventSinkProvided,
               IdAllocator.layer,

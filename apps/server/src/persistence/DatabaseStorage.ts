@@ -1,4 +1,5 @@
 import { DatabaseReclaimError, type DatabaseStorageStatus } from "@hobotnica/contracts";
+import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -87,17 +88,21 @@ const make = Effect.gen(function* () {
           };
           return layout;
         }),
-  );
-  const readPages = Effect.gen(function* () {
-    const { pageSize, incrementalVacuum } = yield* readLayout;
-    const pages = yield* sql<{ readonly page_count: number }>`PRAGMA page_count`;
-    const free = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
-    return {
-      databaseBytes: (pages[0]?.page_count ?? 0) * pageSize,
-      reclaimableBytes: (free[0]?.freelist_count ?? 0) * pageSize,
-      incrementalVacuum,
-    };
-  });
+  ).pipe(NodeSqliteClient.readOnly);
+  const readPages = sql
+    .withTransaction(
+      Effect.gen(function* () {
+        const { pageSize, incrementalVacuum } = yield* readLayout;
+        const pages = yield* sql<{ readonly page_count: number }>`PRAGMA page_count`;
+        const free = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
+        return {
+          databaseBytes: (pages[0]?.page_count ?? 0) * pageSize,
+          reclaimableBytes: (free[0]?.freelist_count ?? 0) * pageSize,
+          incrementalVacuum,
+        };
+      }),
+    )
+    .pipe(NodeSqliteClient.readOnly);
   const publishStatus = Effect.gen(function* () {
     if (!doctorTargetsThisDatabase) return;
     const { databaseBytes, reclaimableBytes, incrementalVacuum } = yield* readPages;

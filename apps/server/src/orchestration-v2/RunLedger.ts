@@ -119,7 +119,11 @@ export const projectRunLedger = Effect.fn("RunLedger.project")(function* (
         break;
       case "run.created":
       case "run.updated":
-        if (event.payload.startedAt !== null) runs.add(event.payload.id);
+        if (event.payload.startedAt === null) {
+          yield* sql`DELETE FROM orchestration_v2_run_ledger WHERE run_id = ${event.payload.id}`;
+        } else {
+          runs.add(event.payload.id);
+        }
         break;
       case "provider-turn.updated":
         if (event.payload.runAttemptId !== null) {

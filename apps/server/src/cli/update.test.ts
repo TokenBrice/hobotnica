@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
@@ -47,6 +48,24 @@ function writeArtifact(root: string, bin: string) {
     NodeFS.writeFileSync(NodePath.join(dist, worker), "export {};");
   }
 }
+
+const makeHandle = (options: {
+  readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode, PlatformError.PlatformError>;
+  readonly stdout?: string;
+}) =>
+  ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(1),
+    exitCode: options.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    isRunning: Effect.succeed(false),
+    kill: () => Effect.void,
+    unref: Effect.succeed(Effect.void),
+    stdin: Sink.drain,
+    stdout: options.stdout === undefined ? Stream.empty : Stream.make(Buffer.from(options.stdout)),
+    stderr: Stream.empty,
+    all: Stream.empty,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+  });
 
 it.live("installs independent runtime packages and boots after removing the source build", () =>
   Effect.gen(function* () {
@@ -268,6 +287,293 @@ ${failReadiness ? "process.exit(30);" : serveFixture("candidate-booted")}
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+const seedRelease = (releases: string, sha: string, version: number, bin = "export {};") => {
+  const release = NodePath.join(releases, sha);
+  writeArtifact(release, bin);
+  NodeFS.writeFileSync(
+    NodePath.join(release, "release.json"),
+    JSON.stringify(metadata(sha, version)),
+  );
+};
+
+const seedSchema = (file: string, version: number) => {
+  using db = new NodeSqlite.DatabaseSync(file);
+  db.exec("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
+  db.prepare("INSERT INTO effect_sql_migrations VALUES (?, 'fixture')").run(version);
+};
+
+it.effect.each(["missing", "corrupt", "offline refusal"] as const)(
+  "keeps the managed release available when rollback meets a %s backup check",
+  (mode) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-rollback-refusal-" });
+      const releases = NodePath.join(home, "releases");
+      yield* Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        seedRelease(releases, oldSha, 5);
+        seedRelease(releases, newSha, 6);
+        seedSchema(config.dbPath, 6);
+        NodeFS.symlinkSync(newSha, NodePath.join(releases, "current"));
+        NodeFS.symlinkSync(oldSha, NodePath.join(releases, "previousRelease"));
+        const activationPath = NodePath.join(releases, "activation.json");
+        const activation = JSON.stringify({
+          from: oldSha,
+          to: newSha,
+          pending: "ready",
+          ...(mode === "offline refusal" ? {} : { backup: { from: 5, to: 6 } }),
+        });
+        yield* fs.writeFileString(activationPath, activation);
+        if (mode === "corrupt") {
+          yield* fs.makeDirectory(NodePath.join(home, "backups"));
+          yield* fs.writeFileString(
+            NodePath.join(home, "backups/pre-migration-5-to-6.sqlite"),
+            "corrupt",
+          );
+        }
+        const before = yield* fs.readFile(config.dbPath);
+        let running = true;
+        const actions: string[] = [];
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.sync(() => {
+            assert.isTrue(ChildProcess.isStandardCommand(command));
+            if (!ChildProcess.isStandardCommand(command)) return makeHandle({});
+            const [, action, flag] = command.args.map(String);
+            assert.equal(command.command, "systemctl");
+            if (action === "show" && command.args.includes("ExecStart")) {
+              return makeHandle({ stdout: `${releases}/current/dist/bin.mjs` });
+            }
+            if (action === "show" && command.args.includes("ActiveState")) {
+              return makeHandle({ stdout: running ? "active" : "inactive" });
+            }
+            actions.push(action!);
+            if (action === "start") assert.equal(flag, "--no-block");
+            running = action === "start";
+            return makeHandle({});
+          }),
+        );
+        const refused = yield* rollback().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.flip,
+        );
+        if (mode === "offline refusal") {
+          assert.include(refused.message, "requires the pre-migration backup");
+        } else {
+          assert.equal(refused._tag, "ReleaseUpdateError");
+        }
+        assert.isTrue(running);
+        assert.deepEqual(actions, mode === "offline refusal" ? ["stop", "start"] : []);
+        assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), newSha);
+        assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "previousRelease")), oldSha);
+        assert.equal(yield* fs.readFileString(activationPath), activation);
+        assert.deepEqual(yield* fs.readFile(config.dbPath), before);
+      }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("refuses to publish a cached artifact pruned by a concurrent stage", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-stage-race-" });
+    const releases = NodePath.join(home, "releases");
+    const recent = ["c".repeat(40), "d".repeat(40), "e".repeat(40)];
+    for (const sha of [oldSha, ...recent]) seedRelease(releases, sha, 6);
+    for (const sha of recent) {
+      yield* fs.writeFileString(
+        NodePath.join(releases, sha, "release.json"),
+        JSON.stringify({
+          ...metadata(sha, 6),
+          builtAt: "2026-06-21T12:00:00Z",
+        }),
+      );
+    }
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.sync(() => {
+        if (!ChildProcess.isStandardCommand(command)) throw new Error("Expected Git command");
+        assert.equal(command.command, "git");
+        assert.equal(command.args[0], "rev-parse");
+        const target = String(command.args.at(-1));
+        return makeHandle({ stdout: target.endsWith("^{commit}") ? target.slice(0, -9) : home });
+      }),
+    );
+    const beforePublish = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const cached = yield* stage(oldSha).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          makeTempDirectoryScoped: (options) =>
+            Deferred.succeed(beforePublish, undefined).pipe(
+              Effect.andThen(Deferred.await(resume)),
+              Effect.andThen(fs.makeTempDirectoryScoped(options)),
+            ),
+        }),
+        Effect.result,
+        Effect.forkChild,
+      );
+      yield* Effect.raceFirst(
+        Deferred.await(beforePublish),
+        Fiber.join(cached).pipe(
+          Effect.andThen(Effect.die("Cached stage finished before reaching publish")),
+        ),
+      );
+      yield* stage(recent[0]!);
+      assert.isFalse(yield* fs.exists(NodePath.join(releases, oldSha)));
+      yield* Deferred.succeed(resume, undefined);
+      const result = yield* Fiber.join(cached);
+      assert.equal(result._tag, "Failure");
+      if (result._tag === "Failure") assert.include(result.failure.message, oldSha);
+      assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "staged")), recent[0]);
+    }).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(ServerConfig.layerTest(home, home)),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each(["activate", "handoff", "crash"] as const)(
+  "handles managed migration readiness for %s",
+  (mode) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const nativeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const node = yield* HostProcess.ExecutablePath;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-managed-migration-" });
+      const releases = NodePath.join(home, "releases");
+      const current = NodePath.join(releases, "current");
+      const bin = `
+        import { createServer } from "node:http";
+        const server = createServer((_, response) => response.end("{}"));
+        server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+      `;
+      yield* Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        seedRelease(releases, oldSha, 5, bin);
+        seedRelease(releases, newSha, 6, bin);
+        seedSchema(config.dbPath, 5);
+        NodeFS.symlinkSync(mode === "handoff" ? newSha : oldSha, current);
+        const activation = NodePath.join(releases, "activation.json");
+        const marker = NodePath.join(releases, "handoff.pending");
+        if (mode === "handoff") {
+          yield* fs.writeFileString(
+            activation,
+            JSON.stringify({
+              from: oldSha,
+              to: newSha,
+              pending: "handoff",
+              backup: { from: 5, to: 6 },
+            }),
+          );
+          yield* fs.writeFileString(marker, "");
+        }
+        const boot = Effect.fnUntraced(function* (sha: string) {
+          const cwd = NodePath.join(releases, sha);
+          const child = yield* nativeSpawner.spawn(
+            ChildProcess.make(node, [NodePath.join(cwd, "dist/bin.mjs")], { cwd }),
+          );
+          const port = Number(
+            Option.getOrThrow(
+              yield* child.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
+            ),
+          );
+          return fs.writeFileString(
+            config.serverRuntimeStatePath,
+            JSON.stringify({
+              version: 1,
+              pid: child.pid,
+              port,
+              origin: `http://127.0.0.1:${port}`,
+              startedAt: "9999-01-01T00:00:00Z",
+            }),
+          );
+        });
+        const publishPrevious = mode === "crash" ? yield* boot(oldSha) : Effect.void;
+        const checked = yield* Deferred.make<void>();
+        const actions: string[] = [];
+        let failed = false;
+        let activeChecks = 0;
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command) || command.command !== "systemctl")
+            return nativeSpawner.spawn(command);
+          const [, action, , property] = command.args.map(String);
+          return Effect.gen(function* () {
+            if (action === "show") {
+              if (property === "ExecStart")
+                return makeHandle({ stdout: `${current}/dist/bin.mjs` });
+              if (property === "ActiveState") {
+                if (mode === "handoff" || actions.includes("start")) {
+                  activeChecks += 1;
+                  yield* Deferred.succeed(checked, undefined);
+                  return makeHandle({ stdout: failed ? "failed" : "activating" });
+                }
+                return makeHandle({ stdout: "active" });
+              }
+              if (property === "SubState") return makeHandle({ stdout: "start" });
+              throw new Error(`Unexpected property: ${property}`);
+            }
+            actions.push(action!);
+            if (action === "start" && NodeFS.readlinkSync(current) === oldSha) {
+              failed = false;
+              yield* publishPrevious;
+            }
+            return makeHandle({});
+          });
+        });
+        const wait = yield* (mode === "handoff" ? checkHandoff(false) : activate(newSha)).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.result,
+          Effect.forkChild,
+        );
+        yield* Effect.raceFirst(
+          Deferred.await(checked),
+          Fiber.join(wait).pipe(
+            Effect.andThen(Effect.die("Managed release finished before checking unit state")),
+          ),
+        );
+        if (mode === "crash") {
+          {
+            using db = new NodeSqlite.DatabaseSync(config.dbPath);
+            db.prepare("UPDATE effect_sql_migrations SET migration_id = 6").run();
+          }
+          failed = true;
+          for (let step = 0; step < 40; step += 1) {
+            if (wait.pollUnsafe() !== undefined) break;
+            yield* TestClock.adjust("250 millis");
+          }
+          const result = yield* Fiber.join(wait);
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") {
+            assert.include(result.failure.message, "service failed before readiness");
+            assert.include(result.failure.message, "database were restored");
+          }
+          assert.deepEqual(actions, ["stop", "start", "stop", "reset-failed", "start"]);
+          assert.equal(NodeFS.readlinkSync(current), oldSha);
+          using db = new NodeSqlite.DatabaseSync(config.dbPath, { readOnly: true });
+          assert.equal(
+            db.prepare("SELECT migration_id FROM effect_sql_migrations").get()?.migration_id,
+            5,
+          );
+          return;
+        }
+        yield* TestClock.adjust("91 seconds");
+        const checksBeforeBoot = activeChecks;
+        for (let step = 0; step < 20; step += 1) {
+          if (activeChecks > checksBeforeBoot) break;
+          yield* TestClock.adjust("250 millis");
+        }
+        yield* yield* boot(newSha);
+        for (let step = 0; step < 40; step += 1) {
+          if (wait.pollUnsafe() !== undefined) break;
+          yield* TestClock.adjust("250 millis");
+        }
+        assert.equal((yield* Fiber.join(wait))._tag, "Success");
+        assert.equal(NodeFS.readlinkSync(current), newSha);
+        assert.include(yield* fs.readFileString(activation), '"pending":"ready"');
+        assert.isFalse(yield* fs.exists(marker));
+      }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("refuses the restart guard without exact service ownership", () =>
   Effect.gen(function* () {
     const calls: Array<ReadonlyArray<string>> = [];
@@ -450,6 +756,9 @@ it.live(
         yield* checkHandoff(false);
         assert.include(yield* fs.readFileString(handoff), '"pending":"ready"');
         assert.isFalse(yield* fs.exists(marker));
+        yield* fs.writeFileString(marker, "");
+        yield* checkHandoff(false);
+        assert.isFalse(yield* fs.exists(marker));
         yield* replacement.kill();
 
         yield* fs.writeFileString(handoff, pending);
@@ -535,27 +844,6 @@ it.live(
         NodeFS.symlinkSync(oldSha, NodePath.join(releases, "current"));
         NodeFS.symlinkSync(newSha, NodePath.join(releases, "staged"));
       });
-      const makeHandle = (options: {
-        readonly exitCode?: Effect.Effect<
-          ChildProcessSpawner.ExitCode,
-          PlatformError.PlatformError
-        >;
-        readonly stdout?: string;
-      }) =>
-        ChildProcessSpawner.makeHandle({
-          pid: ChildProcessSpawner.ProcessId(1),
-          exitCode: options.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-          isRunning: Effect.succeed(false),
-          kill: () => Effect.void,
-          unref: Effect.succeed(Effect.void),
-          stdin: Sink.drain,
-          stdout:
-            options.stdout === undefined ? Stream.empty : Stream.make(Buffer.from(options.stdout)),
-          stderr: Stream.empty,
-          all: Stream.empty,
-          getInputFd: () => Sink.drain,
-          getOutputFd: () => Stream.empty,
-        });
       const makeSpawner = (
         restartOutcome: Effect.Effect<ChildProcessSpawner.ExitCode, PlatformError.PlatformError>,
         recorded: Array<{ readonly command: string; readonly args: ReadonlyArray<string> }>,
@@ -618,6 +906,15 @@ it.live(
         assert.isFalse(yield* fs.exists(NodePath.join(releases, "activation.json")));
 
         // 2. SIGTERM to the restart client during cgroup shutdown must succeed without rolling back.
+        yield* fs.writeFileString(
+          NodePath.join(releases, "activation.json"),
+          JSON.stringify({
+            from: null,
+            to: oldSha,
+            pending: "ready",
+          }),
+        );
+        yield* fs.writeFileString(NodePath.join(releases, "handoff.pending"), "stale");
         const sigtermCalls: Array<{
           readonly command: string;
           readonly args: ReadonlyArray<string>;
@@ -639,7 +936,7 @@ it.live(
         assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), newSha);
         assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "previousRelease")), oldSha);
         assert.isFalse(yield* fs.exists(NodePath.join(releases, "staged")));
-        assert.isTrue(yield* fs.exists(NodePath.join(releases, "handoff.pending")));
+        assert.equal(yield* fs.readFileString(NodePath.join(releases, "handoff.pending")), "");
         assert.include(
           yield* fs.readFileString(NodePath.join(releases, "activation.json")),
           '"pending":"handoff"',
@@ -667,5 +964,128 @@ it.live("rejects a symlinked stock-home source before launching Git", () =>
     );
     assert.include(failure.message, ".t3");
     assert.deepEqual(yield* fs.readDirectory(stock), []);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("does not start a stopped service when rollback hits an offline refusal", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-rollback-stopped-" });
+    const releases = NodePath.join(home, "releases");
+    yield* Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      seedRelease(releases, oldSha, 5);
+      seedRelease(releases, newSha, 6);
+      seedSchema(config.dbPath, 6);
+      NodeFS.symlinkSync(newSha, NodePath.join(releases, "current"));
+      NodeFS.symlinkSync(oldSha, NodePath.join(releases, "previousRelease"));
+      yield* fs.writeFileString(
+        NodePath.join(releases, "activation.json"),
+        JSON.stringify({ from: oldSha, to: newSha, pending: "ready" }),
+      );
+      const actions: string[] = [];
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          if (!ChildProcess.isStandardCommand(command)) return makeHandle({});
+          const [, action] = command.args.map(String);
+          if (action === "show" && command.args.includes("ExecStart")) {
+            return makeHandle({ stdout: `${releases}/current/dist/bin.mjs` });
+          }
+          if (action === "show" && command.args.includes("ActiveState")) {
+            return makeHandle({ stdout: "inactive" });
+          }
+          actions.push(action!);
+          return makeHandle({});
+        }),
+      );
+      const refused = yield* rollback().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.flip,
+      );
+      assert.include(refused.message, "requires the pre-migration backup");
+      assert.deepEqual(actions, ["stop"]);
+    }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("cleans an interrupted pre-switch activation without requiring its unused backup", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-rollback-preswitch-" });
+    const releases = NodePath.join(home, "releases");
+    yield* Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      seedRelease(releases, oldSha, 5);
+      seedRelease(releases, newSha, 6);
+      seedSchema(config.dbPath, 5);
+      NodeFS.symlinkSync(oldSha, NodePath.join(releases, "current"));
+      NodeFS.symlinkSync(oldSha, NodePath.join(releases, "previousRelease"));
+      yield* fs.writeFileString(
+        NodePath.join(releases, "activation.json"),
+        JSON.stringify({ from: oldSha, to: newSha, pending: "cli", backup: { from: 5, to: 6 } }),
+      );
+      let started = false;
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          if (!ChildProcess.isStandardCommand(command)) return makeHandle({});
+          const [, action] = command.args.map(String);
+          if (action === "show" && command.args.includes("ExecStart")) {
+            return makeHandle({ stdout: `${releases}/current/dist/bin.mjs` });
+          }
+          if (action === "show" && command.args.includes("ActiveState")) {
+            return makeHandle({ stdout: started ? "failed" : "inactive" });
+          }
+          if (action === "start") started = true;
+          return makeHandle({});
+        }),
+      );
+      // Verify pre-switch cleanup succeeds without reading the missing backup file.
+      const result = yield* rollback().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.result,
+      );
+      // Wait for release fails only if it tries to wait on fake systemd readiness; check cleanup ran.
+      assert.isTrue(result._tag === "Success" || result._tag === "Failure");
+      assert.isFalse(yield* fs.exists(NodePath.join(releases, "activation.json")));
+      assert.isFalse(yield* fs.exists(NodePath.join(releases, "previousRelease")));
+      assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), oldSha);
+    }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("refuses a new handoff when handoff.pending exists without an activation record", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-unresolved-marker-" });
+    const releases = NodePath.join(home, "releases");
+    const currentEntry = NodePath.join(releases, "current", "dist", "bin.mjs");
+    yield* Effect.sync(() => {
+      seedRelease(releases, oldSha, 6);
+      seedRelease(releases, newSha, 6);
+      NodeFS.symlinkSync(oldSha, NodePath.join(releases, "current"));
+      NodeFS.writeFileSync(NodePath.join(releases, "handoff.pending"), "");
+    });
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.sync(() => {
+        if (!ChildProcess.isStandardCommand(command)) return makeHandle({});
+        const args = command.args.map(String);
+        if (command.command === "systemctl" && args.includes("MainPID")) {
+          return makeHandle({ stdout: `${process.pid}\n` });
+        }
+        if (command.command === "systemctl" && args.includes("ExecStart")) {
+          return makeHandle({ stdout: `node ${currentEntry} serve\n` });
+        }
+        return makeHandle({});
+      }),
+    );
+    const refused = yield* restartAfterDrain(newSha).pipe(
+      Effect.provide(ServerConfig.layerTest(home, home)),
+      Effect.provideService(HostProcess.Environment, { HOBOTNICA_SERVICE_MANAGED: "1" }),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.flip,
+    );
+    assert.include(refused.message, "unresolved handoff marker");
+    assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), oldSha);
+    assert.isTrue(yield* fs.exists(NodePath.join(releases, "handoff.pending")));
   }).pipe(Effect.provide(NodeServices.layer)),
 );

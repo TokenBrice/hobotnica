@@ -2,9 +2,11 @@ import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
 } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
@@ -13,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -42,6 +45,94 @@ const layerTest = Layer.mergeAll(
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   ),
+);
+
+it.effect("a receipt for a different command type cannot resume the same thread's queue", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:receipt-type");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("command:receipt-type:create"),
+      threadId,
+      projectId: ProjectId.make("project:receipt-type"),
+      title: "Receipt type",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* sql`UPDATE server_drain_state SET draining = 1 WHERE id = 1`;
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("command:receipt-type:queued"),
+      threadId,
+      messageId: MessageId.make("message:receipt-type"),
+      text: "Wait for the drain",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* sql`UPDATE server_drain_state SET draining = 0 WHERE id = 1`;
+    const commandId = CommandId.make("command:receipt-type:shared");
+    const rename = {
+      type: "thread.metadata.update" as const,
+      commandId,
+      threadId,
+      title: "Renamed",
+    };
+    const original = yield* orchestrator.dispatch(rename);
+    const runs = (yield* orchestrator.getThreadProjection(threadId)).runs;
+    assert.deepInclude(runs[0], { status: "queued", queueHeld: true, drainHeld: true });
+    const effects = sql`SELECT effect_id FROM orchestration_v2_effect_outbox WHERE thread_id = ${threadId}`;
+    const before = yield* effects;
+    const error = yield* orchestrator
+      .dispatch({ type: "queue.resume", commandId, threadId })
+      .pipe(Effect.flip);
+    assert.deepInclude(error, {
+      _tag: "OrchestratorCommandIdConflictError",
+      receiptCommandType: rename.type,
+      commandType: "queue.resume",
+      receiptThreadId: threadId,
+      commandThreadId: threadId,
+    });
+    assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runs, runs);
+    assert.deepEqual(yield* effects, before);
+    assert.deepEqual(yield* orchestrator.dispatch(rename), { ...original, replayed: true });
+
+    const edit = {
+      type: "queued-run.edit" as const,
+      commandId: CommandId.make("command:receipt-type:rejected"),
+      threadId,
+      runId: RunId.make("run:missing"),
+      text: "Edit a missing run",
+    };
+    assert.equal(
+      (yield* orchestrator.dispatch(edit).pipe(Effect.flip))._tag,
+      "OrchestratorCommandRejectedError",
+    );
+    assert.equal(
+      (yield* orchestrator
+        .dispatch({
+          type: "queue.resume",
+          commandId: edit.commandId,
+          threadId,
+        })
+        .pipe(Effect.flip))._tag,
+      "OrchestratorCommandIdConflictError",
+    );
+    assert.equal(
+      (yield* orchestrator.dispatch(edit).pipe(Effect.flip))._tag,
+      "OrchestratorCommandPreviouslyRejectedError",
+    );
+    assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runs, runs);
+    assert.deepEqual(yield* effects, before);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("a command id reused concurrently for two threads succeeds for only one", () =>

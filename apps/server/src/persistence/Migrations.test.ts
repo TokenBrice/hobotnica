@@ -251,6 +251,18 @@ describe("runMigrations", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* runMigrations();
+        yield* sql`CREATE TABLE retained (value TEXT)`;
+        yield* sql`INSERT INTO retained VALUES ('keep')`;
+        yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 5`;
+        const gap = sql`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
+        const before = yield* gap;
+        assert.lengthOf(before, 5);
+        const gapError = yield* runMigrations().pipe(Effect.flip);
+        assert.equal(gapError._tag, "MigrationError");
+        assert.include(gapError.message, "6:DrainState (expected migration 5)");
+        assert.deepEqual(yield* gap, before);
+        assert.deepEqual(yield* sql`SELECT value FROM retained`, [{ value: "keep" }]);
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (5, 'RunLedger')`;
         yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
         VALUES (${newerMigrationId}, 'NewerMigration')

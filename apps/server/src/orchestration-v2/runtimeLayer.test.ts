@@ -348,7 +348,7 @@ const layerTest = Layer.mergeAll(
 ).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerVcsDriverRegistryTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
@@ -10355,6 +10355,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
         const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const sql = yield* SqlClient.SqlClient;
+        const sink = yield* EventSink.EventSinkV2;
         const parentThreadId = ThreadId.make(`delegate-resend-${trigger}`);
         yield* orchestrator.dispatch({
           type: "thread.create",
@@ -10405,7 +10407,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const rootNode = before.nodes.find((row) => row.id === run.rootNodeId)!;
         // What a provider turn start commits before the provider accepts the prompt.
         const startedAt = yield* DateTime.now;
-        yield* (yield* EventSink.EventSinkV2).write({
+        yield* sink.write({
           events: [
             {
               id: EventId.make(`${threadId}:running:run`),
@@ -10435,7 +10437,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             },
           ],
         });
+        const ledger = sql`SELECT * FROM orchestration_v2_run_ledger WHERE run_id = ${run.id}`;
+        const [staleLedger] = yield* ledger;
+        assert.isDefined(staleLedger);
         const expectResent = Effect.gen(function* () {
+          assert.lengthOf(yield* ledger, 0);
           const child = yield* orchestrator.getThreadProjection(threadId);
           assert.deepEqual(
             child.runs.map((row) => [row.id, row.status, row.startedAt]),
@@ -10452,11 +10458,45 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
         yield* recovery.reconcile(trigger);
         yield* expectResent;
+        // Model an older release that rewound the run without clearing its ledger entry.
+        yield* sql`INSERT INTO orchestration_v2_run_ledger ${sql.insert(staleLedger!)}`;
         // The server stops again before the worker sent the prompt.
         yield* TestClock.adjust("1 second");
         yield* recovery.reconcile("startup");
         yield* orchestrator.recoverDelegatedTasks;
         yield* expectResent;
+        const acceptedAt = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:resend:running`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: acceptedAt,
+              payload: { ...run, status: "running", startedAt: acceptedAt },
+            },
+            {
+              id: EventId.make(`${threadId}:resend:accepted`),
+              type: "provider-turn.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: acceptedAt,
+              payload: {
+                id: ProviderTurnId.make(`${threadId}:resend:turn`),
+                providerThreadId: run.providerThreadId!,
+                nodeId: rootNode.id,
+                runAttemptId: attempt.id,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "running",
+                startedAt: acceptedAt,
+                completedAt: null,
+              },
+            },
+          ],
+        });
+        assert.lengthOf(yield* ledger, 1);
         assert.deepInclude((yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0], {
           status: "running",
           result: null,

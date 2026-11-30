@@ -62,6 +62,7 @@ const clearRestartIntent = Effect.gen(function* () {
 export const make = Effect.fn("DrainService.make")(function* (options: {
   readonly liveProviderWork: RunExecution.RunExecutionServiceV2Shape["liveProviderWork"];
   readonly resumeQueuedRuns: Effect.Effect<unknown, ServerDrainError>;
+  readonly resumeQueuedRun: (threadId: ThreadId) => Effect.Effect<unknown>;
   readonly validateRelease: (sha: string) => Effect.Effect<void, ServerDrainError>;
   readonly restart: (sha: string | null) => Effect.Effect<void, ServerDrainError>;
   readonly buildInfo: Effect.Effect<ServerBuildInfo>;
@@ -202,6 +203,15 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
     );
   });
 
+  const reconcileDrainHeld = Effect.fn("DrainService.reconcileDrainHeld")(function* () {
+    if (yield* outbox.draining.pipe(mapError)) return;
+    const rows = yield* sql<{ readonly thread_id: string }>`
+      SELECT DISTINCT thread_id FROM orchestration_v2_projection_runs
+      WHERE status = 'queued' AND json_extract(payload_json, '$.drainHeld') IS 1
+    `.pipe(NodeSqliteClient.readOnly, mapError);
+    for (const { thread_id } of rows) yield* options.resumeQueuedRun(ThreadId.make(thread_id));
+  });
+
   return {
     service: DrainService.of({
       request,
@@ -210,6 +220,7 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
       buildInfo: options.buildInfo,
     }),
     tick,
+    reconcileDrainHeld,
   };
 });
 
@@ -248,9 +259,10 @@ export const layer = Layer.effect(
       | Path.Path
       | ChildProcessSpawner.ChildProcessSpawner
     >();
-    const { service, tick } = yield* make({
+    const { service, tick, reconcileDrainHeld } = yield* make({
       liveProviderWork: runExecution.liveProviderWork,
       resumeQueuedRuns: engine.resumeQueuedRuns.pipe(mapError),
+      resumeQueuedRun: engine.resumeQueuedRun,
       validateRelease: (sha) =>
         ReleaseUpdate.validateStagedRelease(sha).pipe(mapError, Effect.provideContext(context)),
       restart: (sha) =>
@@ -261,8 +273,10 @@ export const layer = Layer.effect(
       outbox.withDrainFence(clearRestartIntent).pipe(
         Effect.flatMap((cleared) =>
           cleared
-            ? outbox.notifyAvailable().pipe(Effect.andThen(engine.resumeQueuedRuns))
-            : Effect.void,
+            ? outbox
+                .notifyAvailable()
+                .pipe(Effect.andThen(engine.resumeQueuedRuns), mapError, Effect.asVoid)
+            : reconcileDrainHeld(),
         ),
         Effect.catch((cause) =>
           Effect.logWarning("Could not resume queued messages after a managed restart", cause),

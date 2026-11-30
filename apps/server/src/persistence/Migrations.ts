@@ -77,16 +77,18 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     const recorded = yield* sql<{
       readonly migration_id: number;
       readonly name: string;
-    }>`SELECT migration_id, name FROM effect_sql_migrations`;
-    const manifestNames = new Map<number, string>(migrationEntries.map(([id, name]) => [id, name]));
-    const divergent = recorded.flatMap((row) => {
-      const expected = manifestNames.get(row.migration_id);
+    }>`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
+    const divergent = recorded.flatMap((row, index) => {
+      const expected = migrationManifest[index];
       if (expected === undefined) {
         return [`${row.migration_id}:${row.name} (unknown to this build)`];
       }
-      return expected === row.name
+      if (expected[0] !== row.migration_id) {
+        return [`${row.migration_id}:${row.name} (expected migration ${expected[0]})`];
+      }
+      return expected[1] === row.name
         ? []
-        : [`${row.migration_id}:${row.name} (this build: ${expected})`];
+        : [`${row.migration_id}:${row.name} (this build: ${expected[1]})`];
     });
     if (divergent.length > 0) {
       return yield* new Migrator.MigrationError({

@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodeURL from "node:url";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeCrypto from "node:crypto";
+import * as NodeWorkerThreads from "node:worker_threads";
 import { lock } from "proper-lockfile";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import {
@@ -565,6 +566,7 @@ export const stage = Effect.fn("ReleaseUpdate.stage")(function* (from: string | 
   }
   const retired = yield* fs.makeTempDirectoryScoped({ directory: dir, prefix: ".retired-" });
   yield* publish(() => {
+    releaseMetadata(dir, sha);
     setPointer(dir, "staged", pointer(dir, "current") === sha ? null : sha);
     prune(dir, sha, retired);
   });
@@ -603,7 +605,7 @@ const appliedMigration = (db: NodeSqlite.DatabaseSync) => {
 };
 
 const backupPath = (config: ServerConfig.ServerConfig["Service"], from: number, to: number) => {
-  const dir = privateDirectory(safePath(assertNotStockT3HomeSync(config.baseDir), "backups"));
+  const dir = safePath(assertNotStockT3HomeSync(config.baseDir), "backups");
   const backup = safePath(dir, `pre-migration-${from}-to-${to}.sqlite`);
   assertNoStockSqliteHardlinkSync(backup);
   return backup;
@@ -633,6 +635,7 @@ const prepareActivation = Effect.fn("ReleaseUpdate.prepareActivation")(function*
         }
         if (version < metadata.schemaVersion) {
           const file = backupPath(config, version, metadata.schemaVersion);
+          privateDirectory(NodePath.dirname(file));
           const temporary = `${file}.${NodeCrypto.randomUUID()}.tmp`;
           try {
             NodeFS.closeSync(NodeFS.openSync(temporary, "wx", 0o600));
@@ -647,6 +650,14 @@ const prepareActivation = Effect.fn("ReleaseUpdate.prepareActivation")(function*
         db.close();
       }
     }
+    const existing = readActivation(dir);
+    if (
+      pending === "handoff" &&
+      existing?.pending !== "ready" &&
+      NodeFS.existsSync(handoffMarker(dir))
+    ) {
+      throw new Error("An unresolved handoff marker already exists.");
+    }
     const activation: Activation = {
       from,
       to,
@@ -654,6 +665,7 @@ const prepareActivation = Effect.fn("ReleaseUpdate.prepareActivation")(function*
       ...(backup === undefined ? {} : { backup }),
       ...(noDatabase ? { noDatabase: true } : {}),
     };
+    if (pending === "handoff" && existing?.pending === "ready") removeHandoffMarker(dir);
     writeActivation(dir, activation);
     setPointer(dir, "previousRelease", from);
     if (pending === "handoff")
@@ -665,49 +677,126 @@ const prepareActivation = Effect.fn("ReleaseUpdate.prepareActivation")(function*
   });
 });
 
-const restoreActivation = (
+// Keep PRAGMA integrity_check off the main thread so proper-lockfile lease heartbeats never stall.
+const verifyBackupInWorker = (backup: string, expectedFrom: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const url = NodeURL.pathToFileURL(backup);
+    url.searchParams.set("immutable", "1");
+    const worker = new NodeWorkerThreads.Worker(
+      `
+const { DatabaseSync } = require("node:sqlite");
+const { parentPort, workerData } = require("node:worker_threads");
+const db = new DatabaseSync(workerData.url, { readOnly: true });
+try {
+  const integrity = db.prepare("PRAGMA integrity_check").get()?.integrity_check;
+  const hasTable = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE name = 'effect_sql_migrations' AND type = 'table'")
+    .get();
+  const migration = hasTable === undefined
+    ? 0
+    : Number(db.prepare("SELECT MAX(migration_id) AS id FROM effect_sql_migrations").get()?.id ?? 0);
+  parentPort.postMessage({ ok: integrity === "ok" && migration === workerData.expectedFrom });
+} finally {
+  db.close();
+}
+`,
+      { eval: true, workerData: { url: url.href, expectedFrom } },
+    );
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      if (error !== undefined) reject(error);
+      else resolve();
+    };
+    const onAbort = () => {
+      void worker.terminate();
+      finish(new Error("Backup integrity check was cancelled."));
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    worker.once("message", (result: { readonly ok?: boolean }) => {
+      if (result.ok === true) finish();
+      else finish(new Error(`The pre-migration backup is invalid: ${backup}.`));
+    });
+    worker.once("error", (error) =>
+      finish(error instanceof Error ? error : new Error(String(error))),
+    );
+    worker.once("exit", (code) => {
+      if (!settled) {
+        finish(new Error(`Backup integrity check failed with exit code ${code}: ${backup}.`));
+      }
+    });
+  });
+
+const validateRestorable = Effect.fn("ReleaseUpdate.validateRestorable")(function* (
+  config: ServerConfig.ServerConfig["Service"],
+  dir: string,
+  activation: Activation,
+) {
+  const { previous, backup, expectedFrom } = yield* io(() => {
+    const { from, to } = activation;
+    const previous = from === null ? null : releaseMetadata(dir, from);
+    const selected = pointer(dir, "current");
+    if (selected !== to) {
+      if (selected !== from || activation.pending === "ready") {
+        throw new Error("The active release differs from the recorded activation.");
+      }
+      return { previous, backup: undefined, expectedFrom: undefined };
+    }
+    const backup =
+      activation.backup === undefined
+        ? undefined
+        : backupPath(config, activation.backup.from, activation.backup.to);
+    if (backup !== undefined) {
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        const sidecar = safePath(NodePath.dirname(backup), NodePath.basename(backup) + suffix);
+        if (NodeFS.existsSync(sidecar)) throw new Error(`Unexpected backup sidecar: ${sidecar}.`);
+      }
+    }
+    return { previous, backup, expectedFrom: activation.backup?.from };
+  });
+  if (backup !== undefined && expectedFrom !== undefined) {
+    yield* promised((signal) => verifyBackupInWorker(backup, expectedFrom, signal));
+  }
+  return { previous, backup };
+});
+
+type RestorableValidation = {
+  readonly previous: Metadata | null;
+  readonly backup: string | undefined;
+};
+
+const prepareRestoration = (
   config: ServerConfig.ServerConfig["Service"],
   dir: string,
   activation: Activation,
   forceBackup: boolean,
+  { previous, backup }: RestorableValidation,
 ) => {
   const { from, to } = activation;
   const selected = pointer(dir, "current");
-  const previous = from === null ? null : releaseMetadata(dir, from);
   if (selected !== to) {
     if (selected !== from || activation.pending === "ready") {
       throw new Error("The active release differs from the recorded activation.");
     }
-    if (pointer(dir, "previousRelease") === from) setPointer(dir, "previousRelease", null);
-    removeHandoffMarker(dir);
-    NodeFS.rmSync(activationPath(dir), { force: true });
-    return previous;
+    const clearPrevious = pointer(dir, "previousRelease") === from;
+    return () => {
+      if (clearPrevious) setPointer(dir, "previousRelease", null);
+      removeHandoffMarker(dir);
+      NodeFS.rmSync(activationPath(dir), { force: true });
+      return previous;
+    };
   }
   const dbPath = databasePath(config);
-  const backup =
-    activation.backup === undefined
-      ? undefined
-      : backupPath(config, activation.backup.from, activation.backup.to);
-  if (backup !== undefined) {
-    for (const suffix of ["-wal", "-shm", "-journal"]) {
-      const sidecar = safePath(NodePath.dirname(backup), NodePath.basename(backup) + suffix);
-      if (NodeFS.existsSync(sidecar)) throw new Error(`Unexpected backup sidecar: ${sidecar}.`);
-    }
-    const url = NodeURL.pathToFileURL(backup);
-    url.searchParams.set("immutable", "1");
-    const db = new NodeSqlite.DatabaseSync(url, { readOnly: true });
-    try {
-      if (
-        db.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok" ||
-        appliedMigration(db) !== activation.backup?.from
-      )
-        throw new Error(`The pre-migration backup is invalid: ${backup}.`);
-    } finally {
-      db.close();
-    }
-  }
-  if (backup !== undefined || (activation.noDatabase === true && forceBackup)) {
-    const files = ["", "-wal", "-shm", "-journal"].map((suffix) => dbPath + suffix);
+  const clearStaged = pointer(dir, "staged") === from;
+  const restoreDatabase = backup !== undefined || (activation.noDatabase === true && forceBackup);
+  const files = ["", "-wal", "-shm", "-journal"].map((suffix) => dbPath + suffix);
+  if (restoreDatabase) {
     const candidates = files.filter((file) => NodeFS.existsSync(file));
     if (candidates.length !== 0) {
       const diagnostic = NodeFS.mkdtempSync(`${dbPath}.failed-`);
@@ -717,15 +806,6 @@ const restoreActivation = (
         NodeFS.copyFileSync(file, copy, NodeFS.constants.COPYFILE_EXCL);
         NodeFS.chmodSync(copy, 0o600);
       }
-    }
-    if (backup !== undefined) {
-      atomicReplace(dbPath, (temporary) => {
-        NodeFS.copyFileSync(backup, temporary, NodeFS.constants.COPYFILE_EXCL);
-        NodeFS.chmodSync(temporary, 0o600);
-        for (const sidecar of files.slice(1)) NodeFS.rmSync(sidecar, { force: true });
-      });
-    } else {
-      for (const file of files) NodeFS.rmSync(file, { force: true });
     }
   } else if (previous !== null && NodeFS.existsSync(dbPath)) {
     const db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
@@ -737,14 +817,46 @@ const restoreActivation = (
       db.close();
     }
   }
-  setPointer(dir, "current", from);
-  // A re-activation of the failed build must take a new backup.
-  setPointer(dir, "previousRelease", null);
-  if (pointer(dir, "staged") === from) setPointer(dir, "staged", null);
-  removeHandoffMarker(dir);
-  NodeFS.rmSync(activationPath(dir), { force: true });
-  return previous;
+  let stagedDb: string | undefined;
+  if (backup !== undefined) {
+    const temporary = `${dbPath}.${NodeCrypto.randomUUID()}.tmp`;
+    try {
+      NodeFS.copyFileSync(backup, temporary, NodeFS.constants.COPYFILE_EXCL);
+      NodeFS.chmodSync(temporary, 0o600);
+      stagedDb = temporary;
+    } catch (error) {
+      NodeFS.rmSync(temporary, { force: true });
+      throw error;
+    }
+  }
+  return () => {
+    try {
+      if (stagedDb !== undefined) {
+        NodeFS.renameSync(stagedDb, dbPath);
+        for (const sidecar of files.slice(1)) NodeFS.rmSync(sidecar, { force: true });
+      } else if (restoreDatabase) {
+        for (const file of files) NodeFS.rmSync(file, { force: true });
+      }
+    } finally {
+      if (stagedDb !== undefined) NodeFS.rmSync(stagedDb, { force: true });
+    }
+    setPointer(dir, "current", from);
+    setPointer(dir, "previousRelease", null);
+    if (clearStaged) setPointer(dir, "staged", null);
+    removeHandoffMarker(dir);
+    NodeFS.rmSync(activationPath(dir), { force: true });
+    return previous;
+  };
 };
+
+const restoreActivation = Effect.fn("ReleaseUpdate.restoreActivation")(function* (
+  config: ServerConfig.ServerConfig["Service"],
+  dir: string,
+  activation: Activation,
+) {
+  const restorable = yield* validateRestorable(config, dir, activation);
+  return yield* io(() => prepareRestoration(config, dir, activation, true, restorable)());
+});
 
 const entrypoint = (dir: string, sha: string) => safePath(releasePath(dir, sha), "dist", "bin.mjs");
 
@@ -759,14 +871,18 @@ const awaitReadiness = Effect.fn("ReleaseUpdate.awaitReadiness")(function* (
   dir: string,
   metadata: Metadata,
   releaseId: string,
-  expectedPid?: number,
+  options: {
+    readonly migrating: boolean;
+    readonly managed: boolean;
+    readonly expectedPid?: number;
+  },
 ) {
   const expectedEntry = entrypoint(dir, releaseId);
   const check = Effect.gen(function* () {
     const runtime = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
     if (
       Option.isNone(runtime) ||
-      (expectedPid !== undefined && runtime.value.pid !== expectedPid)
+      (options.expectedPid !== undefined && runtime.value.pid !== options.expectedPid)
     ) {
       return false;
     }
@@ -795,10 +911,25 @@ const awaitReadiness = Effect.fn("ReleaseUpdate.awaitReadiness")(function* (
     );
   });
   return yield* Effect.gen(function* () {
-    while (!(yield* check)) yield* Effect.sleep("250 millis");
+    while (!(yield* check)) {
+      if (options.managed) {
+        const state = yield* serviceProperty("ActiveState").pipe(Effect.orElseSucceed(() => ""));
+        const subState =
+          state === "activating"
+            ? yield* serviceProperty("SubState").pipe(Effect.orElseSucceed(() => ""))
+            : "";
+        if (state === "failed" || subState === "auto-restart") {
+          return yield* failure(`Release ${metadata.commitSha} service failed before readiness.`);
+        }
+      }
+      yield* Effect.sleep("250 millis");
+    }
   }).pipe(
-    Effect.timeout("90 seconds"),
-    Effect.mapError(() => failure(`Release ${metadata.commitSha} failed HTTP readiness.`)),
+    Effect.timeout(options.migrating ? "600 seconds" : "90 seconds"),
+    Effect.catchTags({
+      TimeoutError: () =>
+        Effect.fail(failure(`Release ${metadata.commitSha} failed HTTP readiness.`)),
+    }),
   );
 });
 
@@ -808,10 +939,11 @@ const waitForRelease = Effect.fn("ReleaseUpdate.waitForRelease")(function* (
   metadata: Metadata,
   managed: boolean,
   releaseId = metadata.commitSha,
+  migrating = false,
 ) {
   if (managed) {
     yield* systemctl("start", "--no-block");
-    return yield* awaitReadiness(config, dir, metadata, releaseId);
+    return yield* awaitReadiness(config, dir, metadata, releaseId, { migrating, managed });
   }
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const node = yield* HostProcess.ExecutablePath;
@@ -838,7 +970,11 @@ const waitForRelease = Effect.fn("ReleaseUpdate.waitForRelease")(function* (
     ),
   );
   yield* Effect.raceFirst(
-    awaitReadiness(config, dir, metadata, releaseId, child.pid),
+    awaitReadiness(config, dir, metadata, releaseId, {
+      migrating,
+      managed,
+      expectedPid: child.pid,
+    }),
     child.exitCode.pipe(
       Effect.flatMap((code) =>
         Effect.fail(failure(`Release exited before readiness (status ${code}).`)),
@@ -866,8 +1002,18 @@ const stopManagedRelease = Effect.fn("ReleaseUpdate.stopManagedRelease")(functio
       );
     }
   }
-  if (managed) yield* systemctl("stop");
-  return managed;
+  let wasRunning = Option.isSome(runtime);
+  if (managed) {
+    if (!wasRunning) {
+      const activeState = yield* serviceProperty("ActiveState").pipe(
+        Effect.orElseSucceed(() => ""),
+      );
+      wasRunning =
+        activeState === "active" || activeState === "activating" || activeState === "reloading";
+    }
+    yield* systemctl("stop");
+  }
+  return { managed, wasRunning };
 });
 
 const withDatabaseOwnership = <A, E, R>(
@@ -892,23 +1038,25 @@ export const activate = Effect.fn("ReleaseUpdate.activate")(function* (sha: stri
           "An activation is already pending. Run update rollback to recover it.",
         );
       }
-      const managed = yield* stopManagedRelease(config, dir);
+      const { managed, wasRunning } = yield* stopManagedRelease(config, dir);
       const { activation, metadata } = yield* withDatabaseOwnership(
         config,
         prepareActivation(config, dir, sha, "cli"),
       ).pipe(
         Effect.tapError(() =>
-          managed && current !== null
+          managed && wasRunning && current !== null
             ? systemctl("start", "--no-block").pipe(Effect.ignore({ log: true }))
             : Effect.void,
         ),
       );
-      const boot = yield* Effect.result(waitForRelease(config, dir, metadata, managed));
+      const boot = yield* Effect.result(
+        waitForRelease(config, dir, metadata, managed, sha, activation.backup !== undefined),
+      );
       if (boot._tag === "Failure") {
         if (managed) yield* systemctl("stop");
         const previous = yield* withDatabaseOwnership(
           config,
-          io(() => restoreActivation(config, dir, activation, true)),
+          restoreActivation(config, dir, activation),
         );
         if (managed) yield* systemctl("reset-failed").pipe(Effect.ignore());
         if (previous !== null)
@@ -929,10 +1077,29 @@ export const rollback = Effect.fn("ReleaseUpdate.rollback")(function* () {
     Effect.gen(function* () {
       const activation = yield* io(() => readActivation(dir));
       if (activation === undefined) return yield* failure("There is no recorded previous release.");
-      const managed = yield* stopManagedRelease(config, dir);
+      const restorable = yield* validateRestorable(config, dir, activation);
+      const current = yield* io(() => pointer(dir, "current"));
+      const { managed, wasRunning } = yield* stopManagedRelease(config, dir);
+      let restoring = false;
       const previous = yield* withDatabaseOwnership(
         config,
-        io(() => restoreActivation(config, dir, activation, activation.pending !== "ready")),
+        io(() => {
+          const restore = prepareRestoration(
+            config,
+            dir,
+            activation,
+            activation.pending !== "ready",
+            restorable,
+          );
+          restoring = true;
+          return restore();
+        }),
+      ).pipe(
+        Effect.tapError(() =>
+          managed && wasRunning && current !== null && !restoring
+            ? systemctl("start", "--no-block").pipe(Effect.ignore({ log: true }))
+            : Effect.void,
+        ),
       );
       if (managed) yield* systemctl("reset-failed").pipe(Effect.ignore());
       if (previous !== null) {
@@ -999,21 +1166,31 @@ export const checkHandoff = Effect.fn("ReleaseUpdate.checkHandoff")(function* (r
   const config = yield* ServerConfig.ServerConfig;
   const dir = yield* releaseDirectory();
   const activation = yield* io(() => readActivation(dir));
+  if (!recover && activation?.pending === "ready") {
+    return yield* withReleaseLock(() =>
+      io(() => {
+        const current = readActivation(dir);
+        if (current?.pending === "ready" && pointer(dir, "current") === current.to) {
+          removeHandoffMarker(dir);
+        }
+      }),
+    );
+  }
   if (activation?.pending !== "handoff") return;
   if (recover) {
     yield* withReleaseLock(() =>
       Effect.gen(function* () {
         const current = yield* io(() => readActivation(dir));
         if (current?.pending !== "handoff") return;
-        yield* withDatabaseOwnership(
-          config,
-          io(() => restoreActivation(config, dir, current, true)),
-        );
+        yield* withDatabaseOwnership(config, restoreActivation(config, dir, current));
       }),
     );
   } else {
     const metadata = yield* io(() => releaseMetadata(dir, activation.to));
-    yield* awaitReadiness(config, dir, metadata, activation.to);
+    yield* awaitReadiness(config, dir, metadata, activation.to, {
+      migrating: activation.backup !== undefined,
+      managed: true,
+    });
     yield* withReleaseLock(() =>
       io(() => {
         const current = readActivation(dir);
