@@ -2284,23 +2284,23 @@ describe("SubagentActivityHub", () => {
           assert.equal(shell.pendingOperatorActionCount, 10);
           assert.equal(shell.pendingOperatorActions?.length, 8);
           assert.equal(shell.pendingRuntimeRequest?.id, "rreq-root-1");
-          // Approvals-first, oldest-first triage order (keeps 6 approvals + oldest secret + oldest question; drops rreq-root-q2 & rreq-root-q3).
-          assert.equal(shell.pendingOperatorActions?.[0]?.id, "rreq-root-1");
-          assert.equal(shell.pendingOperatorActions?.[0]?.kind, "approval");
-          assert.isAtMost(shell.pendingOperatorActions?.[0]?.summary.length ?? 999, 160);
-          assert.equal(shell.pendingOperatorActions?.[5]?.id, "rreq-root-6");
-          assert.deepStrictEqual(shell.pendingOperatorActions?.[6], {
+          // Chronological oldest-first order (keeps oldest secret + oldest question + 6 approvals; drops rreq-root-q2 & rreq-root-q3).
+          assert.deepStrictEqual(shell.pendingOperatorActions?.[0], {
             kind: "secret",
             id: "ti-root-secret",
             summary: "NPM_TOKEN",
             createdAt: "2026-11-28T01:00:01.000Z",
           });
-          assert.deepStrictEqual(shell.pendingOperatorActions?.[7], {
+          assert.deepStrictEqual(shell.pendingOperatorActions?.[1], {
             kind: "question",
             id: "rreq-root-q",
             summary: "Target env",
             createdAt: "2026-11-28T01:00:02.000Z",
           });
+          assert.equal(shell.pendingOperatorActions?.[2]?.id, "rreq-root-1");
+          assert.equal(shell.pendingOperatorActions?.[2]?.kind, "approval");
+          assert.isAtMost(shell.pendingOperatorActions?.[2]?.summary.length ?? 999, 160);
+          assert.equal(shell.pendingOperatorActions?.[7]?.id, "rreq-root-6");
           assert.isFalse(
             JSON.stringify(shell.pendingOperatorActions).includes("npm_secret_placeholder"),
           );
