@@ -54,7 +54,7 @@ const NEW_ROSTER_DRAFT: RosterDraft = {
   name: "",
   keywordsText: "",
   maxParallelText: "",
-  seats: [{ id: "seat-1", label: "", count: 1 }],
+  seats: [{ id: "seat-1", count: 1 }],
 };
 
 export function TeamsSettingsTab({
@@ -162,8 +162,8 @@ export function TeamsSettingsTab({
   return (
     <div className="space-y-4 text-xs">
       <p className="text-2xs text-[var(--ink-secondary)]">
-        A roster is a named team. When a message mentions one of its keywords, the agent is told
-        which seats to delegate in parallel.
+        A roster defines a named set of agent models and efforts. When a message mentions one of its
+        keywords, the orchestrating agent can delegate across those seats.
       </p>
 
       {rosters.length === 0 ? (

@@ -17,7 +17,6 @@ const FIELD_CLASS =
   "min-w-0 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none";
 const LABEL_CLASS = "flex min-w-0 flex-col gap-1";
 const LABEL_TEXT_CLASS = "text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]";
-const ROLE_SUGGESTIONS = ["reviewer", "implementer", "researcher", "tester", "planner", "critic"];
 
 interface RosterEditorProps {
   readonly draft: RosterDraft;
@@ -130,7 +129,7 @@ export function RosterEditor({
             onClick={() =>
               onChange({
                 ...draft,
-                seats: [...draft.seats, { id: nextSeatId(draft.seats), label: "", count: 1 }],
+                seats: [...draft.seats, { id: nextSeatId(draft.seats), count: 1 }],
               })
             }
             className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
@@ -153,58 +152,13 @@ export function RosterEditor({
           const effort = descriptor
             ? seat.target?.options?.find((option) => option.id === descriptor.id)?.value
             : undefined;
-          const seatName = seat.label.trim() || `seat ${index + 1}`;
+          const seatName = `seat ${index + 1}`;
           return (
             <div
               key={seat.id}
               data-roster-seat={seat.id}
               className="space-y-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5"
             >
-              <div className="flex flex-wrap gap-2">
-                <label className={`${LABEL_CLASS} flex-1`}>
-                  <span className={LABEL_TEXT_CLASS}>Role</span>
-                  <input
-                    aria-label={`Seat ${index + 1} role`}
-                    list="roster-role-suggestions"
-                    value={seat.label}
-                    onChange={(event) => updateSeat(index, { label: event.target.value })}
-                    className={FIELD_CLASS}
-                  />
-                </label>
-                <label className={`${LABEL_CLASS} w-20`}>
-                  <span className={LABEL_TEXT_CLASS}>Count</span>
-                  <input
-                    aria-label={`Seat ${index + 1} count`}
-                    type="number"
-                    min={1}
-                    max={MAX_ROSTER_SEATS}
-                    value={seat.count ?? 1}
-                    onChange={(event) =>
-                      updateSeat(index, {
-                        count: event.target.value === "" ? 0 : Number(event.target.value),
-                      })
-                    }
-                    className={FIELD_CLASS}
-                  />
-                </label>
-                <label className={`${LABEL_CLASS} flex-1`}>
-                  <span className={LABEL_TEXT_CLASS}>Isolation</span>
-                  <select
-                    aria-label={`Seat ${index + 1} isolation`}
-                    value={seat.isolation ?? "shared"}
-                    onChange={(event) =>
-                      updateSeat(index, {
-                        isolation: event.target.value === "worktree" ? "worktree" : "shared",
-                      })
-                    }
-                    className={FIELD_CLASS}
-                  >
-                    <option value="shared">Shared workspace</option>
-                    <option value="worktree">Own worktree</option>
-                  </select>
-                </label>
-              </div>
-
               <div className="flex flex-wrap gap-2">
                 <label className={`${LABEL_CLASS} flex-1`}>
                   <span className={LABEL_TEXT_CLASS}>Provider</span>
@@ -291,6 +245,22 @@ export function RosterEditor({
                     </select>
                   </label>
                 ) : null}
+                <label className={`${LABEL_CLASS} w-20`}>
+                  <span className={LABEL_TEXT_CLASS}>Count</span>
+                  <input
+                    aria-label={`Seat ${index + 1} count`}
+                    type="number"
+                    min={1}
+                    max={MAX_ROSTER_SEATS}
+                    value={seat.count ?? 1}
+                    onChange={(event) =>
+                      updateSeat(index, {
+                        count: event.target.value === "" ? 0 : Number(event.target.value),
+                      })
+                    }
+                    className={FIELD_CLASS}
+                  />
+                </label>
               </div>
 
               {providerMissing || modelMissing ? (
@@ -306,17 +276,6 @@ export function RosterEditor({
                   </span>
                 </div>
               ) : null}
-
-              <label className={LABEL_CLASS}>
-                <span className={LABEL_TEXT_CLASS}>Brief template (optional)</span>
-                <textarea
-                  aria-label={`Seat ${index + 1} brief template`}
-                  value={seat.briefTemplate ?? ""}
-                  rows={2}
-                  onChange={(event) => updateSeat(index, { briefTemplate: event.target.value })}
-                  className={`${FIELD_CLASS} resize-none overflow-x-hidden`}
-                />
-              </label>
 
               <div className="flex justify-end">
                 <button
@@ -338,11 +297,6 @@ export function RosterEditor({
             </div>
           );
         })}
-        <datalist id="roster-role-suggestions">
-          {ROLE_SUGGESTIONS.map((role) => (
-            <option key={role} value={role} />
-          ))}
-        </datalist>
       </div>
 
       {error !== null ? (

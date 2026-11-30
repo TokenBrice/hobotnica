@@ -4278,7 +4278,7 @@ export interface WireSecretProviderConfig {
 /** Exact JSON wire shape of `ServerSettings` (durations as ms numbers; null `defaultThreadEnvMode` omitted). */
 export interface WireTeamRosterSeat {
   readonly id: string;
-  readonly label: string;
+  readonly label?: string;
   readonly count?: number;
   readonly target?: {
     readonly providerInstanceId?: string;

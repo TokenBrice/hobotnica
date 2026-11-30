@@ -1038,16 +1038,11 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
 
       {saveRosterOpen ? (
         <SaveRosterDialog
-          agents={wave.agents.map((agent) => {
-            const agentCwd = resolveAgentCwd(agent, subagentTelemetryByKey, threadsById);
-            return {
-              role: agent.role,
-              providerInstanceId: agent.providerInstanceId,
-              model: agent.model,
-              effort: agent.effort,
-              isolation: agentCwd && parentCwd && agentCwd !== parentCwd ? "worktree" : "shared",
-            };
-          })}
+          agents={wave.agents.map((agent) => ({
+            providerInstanceId: agent.providerInstanceId,
+            model: agent.model,
+            effort: agent.effort,
+          }))}
           defaultName={wave.agents.find((agent) => agent.rosterName)?.rosterName ?? ""}
           onClose={() => openSaveRosterDialog(null)}
         />

@@ -63,7 +63,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateWaveTool = Tool.make("delegate_wave", {
   description:
-    "Start parallel children from tasks or a roster with brief or seatBriefs. Completion wakes this thread.",
+    "Start parallel children from tasks, or a roster with brief, seatBriefs, or tasks. Wakes on finish.",
   parameters: OrchestratorMcpDelegateWaveInput,
   success: OrchestratorMcpDelegateWaveResult,
   failure: OrchestratorMcpFailure,

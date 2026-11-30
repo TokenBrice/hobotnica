@@ -241,16 +241,21 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
   maxParallel: Schema.optional(PositiveInt),
   wakePolicy: Schema.optional(WaveWakePolicy),
 }).check(
-  Schema.makeFilter((input) =>
-    input.tasks !== undefined
-      ? (input.roster === undefined &&
-          input.brief === undefined &&
-          input.seatBriefs === undefined) ||
-        "Pass tasks alone, or a roster with brief or seatBriefs."
-      : (input.roster !== undefined &&
-          (input.brief === undefined) !== (input.seatBriefs === undefined)) ||
-        "Pass a roster and exactly one of brief or seatBriefs.",
-  ),
+  Schema.makeFilter((input) => {
+    const sources =
+      Number(input.brief !== undefined) +
+      Number(input.seatBriefs !== undefined) +
+      Number(input.tasks !== undefined);
+    if (input.roster === undefined) {
+      return (
+        (input.tasks !== undefined && sources === 1) ||
+        "Pass tasks alone, or a roster with brief, seatBriefs, or per-seat tasks."
+      );
+    }
+    return (
+      sources === 1 || "Pass a roster with exactly one of brief, seatBriefs, or per-seat tasks."
+    );
+  }),
 );
 export type OrchestratorMcpDelegateWaveInput = typeof OrchestratorMcpDelegateWaveInput.Type;
 
@@ -790,10 +795,11 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
         seatCount: NonNegativeInt,
         seats: Schema.Array(
           Schema.Struct({
-            label: Schema.String,
+            label: Schema.optional(Schema.String),
             count: PositiveInt,
             providerInstanceId: Schema.optional(ProviderInstanceId),
             model: Schema.optional(Schema.String),
+            options: Schema.optional(Schema.Array(ProviderOptionSelection)),
           }),
         ),
       }),

@@ -1086,7 +1086,17 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               slug: modelSelection.model,
               name: modelSelection.model,
               isCustom: false,
-              capabilities: null,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "reasoningEffort",
+                    label: "Reasoning",
+                    type: "select",
+                    role: "reasoning",
+                    options: [{ id: "high", label: "High" }],
+                  },
+                ],
+              },
             },
           ],
           slashCommands: [],
@@ -1131,6 +1141,22 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 label: "Reviewer",
                 count: 2,
                 briefTemplate: "{{seatLabel}}: {{brief}}",
+              },
+            ],
+          },
+          {
+            id: "council",
+            name: "Model Council",
+            keywords: ["model council"],
+            seats: [
+              {
+                id: "seat-1",
+                count: 2,
+                target: {
+                  providerInstanceId: instanceId,
+                  model: modelSelection.model,
+                  options: [{ id: "reasoningEffort", value: "high" }],
+                },
               },
             ],
           },
@@ -1211,6 +1237,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             })
             .pipe(Effect.flip);
           assert.include(wrongLength.message, "requires 2 seatBriefs");
+          const wrongTaskLength = yield* mcp
+            .delegateWave(scope, {
+              clientRequestId: "wrong-task-length",
+              roster: "council",
+              tasks: [{ task: "only one" }],
+            })
+            .pipe(Effect.flip);
+          assert.include(wrongTaskLength.message, "requires 2 tasks");
           const unavailable = yield* mcp
             .delegateWave(scope, {
               clientRequestId: "unavailable",
@@ -1252,14 +1286,63 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             roster: "review",
             seatBriefs: ["read A", "read B"],
           });
+          const sharedMembers = yield* sink.waves!.members(shared.waveId);
           assert.deepEqual(
-            (yield* sink.waves!.members(shared.waveId)).map((row) => row.resolved_brief),
+            sharedMembers.map((row) => row.resolved_brief),
             ["Reviewer: read the diff", "Reviewer: read the diff"],
           );
           assert.deepEqual(
-            (yield* sink.waves!.members(individual.waveId)).map((row) => row.resolved_brief),
+            sharedMembers.map((row) => row.label),
+            [null, null],
+          );
+          const individualMembers = yield* sink.waves!.members(individual.waveId);
+          assert.deepEqual(
+            individualMembers.map((row) => row.resolved_brief),
             ["Reviewer: read A", "Reviewer: read B"],
           );
+          assert.deepEqual(
+            individualMembers.map((row) => row.label),
+            [null, null],
+          );
+          const orchestratorDefined = yield* mcp.delegateWave(scope, {
+            clientRequestId: "orchestrator-defined",
+            roster: "council",
+            tasks: [
+              {
+                title: "Auth audit",
+                role: "review",
+                isolation: "worktree",
+                task: "Check auth invariants",
+              },
+              {
+                title: "Perf check",
+                role: "research",
+                task: "Profile startup",
+              },
+            ],
+          });
+          const orchestratorMembers = yield* sink.waves!.members(orchestratorDefined.waveId);
+          assert.deepEqual(
+            orchestratorMembers.map((row) => row.label),
+            ["Auth audit", "Perf check"],
+          );
+          assert.deepEqual(
+            orchestratorMembers.map((row) => row.resolved_brief),
+            [
+              "Act as the review sub-agent for this task.\n\nCheck auth invariants",
+              "Act as the research sub-agent for this task.\n\nProfile startup",
+            ],
+          );
+          const councilFirst = childId(
+            yield* launch(parent.threadId, orchestratorDefined.waveId, 0),
+          );
+          const councilFirstRecord = yield* orchestrator.getThreadRecords(councilFirst, ["runs"]);
+          assert.equal(councilFirstRecord.thread.title, "Auth audit");
+          assert.deepEqual(councilFirstRecord.thread.modelSelection.options, [
+            { id: "reasoningEffort", value: "high" },
+          ]);
+          assert.equal(councilFirstRecord.runs[0]?.workspacePreparation?.type, "worktree");
+          yield* finish(councilFirst);
           const pinned = yield* mcp.delegateWave(scope, {
             clientRequestId: "pinned-worktree",
             maxParallel: 1,
@@ -1281,8 +1364,22 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           });
           const capabilities = yield* mcp.capabilities(scope);
           assert.deepEqual(
-            capabilities.rosters?.map(({ id, seatCount }) => [id, seatCount]),
-            [["review", 2]],
+            capabilities.rosters?.map(({ id, seatCount, seats }) => ({ id, seatCount, seats })),
+            [
+              { id: "review", seatCount: 2, seats: [{ count: 2 }] },
+              {
+                id: "council",
+                seatCount: 2,
+                seats: [
+                  {
+                    count: 2,
+                    providerInstanceId: instanceId,
+                    model: modelSelection.model,
+                    options: [{ id: "reasoningEffort", value: "high" }],
+                  },
+                ],
+              },
+            ],
           );
           yield* finish(parent.threadId);
           assert.deepEqual(
@@ -1982,6 +2079,7 @@ it("bounds the serialized roster hint and rejects invalid roster contracts", () 
     decode({ ...roster, seats: [{ ...roster.seats[0], count: 20 }, roster.seats[0]] }),
   );
   assert.doesNotThrow(() => decode({ ...roster, seats: [{ ...roster.seats[0], count: 20 }] }));
+  assert.doesNotThrow(() => decode({ ...roster, seats: [{ id: "seat-1", count: 2 }] }));
 });
 
 it("validates the mutually exclusive wave inputs at the MCP schema boundary", () => {
@@ -1990,8 +2088,19 @@ it("validates the mutually exclusive wave inputs at the MCP schema boundary", ()
   assert.doesNotThrow(() => decode({ ...key, tasks: [{ task: "Review" }] }));
   assert.doesNotThrow(() => decode({ ...key, roster: "review", brief: "Review" }));
   assert.doesNotThrow(() => decode({ ...key, roster: "review", seatBriefs: ["Review"] }));
+  assert.doesNotThrow(() =>
+    decode({
+      ...key,
+      roster: "review",
+      tasks: [{ task: "Review", title: "Auth audit", role: "review" }],
+    }),
+  );
+  assert.throws(() => decode({ ...key, roster: "review" }));
   assert.throws(() =>
     decode({ ...key, roster: "review", brief: "Review", tasks: [{ task: "Review" }] }),
+  );
+  assert.throws(() =>
+    decode({ ...key, roster: "review", seatBriefs: ["Review"], tasks: [{ task: "Review" }] }),
   );
   assert.throws(() => decode({ ...key, roster: "review", seatBriefs: [] }));
   assert.throws(() => decode({ ...key, roster: "review", brief: "Review", maxParallel: 0 }));

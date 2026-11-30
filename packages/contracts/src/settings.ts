@@ -1340,7 +1340,7 @@ export const WaveWakePolicy = Schema.Literals(["all_settled", "first_failure_or_
 
 export const TeamRosterSeat = Schema.Struct({
   id: TrimmedNonEmptyString,
-  label: TrimmedNonEmptyString,
+  label: Schema.optional(TrimmedNonEmptyString),
   count: Schema.optional(PositiveInt),
   target: Schema.optional(
     Schema.Struct({

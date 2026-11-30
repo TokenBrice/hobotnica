@@ -2629,12 +2629,14 @@ const make = Effect.gen(function* () {
           keywords: roster.keywords,
           seatCount: roster.seats.reduce((count, seat) => count + (seat.count ?? 1), 0),
           seats: roster.seats.map((seat) => ({
-            label: seat.label,
             count: seat.count ?? 1,
             ...(seat.target?.providerInstanceId === undefined
               ? {}
               : { providerInstanceId: seat.target.providerInstanceId }),
             ...(seat.target?.model === undefined ? {} : { model: seat.target.model }),
+            ...(seat.target?.options === undefined || seat.target.options.length === 0
+              ? {}
+              : { options: seat.target.options }),
           })),
         })),
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -2701,17 +2703,18 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateWave: Effect.fn("OrchestratorMcpService.delegateWave")(function* (callerScope, input) {
+      const promptSources =
+        Number(input.brief !== undefined) +
+        Number(input.seatBriefs !== undefined) +
+        Number(input.tasks !== undefined);
       if (
-        input.tasks !== undefined
-          ? input.roster !== undefined ||
-            input.brief !== undefined ||
-            input.seatBriefs !== undefined
-          : input.roster === undefined ||
-            (input.brief === undefined) === (input.seatBriefs === undefined)
+        input.roster === undefined
+          ? input.tasks === undefined || promptSources !== 1
+          : promptSources !== 1
       ) {
         return yield* failure(
           "invalid_request",
-          "Pass tasks, or a roster with exactly one of brief or seatBriefs.",
+          "Pass tasks alone, or a roster with exactly one of brief, seatBriefs, or per-seat tasks.",
         );
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_wave");
@@ -2784,24 +2787,45 @@ const make = Effect.gen(function* () {
           `Roster ${input.roster} requires ${seatCount} seatBriefs.`,
         );
       }
-      let index = 0;
+      if (
+        input.roster !== undefined &&
+        input.tasks !== undefined &&
+        input.tasks.length !== seatCount
+      ) {
+        return yield* failure(
+          "invalid_request",
+          `Roster ${input.roster} requires ${seatCount} tasks.`,
+        );
+      }
+      const expandedRosterSeats =
+        roster?.seats.flatMap((seat) => Array.from({ length: seat.count ?? 1 }, () => seat)) ?? [];
       const tasks: ReadonlyArray<NonNullable<OrchestratorMcpDelegateWaveInput["tasks"]>[number]> =
-        input.tasks ??
-        roster?.seats.flatMap((seat) =>
-          Array.from({ length: seat.count ?? 1 }, () => {
-            const brief = input.seatBriefs?.[index++] ?? input.brief!;
-            return {
-              ...seat,
-              title: seat.label,
-              task: (seat.briefTemplate ?? "{{brief}}")
+        roster === undefined
+          ? (input.tasks ?? [])
+          : expandedRosterSeats.map((seat, seatIndex) => {
+              const override = input.tasks?.[seatIndex];
+              const rawBrief = override?.task ?? input.seatBriefs?.[seatIndex] ?? input.brief!;
+              const resolvedTask = (seat.briefTemplate ?? "{{brief}}")
                 .replace(/\{\{(brief|seatLabel)\}\}/gu, (_, key) =>
-                  key === "brief" ? brief : seat.label,
+                  key === "brief"
+                    ? rawBrief
+                    : (override?.title ?? seat.label ?? `Seat ${seatIndex + 1}`),
                 )
-                .trim(),
-            };
-          }),
-        ) ??
-        [];
+                .trim();
+              const target = override?.target ?? seat.target;
+              const isolation = override?.isolation ?? seat.isolation;
+              const runtimeMode = override?.runtimeMode ?? seat.runtimeMode;
+              const interactionMode = override?.interactionMode ?? seat.interactionMode;
+              return {
+                task: resolvedTask,
+                ...(override?.title === undefined ? {} : { title: override.title }),
+                ...(override?.role === undefined ? {} : { role: override.role }),
+                ...(target === undefined ? {} : { target }),
+                ...(isolation === undefined ? {} : { isolation }),
+                ...(runtimeMode === undefined ? {} : { runtimeMode }),
+                ...(interactionMode === undefined ? {} : { interactionMode }),
+              };
+            });
       const providers = yield* loadProviders;
       const cwd = yield* parentWorkspaceCwd(parent);
       const worktreeStrategy = yield* Effect.cached(delegatedWorkspaceStrategy(parent, true));

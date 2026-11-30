@@ -99,13 +99,13 @@ describe("DelegationWaveCard Save as roster", () => {
 
   it("opens a review dialog from the expanded panel with grouped seats and no task prompt, then saves a valid roster", async () => {
     const agents = [
-      makeAgent({ key: "child-a", subagentId: "sub-a" }),
-      makeAgent({ key: "child-b", subagentId: "sub-b", waveOrder: 1 }),
+      makeAgent({ key: "child-a", subagentId: "sub-a", role: "reviewer" }),
+      makeAgent({ key: "child-b", subagentId: "sub-b", waveOrder: 1, role: "critic" }),
       makeAgent({
         key: "child-c",
         subagentId: "sub-c",
         waveOrder: 2,
-        role: "critic",
+        role: "research",
         providerInstanceId: null,
         providerDriver: null,
         model: null,
@@ -164,10 +164,9 @@ describe("DelegationWaveCard Save as roster", () => {
     expect(dialog.querySelector<HTMLSelectElement>('[aria-label="Seat 1 Reasoning"]')!.value).toBe(
       "high",
     );
-    for (const textarea of dialog.querySelectorAll("textarea")) {
-      expect(textarea.value).toBe("");
-      expect(textarea.className).toContain("overflow-x-hidden");
-    }
+    expect(dialog.querySelector('[aria-label="Seat 1 role"]')).toBeNull();
+    expect(dialog.querySelector('[aria-label="Seat 1 isolation"]')).toBeNull();
+    expect(dialog.querySelectorAll("textarea")).toHaveLength(0);
     expect(dialog.innerHTML).not.toContain("PRIVATE TASK PROMPT");
     expect(dialog.innerHTML).not.toContain("private auth change");
     expect(findButton("Save roster")!.disabled).toBe(true);
@@ -202,16 +201,14 @@ describe("DelegationWaveCard Save as roster", () => {
             seats: [
               {
                 id: "seat-1",
-                label: "reviewer",
                 count: 2,
                 target: {
                   providerInstanceId: "codex",
                   model: "gpt-5.4",
                   options: [{ id: "reasoningEffort", value: "high" }],
                 },
-                isolation: "shared",
               },
-              { id: "seat-2", label: "critic", count: 1, isolation: "shared" },
+              { id: "seat-2", count: 1 },
             ],
           },
         ],

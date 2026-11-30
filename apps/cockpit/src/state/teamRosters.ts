@@ -75,16 +75,11 @@ export function rosterFromDraft(draft: RosterDraft): WireTeamRoster {
     id: draft.id.trim(),
     name: draft.name.trim(),
     keywords: parseRosterKeywords(draft.keywordsText),
-    seats: draft.seats.map((seat) => {
-      const { briefTemplate, ...rest } = seat;
-      return {
-        ...rest,
-        label: seat.label.trim(),
-        ...(briefTemplate !== undefined && briefTemplate.trim().length > 0
-          ? { briefTemplate }
-          : {}),
-      };
-    }),
+    seats: draft.seats.map((seat) => ({
+      id: seat.id,
+      ...(seat.count === undefined ? {} : { count: seat.count }),
+      ...(seat.target === undefined ? {} : { target: seat.target }),
+    })),
     ...(draft.maxParallelText.trim().length > 0 && Number.isFinite(maxParallel)
       ? { maxParallel }
       : {}),
@@ -104,7 +99,6 @@ export function validateRosterDraft(
   }
   if (roster.keywords.length === 0) return "Add at least one keyword.";
   if (roster.seats.length === 0) return "Add at least one seat.";
-  if (roster.seats.some((seat) => seat.label.length === 0)) return "Every seat needs a role.";
   if (roster.seats.some((seat) => !Number.isInteger(seat.count ?? 1) || (seat.count ?? 1) < 1)) {
     return "Seat counts must be positive whole numbers.";
   }
@@ -145,11 +139,9 @@ export function reasoningDescriptorFor(
 }
 
 export interface RosterSourceAgent {
-  readonly role: string | null;
   readonly providerInstanceId: string | null;
   readonly model: string | null;
   readonly effort: string | null;
-  readonly isolation: "shared" | "worktree";
 }
 
 export function seatsFromAgents(
@@ -166,8 +158,7 @@ export function seatsFromAgents(
       descriptor !== null && agent.effort !== null
         ? [{ id: descriptor.id, value: agent.effort }]
         : [];
-    const label = agent.role?.trim() || "agent";
-    const key = JSON.stringify([label, agent.providerInstanceId, model, options, agent.isolation]);
+    const key = JSON.stringify([agent.providerInstanceId, model, options]);
     const existing = seats.get(key);
     if (existing !== undefined) {
       seats.set(key, { ...existing, count: (existing.count ?? 1) + 1 });
@@ -175,7 +166,6 @@ export function seatsFromAgents(
     }
     seats.set(key, {
       id: `seat-${seats.size + 1}`,
-      label,
       count: 1,
       ...(agent.providerInstanceId === null && model === undefined
         ? {}
@@ -188,7 +178,6 @@ export function seatsFromAgents(
               ...(options.length > 0 ? { options } : {}),
             },
           }),
-      isolation: agent.isolation,
     });
   }
   return [...seats.values()];

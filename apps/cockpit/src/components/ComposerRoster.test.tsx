@@ -126,11 +126,12 @@ describe("Composer matched rosters", () => {
     const popover = container.querySelector<HTMLElement>(
       '[role="dialog"][aria-label="Review Council seats"]',
     )!;
-    expect(popover.textContent).toContain("reviewer");
-    expect(popover.textContent).toContain("gpt-5.4 · reasoningEffort high · worktree");
+    expect(popover.textContent).not.toContain("reviewer");
+    expect(popover.textContent).not.toContain("critic");
+    expect(popover.textContent).toContain("gpt-5.4");
+    expect(popover.textContent).toContain("codex · reasoningEffort high · worktree");
     expect(popover.textContent).toContain("×3");
-    expect(popover.textContent).toContain("critic");
-    expect(popover.textContent).toContain("inherit model · shared");
+    expect(popover.textContent).toContain("Inherit model");
     act(() => {
       popover.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),

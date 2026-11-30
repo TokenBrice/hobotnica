@@ -135,13 +135,24 @@ function rosterSeatCount(roster: WireTeamRoster): number {
   return roster.seats.reduce((total, seat) => total + (seat.count ?? 1), 0);
 }
 
+function rosterSeatTitle(seat: WireTeamRoster["seats"][number]): string {
+  if (seat.target?.model !== undefined) return seat.target.model;
+  if (seat.target?.providerInstanceId !== undefined) {
+    return `${seat.target.providerInstanceId} default`;
+  }
+  return "Inherit model";
+}
+
 function rosterSeatSummary(seat: WireTeamRoster["seats"][number]): string {
-  const options = (seat.target?.options ?? []).map(
-    (option) => `${option.id} ${String(option.value)}`,
-  );
-  return [seat.target?.model ?? "inherit model", ...options, seat.isolation ?? "shared"].join(
-    " · ",
-  );
+  const parts: string[] = [];
+  if (seat.target?.model !== undefined && seat.target.providerInstanceId !== undefined) {
+    parts.push(seat.target.providerInstanceId);
+  }
+  for (const option of seat.target?.options ?? []) {
+    parts.push(`${option.id} ${String(option.value)}`);
+  }
+  if (seat.isolation === "worktree") parts.push("worktree");
+  return parts.join(" · ");
 }
 const MAX_LOCAL_PREVIEW_CACHE = 64;
 
@@ -1081,24 +1092,29 @@ export const Composer = memo(function Composer({
             }}
             className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
           >
-            {inspectedRoster.seats.map((seat) => (
-              <div
-                key={seat.id}
-                className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-xs text-[var(--ink-secondary)]"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="shrink-0 font-semibold text-[var(--ink-primary)]">
-                    {seat.label}
+            {inspectedRoster.seats.map((seat) => {
+              const summary = rosterSeatSummary(seat);
+              return (
+                <div
+                  key={seat.id}
+                  className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-xs text-[var(--ink-secondary)]"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="shrink-0 font-semibold text-[var(--ink-primary)]">
+                      {rosterSeatTitle(seat)}
+                    </span>
+                    {summary.length > 0 ? (
+                      <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
+                        {summary}
+                      </span>
+                    ) : null}
                   </span>
-                  <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-                    {rosterSeatSummary(seat)}
+                  <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-muted)] uppercase">
+                    ×{seat.count ?? 1}
                   </span>
-                </span>
-                <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-muted)] uppercase">
-                  ×{seat.count ?? 1}
-                </span>
-              </div>
-            ))}
+                </div>
+              );
+            })}
           </div>
         ) : null}
 

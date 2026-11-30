@@ -1894,9 +1894,9 @@ describe("SettingsModal", () => {
     act(() => {
       setInputValue(input("Roster keywords"), "audit, review council");
     });
-    act(() => {
-      setInputValue(input("Seat 1 role"), "reviewer");
-    });
+    expect(container.querySelector('[aria-label="Seat 1 role"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Seat 1 isolation"]')).toBeNull();
+    expect(container.querySelector('textarea[aria-label="Seat 1 brief template"]')).toBeNull();
     expect(input("Roster ID").value).toBe("review-council");
     expect(container.querySelector('[role="note"]')?.textContent).toContain(
       "audit may match ordinary messages",
@@ -1911,9 +1911,6 @@ describe("SettingsModal", () => {
       setSelectValue(select("Seat 1 Reasoning"), "high");
     });
     act(() => {
-      setSelectValue(select("Seat 1 isolation"), "worktree");
-    });
-    act(() => {
       setInputValue(input("Seat 1 count"), "21");
     });
     const saveButton = () => findButtonByText(container, "Save roster")!;
@@ -1925,10 +1922,6 @@ describe("SettingsModal", () => {
       setInputValue(input("Seat 1 count"), "4");
     });
     expect(saveButton().disabled).toBe(false);
-    const brief = container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Seat 1 brief template"]',
-    )!;
-    expect(brief.className).toContain("overflow-x-hidden");
 
     pressEscape();
     expect(container.querySelector('[role="dialog"]')).not.toBeNull();
@@ -1984,14 +1977,12 @@ describe("SettingsModal", () => {
             seats: [
               {
                 id: "seat-1",
-                label: "reviewer",
                 count: 4,
                 target: {
                   providerInstanceId: "codex",
                   model: "gpt-5.4",
                   options: [{ id: "reasoningEffort", value: "high" }],
                 },
-                isolation: "worktree",
               },
             ],
           },
@@ -2124,7 +2115,17 @@ describe("SettingsModal", () => {
       findButtonByText(container, "Save roster")!.click();
     });
     expect(updateSettings).toHaveBeenLastCalledWith({
-      patch: { teamRosters: [localOverride, repoReview] },
+      patch: {
+        teamRosters: [
+          localOverride,
+          {
+            id: "repo-review",
+            name: "Repo Review",
+            keywords: ["repo review"],
+            seats: [{ id: "seat-1", count: 2 }],
+          },
+        ],
+      },
     });
     expect(container.querySelector('[data-team-roster="repo-review"]')?.textContent).toContain(
       "Overrides hobotnica.json",
