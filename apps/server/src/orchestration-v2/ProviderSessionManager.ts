@@ -3240,7 +3240,7 @@ export const layerWithOptions = (
               }
               if (
                 Exit.isSuccess(exit) &&
-                (stoppedByProvider || (worker !== undefined && current.busyTurns.size === 0))
+                (worker === undefined ? stoppedByProvider : current.busyTurns.size === 0)
               ) {
                 yield* releaseEntry({
                   providerSessionId: entry.runtime.providerSessionId,
@@ -3257,7 +3257,7 @@ export const layerWithOptions = (
                       new ProviderAdapter.ProviderAdapterEventStreamError({
                         driver: entry.runtime.driver,
                         providerSessionId: entry.runtime.providerSessionId,
-                        raisedByT3: true,
+                        raisedByT3: worker === undefined,
                         cause: "Provider event stream ended unexpectedly.",
                       }),
                     );

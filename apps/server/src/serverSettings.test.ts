@@ -11,10 +11,16 @@ import {
   resolveProviderInstanceEnabled,
   SecretProviderId,
   ServerSettings,
+  ServerSettingsError,
   ServerSettingsPatch,
   type SettingsSecretValue,
 } from "@hobotnica/contracts";
 import { createModelSelection } from "@hobotnica/shared/model";
+import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as SourceControlHost from "@hobotnica/source-control-core/server/SourceControlHost";
+import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
+import { driver as github } from "@hobotnica/source-control-github/server/driver";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -28,9 +34,15 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SchemaAST from "effect/SchemaAST";
 import * as SqlClient from "effect/sql/SqlClient";
+import { HttpClient } from "effect/http";
+import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSecrets.ts";
+import * as ServerSourceControlHost from "./sourceControl/ServerSourceControlHost.ts";
+import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
@@ -40,6 +52,7 @@ import { SECRET_REDACTED } from "./settingsSecrets.ts";
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 const decodeServerSettingsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettings));
 const decodeServerSettingsPatch = Schema.decodeUnknownEffect(ServerSettingsPatch);
+const isServerSettingsError = Schema.is(ServerSettingsError);
 
 const layerServerSettings = () =>
   ServerSettingsModule.layer.pipe(
@@ -877,7 +890,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           providers: {
             codex: { binaryPath: "/opt/guard/bin/codex" },
             claudeAgent: { enabled: false },
-            antigravity: { enabled: false },
+            acpRegistry: {},
+            antigravity: { binaryPath: "/opt/guard/bin/antigravity" },
           },
         }),
       );
@@ -888,6 +902,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         [ProviderInstanceId.make("codex")]: {
           driver: ProviderDriverKind.make("codex"),
           config: { binaryPath: "/opt/guard/bin/codex" },
+        },
+        [ProviderInstanceId.make("antigravity")]: {
+          driver: ProviderDriverKind.make("antigravity"),
+          config: { binaryPath: "/opt/guard/bin/antigravity" },
         },
         [ProviderInstanceId.make("claudeAgent")]: {
           driver: ProviderDriverKind.make("claudeAgent"),
@@ -1952,6 +1970,65 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.equal(failedSave._tag, "ServerSettingsError");
         assert.equal(failedSave.operation, "read-file");
         assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), legacy);
+
+        let cliCalls = 0;
+        yield* Effect.gen(function* () {
+          const host = yield* SourceControlHost.SourceControlHost;
+          assert.deepInclude(yield* Effect.flip(host.settings.get), {
+            _tag: "ServerSettingsError",
+            operation: "read-secret",
+          });
+          const { discovery } = yield* github.make;
+          if (discovery.type !== "managed-cli")
+            return yield* Effect.die("Expected GitHub discovery");
+          cliCalls = 0;
+          const failure = yield* discovery
+            .refineUnknownRemote({
+              cwd: "/example",
+              context: {
+                provider: { kind: github.kind, name: "GitHub", baseUrl: "https://github.com" },
+                remoteName: "origin",
+                remoteUrl: "https://github.com/owner/repo",
+              },
+            })
+            .pipe(Effect.flip);
+          if (!isServerSettingsError(failure)) return yield* Effect.die(failure);
+          assert.equal(failure.operation, "read-secret");
+          assert.equal(cliCalls, 0);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              FeatureFlags.layerTest({}),
+              SourceControlRateLimit.layer,
+              ServerSourceControlHost.layer.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+                    Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({}),
+                    Layer.mock(VcsProcess.VcsProcess)({
+                      run: () =>
+                        Effect.sync(() => {
+                          cliCalls++;
+                          return {
+                            exitCode: ChildProcessSpawner.ExitCode(0),
+                            stdout: "",
+                            stderr: "",
+                            stdoutTruncated: false,
+                            stderrTruncated: false,
+                          };
+                        }),
+                    }),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Effect.provideService(HostProcess.Environment, { GH_TOKEN: "ambient-token" }),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("Unexpected GitHub HTTP request")),
+          ),
+        );
       }).pipe(Effect.provide(layerSettings));
 
       copyBlocked = false;

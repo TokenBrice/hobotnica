@@ -235,7 +235,15 @@ describe("AcpClientTerminals", () => {
     Effect.gen(function* () {
       // Models `sh -c "setsid server & echo done"`: sh exits, the orphan inherits stdout/stderr.
       const orphanExited = yield* Deferred.make<void>();
-      const heldOpen = Stream.fromEffectDrain(Deferred.await(orphanExited));
+      let finalized = 0;
+      const heldOpen = Stream.fromEffect(Deferred.await(orphanExited)).pipe(
+        Stream.as(new TextEncoder().encode("late")),
+        Stream.ensuring(
+          Effect.sync(() => {
+            finalized++;
+          }),
+        ),
+      );
       const child = ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
@@ -262,12 +270,16 @@ describe("AcpClientTerminals", () => {
       const request = { sessionId: "session", ...terminal };
       const waiting = yield* terminals.waitForExit(request).pipe(Effect.forkChild);
 
-      yield* TestClock.adjust("5 seconds");
+      yield* TestClock.adjust("1 second");
       expect(waiting.pollUnsafe()).toBeDefined();
       expect(yield* Fiber.join(waiting)).toEqual({ exitCode: 0, signal: null });
       const output = yield* terminals.output(request);
       expect(output.output).toBe("done\n");
       expect(output.exitStatus).toEqual({ exitCode: 0, signal: null });
+      yield* terminals.release(request);
+      expect(finalized).toBe(2);
+      yield* Deferred.succeed(orphanExited, undefined);
+      expect(terminals.readOutputSnapshot("session", terminal.terminalId)?.output).toBe("done\n");
     }),
   );
 

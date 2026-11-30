@@ -103,6 +103,7 @@ const watcher = NodeFS.watch(directory, (_event, filename) => {
   if (filename === "signal-exit") {
     notify("turn/completed", { turn: turn("completed") }, () => process.exit(0));
   }
+  if (filename === "signal-mid-turn-exit") process.exit(0);
   if (filename === "signal-finish") {
     finished = true;
     if (responded) notify("turn/completed", { turn: turn("completed") });

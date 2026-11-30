@@ -131,6 +131,7 @@ import {
   codexHomeLaunchArgs,
   materializeCodexShadowHome,
   resolveCodexHomeLayout,
+  type CodexHomeLayout,
 } from "../../provider/Drivers/CodexHomeLayout.ts";
 import {
   boundProviderEventForLogging,
@@ -2092,6 +2093,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     CodexAdapterV2Options,
     "onUsageLimits" | "resolveRuntime" | "compatibility" | "models"
   > & {
+    readonly preparedHome?: { readonly layout: CodexHomeLayout; readonly settings: CodexSettings };
     readonly resolveWorkerRuntime?: (
       endpoint: string,
     ) => NonNullable<CodexAdapterV2Options["resolveRuntime"]>;
@@ -2105,27 +2107,29 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const serverConfig = yield* ServerConfig;
-  const homeLayout = yield* resolveCodexHomeLayout(config);
-
-  yield* materializeCodexShadowHome(homeLayout).pipe(
-    Effect.mapError(
-      (cause) =>
-        new ProviderAdapterDriverCreateError({
-          driver: CODEX_DRIVER_KIND,
-          instanceId,
-          detail: "Failed to materialize the Codex shadow home.",
-          cause,
-        }),
-    ),
-  );
-
-  const settings = {
-    ...config,
-    enabled,
-    binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
-    homePath: homeLayout.effectiveHomePath ?? "",
-    launchArgs: codexHomeLaunchArgs(yield* Path.Path, homeLayout, config.launchArgs),
-  } satisfies CodexSettings;
+  const homeLayout = hooks.preparedHome?.layout ?? (yield* resolveCodexHomeLayout(config));
+  if (hooks.preparedHome === undefined) {
+    yield* materializeCodexShadowHome(homeLayout).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderAdapterDriverCreateError({
+            driver: CODEX_DRIVER_KIND,
+            instanceId,
+            detail: "Failed to materialize the Codex shadow home.",
+            cause,
+          }),
+      ),
+    );
+  }
+  const settings =
+    hooks.preparedHome?.settings ??
+    ({
+      ...config,
+      enabled,
+      binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
+      homePath: homeLayout.effectiveHomePath ?? "",
+      launchArgs: codexHomeLaunchArgs(yield* Path.Path, homeLayout, config.launchArgs),
+    } satisfies CodexSettings);
 
   const mergedEnvironment = yield* mergeProviderInstanceEnvironment(environment, hostEnvironment);
   const adapter = yield* makeCodexAdapterV2({

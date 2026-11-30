@@ -230,17 +230,25 @@ export const makeDiscovery = Effect.gen(function* () {
     probe: Effect.fn("GitHubSourceControlProvider.discovery")(function* (cwd: string) {
       const current = yield* sourceControlHost.settings
         .getWithSecrets(GitHubClient.definition.kind)
-        .pipe(
-          Effect.catchTags({
-            ServerSettingsError: (error) =>
-              Effect.logWarning("Could not read GitHub discovery settings", {
-                operation: error.operation,
-              }).pipe(Effect.as(undefined)),
-          }),
-        );
+        .pipe(Effect.result);
+      if (Result.isFailure(current)) {
+        yield* Effect.logWarning("Could not read GitHub discovery settings", {
+          operation: current.failure.operation,
+        });
+        return offerAppSignIn({
+          kind: discovery.kind,
+          label: discovery.label,
+          executable: discovery.executable,
+          status: "missing" as const,
+          version: Option.none(),
+          detail: Option.some(current.failure.message),
+          installHint: discovery.installHint,
+          auth: providerAuth({ status: "unknown", detail: current.failure.message }),
+        });
+      }
       const settings = readSourceControlHostSettings(
         GitHubClient.settings,
-        current?.sourceControlHosts[GitHubClient.definition.kind],
+        current.success.sourceControlHosts[GitHubClient.definition.kind],
       );
       const cli = yield* probeSourceControlProvider({
         cwd,
@@ -250,7 +258,10 @@ export const makeDiscovery = Effect.gen(function* () {
         spec: { ...discovery, parseAuth: (input) => parseGitHubAuth(input, settings) },
       });
       const saved = yield* Effect.result(
-        requireSettingsSecretLiteral(settings.tokens["github.com"], current?.secretProviders ?? {}),
+        requireSettingsSecretLiteral(
+          settings.tokens["github.com"],
+          current.success.secretProviders,
+        ),
       );
       if (Result.isFailure(saved) && settings.hosts["github.com"]?.enabled !== false) {
         return offerAppSignIn({

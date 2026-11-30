@@ -2,6 +2,7 @@ import { ProjectId, ThreadId } from "@hobotnica/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as NodePath from "@effect/platform-node/NodePath";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -60,6 +61,17 @@ describe("busyThreadsInCheckout", () => {
 
     expect(busy.map(({ title }) => title)).toEqual(["same worktree"]);
   });
+
+  it("matches Windows worktrees with different drive casing and separators", () => {
+    const busy = thread("busy worktree", { worktreePath: "C:\\repo\\wt" });
+    expect(
+      busyThreadsInCheckout({
+        checkoutPaths: ["c:/repo/wt"],
+        projectIds: new Set(),
+        threads: [busy],
+      }),
+    ).toEqual([busy]);
+  });
 });
 
 describe("assertCheckoutIdle", () => {
@@ -67,18 +79,25 @@ describe("assertCheckoutIdle", () => {
     readonly repositoryRoot: string;
     readonly threads: ReadonlyArray<ReturnType<typeof thread>>;
     readonly failWorktreeLookup?: boolean;
+    readonly windows?: boolean;
   }) =>
     Layer.mergeAll(
+      input.windows ? NodePath.layerWin32 : NodePath.layerPosix,
       Layer.mock(GitWorkflowService.GitWorkflowService)({
         repositoryRoot: (cwd) =>
-          Effect.succeed(cwd.startsWith("/repo/child") ? "/repo/child" : input.repositoryRoot),
+          Effect.succeed(
+            cwd.endsWith("/child") ? `${input.repositoryRoot}/child` : input.repositoryRoot,
+          ),
       }),
       Layer.mock(ProjectService.ProjectService)({
         snapshot: Effect.succeed({
           projects: [
-            { id: projectId, workspaceRoot: "/repo" },
-            { id: nestedProjectId, workspaceRoot: "/repo/packages/app" },
-            { id: childRepositoryProjectId, workspaceRoot: "/repo/child" },
+            { id: projectId, workspaceRoot: input.repositoryRoot },
+            {
+              id: nestedProjectId,
+              workspaceRoot: input.windows ? "c:/repo/packages\\app" : "/repo/packages/app",
+            },
+            { id: childRepositoryProjectId, workspaceRoot: `${input.repositoryRoot}/child` },
             { id: otherProjectId, workspaceRoot: "/other" },
           ],
         } as never),
@@ -152,6 +171,28 @@ describe("assertCheckoutIdle", () => {
         /^'(nested|archived) running' and '(nested|archived) running' are still working/,
       );
     }),
+  );
+
+  it.effect(
+    "finds Windows subdirectories with mixed separators and excludes nested repositories",
+    () =>
+      Effect.gen(function* () {
+        const repositoryRoot = "C:\\repo";
+        const error = yield* assertCheckoutIdle("test", repositoryRoot).pipe(
+          Effect.flip,
+          Effect.provide(
+            guardLayer({
+              repositoryRoot,
+              windows: true,
+              threads: [
+                thread("nested running", { projectId: nestedProjectId }),
+                thread("child repository running", { projectId: childRepositoryProjectId }),
+              ],
+            }),
+          ),
+        );
+        expect(error.detail).toMatch(/^'nested running' is still working/);
+      }),
   );
 
   it.effect("allows a switch when no thread is working", () =>

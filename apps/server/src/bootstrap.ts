@@ -81,68 +81,42 @@ export const readBootstrapEnvelope = Effect.fn("readBootstrapEnvelope")(function
   const fdReady = yield* isFdReady(fd);
   if (!fdReady) return Option.none();
 
-  const stream = yield* makeBootstrapInputStream(fd);
-
   const timeoutMs = options?.timeoutMs ?? 1000;
-
-  return yield* Effect.callback<
-    Option.Option<A>,
-    BootstrapEnvelopeReadError | BootstrapEnvelopeDecodeError
-  >((resume) => {
-    const input = NodeReadline.createInterface({
-      input: stream,
-      crlfDelay: Infinity,
-    });
-
-    const cleanup = () => {
-      stream.removeListener("error", handleError);
-      input.removeListener("line", handleLine);
-      input.removeListener("close", handleClose);
-      input.close();
-      stream.destroy();
-    };
-
-    const handleError = (error: Error) => {
-      if (isUnavailableBootstrapFdError(error)) {
-        resume(Effect.succeedNone);
-        return;
-      }
-      resume(
-        Effect.fail(
-          new BootstrapEnvelopeReadError({
-            fd,
-            cause: error,
-          }),
-        ),
-      );
-    };
-
-    const handleLine = (line: string) => {
-      const parsed = decodeJsonResult(schema)(line);
-      if (Result.isSuccess(parsed)) {
-        resume(Effect.succeedSome(parsed.success));
-      } else {
-        resume(
-          Effect.fail(
-            new BootstrapEnvelopeDecodeError({
-              fd,
-              cause: parsed.failure,
-            }),
-          ),
-        );
-      }
-    };
-
-    const handleClose = () => {
-      resume(Effect.succeedNone);
-    };
-
-    stream.once("error", handleError);
-    input.once("line", handleLine);
-    input.once("close", handleClose);
-
-    return Effect.sync(cleanup);
-  }).pipe(Effect.timeoutOption(timeoutMs), Effect.map(Option.flatten));
+  return yield* Effect.acquireUseRelease(
+    makeBootstrapInputStream(fd),
+    (stream) =>
+      Effect.suspend(() => {
+        const input = NodeReadline.createInterface({
+          input: stream,
+          crlfDelay: Infinity,
+        });
+        return Effect.callback<
+          Option.Option<A>,
+          BootstrapEnvelopeReadError | BootstrapEnvelopeDecodeError
+        >((resume) => {
+          input.on("error", (error: Error) => {
+            resume(
+              isUnavailableBootstrapFdError(error)
+                ? Effect.succeedNone
+                : Effect.fail(new BootstrapEnvelopeReadError({ fd, cause: error })),
+            );
+          });
+          input.once("line", (line: string) => {
+            const parsed = decodeJsonResult(schema)(line);
+            resume(
+              Result.isSuccess(parsed)
+                ? Effect.succeedSome(parsed.success)
+                : Effect.fail(new BootstrapEnvelopeDecodeError({ fd, cause: parsed.failure })),
+            );
+          });
+          input.once("close", () => resume(Effect.succeedNone));
+        }).pipe(Effect.ensuring(Effect.sync(() => input.close())));
+      }).pipe(Effect.timeoutOption(timeoutMs), Effect.map(Option.flatten)),
+    (stream) =>
+      Effect.sync(() => {
+        stream.destroy();
+      }),
+  );
 });
 
 const isUnavailableBootstrapFdError = Predicate.compose(

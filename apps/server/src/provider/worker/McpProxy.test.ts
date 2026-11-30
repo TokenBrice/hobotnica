@@ -27,7 +27,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestService from "../../pullRequest/PullRequestService.ts";
 import * as SecretStore from "../../security/ServerSecretStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { workerInvocationHeader } from "../../mcp/WorkerToolCalls.ts";
+import { hashWorkerInvocationId, workerInvocationHeader } from "../../mcp/WorkerToolCalls.ts";
 import { makeWorkerMcpProxy } from "./McpProxy.ts";
 
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -223,7 +223,7 @@ it.live(
           );
           assert.include(result.result, "server restarted during tool call; outcome unknown");
           assert.equal(posts, 1);
-          assert.equal(invocationHeaders.at(-1), Buffer.from("7").toString("base64url"));
+          assert.equal(invocationHeaders.at(-1), hashWorkerInvocationId(7));
           dropTool = "pull_request_update";
           const update = yield* call(active.config.authorizationHeader, "pull_request_update", {
             repository: "owner/repo",
@@ -258,10 +258,17 @@ it.live(
           assert.notInclude(second.result, "server restarted during tool call");
           assert.equal(posts, 2);
 
+          const longId = "a".repeat(16_000);
+          const long = yield* call(creds.active, "pull_request_respond", input, longId);
+          assert.equal(long.status, 200);
+          assert.include(long.result, longId);
+          assert.equal(invocationHeaders.at(-1), hashWorkerInvocationId(longId));
+          assert.equal(posts, 3);
+
           for (const invalid of [null, {}, [7]]) {
             yield* call(creds.active, "pull_request_respond", input, invalid);
             assert.isUndefined(invocationHeaders.at(-1));
-            assert.equal(posts, 2);
+            assert.equal(posts, 3);
           }
 
           const beforeRead = invocationHeaders.length;
@@ -272,11 +279,11 @@ it.live(
           assert.equal(forwardedReads, 2);
           assert.deepEqual(
             invocationHeaders.slice(beforeRead),
-            Array(2).fill(Buffer.from("7").toString("base64url")),
+            Array(2).fill(hashWorkerInvocationId(7)),
           );
           const denied = yield* call(creds.revoked, "pull_request_respond", input);
           assert.equal(denied.status, 401);
-          assert.equal(posts, 2);
+          assert.equal(posts, 3);
         }).pipe(Effect.provide(NodeHttpServer.layerTest)),
       );
     }).pipe(

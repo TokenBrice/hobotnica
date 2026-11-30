@@ -61,7 +61,9 @@ const decodeDescription = Schema.decodeUnknownEffect(
 );
 
 const stopCommandId = CommandId.make("stop-worker-before-restart");
-const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
+const scenario = (
+  mode: "overflow" | "crash" | "stop" | "exit" | "mid-turn-exit" | "previous-version",
+) =>
   Effect.gen(function* () {
     const overflow = mode === "overflow";
     const fs = yield* FileSystem.FileSystem;
@@ -113,8 +115,27 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
       }),
     });
     const layers = controllerLayers({ config, fakeCodex, codexHome, scopeController });
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const claim = makeWorkerToolCallGuard(secrets);
+    const claimRun = (runId: RunId) => claim("active", runId)("write", {}, Context.empty(), "1");
+    const claims = (files: string[]) => files.filter((file) => file.startsWith("worker-mcp-call-"));
+    const verifiesClaims =
+      overflow || mode === "exit" || mode === "mid-turn-exit" || mode === "previous-version";
+    const durableMcp = McpSessionRegistry.layerProduction.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          NodeHttpServer.layerTest,
+          Layer.succeed(ServerSecretStore.ServerSecretStore, secrets),
+          Layer.succeed(ServerEnvironment.ServerEnvironment, {
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("worker-test-environment")),
+            getDescriptor: Effect.die("Unused descriptor"),
+          }),
+        ),
+      ),
+    );
     const start = Effect.gen(function* () {
       const run = yield* startRun(config.baseDir);
+      if (verifiesClaims) assert.isTrue(yield* claimRun(run.id));
       if (mode === "stop") {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         yield* orchestrator.dispatch({
@@ -125,7 +146,14 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
         });
       }
       const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-      yield* sessions.disconnectWorkers!;
+      const surviving = yield* sessions.disconnectWorkers!;
+      if (verifiesClaims) {
+        const recovery = yield* Recovery.ProviderRuntimeRecoveryService;
+        const result = yield* recovery
+          .reconcile("shutdown")
+          .pipe(Effect.provideService(AdoptedWork, surviving));
+        assert.equal(result.terminalizedRuns, 0);
+      }
       return run.id;
     });
     const crashController = Effect.gen(function* () {
@@ -278,7 +306,7 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
       });
     const provideServer = <A, E, R>(program: Effect.Effect<A, E, R>) =>
       program.pipe(
-        Effect.provide(layers),
+        Effect.provide(Layer.merge(layers, durableMcp)),
         Effect.provideService(HostProcess.Environment, environment),
         Effect.provideService(WorkerJournalLimits, overflow ? { maxEvents: 12 } : undefined),
         Effect.provideService(HostProcess.Arguments, [
@@ -289,6 +317,11 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
     const runId = yield* mode === "crash" ? crashController : provideServer(start);
     assert.equal(units.size, 1);
     const persisted = yield* fs.readDirectory(config.secretsDir);
+    const [runClaim] = claims(persisted);
+    if (verifiesClaims) {
+      assert.isDefined(runClaim);
+      assert.isFalse(yield* claimRun(runId));
+    }
     const workerSecret = persisted.find((name) => name.startsWith("provider-worker-"));
     assert.isDefined(workerSecret);
     const auth = yield* fs.readFile(path.join(config.secretsDir, workerSecret!));
@@ -305,19 +338,28 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
     const brokerSocket = path.join(workersDir, broker!, "s");
     assert.isAtMost(Buffer.byteLength(brokerSocket), 100);
     assert.equal((yield* fs.lstat(brokerSocket)).mode & 0o777, 0o600);
-    if (overflow) {
-      const workers = path.join(config.stateDir, "provider-workers");
-      const journal = (yield* fs.readDirectory(workers)).find((name) =>
-        name.startsWith("journal-"),
-      );
-      assert.isDefined(journal);
-      const exhausted = yield* fs.watch(path.join(workers, journal!)).pipe(
-        Stream.filter((event) => path.basename(event.path) === "overflow"),
-        Stream.runHead,
-        Effect.forkChild({ startImmediately: true }),
-      );
-      yield* fs.writeFileString(path.join(config.baseDir, "signal-overflow"), "");
-      assert.isTrue(Option.isSome(yield* Fiber.join(exhausted)));
+    const workers = path.join(config.stateDir, "provider-workers");
+    if (overflow || mode === "previous-version") {
+      if (overflow) {
+        const journal = (yield* fs.readDirectory(workers)).find((name) =>
+          name.startsWith("journal-"),
+        );
+        assert.isDefined(journal);
+        const exhausted = yield* fs.watch(path.join(workers, journal!)).pipe(
+          Stream.filter((event) => path.basename(event.path) === "overflow"),
+          Stream.runHead,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* fs.writeFileString(path.join(config.baseDir, "signal-overflow"), "");
+        assert.isTrue(Option.isSome(yield* Fiber.join(exhausted)));
+      } else {
+        const filename = path.join(workers, `worker-${socket!.slice(0, -".sock".length)}.json`);
+        const record = yield* fs.readFileString(filename).pipe(Effect.flatMap(decodeRecord));
+        yield* fs.writeFileString(
+          filename,
+          JSON.stringify({ ...record, identity: { ...record.identity, version: 1 } }),
+        );
+      }
       yield* provideServer(
         Effect.gen(function* () {
           const registry = yield* WorkerRegistry;
@@ -347,12 +389,14 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
           );
           assert.equal(projection.runs[0]?.status, "interrupted");
           assert.equal(projection.runs[0]?.id, runId);
+          assert.notInclude(yield* fs.readDirectory(config.secretsDir), runClaim);
         }),
       );
       return;
     }
-    if (mode === "exit") {
-      const workers = path.join(config.stateDir, "provider-workers");
+    if (mode === "exit" || mode === "mid-turn-exit") {
+      const midTurn = mode === "mid-turn-exit";
+      const finalStatus = midTurn ? "interrupted" : "completed";
       const file = (yield* fs.readDirectory(workers)).find((name) =>
         /^worker-.*\.json$/u.test(name),
       );
@@ -368,21 +412,14 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
         record,
       );
       const worker = Client.getWorkerSession(runtime)!;
-      yield* fs.writeFileString(path.join(config.baseDir, "signal-exit"), "");
+      yield* fs.writeFileString(path.join(config.baseDir, `signal-${mode}`), "");
       const frames = yield* Stream.runCollect(worker.frames(probe.attached.availableThrough));
       assert.deepEqual(
         frames.flatMap(({ event }) => (event?.type === "turn.terminal" ? [event.status] : [])),
-        ["completed"],
+        midTurn ? [] : ["completed"],
       );
       // Leave every frame unacknowledged so the next controller adopts the ended process.
       yield* probe.disconnect;
-      const secrets = yield* ServerSecretStore.ServerSecretStore;
-      const claim = makeWorkerToolCallGuard(secrets);
-      assert.isTrue(yield* claim("active", runId)("write", {}, Context.empty(), "1"));
-      const claims = (files: string[]) =>
-        files.filter((file) => file.startsWith("worker-mcp-call-"));
-      const [completedClaim] = claims(yield* fs.readDirectory(config.secretsDir));
-      assert.isDefined(completedClaim);
       const otherRun = RunId.make("run:still-active");
       assert.isTrue(yield* claim("other", otherRun)("write", {}, Context.empty(), "1"));
       const watcherReady = yield* Deferred.make<void>();
@@ -391,23 +428,11 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
           onReady: () => Deferred.doneUnsafe(watcherReady, Exit.void),
         })
         .pipe(
-          Stream.filter((event) => path.basename(event.path) === completedClaim),
+          Stream.filter((event) => path.basename(event.path) === runClaim),
           Stream.runHead,
           Effect.forkChild({ startImmediately: true }),
         );
       yield* Deferred.await(watcherReady);
-      const durableMcp = McpSessionRegistry.layerProduction.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            NodeHttpServer.layerTest,
-            Layer.succeed(ServerSecretStore.ServerSecretStore, secrets),
-            Layer.succeed(ServerEnvironment.ServerEnvironment, {
-              getEnvironmentId: Effect.succeed(EnvironmentId.make("worker-test-environment")),
-              getDescriptor: Effect.die("Unused descriptor"),
-            }),
-          ),
-        ),
-      );
       yield* provideServer(
         Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -417,7 +442,7 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
               (event) =>
                 event.type === "run.updated" &&
                 event.payload.id === runId &&
-                event.payload.status === "completed",
+                event.payload.status === finalStatus,
             ),
             Stream.runHead,
             Effect.forkChild({ startImmediately: true }),
@@ -425,7 +450,8 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
           const released = yield* orchestrator.streamDomainEvents.pipe(
             Stream.filter(
               (event) =>
-                event.type === "provider-session.updated" && event.payload.status === "stopped",
+                event.type === "provider-session.updated" &&
+                event.payload.status === (midTurn ? "error" : "stopped"),
             ),
             Stream.runHead,
             Effect.forkChild({ startImmediately: true }),
@@ -434,17 +460,14 @@ const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
           assert.isTrue(Option.isSome(yield* Fiber.join(completed)));
           assert.isTrue(Option.isSome(yield* Fiber.join(released)));
           const projection = yield* orchestrator.getThreadProjection(threadId);
-          assert.equal(projection.runs[0]?.status, "completed");
-          assert.equal(projection.providerSessions[0]?.lastError, null);
+          assert.equal(projection.runs[0]?.status, finalStatus);
+          if (!midTurn) assert.equal(projection.providerSessions[0]?.lastError, null);
           assert.isTrue(Option.isSome(yield* Fiber.join(cleaned)));
           const remaining = claims(yield* fs.readDirectory(config.secretsDir));
           assert.lengthOf(remaining, 1);
-          assert.notInclude(remaining, completedClaim);
+          assert.notInclude(remaining, runClaim);
           assert.isFalse(yield* claim("other", otherRun)("write", {}, Context.empty(), "1"));
         }),
-      ).pipe(
-        Effect.provide(durableMcp),
-        Effect.provideService(HostProcess.Environment, environment),
       );
       return;
     }
@@ -503,4 +526,12 @@ it.live("delivers a pending Stop to the real Codex worker adopted after restart"
 
 it.live("adopts and releases a worker after its app-server exited with unread frames", () =>
   scenario("exit"),
+);
+
+it.live("interrupts a run when its app-server exits cleanly before the turn ends", () =>
+  scenario("mid-turn-exit"),
+);
+
+it.live("fences a previous-version worker and clears claims after recovery settles its run", () =>
+  scenario("previous-version"),
 );

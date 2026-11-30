@@ -665,6 +665,59 @@ it.effect("removes the folder when the create is cancelled before the project ex
   }),
 );
 
+it.effect.each(["before", "after"] as const)(
+  "preserves directory ownership when registration is interrupted %s commit",
+  (when) =>
+    Effect.gen(function* () {
+      const registration = yield* Deferred.make<void>();
+      const park = Deferred.succeed(registration, undefined).pipe(Effect.andThen(Effect.never));
+      let pause = true;
+      yield* withScratch(
+        () =>
+          withGitEnv(
+            TEST_IDENTITY,
+            Effect.gen(function* () {
+              const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+              const projects = yield* ProjectService.ProjectService;
+              const fs = yield* FileSystem.FileSystem;
+              const path = yield* Path.Path;
+              const workspaceRoot = path.join(folders.namedProjectsRoot, "cancelled");
+              const input = { name: "Cancelled" };
+              const fiber = yield* folders.createNamedProject(input).pipe(Effect.forkChild);
+              yield* Deferred.await(registration);
+              assert.isTrue(yield* fs.exists(path.join(workspaceRoot, ".git")));
+              yield* Fiber.interrupt(fiber);
+
+              assert.equal(yield* fs.exists(workspaceRoot), when === "after");
+              const { projects: registered } = yield* projects.snapshot;
+              assert.equal(
+                registered.some((project) => project.workspaceRoot === workspaceRoot),
+                when === "after",
+              );
+              if (when === "before") {
+                pause = false;
+                assert.equal(
+                  (yield* folders.createNamedProject(input)).workspaceRoot,
+                  workspaceRoot,
+                );
+              }
+            }),
+          ),
+        {
+          projects: (real) => ({
+            ...real,
+            create: (input) =>
+              !pause
+                ? real.create(input)
+                : when === "before"
+                  ? park
+                  : real.create(input).pipe(Effect.andThen(park)),
+          }),
+        },
+      );
+    }),
+);
+
 it.effect("creates a named project inside a custom parentPath and expands leading ~", () =>
   withScratch(() =>
     withGitEnv(

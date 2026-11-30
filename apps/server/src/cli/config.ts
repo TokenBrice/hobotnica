@@ -1,3 +1,4 @@
+import { assertNoStockSqliteHardlink } from "@hobotnica/shared/devHome";
 import * as NetService from "@hobotnica/shared/Net";
 import { isWildcardHost, normalizeHostname } from "@hobotnica/shared/hostClassification";
 import {
@@ -88,7 +89,20 @@ export const traceMaxFilesConfig = Config.Int("HOBOTNICA_TRACE_MAX_FILES").pipe(
   Config.withDefault(10),
 );
 
+const serverLocationConfig = {
+  hobotnicaHome: Config.String("HOBOTNICA_HOME").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  bootstrapFd: Config.Int("HOBOTNICA_BOOTSTRAP_FD").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+};
+
 const EnvServerConfig = Config.all({
+  ...serverLocationConfig,
   logLevel: Config.LogLevel("HOBOTNICA_LOG_LEVEL").pipe(Config.withDefault("Info")),
   traceMinLevel: Config.LogLevel("HOBOTNICA_TRACE_MIN_LEVEL").pipe(Config.withDefault("Info")),
   traceTimingEnabled: Config.Boolean("HOBOTNICA_TRACE_TIMING_ENABLED").pipe(
@@ -126,11 +140,6 @@ const EnvServerConfig = Config.all({
   ),
   port: Config.Port("HOBOTNICA_PORT").pipe(Config.option, Config.map(Option.getOrUndefined)),
   host: Config.String("HOBOTNICA_HOST").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  hobotnicaHome: Config.String("HOBOTNICA_HOME").pipe(
-    Config.option,
-    Config.map(Option.getOrUndefined),
-  ),
-  devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
   devAllowedOrigins: Config.String("HOBOTNICA_DEV_ALLOWED_ORIGINS").pipe(
     Config.withDefault(""),
     Config.map((value) =>
@@ -141,10 +150,6 @@ const EnvServerConfig = Config.all({
     ),
   ),
   noBrowser: Config.Boolean("HOBOTNICA_NO_BROWSER").pipe(
-    Config.option,
-    Config.map(Option.getOrUndefined),
-  ),
-  bootstrapFd: Config.Int("HOBOTNICA_BOOTSTRAP_FD").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
@@ -212,6 +217,47 @@ const resolveOptionPrecedence = <Value>(
   ...values: ReadonlyArray<Option.Option<Value>>
 ): Option.Option<Value> => Option.firstSomeOf(values);
 
+const readServerBootstrap = (fd: number | undefined) =>
+  fd === undefined ? Effect.succeedNone : readBootstrapEnvelope(DesktopBackendBootstrap, fd);
+
+const resolveServerLocation = Effect.fn("config.resolveServerLocation")(function* (
+  flags: CliAuthLocationFlags,
+  env: { readonly hobotnicaHome: string | undefined; readonly devUrl: URL | undefined },
+  bootstrapHome: string | undefined,
+) {
+  const devUrl = Option.getOrUndefined(
+    resolveOptionPrecedence(flags.devUrl ?? Option.none(), Option.fromUndefinedOr(env.devUrl)),
+  );
+  const explicitBaseDir = resolveOptionPrecedence(
+    flags.baseDir,
+    Option.fromUndefinedOr(env.hobotnicaHome),
+  ).pipe(Option.filter((value) => value.trim().length > 0));
+  const baseDir = yield* resolveBaseDir(
+    Option.getOrUndefined(
+      resolveOptionPrecedence(explicitBaseDir, Option.fromUndefinedOr(bootstrapHome)),
+    ),
+  );
+  const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
+    baseDirIsExplicit: Option.isSome(explicitBaseDir),
+  });
+  return { baseDir, devUrl, derivedPaths };
+});
+
+export const resolveDoctorPaths = Effect.fn("config.resolveDoctorPaths")(function* (
+  flags: CliAuthLocationFlags,
+) {
+  const env = yield* Config.all(serverLocationConfig);
+  const bootstrap = yield* readServerBootstrap(env.bootstrapFd);
+  const {
+    derivedPaths: { dbPath, serverRuntimeStatePath },
+  } = yield* resolveServerLocation(flags, env, Option.getOrUndefined(bootstrap)?.t3Home);
+  for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, serverRuntimeStatePath]) {
+    yield* assertNotStockT3Home(path);
+  }
+  yield* assertNoStockSqliteHardlink(dbPath);
+  return { dbPath, serverRuntimeStatePath };
+});
+
 const loadPersistedObservabilitySettings = Effect.fn(function* (settingsPath: string) {
   const resolvedSettingsPath = yield* assertNotStockT3Home(settingsPath);
   const fs = yield* FileSystem.FileSystem;
@@ -255,10 +301,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     logWebSocketEvents: flags.logWebSocketEvents ?? Option.none(),
   } satisfies CliServerFlags;
   const bootstrapFd = Option.getOrUndefined(normalizedFlags.bootstrapFd) ?? env.bootstrapFd;
-  const bootstrapEnvelope =
-    bootstrapFd !== undefined
-      ? yield* readBootstrapEnvelope(DesktopBackendBootstrap, bootstrapFd)
-      : Option.none();
+  const bootstrapEnvelope = yield* readServerBootstrap(bootstrapFd);
   const bootstrap = Option.getOrUndefined(bootstrapEnvelope);
 
   const mode: ServerConfig.RuntimeMode = Option.getOrElse(
@@ -270,24 +313,13 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     () => "web",
   );
 
-  const devUrl = Option.getOrElse(
-    resolveOptionPrecedence(normalizedFlags.devUrl, Option.fromUndefinedOr(env.devUrl)),
-    () => undefined,
-  );
-  const explicitBaseDir = resolveOptionPrecedence(
-    normalizedFlags.baseDir,
-    Option.fromUndefinedOr(env.hobotnicaHome),
-  ).pipe(Option.filter((value) => value.trim().length > 0));
-  const baseDir = yield* resolveBaseDir(
-    Option.getOrUndefined(
-      resolveOptionPrecedence(explicitBaseDir, Option.fromUndefinedOr(bootstrap?.t3Home)),
-    ),
+  const { baseDir, devUrl, derivedPaths } = yield* resolveServerLocation(
+    normalizedFlags,
+    env,
+    bootstrap?.t3Home,
   );
   const rawCwd = Option.getOrElse(normalizedFlags.cwd, () => process.cwd());
   const cwd = path.resolve(yield* expandHomePath(rawCwd.trim()));
-  const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
-    baseDirIsExplicit: Option.isSome(explicitBaseDir),
-  });
   // An interactive CLI must not start over a discovered server. Lifetime locking
   // and supervisor handoff are separate; this preflight cannot arbitrate two starts.
   if (options?.rejectRunningServer && mode === "web") {

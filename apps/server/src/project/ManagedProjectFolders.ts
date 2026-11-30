@@ -571,45 +571,50 @@ const make = Effect.gen(function* () {
       input.parentPath === undefined
         ? namedProjectsRoot
         : yield* resolveParentPath(input.parentPath);
-    const workspaceRoot = yield* claimNamedFolder(
-      input.name,
-      parentDir,
-      input.parentPath === undefined,
-    );
-    const removeFolder = fileSystem.remove(workspaceRoot, { recursive: true }).pipe(Effect.ignore);
-    const prepared = yield* Effect.all([
-      scaffoldRepository(workspaceRoot, input.name).pipe(
-        Effect.mapError((cause) => new NamedProjectFolderError({ folder: workspaceRoot, cause })),
-      ),
-      random
-        .uuidV4()
-        .pipe(Effect.mapError((cause) => new NamedProjectCreateError({ workspaceRoot, cause }))),
-    ]).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : removeFolder)));
-    const [commitError, id] = prepared;
-    const project = yield* projects
-      .create({
-        commandId: CommandId.make(`named-project:${id}`),
-        projectId: ProjectId.make(id),
-        title: input.name,
-        workspaceRoot,
-      })
-      .pipe(
-        // Re-check ownership before deleting rejected creations; interruption after commit or conflicts can leave an owner.
-        Effect.tapError((error) =>
-          error._tag === "ProjectConflictError"
-            ? Effect.void
-            : projects.getByWorkspaceRoot(workspaceRoot).pipe(
-                Effect.flatMap((owner) => (Option.isNone(owner) ? removeFolder : Effect.void)),
-                Effect.ignore,
+    return yield* Effect.acquireUseRelease(
+      claimNamedFolder(input.name, parentDir, input.parentPath === undefined),
+      (workspaceRoot) =>
+        Effect.gen(function* () {
+          const [commitError, id] = yield* Effect.all([
+            scaffoldRepository(workspaceRoot, input.name).pipe(
+              Effect.mapError(
+                (cause) => new NamedProjectFolderError({ folder: workspaceRoot, cause }),
               ),
-        ),
-        Effect.mapError((cause) => new NamedProjectCreateError({ workspaceRoot, cause })),
-      );
-    return {
-      projectId: project.id,
-      workspaceRoot,
-      ...(commitError === undefined ? {} : { commitError }),
-    };
+            ),
+            random
+              .uuidV4()
+              .pipe(
+                Effect.mapError((cause) => new NamedProjectCreateError({ workspaceRoot, cause })),
+              ),
+          ]);
+          const project = yield* projects
+            .create({
+              commandId: CommandId.make(`named-project:${id}`),
+              projectId: ProjectId.make(id),
+              title: input.name,
+              workspaceRoot,
+            })
+            .pipe(
+              Effect.mapError((cause) => new NamedProjectCreateError({ workspaceRoot, cause })),
+            );
+          return {
+            projectId: project.id,
+            workspaceRoot,
+            ...(commitError === undefined ? {} : { commitError }),
+          };
+        }),
+      (workspaceRoot, exit) =>
+        Exit.isSuccess(exit)
+          ? Effect.void
+          : projects.getByWorkspaceRoot(workspaceRoot).pipe(
+              Effect.flatMap((owner) =>
+                Option.isNone(owner)
+                  ? fileSystem.remove(workspaceRoot, { recursive: true })
+                  : Effect.void,
+              ),
+              Effect.ignore,
+            ),
+    );
   });
 
   return ManagedProjectFolders.of({

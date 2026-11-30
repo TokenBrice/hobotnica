@@ -244,7 +244,8 @@ const make = Effect.fn("ProviderWorker.Registry.make")(function* () {
           if (
             enabled &&
             adopt !== undefined &&
-            record?.process !== undefined &&
+            record?.identity.version === Identity.protocolVersion &&
+            record.process !== undefined &&
             endpoint !== undefined &&
             discoveredUnits.has(unit) &&
             (yield* readProcessStart(record.process.pid).pipe(

@@ -385,9 +385,8 @@ const refusedWithSessionIntact = (cause: unknown) =>
 /** A prompt-steered turn spans several prompts, each reporting its own usage. */
 function addAcpUsage(
   total: EffectAcpSchema.Usage | undefined,
-  usage: EffectAcpSchema.Usage | null | undefined,
-): EffectAcpSchema.Usage | undefined {
-  if (usage == null) return total;
+  usage: EffectAcpSchema.Usage,
+): EffectAcpSchema.Usage {
   if (total === undefined) return usage;
   const optional = (left: number | null | undefined, right: number | null | undefined) =>
     left == null && right == null ? {} : { value: (left ?? 0) + (right ?? 0) };
@@ -414,6 +413,7 @@ export function acpPerTurnPromptUsage(
   hasSubagents: boolean,
   terminalStatus: OrchestrationV2ProviderTurn["status"],
   geminiUsage = false,
+  segmentsComplete = true,
 ): TurnTokenUsage {
   if (usage == null) {
     return { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents };
@@ -436,7 +436,7 @@ export function acpPerTurnPromptUsage(
   const reasoningTokens = clampSubset(usage.thoughtTokens, outputTokens);
   return {
     usageScope: "main_agent",
-    usageStatus: terminalStatus === "completed" ? "complete" : "partial",
+    usageStatus: terminalStatus === "completed" && segmentsComplete ? "complete" : "partial",
     hasSubagents,
     inputTokens,
     outputTokens,
@@ -1891,6 +1891,7 @@ interface ActiveAcpTurn {
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
   promptUsage: EffectAcpSchema.Usage | undefined;
+  reportedPromptUsageSegments: number;
   backgroundFinalizeGeneration: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
@@ -9477,6 +9478,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   context.subagents.size > 0,
                   status,
                   flavor.geminiPromptUsage,
+                  context.reportedPromptUsageSegments === context.promptSequence,
                 ),
               }),
         });
@@ -10235,7 +10237,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // response must not flip a settled turn.
             Effect.tap((result) =>
               Effect.suspend(() => {
-                if (flavor.reportsPerTurnPromptUsage === true && !context.finalized) {
+                if (
+                  flavor.reportsPerTurnPromptUsage === true &&
+                  !context.finalized &&
+                  result.usage != null
+                ) {
+                  context.reportedPromptUsageSegments++;
                   context.promptUsage = addAcpUsage(context.promptUsage, result.usage);
                 }
                 return superseded()
@@ -10682,6 +10689,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               promptSentAt: null,
               promptStarted,
               promptUsage: undefined,
+              reportedPromptUsageSegments: 0,
               backgroundFinalizeGeneration: 0,
               replyOpen: false,
               nativePromptId: undefined,

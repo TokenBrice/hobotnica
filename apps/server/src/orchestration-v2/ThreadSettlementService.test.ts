@@ -683,6 +683,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     getSettings: Ref.update(settingsReadCount, (count) => count + 1).pipe(
       Effect.andThen(Ref.get(settings)),
     ),
+    getSourceControlSettings: Ref.get(settings),
     updateSettings,
     mutateSettings: () => Effect.die("Unexpected settings mutation"),
     updateProviderInstance: () => Effect.die("Unexpected provider mutation"),

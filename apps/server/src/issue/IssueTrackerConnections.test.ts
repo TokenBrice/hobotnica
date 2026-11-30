@@ -25,6 +25,9 @@ describe("IssueTrackerConnections", () => {
     const secrets = new Map<string, string>();
     const probing = Deferred.makeUnsafe<void>();
     const released = Deferred.makeUnsafe<void>();
+    const inserting = Deferred.makeUnsafe<void>();
+    const finishInsert = Deferred.makeUnsafe<void>();
+    let pauseInsert = false;
     let random = 0;
     const tracker = {
       kind: LINEAR,
@@ -47,7 +50,21 @@ describe("IssueTrackerConnections", () => {
             ),
     } as unknown as StandaloneIssueTrackerApi;
     const layer = IssueTrackerConnections.layer.pipe(
-      Layer.provideMerge(IssueTrackerBindings.layer),
+      Layer.provide(
+        Layer.effect(
+          IssueTrackerBindings.IssueTrackerBindingsRepository,
+          Effect.map(IssueTrackerBindings.IssueTrackerBindingsRepository, (bindings) => ({
+            ...bindings,
+            addAccount: (input) =>
+              !pauseInsert
+                ? bindings.addAccount(input)
+                : Deferred.succeed(inserting, undefined).pipe(
+                    Effect.andThen(Deferred.await(finishInsert)),
+                    Effect.andThen(bindings.addAccount(input)),
+                  ),
+          })),
+        ).pipe(Layer.provide(IssueTrackerBindings.layer)),
+      ),
       Layer.provideMerge(
         Layer.mergeAll(
           SqlitePersistence.layerMemory,
@@ -134,6 +151,26 @@ describe("IssueTrackerConnections", () => {
           }),
         ),
       ).toMatchObject({ detail: "This account is not saved on the server." });
+
+      pauseInsert = true;
+      const connecting = yield* connections
+        .connect({
+          tracker: LINEAR,
+          token: "cancelled",
+          addAccount: true,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(inserting);
+      yield* Fiber.interrupt(connecting).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.succeed(finishInsert, undefined);
+      const cancelled = yield* Fiber.await(connecting);
+      expect(cancelled._tag).toBe("Failure");
+      const saved = (yield* connections.list).accounts?.find(
+        ({ account }) => account === "user-cancelled",
+      );
+      expect([...secrets.values()].includes("cancelled")).toBe(saved !== undefined);
+      if (saved)
+        yield* connections.connect({ tracker: LINEAR, accountId: saved.accountId, token: null });
 
       // An account that cannot be saved takes its new key with it.
       yield* (yield* SqlClient.SqlClient)`DROP TABLE issue_tracker_accounts`;

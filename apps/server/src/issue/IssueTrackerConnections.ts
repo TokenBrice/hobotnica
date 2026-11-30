@@ -270,17 +270,23 @@ const make = Effect.gen(function* () {
             detail: "This credential is already connected as another account.",
           });
         }
-        yield* secrets
-          .set(issueTrackerSecretName(api.kind, accountId), encoder.encode(token))
+        const secretName = issueTrackerSecretName(api.kind, accountId);
+        const saveSecret = secrets
+          .set(secretName, encoder.encode(token))
           .pipe(Effect.mapError(secretFailure(api.kind, "The credential could not be stored.")));
         if (addAccount && accountId !== null) {
           const createdAt = DateTime.formatIso(yield* DateTime.now);
-          yield* bindings.addAccount({ tracker: api.kind, accountId, createdAt }).pipe(
-            Effect.tapError(() =>
-              Effect.ignore(secrets.remove(issueTrackerSecretName(api.kind, accountId))),
+          yield* saveSecret.pipe(
+            Effect.andThen(
+              bindings.addAccount({ tracker: api.kind, accountId, createdAt }).pipe(
+                Effect.tapError(() => Effect.ignore(secrets.remove(secretName))),
+                Effect.mapError(secretFailure(api.kind, "The account could not be saved.")),
+              ),
             ),
-            Effect.mapError(secretFailure(api.kind, "The account could not be saved.")),
+            Effect.uninterruptible,
           );
+        } else {
+          yield* saveSecret;
         }
         return accountId;
       }),

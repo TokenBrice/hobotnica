@@ -1,6 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as NetService from "@hobotnica/shared/Net";
+import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as SqlClient from "effect/sql/SqlClient";
+import { Command } from "effect/cli";
 import { assert, it } from "@effect/vitest";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
@@ -11,7 +16,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 
 import { runDoctor } from "./doctor.ts";
-import { DatabaseMaintenance } from "../persistence/DatabaseMaintenance.ts";
+import { cli } from "../binCli.ts";
+import { DatabaseMaintenance, DatabaseMissingError } from "../persistence/DatabaseMaintenance.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { makePersistedServerRuntimeState } from "../serverRuntimeState.ts";
@@ -27,6 +33,94 @@ const layerHost = Layer.mergeAll(
   ),
   Layer.succeed(HostProcess.Environment, {}),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+it.effect("doctor --dry-run leaves missing and existing homes alone", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped();
+    const baseDir = path.join(parent, "doctor home");
+    const stateDir = path.join(baseDir, "userdata");
+    const dbPath = path.join(stateDir, "statev2.sqlite");
+    const dryRun = Command.runWith(cli, { version: "0.0.0" })([
+      "doctor",
+      "--dry-run",
+      "--fix",
+      "--base-dir",
+      baseDir,
+    ]);
+    const missing = yield* dryRun.pipe(Effect.flip);
+    assert.instanceOf(missing, DatabaseMissingError);
+    assert.isFalse(yield* fs.exists(baseDir));
+
+    yield* fs.makeDirectory(stateDir, { recursive: true });
+    yield* fs.chmod(stateDir, 0o755);
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      yield* sql`CREATE TABLE fixture (id INTEGER PRIMARY KEY)`;
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+    const modes = [(yield* fs.stat(baseDir)).mode, (yield* fs.stat(stateDir)).mode];
+    assert.deepEqual(yield* fs.readDirectory(stateDir), ["statev2.sqlite"]);
+
+    yield* dryRun;
+    assert.deepEqual(yield* fs.readDirectory(baseDir), ["userdata"]);
+    assert.deepEqual(yield* fs.readDirectory(stateDir), ["statev2.sqlite"]);
+    assert.deepEqual([(yield* fs.stat(baseDir)).mode, (yield* fs.stat(stateDir)).mode], modes);
+  }).pipe(
+    Effect.provide(Layer.mergeAll(layerHost, NetService.layer, TestConsole.layer)),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+  ),
+);
+
+it.effect("doctor --dry-run reports uncheckpointed WAL and preserves the database files", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped();
+    const stateDir = path.join(baseDir, "userdata");
+    const dbPath = path.join(stateDir, "statev2.sqlite");
+    yield* fs.makeDirectory(stateDir, { mode: 0o755 });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
+      yield* sql`VACUUM`;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      yield* sql`PRAGMA wal_autocheckpoint = 0`;
+      yield* sql`CREATE TABLE fixture (body BLOB)`;
+      yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+      yield* sql`INSERT INTO fixture VALUES (zeroblob(65536))`;
+      yield* sql`DELETE FROM fixture`;
+      assert.isTrue((yield* fs.stat(`${dbPath}-wal`)).size > 0n);
+
+      const files = yield* fs.readDirectory(stateDir);
+      const snapshot = Effect.forEach(files, (file) =>
+        Effect.gen(function* () {
+          const filename = path.join(stateDir, file);
+          return { mode: (yield* fs.stat(filename)).mode, contents: yield* fs.readFile(filename) };
+        }),
+      );
+      const before = yield* snapshot;
+      const stateMode = (yield* fs.stat(stateDir)).mode;
+      yield* Command.runWith(cli, { version: "0.0.0" })([
+        "doctor",
+        "--dry-run",
+        "--fix",
+        "--base-dir",
+        baseDir,
+      ]);
+      const output = (yield* TestConsole.logLines).join("\n");
+      assert.include(output, "write-ahead log (WAL) is non-empty");
+      assert.notInclude(output, "Nothing to repair");
+      assert.deepEqual(yield* fs.readDirectory(stateDir), files);
+      assert.deepEqual(yield* snapshot, before);
+      assert.equal((yield* fs.stat(stateDir)).mode, stateMode);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+  }).pipe(
+    Effect.provide(Layer.mergeAll(layerHost, NetService.layer, TestConsole.layer)),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+  ),
+);
 
 it.effect(
   "--fix locks the home while the service is paused, names a server that holds it, and --dry-run changes nothing",
@@ -58,6 +152,7 @@ it.effect(
                 databaseBytes: 2000,
                 reclaimableBytes: 1000,
                 incrementalVacuumEnabled: false,
+                hasUninspectedWal: false,
               }),
             compact: () =>
               startServer.pipe(
@@ -111,6 +206,7 @@ it.effect("reports sizes just under the next unit in that unit", () =>
               databaseBytes: 1024 ** 3 - 4096,
               reclaimableBytes: 1024 ** 2 - 512,
               incrementalVacuumEnabled: true,
+              hasUninspectedWal: false,
             }),
         }),
       ),
@@ -144,6 +240,7 @@ it.effect("warns how long reclaiming can take and reports each step with its ela
             databaseBytes: 12.8 * 1024 ** 3,
             reclaimableBytes: 0,
             incrementalVacuumEnabled: false,
+            hasUninspectedWal: false,
           }),
         compact: (_databasePath, onStep) =>
           Effect.gen(function* () {

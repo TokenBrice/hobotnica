@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { SpawnExecutableResolution } from "@hobotnica/shared/shell";
@@ -29,6 +30,7 @@ type ChildProcessCommand = {
   readonly args: ReadonlyArray<string>;
   readonly options: {
     readonly shell?: boolean | string;
+    readonly stdin?: ChildProcess.CommandOptions["stdin"];
   };
 };
 
@@ -267,32 +269,38 @@ describe("runProcess", () => {
     }),
   );
 
-  it.effect("writes stdin before waiting for exit", () =>
+  it.effect.each([undefined, "", "stdin payload"])("closes child input for %j", (stdin) =>
     Effect.gen(function* () {
-      const stdinWritten = yield* Deferred.make<void>();
-      const decoder = new TextDecoder();
-      const spawner = makeSpawner(() =>
-        Effect.succeed(
-          makeHandle({
-            stdout: "stdin payload",
-            stdin: Sink.forEach((chunk: Uint8Array) => {
-              const text = decoder.decode(chunk, { stream: true });
-              return text.includes("stdin payload")
-                ? Deferred.succeed(stdinWritten, undefined)
-                : Effect.void;
-            }),
-            exitCode: Deferred.await(stdinWritten).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
-          }),
-        ),
+      const stdinClosed = yield* Deferred.make<string>();
+      const spawner = makeSpawner(({ options }) =>
+        Effect.gen(function* () {
+          expect(options.stdin).toBe(stdin === undefined ? "ignore" : "pipe");
+          if (options.stdin === "ignore") yield* Deferred.succeed(stdinClosed, "");
+          const decoder = new TextDecoder();
+          return makeHandle({
+            stdin: Sink.reduce(
+              () => "",
+              (text, chunk: Uint8Array) => text + decoder.decode(chunk, { stream: true }),
+            ).pipe(
+              Sink.mapEffect((text) =>
+                Deferred.succeed(stdinClosed, text + decoder.decode()).pipe(Effect.asVoid),
+              ),
+            ),
+            stdout: Stream.fromEffect(Deferred.await(stdinClosed)).pipe(Stream.encodeText),
+            exitCode: Deferred.await(stdinClosed).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+          });
+        }),
       );
 
-      const result = yield* runWith(spawner)({
+      const running = yield* runWith(spawner)({
         command: "fake",
-        args: ["stdin-echo"],
-        stdin: "stdin payload",
-      });
-
-      expect(result.stdout).toBe("stdin payload");
+        args: [],
+        stdin,
+        timeout: 100,
+      }).pipe(Effect.forkChild);
+      yield* TestClock.adjust(100);
+      const result = yield* Fiber.join(running);
+      expect(result.stdout).toBe(stdin ?? "");
       expect(result.code).toBe(0);
     }),
   );

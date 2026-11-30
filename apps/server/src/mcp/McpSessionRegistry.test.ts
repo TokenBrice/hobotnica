@@ -3,7 +3,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@hobotnica/contracts";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { HttpServer } from "effect/http";
@@ -26,6 +29,67 @@ const fakeEnvironment = ServerEnvironment.ServerEnvironment.of({
   getEnvironmentId: Effect.succeed(environmentId),
   getDescriptor: Effect.die("unused"),
 });
+
+it.effect("resolves credentials while a worker admission waits on its run and claim", () =>
+  Effect.gen(function* () {
+    const reading = yield* Deferred.make<void>();
+    const allowRead = yield* Deferred.make<void>();
+    const writing = yield* Deferred.make<void>();
+    const allowWrite = yield* Deferred.make<void>();
+    const writes: string[] = [];
+    const registry = yield* McpSessionRegistry.__testing
+      .make({
+        persistence: {
+          get: () => Effect.succeedNone,
+          set: () => Effect.void,
+          create: () =>
+            Deferred.succeed(writing, undefined).pipe(
+              Effect.andThen(Deferred.await(allowWrite)),
+              Effect.andThen(Effect.sync(() => writes.push("claim"))),
+              Effect.asVoid,
+            ),
+          removeByPrefix: () => Effect.sync(() => writes.push("cleanup")).pipe(Effect.asVoid),
+        },
+      })
+      .pipe(
+        Effect.provideService(HttpServer.HttpServer, fakeHttpServer),
+        Effect.provideService(ServerEnvironment.ServerEnvironment, fakeEnvironment),
+      );
+    const threadId = ThreadId.make("thread:worker-claim");
+    const runId = RunId.make("run:worker-claim");
+    const { config } = yield* registry.issue({
+      threadId,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      workerRunId: runId,
+    });
+    const token = config.authorizationHeader.slice("Bearer ".length);
+    const guard = registry.workerToolGuard!(
+      config.providerSessionId,
+      runId,
+      Deferred.succeed(reading, undefined).pipe(
+        Effect.andThen(Deferred.await(allowRead)),
+        Effect.as(true),
+      ),
+    );
+    const admitted = yield* guard("write", {}, Context.empty(), "invocation").pipe(
+      Effect.forkChild,
+    );
+    yield* Deferred.await(reading);
+    expect((yield* registry.resolve(token))?.thread.workerRunId).toBe(runId);
+    yield* Deferred.succeed(allowRead, undefined);
+    yield* Deferred.await(writing);
+    expect((yield* registry.resolve(token))?.thread.workerRunId).toBe(runId);
+    const cleanup = yield* registry.finishWorkerRun!(runId).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* registry.revokeThread(threadId);
+    yield* Deferred.succeed(allowWrite, undefined);
+    expect(yield* Fiber.join(admitted)).toBe(false);
+    yield* Fiber.join(cleanup);
+    expect(writes).toEqual(["claim", "cleanup"]);
+    expect(yield* registry.resolve(token)).toBeUndefined();
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 
 it.live("rehydrates exact scoped worker credentials and durable revocation tombstones", () =>
   Effect.gen(function* () {

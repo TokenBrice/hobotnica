@@ -428,17 +428,34 @@ describe("GitHubAppSignIn", () => {
       }).pipe(Effect.provide(layer));
     });
 
-    it.effect.each(["signed out", "signed in again", "refresh token replaced"] as const)(
+    it.effect.each([
+      "signed out",
+      "signed in again",
+      "refresh token replaced",
+      "signed in again with a rejected refresh",
+      "signed in again with an expired refresh token",
+    ] as const)(
       "preserves settings when the session is %s before the refresh can write",
       (action) => {
         const released = Deferred.makeUnsafe<void>();
         const writing = Deferred.makeUnsafe<void>();
-        const { layer } = harness({
-          signIns: { "github.com": session({ accessTokenExpiresAt: 0 }) },
+        const expiredRefresh = action === "signed in again with an expired refresh token";
+        const { layer, requests, cliCalls } = harness({
+          signIns: {
+            "github.com": session({
+              accessTokenExpiresAt: 0,
+              ...(expiredRefresh ? { refreshTokenExpiresAt: 0 } : {}),
+            }),
+          },
           beforeSettingsMutation: Deferred.succeed(writing, undefined).pipe(
             Effect.andThen(Deferred.await(released)),
           ),
-          handle: () => ({ body: refreshed }),
+          handle: () => ({
+            body:
+              action === "signed in again with a rejected refresh"
+                ? { error: "bad_refresh_token" }
+                : refreshed,
+          }),
         });
         return Effect.gen(function* () {
           const signIn = yield* GitHubAppSignIn.GitHubAppSignIn;
@@ -449,7 +466,7 @@ describe("GitHubAppSignIn", () => {
             action === "signed out"
               ? undefined
               : session({
-                  accessToken: action === "signed in again" ? "ghu_new" : "ghu_current",
+                  accessToken: action === "refresh token replaced" ? "ghu_current" : "ghu_new",
                   refreshToken: "ghr_new",
                 });
           const signIns = replacement === undefined ? {} : { "github.com": replacement };
@@ -461,6 +478,8 @@ describe("GitHubAppSignIn", () => {
               : Option.some(JSON.parse(replacement).accessToken),
           );
           expect(yield* savedSignIns).toEqual(signIns);
+          expect(requests).toHaveLength(expiredRefresh ? 0 : 1);
+          expect(cliCalls()).toBe(0);
         }).pipe(Effect.provide(layer));
       },
     );

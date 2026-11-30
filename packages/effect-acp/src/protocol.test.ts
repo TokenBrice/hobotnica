@@ -1421,6 +1421,34 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
     }),
   );
 
+  it.effect.each([
+    { fault: "malformed", split: false, line: "{\n" },
+    { fault: "malformed", split: true, line: "{\n" },
+    { fault: "oversized", split: false, line: "x".repeat(65) + "\n" },
+    { fault: "oversized", split: true, line: "x".repeat(65) + "\n" },
+  ])("routes a notification before a $fault line (split=$split)", ({ line, fault, split }) =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const terminated = yield* Deferred.make<AcpError.AcpError>();
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        maxIncomingLineBytes: 64,
+        serverRequestMethods: new Set(),
+        onTermination: (error) => Deferred.succeed(terminated, error).pipe(Effect.asVoid),
+      });
+      const valid = '{"jsonrpc":"2.0","method":"x/test","params":{}}\n';
+      if (split) yield* Queue.offer(input, encoder.encode(valid));
+      yield* Queue.offer(input, encoder.encode(split ? line : valid + line));
+
+      const failure = yield* Deferred.await(terminated);
+      assert.instanceOf(failure, AcpError.AcpProtocolParseError);
+      if (fault === "oversized") assert.include(failure.message, "exceeded 64 bytes");
+      assert.deepEqual(yield* Stream.runCollect(transport.incoming), [
+        { _tag: "ExtNotification", method: "x/test", params: {} },
+      ]);
+    }),
+  );
+
   it.effect("caps a fragmented NDJSON line by UTF-8 bytes and resets at each newline", () =>
     Effect.gen(function* () {
       const { stdio, input } = yield* makeInMemoryStdio();

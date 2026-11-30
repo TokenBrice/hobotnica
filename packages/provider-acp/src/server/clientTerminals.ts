@@ -4,6 +4,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -348,6 +349,11 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
                 }).pipe(
                   // A background child can inherit the pipes and hold them open indefinitely.
                   Effect.timeoutOption(OUTPUT_DRAIN_GRACE),
+                  Effect.tap((drained) =>
+                    Option.isNone(drained)
+                      ? Fiber.interruptAll([stdoutPump, stderrPump])
+                      : Effect.void,
+                  ),
                   Effect.andThen(
                     Effect.sync(() => {
                       record.exitStatus = status;

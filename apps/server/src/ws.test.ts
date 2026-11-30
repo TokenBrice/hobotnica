@@ -1166,7 +1166,7 @@ it.effect("preserves initial config and updates through discovery and ACK", () =
       }),
       Layer.mock(ProviderRegistry.ProviderRegistry)({
         getProviders: Effect.succeed([]),
-        streamChanges: Stream.never,
+        subscribeChanges: Effect.succeed(Stream.never),
       }),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
         scratchRoot: Effect.succeedNone,
@@ -1315,7 +1315,8 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     };
     let scansCwd = true;
     let registryProviders: ReadonlyArray<ServerProvider> = [provider];
-    const providerChanges = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
+    const providerChanges = yield* PubSub.unbounded<ReadonlyArray<ServerProvider>>();
+    const providerSubscribed = yield* Deferred.make<void>();
     const pulled = yield* Queue.unbounded<void>();
     const responses = yield* Queue.unbounded<unknown>();
     const configRpcServices = Layer.mergeAll(
@@ -1326,8 +1327,13 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       }),
       Layer.mock(ProviderRegistry.ProviderRegistry)({
         getProviders: Effect.sync(() => registryProviders),
-        streamChanges: Stream.fromQueue(providerChanges).pipe(
-          Stream.tap(() => Queue.offer(pulled, undefined)),
+        subscribeChanges: PubSub.subscribe(providerChanges).pipe(
+          Effect.tap(() => Deferred.succeed(providerSubscribed, undefined)),
+          Effect.map((subscription) =>
+            Stream.fromSubscription(subscription).pipe(
+              Stream.tap(() => Queue.offer(pulled, undefined)),
+            ),
+          ),
         ),
         refresh: () => Effect.sync(() => registryProviders),
         refreshWorkspaceSnapshot: () => Effect.sync(() => registryProviders),
@@ -1414,16 +1420,30 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     assert.deepEqual(snapshot.config.providers[0]?.skills, [
       { name: "machine-skill", path: "/skills/machine-skill", enabled: true },
     ]);
+    assert.isTrue(yield* Deferred.isDone(providerSubscribed));
+    registryProviders = [{ ...provider, status: "warning" }];
+    yield* PubSub.publish(providerChanges, registryProviders);
+    yield* server.write(0, { _tag: "Ack", requestId: configRequest });
+    yield* Queue.take(pulled);
+    yield* TestClock.adjust("1 second");
+    const duringSnapshot = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+    if (duringSnapshot.type !== "providerStatuses")
+      return yield* Effect.die("Expected provider update");
+    assert.equal(duringSnapshot.payload.providers[0]?.status, "warning");
     yield* server.write(0, { _tag: "Ack", requestId: configRequest });
 
     // A rescan that only touches a snapshot sends nothing; the next real change does.
-    yield* Queue.offer(providerChanges, [
-      { ...provider, workspaceSnapshots: [snapshotFor("/a", "2026-10-25T00:05:00.000Z")] },
+    yield* PubSub.publish(providerChanges, [
+      {
+        ...provider,
+        status: "warning",
+        workspaceSnapshots: [snapshotFor("/a", "2026-10-25T00:05:00.000Z")],
+      },
     ]);
     yield* Queue.take(pulled);
     yield* TestClock.adjust("1 second");
     // Late /usage-limits discovery still reaches the client, so it refetches its cwd snapshot.
-    yield* Queue.offer(providerChanges, [
+    yield* PubSub.publish(providerChanges, [
       {
         ...provider,
         status: "warning",
@@ -1443,7 +1463,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     yield* server.write(0, { _tag: "Ack", requestId: configRequest });
     // A replacement that cannot scan a cwd sends its full machine catalog.
     scansCwd = false;
-    yield* Queue.offer(providerChanges, [{ ...provider, status: "warning" }]);
+    yield* PubSub.publish(providerChanges, [{ ...provider, status: "warning" }]);
     yield* Queue.take(pulled);
     yield* TestClock.adjust("1 second");
     const replaced = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
@@ -1534,7 +1554,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     yield* server.write(0, { _tag: "Ack", requestId: lightRequest });
 
     // A health check sends the provider without the lists the client already holds.
-    yield* Queue.offer(providerChanges, [{ ...heavy, checkedAt: "2026-10-25T00:10:00.000Z" }]);
+    yield* PubSub.publish(providerChanges, [{ ...heavy, checkedAt: "2026-10-25T00:10:00.000Z" }]);
     yield* Queue.take(pulled);
     yield* TestClock.adjust("1 second");
     const delta = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
@@ -1552,7 +1572,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     yield* server.write(0, { _tag: "Ack", requestId: lightRequest });
 
     // A changed description changes the digest, so the client loads the lists again.
-    yield* Queue.offer(providerChanges, [
+    yield* PubSub.publish(providerChanges, [
       {
         ...heavy,
         checkedAt: "2026-10-25T00:20:00.000Z",

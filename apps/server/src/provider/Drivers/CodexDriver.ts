@@ -218,6 +218,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
           Effect.map((value) => value.models),
         ),
         compatibility: installation.compatibility,
+        preparedHome: { layout: homeLayout, settings: effectiveConfig },
       },
     ).pipe(
       Effect.mapError(

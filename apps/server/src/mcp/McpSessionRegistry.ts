@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -197,6 +198,22 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     }
   }
   const state = yield* SynchronizedRef.make<RegistryState>({ records, revoked });
+  // Run cleanup waits for in-flight claims without blocking credential resolution.
+  const workerClaims = new Map<RunId, { semaphore: Semaphore.Semaphore; users: number }>();
+  const withWorkerClaims = <A>(runId: RunId, effect: Effect.Effect<A>) =>
+    Effect.suspend(() => {
+      const lock = workerClaims.get(runId) ?? { semaphore: Semaphore.makeUnsafe(1), users: 0 };
+      workerClaims.set(runId, lock);
+      lock.users++;
+      return lock.semaphore.withPermit(effect).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            lock.users--;
+            if (lock.users === 0) workerClaims.delete(runId);
+          }),
+        ),
+      );
+    });
   const persist = Effect.fn("McpSessionRegistry.persist")(function* (state: RegistryState) {
     if (persistence === undefined) return;
     const encoded = yield* encodeCredentials({
@@ -378,25 +395,31 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           }),
           workerToolGuard: (namespace, runId, active) => {
             const claim = makeWorkerToolCallGuard(persistence)(namespace, runId);
+            const bound = SynchronizedRef.modify(state, (current) => [
+              [...current.records.values()].some(
+                ({ scope, expired }) =>
+                  !expired &&
+                  scope.requestNamespace === namespace &&
+                  scope.thread.workerRunId === runId,
+              ),
+              current,
+            ]);
             return (tool, payload, annotations, invocationId) =>
-              SynchronizedRef.modifyEffect(state, (current) =>
+              withWorkerClaims(
+                runId,
                 Effect.gen(function* () {
-                  const bound = [...current.records.values()].some(
-                    ({ scope }) =>
-                      scope.requestNamespace === namespace && scope.thread.workerRunId === runId,
-                  );
-                  const allowed =
-                    bound &&
+                  return (
+                    (yield* bound) &&
                     (yield* active) &&
-                    (yield* claim(tool, payload, annotations, invocationId));
-                  return [allowed, current] as const;
+                    (yield* bound) &&
+                    (yield* claim(tool, payload, annotations, invocationId)) &&
+                    (yield* bound)
+                  );
                 }),
               );
           },
           finishWorkerRun: (runId) =>
-            SynchronizedRef.updateEffect(state, (current) =>
-              clearWorkerToolCalls(persistence, runId).pipe(Effect.as(current)),
-            ),
+            withWorkerClaims(runId, clearWorkerToolCalls(persistence, runId)),
         }),
   });
 });

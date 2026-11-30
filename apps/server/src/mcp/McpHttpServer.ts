@@ -82,6 +82,7 @@ import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@hobotnica/shared/observability";
 import {
+  hashWorkerInvocationId,
   isSafeWorkerToolRetry,
   WorkerRetry,
   WorkerToolCallGuard,
@@ -165,10 +166,6 @@ const isUndefinedNotification = Effect.fnUntraced(function* (
     !Predicate.hasProperty(message, "id")
   );
 });
-
-const encodeInvocationId = Schema.encodeSync(
-  Schema.fromJsonString(Schema.Union([Schema.String, Schema.Finite])),
-);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
@@ -307,12 +304,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         header === undefined
           ? undefined
           : yield* Effect.orElseSucceed(request.json, () => undefined);
-      const id = Predicate.isReadonlyObject(envelope) ? envelope.id : undefined;
-      const invocationId =
-        (typeof id === "string" || (typeof id === "number" && Number.isFinite(id))) &&
-        Buffer.from(encodeInvocationId(id)).toString("base64url") === header
-          ? header
-          : undefined;
+      const digest = Predicate.isReadonlyObject(envelope)
+        ? hashWorkerInvocationId(envelope.id)
+        : undefined;
+      const invocationId = digest === header ? digest : undefined;
       const claim = registry.workerToolGuard(admitted.requestNamespace, workerRunId, active);
       workerToolGuard = (tool, payload, annotations) =>
         claim(tool, payload, annotations, invocationId);

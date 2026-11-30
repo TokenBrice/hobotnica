@@ -58,6 +58,7 @@ import {
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { isActiveRun } from "./CommandPolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
 
@@ -649,6 +650,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly relatedProviderThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly loadRun?: () => Effect.Effect<OrchestrationV2Run | undefined, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
@@ -1075,6 +1077,17 @@ export const layer: Layer.Layer<
       ]),
       startRootRun: Effect.fn("RunExecutionService.startRootRun")(function* (input) {
         const worker = getWorkerSession(input.session);
+        const finishWorkerRun =
+          worker === undefined || input.loadRun === undefined
+            ? Effect.void
+            : input.loadRun().pipe(
+                Effect.flatMap((run) =>
+                  run !== undefined && run.status !== "queued" && !isActiveRun(run)
+                    ? McpSessionRegistry.finishActiveWorkerRun(run.id)
+                    : Effect.void,
+                ),
+                Effect.ignore({ log: true }),
+              );
         // Startup failure and stream shutdown can report the same attempt.
         const refreshAfterTurn = yield* Effect.cached(
           finalizationObserver.refreshAfterTurn(input.appThread.projectId).pipe(
@@ -2015,7 +2028,7 @@ export const layer: Layer.Layer<
                     cause: new ProviderAdapter.ProviderAdapterEventStreamError({
                       driver: input.providerThread.driver,
                       providerSessionId: input.providerSessionId,
-                      raisedByT3: true,
+                      raisedByT3: worker === undefined,
                       cause: "Provider event stream ended without a root terminal.",
                     }),
                   });
@@ -2235,11 +2248,7 @@ export const layer: Layer.Layer<
                   worker.consumers.delete(workerConsumer);
               }),
             ),
-            Effect.tap(() =>
-              worker === undefined
-                ? Effect.void
-                : McpSessionRegistry.finishActiveWorkerRun(input.run.id),
-            ),
+            Effect.ensuring(finishWorkerRun),
             (consume) =>
               Effect.sync(() => {
                 liveProviderWork.set(input.attempt.id, {
@@ -2375,7 +2384,7 @@ export const layer: Layer.Layer<
                           ),
                           failureItemPersisted: false,
                           refreshAfterTurn,
-                        }),
+                        }).pipe(Effect.tap(() => finishWorkerRun)),
                       ),
                     ),
                   ),

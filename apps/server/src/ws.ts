@@ -2310,6 +2310,7 @@ export const layerWsRpc = (
               // Buffer changes through discovery and the initial snapshot's send.
               const keybindingsChanges = yield* keybindings.subscribeChanges;
               const settingsChanges = yield* serverSettings.subscribeChanges;
+              const providerChanges = yield* providerRegistry.subscribeChanges;
               const config = yield* loadServerConfig({
                 usageLimitsCommand,
                 workspaceSnapshotsOnDemand,
@@ -2327,10 +2328,14 @@ export const layerWsRpc = (
                   },
                 })),
               );
-              const providerStatuses = Stream.concat(
-                Stream.fromEffect(providerRegistry.getProviders),
-                providerRegistry.streamChanges,
-              ).pipe(
+              const dedupeProviderStatuses = (updates: Stream.Stream<typeof config.providers>) =>
+                Stream.concat(rpcInitialItems([config.providers]), updates).pipe(
+                  Stream.changesWith(
+                    (previous, next) => JSON.stringify(previous) === JSON.stringify(next),
+                  ),
+                  Stream.drop(1),
+                );
+              const providerStatuses = providerChanges.pipe(
                 Stream.map((providers) =>
                   usageLimitsCommand ? withUsageLimitsCommands(providers, []) : providers,
                 ),
@@ -2348,18 +2353,14 @@ export const layerWsRpc = (
                       )
                     : Effect.succeed(commandProviders),
                 ),
-                // Compare initial paired values with the snapshot; blindly dropping them loses changes between snapshot and subscription.
-                (updates) => Stream.concat(rpcInitialItems([config.providers]), updates),
-                Stream.changesWith(
-                  (previous, next) => JSON.stringify(previous) === JSON.stringify(next),
-                ),
-                Stream.drop(1),
+                dedupeProviderStatuses,
+                Stream.debounce(Duration.millis(PROVIDER_STATUS_DEBOUNCE_MS)),
+                dedupeProviderStatuses,
                 Stream.map((providers) => ({
                   version: 1 as const,
                   type: "providerStatuses" as const,
                   payload: { providers },
                 })),
-                Stream.debounce(Duration.millis(PROVIDER_STATUS_DEBOUNCE_MS)),
               );
               const settingsUpdates = settingsChanges.pipe(
                 Stream.map((settings) =>

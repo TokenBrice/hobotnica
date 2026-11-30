@@ -25,6 +25,8 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { ServerSecretStore } from "../security/ServerSecretStore.ts";
+import { clearWorkerToolCalls } from "../mcp/WorkerToolCalls.ts";
 import { AdoptedWork, FencedWorkerInstances } from "../provider/worker/AdoptedWork.ts";
 import {
   restartContinuationBlocked,
@@ -182,6 +184,7 @@ export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const secrets = yield* Effect.serviceOption(ServerSecretStore);
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
@@ -1093,6 +1096,12 @@ export const make = Effect.gen(function* () {
             ),
           );
         retiredEffects = result.cancelledEffectCount;
+        if (trigger === "startup" && Option.isSome(secrets)) {
+          const store = secrets.value;
+          yield* Effect.forEach(runs, (run) => clearWorkerToolCalls(store, run.id), {
+            discard: true,
+          });
+        }
       }
       return {
         terminalizedRuns: runs.length,

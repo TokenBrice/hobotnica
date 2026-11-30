@@ -78,6 +78,19 @@ describe("billable native turn usage", () => {
     expect(completeCodexTurnTokenUsage(state, "missing", false).usageStatus).toBe("unavailable");
   });
 
+  it.each([
+    { late: 100, billed: 20 },
+    { late: 115, billed: 15 },
+  ])("keeps Codex billing correct after an inactive turn reports $late", ({ late, billed }) => {
+    const state = makeCodexTurnTokenUsageState();
+    state.activeTurnId = "live";
+    accumulateCodexTurnTokenUsage(state, "old", update(breakdown(100, 0, 0)));
+    accumulateCodexTurnTokenUsage(state, "live", update(breakdown(110, 0, 0)));
+    accumulateCodexTurnTokenUsage(state, "old", update(breakdown(late, 0, 0)));
+    accumulateCodexTurnTokenUsage(state, "live", update(breakdown(120, 0, 0)));
+    expect(completeCodexTurnTokenUsage(state, "live", true).inputTokens).toBe(billed);
+  });
+
   it("counts Claude cached input inside total input and bounds thinking output", () => {
     expect(
       normalizeClaudeTurnTokenUsage(
@@ -222,14 +235,35 @@ describe("billable native turn usage", () => {
     expect(claudeModelLedger({})).toBeUndefined();
   });
 
-  it("adds Claude steering segments to the final measured result once", () => {
-    expect(
-      normalizeClaudeTurnTokenUsage(
-        { subtype: "success", usage: { input_tokens: 5, output_tokens: 3 } },
+  it.each([
+    {
+      missing: "first",
+      first: undefined,
+      second: { input_tokens: 5, output_tokens: 3 },
+      expected: ["partial", 5, 3],
+    },
+    {
+      missing: "second",
+      first: { input_tokens: 4, output_tokens: 2 },
+      second: undefined,
+      expected: ["partial", 4, 2],
+    },
+    {
+      missing: "neither",
+      first: { input_tokens: 4, output_tokens: 2 },
+      second: { input_tokens: 5, output_tokens: 3 },
+      expected: ["complete", 9, 5],
+    },
+  ])(
+    "adds known Claude steering usage with $missing segment missing",
+    ({ first, second, expected }) => {
+      const usage = normalizeClaudeTurnTokenUsage(
+        { subtype: "success", usage: second },
         false,
         "completed",
-        [{ input_tokens: 4, output_tokens: 2 }],
-      ),
-    ).toMatchObject({ usageStatus: "complete", inputTokens: 9, outputTokens: 5 });
-  });
+        [first],
+      );
+      expect([usage.usageStatus, usage.inputTokens, usage.outputTokens]).toEqual(expected);
+    },
+  );
 });

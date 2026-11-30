@@ -905,6 +905,32 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
     }),
   );
 
+  it.effect("drains buffered raw messages and ends both streams at EOF", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const terminated = yield* Deferred.make<void>();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        onTermination: () => Deferred.succeed(terminated, undefined).pipe(Effect.asVoid),
+      });
+      const notification = { method: "x/notice", params: { message: "buffered" } };
+      yield* Queue.offer(input, encodeJsonl(notification));
+      yield* Queue.end(input);
+      yield* Deferred.await(terminated);
+
+      const notifications = yield* Stream.runCollect(transport.incomingNotifications).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      const requests = yield* Stream.runCollect(transport.incomingRequests).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      assert.isDefined(notifications.pollUnsafe());
+      assert.isDefined(requests.pollUnsafe());
+      assert.deepEqual(yield* Fiber.join(notifications), [notification]);
+      assert.deepEqual(yield* Fiber.join(requests), []);
+    }),
+  );
+
   it.effect("fails pending requests when input ends while the process is still running", () =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();

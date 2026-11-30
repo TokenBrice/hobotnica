@@ -9,7 +9,7 @@ import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { isProcessAlive } from "../legacyServerOwner.ts";
 import { readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
-import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { projectLocationFlags, resolveCliAuthConfig, resolveDoctorPaths } from "./config.ts";
 
 // Pick the unit after rounding, so a size just under 1 GiB reads "1.00 GiB", not "1024.0 MiB".
 const formatBytes = (bytes: number) => {
@@ -66,10 +66,15 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
 ) {
   const databasePath = paths.dbPath;
   const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
-  const status = yield* maintenance.inspect(databasePath);
+  const status = yield* maintenance.inspect(databasePath, { dryRun: options.dryRun });
   yield* Console.log(
     `Database: ${formatBytes(status.databaseBytes)}, ${formatBytes(status.reclaimableBytes)} reclaimable.`,
   );
+  if (status.hasUninspectedWal) {
+    yield* Console.log(
+      "The SQLite write-ahead log (WAL) is non-empty. A dry run can inspect only checkpointed pages, so repair needs may be incomplete.",
+    );
+  }
   const repairs =
     status.incrementalVacuumEnabled && status.reclaimableBytes === 0
       ? []
@@ -87,7 +92,7 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
               status.reclaimableBytes >= DATABASE_COMPACTION_RECOMMENDED_BYTES,
           },
         ];
-  if (repairs.length === 0) {
+  if (repairs.length === 0 && !status.hasUninspectedWal) {
     yield* Console.log("Nothing to repair.");
     return;
   }
@@ -167,7 +172,9 @@ export const doctorCommand = Command.make("doctor", {
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig(flags, logLevel);
+      const config = yield* flags.dryRun
+        ? resolveDoctorPaths(flags)
+        : resolveCliAuthConfig(flags, logLevel);
       yield* runDoctor(config, { fix: flags.fix, dryRun: flags.dryRun }).pipe(
         Effect.provide(DatabaseMaintenance.layer),
       );

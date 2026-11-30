@@ -167,6 +167,8 @@ it.layer(layerTest)("CodexDriver", (it) => {
         const installation = yield* CodexInstallation.CodexInstallation;
         const serverConfig = yield* ServerConfig.ServerConfig;
         const sharedHome = NodePath.join(serverConfig.stateDir, "shared-codex-home");
+        const fs = yield* FileSystem.FileSystem;
+        let materializations = 0;
         const launches: Array<
           Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
         > = [];
@@ -198,6 +200,16 @@ it.layer(layerTest)("CodexDriver", (it) => {
           environment: [{ name: "OPENAI_API_KEY", value: "ambient-key", sensitive: true }],
           config: { ...CodexDriver.defaultConfig(), setupMode: "managed", homePath: sharedHome },
         }).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readDirectory: (path, options) =>
+              (path === sharedHome
+                ? Effect.sync(() => {
+                    materializations++;
+                  })
+                : Effect.void
+              ).pipe(Effect.andThen(fs.readDirectory(path, options))),
+          }),
           Effect.provideService(
             CodexAdapterV2.CodexAppServerClientFactory,
             CodexAdapterV2.CodexAppServerClientFactory.of({
@@ -276,6 +288,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
         yield* Deferred.await(observedAccount);
 
         const threadId = ThreadId.make("managed-account-thread");
+        const beforeOpen = materializations;
         yield* instance.orchestrationAdapter
           .openSession({
             threadId,
@@ -289,8 +302,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
           })
           .pipe(Effect.scoped, Effect.exit);
         expect(launches).toHaveLength(1);
+        expect(materializations - beforeOpen).toBe(1);
         const launch = launches[0]!;
         expect(launch.settings.binaryPath).toBe(executable.executablePath);
+        expect(launch.settings.homePath).toBe(restored.runtimePaths?.shadowHomePath);
         expect(launch.settings.launchArgs).toContain("openai_token_sharing");
         expect(launch.environment.ACCESS_TOKEN).toBeUndefined();
         expect(launch.settings.launchArgs).toContain("__managed-chatgpt-token");
@@ -385,27 +400,40 @@ it.layer(layerTest)("CodexDriver", (it) => {
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
   );
 
-  it.effect("points a shadow home's bundled marketplace at the shadow CODEX_HOME", () =>
+  const checkStandaloneHome = (mode: "direct" | "overlay") =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-driver-" });
       const sharedHome = NodePath.join(tempDir, "codex home");
-      const shadowHome = NodePath.join(tempDir, "codex shadow");
+      const shadowHome = mode === "overlay" ? NodePath.join(tempDir, "codex shadow") : "";
+      const expectedHome = shadowHome || sharedHome;
+      let materializations = 0;
       const launches: Array<
         Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
       > = [];
       const instance = yield* CodexDriver.create({
-        instanceId: ProviderInstanceId.make("codex-shadow"),
+        instanceId: ProviderInstanceId.make(`codex-${mode}`),
         displayName: "Codex test",
         enabled: false,
-        environment: [],
+        environment: [{ name: "CODEX_HOME", value: sharedHome, sensitive: false }],
         config: {
           ...CodexDriver.defaultConfig(),
-          homePath: sharedHome,
+          binaryPath: "~/bin/codex",
+          homePath: "",
           shadowHomePath: shadowHome,
           launchArgs: "-c model_auto_compact_token_limit=250000",
         },
       }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          readDirectory: (path, options) =>
+            (path === sharedHome
+              ? Effect.sync(() => {
+                  materializations++;
+                })
+              : Effect.void
+            ).pipe(Effect.andThen(fs.readDirectory(path, options))),
+        }),
         Effect.provideService(
           CodexAdapterV2.CodexAppServerClientFactory,
           CodexAdapterV2.CodexAppServerClientFactory.of({
@@ -416,6 +444,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
           }),
         ),
       );
+
+      const snapshot = yield* instance.snapshot.getSnapshot;
+      expect(snapshot).toMatchObject({ instanceId: instance.instanceId, enabled: false });
+      expect(snapshot.continuation?.groupKey).toBe(`codex:home:${sharedHome}`);
 
       yield* instance.orchestrationAdapter
         .openSession({
@@ -431,8 +463,14 @@ it.layer(layerTest)("CodexDriver", (it) => {
         .pipe(Effect.scoped, Effect.exit);
 
       expect(launches).toHaveLength(1);
-      const settings = launches[0]!.settings;
-      expect(settings.homePath).toBe(shadowHome);
+      expect(materializations).toBe(mode === "overlay" ? 1 : 0);
+      const { settings, environment } = launches[0]!;
+      expect(settings).toMatchObject({
+        homePath: expectedHome,
+        binaryPath: NodePath.join(yield* HostProcess.HomeDirectory, "bin", "codex"),
+        enabled: false,
+      });
+      expect(environment.CODEX_HOME).toBe(sharedHome);
       const bundledSource = NodePath.join(
         shadowHome,
         ".tmp",
@@ -443,12 +481,17 @@ it.layer(layerTest)("CodexDriver", (it) => {
         "app-server",
         "-c",
         "thread_unload_delay_secs=0",
-        "-c",
-        `marketplaces.openai-bundled.source=${JSON.stringify(bundledSource)}`,
+        ...(mode === "overlay"
+          ? ["-c", `marketplaces.openai-bundled.source=${JSON.stringify(bundledSource)}`]
+          : []),
         "-c",
         "model_auto_compact_token_limit=250000",
       ]);
-    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn), Effect.scoped),
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn), Effect.scoped);
+
+  it.effect.each(["direct", "overlay"] as const)(
+    "prepares the %s Codex home once and reuses its launch settings",
+    checkStandaloneHome,
   );
 
   it.effect.skipIf(windowsHost)(

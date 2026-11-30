@@ -1,4 +1,4 @@
-import { SourceControlProviderKind } from "@hobotnica/contracts";
+import { ServerSettingsError, SourceControlProviderKind } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -15,7 +15,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { userFacingSourceControlDetail } from "@hobotnica/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
 
-import type * as SourceControlHost from "@hobotnica/source-control-core/server/SourceControlHost";
+import * as SourceControlHost from "@hobotnica/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@hobotnica/source-control-testing/TestSourceControlHost";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
@@ -29,6 +29,51 @@ const appSignedOut = Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
   enabled: false,
   token: () => Effect.succeedNone,
   invalidate: () => Effect.void,
+});
+
+it.effect("does not probe ambient GitHub authentication when settings are unreadable", () => {
+  const error = new ServerSettingsError({ settingsPath: "settings.json", operation: "read-file" });
+  const calls: ReadonlyArray<string>[] = [];
+  const host = Layer.effect(
+    SourceControlHost.SourceControlHost,
+    Effect.map(SourceControlHost.SourceControlHost, (host) => ({
+      ...host,
+      settings: { ...host.settings, getWithSecrets: () => Effect.fail(error) },
+    })),
+  ).pipe(
+    Layer.provide(
+      TestSourceControlHost.layer({
+        process: {
+          run: ({ args }) =>
+            Effect.sync(() => {
+              calls.push(args);
+              return processResult(
+                args[0] === "--version"
+                  ? "gh version 2.81.0"
+                  : '{"hosts":{"github.com":[{"login":"ambient","active":true,"state":"success"}]}}',
+              );
+            }),
+        },
+      }),
+    ),
+  );
+  return Effect.gen(function* () {
+    const discovery = yield* GitHubSourceControlProvider.makeDiscovery;
+    const result = yield* discovery.probe("/example");
+    assert.equal(result.auth.status, "unknown");
+    assert.deepEqual(result.auth.detail, Option.some(error.message));
+    assert.deepEqual(calls, []);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        host,
+        appSignedOut,
+        Layer.mock(GitHubRest.GitHubRest)({}),
+        FileSystem.layerNoop({}),
+      ),
+    ),
+    Effect.provideService(HostProcess.Environment, { GH_TOKEN: "ambient-token" }),
+  );
 });
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

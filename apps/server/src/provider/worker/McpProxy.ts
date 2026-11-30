@@ -5,7 +5,11 @@ import * as NodeURL from "node:url";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { fetch, Headers, type Response } from "undici";
-import { workerCallOutcomeUnknown, workerInvocationHeader } from "../../mcp/WorkerToolCalls.ts";
+import {
+  hashWorkerInvocationId,
+  workerCallOutcomeUnknown,
+  workerInvocationHeader,
+} from "../../mcp/WorkerToolCalls.ts";
 
 const MAX_FRAME = 16 * 1024 * 1024;
 const RETRY_ATTEMPTS = 30;
@@ -97,8 +101,8 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
       });
-      if (method === "tools/call" && validId)
-        headers.set(workerInvocationHeader, Buffer.from(JSON.stringify(id)).toString("base64url"));
+      const invocationId = method === "tools/call" ? hashWorkerInvocationId(id) : undefined;
+      if (invocationId !== undefined) headers.set(workerInvocationHeader, invocationId);
       const version = request.headers["mcp-protocol-version"];
       if (typeof version === "string") headers.set("mcp-protocol-version", version);
       for (const key of ["mcp-method", "mcp-name", "mcp-tool-exposure", "t3-tool-exposure"]) {

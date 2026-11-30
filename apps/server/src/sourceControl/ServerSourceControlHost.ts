@@ -20,9 +20,12 @@ export const layer = Layer.effect(
     const secrets = yield* SecretResolver.SecretResolver;
     return SourceControlHost.SourceControlHost.of({
       settings: {
-        get: serverSettings.getSettings,
+        get: serverSettings.getSourceControlSettings,
         getWithSecrets: (kind) =>
-          serverSettings.getSettings.pipe(
+          (kind === "github"
+            ? serverSettings.getSourceControlSettings
+            : serverSettings.getSettings
+          ).pipe(
             Effect.flatMap((settings) =>
               resolveSourceControlHostSecrets(secrets, settings.sourceControlHosts, kind).pipe(
                 Effect.map((sourceControlHosts) =>

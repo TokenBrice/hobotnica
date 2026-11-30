@@ -3,7 +3,9 @@ import {
   type OrchestrationV2ThreadShell,
   type ProjectId,
 } from "@hobotnica/contracts";
+import { normalizeProjectPathForComparison } from "@hobotnica/shared/path";
 import * as Effect from "effect/Effect";
+import * as Path from "effect/Path";
 
 import * as GitWorkflowService from "./GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -20,12 +22,13 @@ export function busyThreadsInCheckout<T extends CheckoutThread>(input: {
   readonly projectIds: ReadonlySet<ProjectId>;
   readonly threads: ReadonlyArray<T>;
 }): ReadonlyArray<T> {
+  const checkoutPaths = new Set(input.checkoutPaths.map(normalizeProjectPathForComparison));
   return input.threads.filter(
     (thread) =>
       (thread.activityRunStatus ?? null) !== null &&
       (thread.worktreePath === null
         ? input.projectIds.has(thread.projectId)
-        : input.checkoutPaths.includes(thread.worktreePath)),
+        : checkoutPaths.has(normalizeProjectPathForComparison(thread.worktreePath))),
   );
 }
 
@@ -40,11 +43,14 @@ function describeBusyCheckout(titles: ReadonlyArray<string>): string {
 
 export const findBusyCheckoutThreads = Effect.fn("sharedCheckoutGuard.findBusyCheckoutThreads")(
   function* <E>(cwd: string, repositoryRoot: (cwd: string) => Effect.Effect<string | null, E>) {
+    const path = yield* Path.Path;
     const projectService = yield* ProjectService.ProjectService;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     // `git checkout` from a subdirectory moves the whole checkout; records may hold either spelling.
     const root = yield* repositoryRoot(cwd).pipe(Effect.orElseSucceed(() => null));
     const checkoutPaths = [...new Set([cwd, ...(root === null ? [] : [root])])];
+    const isCheckoutPath = (candidate: string) =>
+      checkoutPaths.some((checkout) => path.relative(checkout, candidate) === "");
     const projects = yield* projectService.snapshot.pipe(
       Effect.map((snapshot) => snapshot.projects),
       Effect.orElseSucceed(() => []),
@@ -52,22 +58,27 @@ export const findBusyCheckoutThreads = Effect.fn("sharedCheckoutGuard.findBusyCh
     // A project rooted inside the checkout shares it, as in a monorepo package, unless it is its
     // own repository nested there.
     const nested = yield* Effect.forEach(
-      projects.filter(
-        ({ workspaceRoot }) =>
-          root !== null &&
-          !checkoutPaths.includes(workspaceRoot) &&
-          workspaceRoot.startsWith(`${root}/`),
-      ),
+      projects.filter(({ workspaceRoot }) => {
+        if (root === null || isCheckoutPath(workspaceRoot)) return false;
+        const relative = path.relative(root, workspaceRoot);
+        return (
+          !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)
+        );
+      }),
       (project) =>
         repositoryRoot(project.workspaceRoot).pipe(
-          Effect.map((projectRoot) => (projectRoot === root ? [project] : [])),
+          Effect.map((projectRoot) =>
+            root !== null && projectRoot !== null && path.relative(root, projectRoot) === ""
+              ? [project]
+              : [],
+          ),
           Effect.orElseSucceed(() => []),
         ),
       { concurrency: "unbounded" },
     );
     const projectIds = new Set(
       [
-        ...projects.filter(({ workspaceRoot }) => checkoutPaths.includes(workspaceRoot)),
+        ...projects.filter(({ workspaceRoot }) => isCheckoutPath(workspaceRoot)),
         ...nested.flat(),
       ].map(({ id }) => id),
     );

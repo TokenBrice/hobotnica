@@ -1635,6 +1635,7 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.map(({ stdout }) => stdout.replace(/\n$/, "") || null)),
       ).pipe(
+        Effect.provide(NodePath.layer),
         Effect.provideService(ProjectService.ProjectService, projects),
         Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
         Effect.catchCause((cause) =>

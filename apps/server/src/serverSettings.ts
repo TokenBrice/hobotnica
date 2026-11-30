@@ -11,7 +11,6 @@ import {
   defaultInstanceIdForDriver,
   isProviderDriverKind,
   ProviderDriverKind,
-  ProviderInstanceId,
   resolveProviderInstanceEnabled,
   ResponseStreamingMode,
   ServerSettings,
@@ -326,6 +325,7 @@ export class ServerSettingsService extends Context.Service<
     readonly managedPolicy?: ManagedPolicySummary | undefined;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
+    readonly getSourceControlSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
@@ -393,6 +393,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
+    getSourceControlSettings: getSettings,
     updateSettings: (patch) =>
       updateTestSettings((currentSettings) =>
         validateVerifyGateApprovals(patch, "test settings").pipe(
@@ -541,40 +542,12 @@ function migrateLegacySourceControlSettings(
   return { settings: { ...settings, sourceControlHosts }, secretMoves };
 }
 
-const HISTORY_RESTORED_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set();
-
 function migrateLegacyProviderSettings(
   settings: ServerSettings,
   legacyProviders: Readonly<Record<string, unknown>>,
-  providerHistory: ReadonlyArray<{
-    readonly providerName: string;
-    readonly providerInstanceId: string | null;
-  }>,
 ): ServerSettings {
-  const usedProviders = new Set<string>(providerHistory.map(({ providerName }) => providerName));
-  const usedProviderInstances = new Set<string>(
-    providerHistory.map(
-      ({ providerName, providerInstanceId }) => providerInstanceId ?? providerName,
-    ),
-  );
-
-  const providerInstances: Record<ProviderInstanceId, ProviderInstanceConfig> = {};
-  for (const [instanceId, instance] of Object.entries(settings.providerInstances) as Array<
-    [ProviderInstanceId, ProviderInstanceConfig]
-  >) {
-    providerInstances[instanceId] =
-      instance.enabled === undefined &&
-      HISTORY_RESTORED_DRIVERS.has(instance.driver) &&
-      usedProviderInstances.has(instanceId)
-        ? { ...instance, enabled: true }
-        : instance;
-  }
-
-  const legacyEntries = new Map(Object.entries(legacyProviders));
-  for (const driver of HISTORY_RESTORED_DRIVERS) {
-    if (!legacyEntries.has(driver)) legacyEntries.set(driver, {});
-  }
-  for (const [kind, blob] of legacyEntries) {
+  const providerInstances = { ...settings.providerInstances };
+  for (const [kind, blob] of Object.entries(legacyProviders)) {
     if (!isProviderDriverKind(kind) || blob === null || typeof blob !== "object") continue;
     if (Array.isArray(blob)) continue;
     const driver = kind;
@@ -582,10 +555,7 @@ function migrateLegacyProviderSettings(
     if (Object.hasOwn(providerInstances, instanceId)) continue;
 
     const { enabled: rawEnabled, ...config } = blob as Record<string, unknown>;
-    const explicitEnabled = typeof rawEnabled === "boolean" ? rawEnabled : undefined;
-    const enabled =
-      explicitEnabled ??
-      (HISTORY_RESTORED_DRIVERS.has(driver) && usedProviders.has(driver) ? true : undefined);
+    const enabled = typeof rawEnabled === "boolean" ? rawEnabled : undefined;
     const driverDefault = resolveProviderInstanceEnabled({ driver, config: {} });
     if (Object.keys(config).length === 0 && (enabled === undefined || enabled === driverDefault)) {
       continue;
@@ -865,6 +835,7 @@ const make = Effect.gen(function* () {
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
+    let legacyGitHubMigrationError: ServerSettingsError | undefined;
 
     if (yield* readConfigExists) {
       const file = decodeSettingsFile(yield* readRawConfig);
@@ -889,10 +860,6 @@ const make = Effect.gen(function* () {
 
     // A file that failed to decode must stay on disk for the user to repair.
     const settingsFileTrusted = Option.isNone(parseFailure);
-    const providerHistory: ReadonlyArray<{
-      readonly providerName: string;
-      readonly providerInstanceId: string | null;
-    }> = [];
 
     const legacyProjectRows =
       settings.projectSettingsFolded || !settingsFileTrusted
@@ -921,7 +888,7 @@ const make = Effect.gen(function* () {
     const loaded = foldProviderInstanceEnabledFlags(
       legacyProviders === undefined
         ? settings
-        : migrateLegacyProviderSettings(settings, legacyProviders, providerHistory),
+        : migrateLegacyProviderSettings(settings, legacyProviders),
     );
     const folded = settingsFileTrusted
       ? foldLegacyProjectSettings(loaded, legacyProjectRows)
@@ -945,6 +912,11 @@ const make = Effect.gen(function* () {
       );
       if (Result.isFailure(copied)) {
         parseFailure = Option.some(copied.failure);
+        legacyGitHubMigrationError = new ServerSettingsError({
+          settingsPath,
+          operation: "read-secret",
+          cause: copied.failure,
+        });
         yield* Effect.logWarning("failed to copy a source control secret to its new name", {
           secretName: move.to,
         });
@@ -965,7 +937,7 @@ const make = Effect.gen(function* () {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
     }
-    return { settings: migrated, parseFailure };
+    return { settings: migrated, parseFailure, legacyGitHubMigrationError };
   });
 
   const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
@@ -973,9 +945,7 @@ const make = Effect.gen(function* () {
     timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
   });
 
-  const getSettingsFromCache = Cache.get(settingsCache, cacheKey).pipe(
-    Effect.map((loaded) => loaded.settings),
-  );
+  const getSettingsFromCache = Cache.get(settingsCache, cacheKey);
   const reloadSettings = Cache.invalidate(settingsCache, cacheKey).pipe(
     Effect.andThen(Cache.get(settingsCache, cacheKey)),
   );
@@ -1026,20 +996,23 @@ const make = Effect.gen(function* () {
     secretWriteGeneration++;
     materialized = null;
   });
-  const getMaterializedSettings = getSettingsFromCache.pipe(
-    Effect.flatMap((source) => {
-      if (materialized?.source === source) return Effect.succeed(materialized.value);
-      const generation = secretWriteGeneration;
-      return materializeSettingsSecrets(source).pipe(
-        Effect.map(toEffective),
-        Effect.tap((value) =>
-          Effect.sync(() => {
-            if (generation === secretWriteGeneration) materialized = { source, value };
-          }),
-        ),
-      );
-    }),
-  );
+  const getMaterializedSettings = (sourceControl = false) =>
+    getSettingsFromCache.pipe(
+      Effect.flatMap(({ settings: source, legacyGitHubMigrationError }) => {
+        if (sourceControl && legacyGitHubMigrationError !== undefined)
+          return Effect.fail(legacyGitHubMigrationError);
+        if (materialized?.source === source) return Effect.succeed(materialized.value);
+        const generation = secretWriteGeneration;
+        return materializeSettingsSecrets(source).pipe(
+          Effect.map(toEffective),
+          Effect.tap((value) =>
+            Effect.sync(() => {
+              if (generation === secretWriteGeneration) materialized = { source, value };
+            }),
+          ),
+        );
+      }),
+    );
 
   const materializeChanges = (changes: Stream.Stream<ServerSettings>) =>
     changes.pipe(
@@ -1285,7 +1258,11 @@ const make = Effect.gen(function* () {
             return materializedExit.value;
           }).pipe(Effect.ensuring(invalidateMaterialized)),
         );
-        yield* Cache.set(settingsCache, cacheKey, { settings: next, parseFailure: Option.none() });
+        yield* Cache.set(settingsCache, cacheKey, {
+          settings: next,
+          parseFailure: Option.none(),
+          legacyGitHubMigrationError: undefined,
+        });
         const resolved = toEffective(materializedNext);
         materialized = { source: next, value: resolved };
         yield* emitChange(next);
@@ -1294,7 +1271,7 @@ const make = Effect.gen(function* () {
     );
 
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
-    writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
+    writeSemaphore.withPermits(1)(getMaterializedSettings().pipe(Effect.flatMap(use)));
 
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
     Effect.gen(function* () {
@@ -1438,7 +1415,8 @@ const make = Effect.gen(function* () {
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),
-    getSettings: getMaterializedSettings,
+    getSettings: getMaterializedSettings(),
+    getSourceControlSettings: getMaterializedSettings(true),
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, applyPatch).pipe(Effect.map(({ settings }) => settings)),
     mutateSettings: (choosePatch) =>

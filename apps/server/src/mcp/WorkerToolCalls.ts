@@ -6,6 +6,11 @@ import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 
 export const workerCallOutcomeUnknown = "server restarted during tool call; outcome unknown";
 export const workerInvocationHeader = "x-hobotnica-worker-invocation-id";
+export const hashWorkerInvocationId = (id: unknown): string | undefined =>
+  typeof id === "string" || (typeof id === "number" && Number.isFinite(id))
+    ? hashToolInput({ id })
+    : undefined;
+
 export const WorkerRetry = Context.Reference("hobotnica/mcp/WorkerToolCalls/WorkerRetry", {
   defaultValue: () => false,
 });

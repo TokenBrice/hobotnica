@@ -1,7 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
+import * as NodeStream from "node:stream";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { it } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
@@ -15,12 +18,17 @@ const openSyncInterceptor = vi.hoisted(() => ({
   failPath: null as string | null,
   errorCode: "ENXIO",
 }));
+const inputStream = vi.hoisted(() => ({
+  override: undefined as NodeStream.PassThrough | undefined,
+}));
 const fstatSyncInterceptor = vi.hoisted(() => ({ failFd: null as number | null }));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
+    createReadStream: (...args: Parameters<typeof actual.createReadStream>) =>
+      inputStream.override ?? actual.createReadStream(...args),
     openSync: (...args: Parameters<typeof actual.openSync>) => {
       const [filePath, flags] = args;
       if (
@@ -110,6 +118,57 @@ it.layer(NodeServices.layer)("readBootstrapEnvelope", (it) => {
         openSyncInterceptor.failPath = null;
       }
     }),
+  );
+
+  it.effect.each(["valid", "malformed", "error", "timeout", "interruption"] as const)(
+    "disposes an open bootstrap input after %s",
+    (outcome) =>
+      Effect.gen(function* () {
+        const fd = yield* Effect.acquireRelease(
+          Effect.sync(() => NodeFS.openSync(nullDevice, "r")),
+          (fd) => Effect.sync(() => closeIfOpen(fd)),
+        );
+        const stream = new NodeStream.PassThrough();
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            inputStream.override = stream;
+          }),
+          () =>
+            Effect.sync(() => {
+              inputStream.override = undefined;
+              stream.destroy();
+            }),
+        );
+        // Use the direct opening path so the mock owns the original descriptor.
+        const reader = yield* readBootstrapEnvelope(TestEnvelopeSchema, fd, {
+          timeoutMs: 100,
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        if (outcome === "valid" || outcome === "malformed") {
+          stream.write(outcome === "valid" ? '{"mode":"desktop"}\n' : "{\n");
+        } else if (outcome === "error") {
+          stream.emit("error", new Error("read failed"));
+        } else if (outcome === "timeout") {
+          yield* TestClock.adjust(100);
+        } else {
+          yield* Fiber.interrupt(reader);
+        }
+
+        if (outcome === "valid") {
+          assertSome(yield* Fiber.join(reader), { mode: "desktop" });
+        } else if (outcome === "timeout") {
+          assertNone(yield* Fiber.join(reader));
+        } else if (outcome === "error" || outcome === "malformed") {
+          const failure = yield* Effect.flip(Fiber.join(reader));
+          expect(failure._tag).toBe(
+            outcome === "error" ? "BootstrapEnvelopeReadError" : "BootstrapEnvelopeDecodeError",
+          );
+        }
+        expect(stream.destroyed).toBe(true);
+        expect(stream.listenerCount("data")).toBe(0);
+      }),
   );
 
   it.effect("returns none when the fd is unavailable", () =>

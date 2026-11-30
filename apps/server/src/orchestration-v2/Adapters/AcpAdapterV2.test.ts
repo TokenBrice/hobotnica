@@ -1585,7 +1585,19 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.live("pairs responses to concurrent same-method requests in request order", () =>
+  const checkSteeredPromptUsage = ({
+    first,
+    second,
+    expected,
+  }: {
+    readonly first: boolean;
+    readonly second: boolean;
+    readonly expected: {
+      readonly usageStatus: "partial" | "complete";
+      readonly inputTokens: number;
+      readonly outputTokens: number;
+    };
+  }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -1652,7 +1664,10 @@ describe("AcpAdapterV2", () => {
               frame: {
                 kind: "response",
                 method: "session/prompt",
-                result: { stopReason: "cancelled" },
+                result: {
+                  stopReason: "cancelled",
+                  ...(first ? { usage: { totalTokens: 6, inputTokens: 4, outputTokens: 2 } } : {}),
+                },
               },
             },
             update({
@@ -1666,7 +1681,10 @@ describe("AcpAdapterV2", () => {
               frame: {
                 kind: "response",
                 method: "session/prompt",
-                result: { stopReason: "end_turn" },
+                result: {
+                  stopReason: "end_turn",
+                  ...(second ? { usage: { totalTokens: 8, inputTokens: 5, outputTokens: 3 } } : {}),
+                },
               },
             },
             {
@@ -1688,6 +1706,7 @@ describe("AcpAdapterV2", () => {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
           steersWithPrompt: () => true,
+          reportsPerTurnPromptUsage: true,
           makeRuntime: makeAcpReplayRuntime({
             transcript,
             statusPath,
@@ -1760,6 +1779,20 @@ describe("AcpAdapterV2", () => {
         },
       });
       const terminalEvents = yield* until((event) => event.type === "turn.terminal");
+      const completed = terminalEvents.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.deepEqual(
+        completed?.type === "provider_turn.updated"
+          ? completed.providerTurn.turnTokenUsage
+          : undefined,
+        {
+          usageScope: "main_agent",
+          hasSubagents: false,
+          ...expected,
+        },
+      );
       const terminal = terminalEvents.at(-1);
       assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
       assert.isTrue(
@@ -1769,7 +1802,30 @@ describe("AcpAdapterV2", () => {
         ),
         "the continued turn's output lands before the steer response settles it",
       );
-    }).pipe(Effect.provide(layerTest), Effect.scoped),
+    }).pipe(Effect.provide(layerTest), Effect.scoped);
+
+  it.live.each([
+    {
+      missing: "first",
+      first: false,
+      second: true,
+      expected: { usageStatus: "partial", inputTokens: 5, outputTokens: 3 },
+    },
+    {
+      missing: "second",
+      first: true,
+      second: false,
+      expected: { usageStatus: "partial", inputTokens: 4, outputTokens: 2 },
+    },
+    {
+      missing: "neither",
+      first: true,
+      second: true,
+      expected: { usageStatus: "complete", inputTokens: 9, outputTokens: 5 },
+    },
+  ] as const)(
+    "pairs steered prompt responses with $missing usage segment missing",
+    checkSteeredPromptUsage,
   );
 
   it.live("retains returned usage when Stop finalizes before the prompt callback", () =>

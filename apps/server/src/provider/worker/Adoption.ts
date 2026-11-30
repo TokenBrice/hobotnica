@@ -145,6 +145,7 @@ export const adoptWorkers = Effect.fn("ProviderWorker.adopt")(function* (input: 
             attempt,
             attemptId: attempt.id,
             providerTurnOrdinal: started.providerTurnOrdinal,
+            loadRun: () => input.projections.getRun(run.threadId, run.id),
             adoptedProviderTurn:
               projection.providerTurns.find(
                 (turn) =>

@@ -66,19 +66,22 @@ export function getCodexTurnAccumulator(
   return created;
 }
 
+const countersWentBackwards = (
+  previous: CodexCumulativeTokenUsage,
+  current: CodexCumulativeTokenUsage,
+) =>
+  current.inputTokens < previous.inputTokens ||
+  current.cachedInputTokens < previous.cachedInputTokens ||
+  current.outputTokens < previous.outputTokens ||
+  current.reasoningTokens < previous.reasoningTokens;
+
 /** total is thread-wide; last covers the newest model response. */
 function codexTurnTokenUsageDelta(
   previous: CodexCumulativeTokenUsage | undefined,
   current: CodexCumulativeTokenUsage,
   last: CodexCumulativeTokenUsage,
 ): CodexCumulativeTokenUsage {
-  if (
-    previous === undefined ||
-    current.inputTokens < previous.inputTokens ||
-    current.cachedInputTokens < previous.cachedInputTokens ||
-    current.outputTokens < previous.outputTokens ||
-    current.reasoningTokens < previous.reasoningTokens
-  ) {
+  if (previous === undefined || countersWentBackwards(previous, current)) {
     return last;
   }
   return {
@@ -101,8 +104,15 @@ export function accumulateCodexTurnTokenUsage(
 ): void {
   const current = codexTokenUsageBreakdown(usage.total);
   if (state.activeTurnId !== turnId) {
-    // Every thread-wide total updates the baseline; late finished-turn updates do not count toward the live turn.
-    state.baseline = current;
+    // Late samples advance the baseline, but only active turns can report a counter reset.
+    const previous = state.baseline;
+    if (
+      previous === undefined ||
+      (!countersWentBackwards(previous, current) &&
+        (current.cacheCreationTokens ?? Infinity) >= (previous.cacheCreationTokens ?? 0))
+    ) {
+      state.baseline = current;
+    }
     return;
   }
 

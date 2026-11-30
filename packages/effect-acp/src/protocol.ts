@@ -217,11 +217,11 @@ const makeStrictNdJsonRpcParser = (maxLineBytes: number) => {
       lineLength: line.length,
     }));
   return {
-    // Every message in a batch line is charged the whole line.
-    decode: (bytes: Uint8Array): ReadonlyArray<AcpDecodedWireMessage> => {
+    decode: function* (bytes: Uint8Array) {
       for (let start = 0; start < bytes.length;) {
         const newline = bytes.indexOf(10, start);
-        lineBytes += (newline === -1 ? bytes.length : newline) - start;
+        const end = newline === -1 ? bytes.length : newline;
+        lineBytes += end - start;
         if (lineBytes > maxLineBytes) {
           buffer = "";
           lineBytes = 0;
@@ -231,29 +231,28 @@ const makeStrictNdJsonRpcParser = (maxLineBytes: number) => {
             cause: undefined,
           });
         }
-        if (newline === -1) break;
+        if (newline === -1) {
+          buffer += decoder.decode(bytes.subarray(start), { stream: true });
+          return;
+        }
+        const line =
+          buffer +
+          decoder.decode(bytes.subarray(start, newline + 1), { stream: true }).slice(0, -1);
+        buffer = "";
         lineBytes = 0;
         start = newline + 1;
+        // Every message in a batch line is charged the whole line.
+        if (line.trim() !== "") yield decodeLine(line);
       }
-      const chunk = decoder.decode(bytes, { stream: true });
-      const lastNewline = chunk.lastIndexOf("\n");
-      // Splitting the whole buffer per chunk is quadratic for multi-megabyte lines.
-      if (lastNewline === -1) {
-        buffer += chunk;
-        return [];
-      }
-      const lines = (buffer + chunk.slice(0, lastNewline)).split("\n");
-      buffer = chunk.slice(lastNewline + 1);
-      return lines.flatMap((line) => (line.trim() === "" ? [] : decodeLine(line)));
     },
     // A truncated final line is left to the exit status, which explains a crash better.
-    end: (): ReadonlyArray<AcpDecodedWireMessage> => {
+    end: function* () {
       const line = buffer + decoder.decode();
       buffer = "";
       try {
-        return line.trim() === "" ? [] : decodeLine(line);
+        if (line.trim() !== "") yield decodeLine(line);
       } catch {
-        return [];
+        return;
       }
     },
     encode: (response: Parameters<typeof codec.encode>[0]) => {
@@ -849,6 +848,37 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     }
   };
 
+  const routeLines = Effect.fnUntraced(function* (
+    lines: Generator<ReadonlyArray<AcpDecodedWireMessage>>,
+  ) {
+    while (true) {
+      const next = yield* Effect.try({
+        try: () => lines.next(),
+        catch: (cause) =>
+          isAcpProtocolParseError(cause)
+            ? cause
+            : new AcpError.AcpProtocolParseError({ operation: "decode-wire-message", cause }),
+      }).pipe(
+        Effect.tapError((error) =>
+          logProtocol({
+            direction: "incoming",
+            stage: "decode_failed",
+            payload: decodeFailureDiagnostics(error),
+          }),
+        ),
+      );
+      if (next.done) return;
+      if (options.logIncoming) {
+        yield* logProtocol({
+          direction: "incoming",
+          stage: "decoded",
+          payload: next.value.map(({ message }) => message),
+        });
+      }
+      yield* Effect.forEach(next.value, routeDecodedMessage, { discard: true });
+    }
+  });
+
   yield* options.stdio.stdin.pipe(
     Stream.runForEach((data) =>
       (options.logIncoming
@@ -858,45 +888,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
             payload: typeof data === "string" ? data : new TextDecoder().decode(data),
           })
         : Effect.void
-      ).pipe(
-        Effect.flatMap(() =>
-          Effect.try({
-            try: () => parser.decode(data),
-            catch: (cause) =>
-              isAcpProtocolParseError(cause)
-                ? cause
-                : new AcpError.AcpProtocolParseError({
-                    operation: "decode-wire-message",
-                    cause,
-                  }),
-          }),
-        ),
-        Effect.tap((decoded) =>
-          options.logIncoming
-            ? logProtocol({
-                direction: "incoming",
-                stage: "decoded",
-                payload: decoded.map(({ message }) => message),
-              })
-            : Effect.void,
-        ),
-        Effect.tapErrorTag("AcpProtocolParseError", (error) =>
-          logProtocol({
-            direction: "incoming",
-            stage: "decode_failed",
-            payload: decodeFailureDiagnostics(error),
-          }),
-        ),
-        Effect.flatMap((decoded) =>
-          Effect.forEach(decoded, routeDecodedMessage, {
-            discard: true,
-          }),
-        ),
-      ),
+      ).pipe(Effect.andThen(() => routeLines(parser.decode(data)))),
     ),
-    Effect.andThen(
-      Effect.suspend(() => Effect.forEach(parser.end(), routeDecodedMessage, { discard: true })),
-    ),
+    Effect.andThen(() => routeLines(parser.end())),
     // Anything that ends the reader, including a defect in a callback it runs,
     // terminates the connection so pending requests fail instead of hanging.
     Effect.matchCauseEffect({

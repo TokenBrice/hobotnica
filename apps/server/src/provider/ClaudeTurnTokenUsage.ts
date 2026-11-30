@@ -153,6 +153,16 @@ export function normalizeClaudeTurnTokenUsage(
       : {}),
   };
   const finalUsage = result?.usage as Record<string, unknown> | undefined;
+  const segmentsComplete = [...earlierSegmentUsage, finalUsage].every((segment) => {
+    const counts = segment as Record<string, unknown> | undefined;
+    return (
+      finiteNonNegativeInteger(counts?.input_tokens) !== undefined &&
+      finiteNonNegativeInteger(counts?.output_tokens) !== undefined &&
+      BILLED_USAGE_FIELDS.every(
+        (field) => counts?.[field] == null || finiteNonNegativeInteger(counts[field]) !== undefined,
+      )
+    );
+  });
   const usage = withEarlierSegmentUsage(finalUsage ?? {}, earlierSegmentUsage);
   const uncachedInputTokens = finiteNonNegativeInteger(usage.input_tokens);
   const cachedInputTokens = finiteNonNegativeInteger(usage.cache_read_input_tokens);
@@ -216,14 +226,9 @@ export function normalizeClaudeTurnTokenUsage(
   if (
     terminalStatus === "completed" &&
     result?.subtype === "success" &&
-    finiteNonNegativeInteger(finalUsage?.input_tokens) !== undefined &&
-    finiteNonNegativeInteger(finalUsage?.output_tokens) !== undefined &&
+    segmentsComplete &&
     inputTokens !== undefined &&
-    rawOutputTokens !== undefined &&
-    BILLED_USAGE_FIELDS.every(
-      (field) =>
-        finalUsage?.[field] == null || finiteNonNegativeInteger(finalUsage[field]) !== undefined,
-    )
+    rawOutputTokens !== undefined
   ) {
     return {
       ...commonUsage,

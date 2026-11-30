@@ -75,11 +75,15 @@ export type DatabaseCompactStep = "prune-events" | "vacuum" | "rebuild-search" |
 export class DatabaseMaintenance extends Context.Service<
   DatabaseMaintenance,
   {
-    readonly inspect: (databasePath: string) => Effect.Effect<
+    readonly inspect: (
+      databasePath: string,
+      options?: { readonly dryRun: boolean },
+    ) => Effect.Effect<
       {
         readonly databaseBytes: number;
         readonly reclaimableBytes: number;
         readonly incrementalVacuumEnabled: boolean;
+        readonly hasUninspectedWal: boolean;
       },
       DatabaseMissingError | DatabaseInspectError
     >;
@@ -141,6 +145,7 @@ const lockExclusively = Effect.fn("DatabaseMaintenance.lockExclusively")(functio
 
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
 
   const locate = Effect.fn("DatabaseMaintenance.locate")(function* (databasePath: string) {
     if (!(yield* fs.exists(databasePath))) {
@@ -149,10 +154,23 @@ const make = Effect.gen(function* () {
   });
 
   const inspect = Effect.fn("DatabaseMaintenance.inspect")(
-    function* (databasePath: string) {
+    function* (databasePath: string, options?: { readonly dryRun: boolean }) {
       yield* locate(databasePath);
+      let filename = databasePath;
+      let hasUninspectedWal = false;
+      if (options?.dryRun) {
+        // A normal read-only connection can create WAL sidecars. Immutable reads use checkpointed pages.
+        const uri = yield* path.toFileUrl(databasePath);
+        uri.searchParams.set("immutable", "1");
+        filename = uri.href;
+        hasUninspectedWal = yield* fs.stat(`${databasePath}-wal`).pipe(
+          Effect.map(({ size }) => size > 0n),
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+        );
+      }
       return yield* readStorage.pipe(
-        Effect.provide(NodeSqliteClient.layer({ filename: databasePath, readonly: true })),
+        Effect.provide(NodeSqliteClient.layer({ filename, readonly: true })),
+        Effect.map((storage) => ({ ...storage, hasUninspectedWal })),
       );
     },
     (effect, databasePath) =>

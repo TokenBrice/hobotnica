@@ -156,6 +156,16 @@ export const make = Effect.gen(function* () {
       }),
   );
 
+  const clearSession = Effect.fn("GitHubAppSignIn.clearSession")(function* (
+    host: string,
+    session: GitHubAppSession,
+  ) {
+    const cleared = yield* replaceSession(host, session, null).pipe(Effect.option);
+    return Option.contains(cleared, false)
+      ? Option.map(yield* readSession(host), (current) => current.accessToken)
+      : Option.none<string>();
+  });
+
   const postForm = <S extends Schema.Top>(
     host: string,
     path: string,
@@ -198,8 +208,7 @@ export const make = Effect.gen(function* () {
       session.refreshToken === null ||
       (session.refreshTokenExpiresAt !== null && session.refreshTokenExpiresAt <= now)
     ) {
-      yield* replaceSession(host, session, null).pipe(Effect.ignore);
-      return Option.none<string>();
+      return yield* clearSession(host, session);
     }
     const response = yield* postForm(
       host,
@@ -216,12 +225,11 @@ export const make = Effect.gen(function* () {
       response.error === "incorrect_client_credentials"
     ) {
       // Final: the user revoked the app, the session lapsed, or this server's client cannot refresh it.
-      yield* Effect.logWarning("GitHub refused the app sign-in refresh; signing out.", {
+      yield* Effect.logWarning("GitHub refused the app sign-in refresh.", {
         host,
         error: response.error,
       });
-      yield* replaceSession(host, session, null).pipe(Effect.ignore);
-      return Option.none<string>();
+      return yield* clearSession(host, session);
     }
     if (response.access_token === undefined) {
       return yield* new GitHubAppSessionError({
