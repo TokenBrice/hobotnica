@@ -8,6 +8,7 @@ import shardWeights from "./shardWeights.json" with { type: "json" };
 
 // Use the recorded median for new files.
 const UNRECORDED_FILE_SECONDS = 0.6;
+const FILE_STARTUP_SECONDS = 2;
 
 const recordedSeconds: Readonly<Record<string, number>> = shardWeights;
 
@@ -18,7 +19,8 @@ export class WeightedShardSequencer extends BaseSequencer {
     const weighted = files
       .map((spec) => {
         const key = NodePath.relative(this.ctx.config.root, spec.moduleId).replaceAll("\\", "/");
-        return { spec, key, seconds: recordedSeconds[key] ?? UNRECORDED_FILE_SECONDS };
+        const seconds = FILE_STARTUP_SECONDS + (recordedSeconds[key] ?? UNRECORDED_FILE_SECONDS);
+        return { spec, key, seconds };
       })
       .toSorted((a, b) => b.seconds - a.seconds || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 

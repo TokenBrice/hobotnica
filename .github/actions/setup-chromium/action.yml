@@ -1,0 +1,42 @@
+name: Setup Chromium
+description: Install and configure the Playwright Chromium headless shell.
+outputs:
+  browser:
+    description: Absolute path to the Chromium headless shell
+    value: ${{ steps.configure.outputs.browser }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve Playwright version
+      id: playwright_version
+      shell: bash
+      run: echo "version=$(node -p "require('./apps/server/node_modules/playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Chromium
+      id: chromium_cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+
+    - name: Install Chromium
+      if: steps.chromium_cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+    - name: Configure Chromium
+      id: configure
+      shell: bash
+      run: |
+        install_dir=$(node apps/server/node_modules/playwright-core/cli.js install --dry-run --only-shell chromium | sed -n 's/^  Install location: *//p' | head -n1)
+        browser=$(find "$install_dir" -name chrome-headless-shell -type f -print -quit)
+        test -x "$browser"
+        if ldd "$browser" | grep '=> not found'; then
+          node apps/server/node_modules/playwright-core/cli.js install-deps chromium
+        fi
+        if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
+        echo "HOBOTNICA_TEST_HEADLESS_SHELL=$browser" >> "$GITHUB_ENV"
+        echo "HOBOTNICA_BROWSER_EXECUTABLE=$browser" >> "$GITHUB_ENV"
+        echo "browser=$browser" >> "$GITHUB_OUTPUT"

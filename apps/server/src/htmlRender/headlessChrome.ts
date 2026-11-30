@@ -1,5 +1,6 @@
 import type { ThemeAppearance } from "@hobotnica/shared/themePalettes";
 import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -426,6 +427,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     result: Schema.Decoder<A>,
     sessionId?: string,
     timeoutReason = `${method} did not reply`,
+    timeout: Duration.Input = COMMAND_TIMEOUT,
   ) {
     if (disconnected) return yield* disconnected;
     const id = ++nextId;
@@ -435,7 +437,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     return yield* Queue.offer(outgoing, textEncoder.encode(`${message}\0`)).pipe(
       Effect.andThen(Deferred.await(reply)),
       Effect.timeoutOrElse({
-        duration: COMMAND_TIMEOUT,
+        duration: timeout,
         orElse: () => Effect.fail(new HtmlRenderBrowserError({ reason: timeoutReason })),
       }),
       Effect.ensuring(Effect.sync(() => pending.delete(id))),
@@ -557,6 +559,8 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
         },
         Schema.Struct({ data: Schema.String }),
         sessionId,
+        "Page.captureScreenshot did not reply",
+        "15 seconds",
       ).pipe(Effect.map(({ data }) => data));
 
     const consoleMessages = (): ReadonlyArray<ConsoleMessage> =>

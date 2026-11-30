@@ -212,6 +212,51 @@ describe("check:changed", () => {
     });
   });
 
+  it.each([
+    {
+      label: "npm only",
+      files: ["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"],
+      full: false,
+      desktop: false,
+      js: true,
+    },
+    {
+      label: "workspace JS manifest",
+      files: ["apps/server/package.json"],
+      full: false,
+      desktop: false,
+      js: true,
+    },
+    { label: "Cargo", files: ["apps/desktop/Cargo.lock"], full: false, desktop: true, js: false },
+    {
+      label: "mixed",
+      files: ["pnpm-lock.yaml", "apps/desktop/Cargo.lock"],
+      full: false,
+      desktop: true,
+      js: true,
+    },
+    {
+      label: "workflow",
+      files: [".github/workflows/ci.yml"],
+      full: false,
+      desktop: true,
+      js: true,
+    },
+    { label: "unknown", files: ["unknown/path.txt"], full: false, desktop: true, js: true },
+    { label: "missing diff", files: null, full: false, desktop: true, js: true },
+    { label: "full", files: ["pnpm-lock.yaml"], full: true, desktop: true, js: true },
+  ])("selects CI jobs for $label changes", ({ files, full, desktop, js }) => {
+    assert.deepStrictEqual(decide(files, readWorkspace(), full).outputs, {
+      typecheck: js,
+      build: js,
+      test: js,
+      test_packages: "",
+      test_cockpit: js,
+      test_server: js,
+      test_desktop: desktop,
+    });
+  });
+
   it("runs the lint plugin tests only as an affected package", () => {
     const packages = readWorkspace();
     assert.strictEqual(

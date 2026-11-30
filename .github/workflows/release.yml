@@ -4,19 +4,31 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag. Leave empty when running from a tag ref."
+        type: string
+        required: false
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
-  publish:
-    name: Publish GitHub Release
+  gate:
+    name: Verify Release CI
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.verify.outputs.tag }}
+      commit: ${{ steps.verify.outputs.commit }}
     steps:
-      - name: Checkout release tag
+      - name: Checkout trusted verifier from main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           persist-credentials: false
 
       - name: Setup Vite+
@@ -24,13 +36,79 @@ jobs:
         with:
           install: "false"
 
-      - name: Verify tag and release versions
-        run: node scripts/check-versions.ts "${GITHUB_REF_NAME#v}"
+      - name: Resolve candidate release tag
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${INPUT_TAG:-${GITHUB_REF#refs/tags/}}"
+          if [[ ! "$tag" =~ ^v[0-9A-Za-z._+-]+$ ]]; then
+            echo "Choose a valid v-prefixed release tag or provide one in the tag input." >&2
+            exit 1
+          fi
+          commit=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq .sha)
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not resolve tag $tag to a commit SHA." >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Require successful CI on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.resolve.outputs.commit }}
+        run: node .github/scripts/release-gate.mjs "$COMMIT"
+
+      - name: Checkout verified release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.resolve.outputs.commit }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Verify release versions
+        id: verify
+        working-directory: candidate
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          COMMIT: ${{ steps.resolve.outputs.commit }}
+        run: |
+          node scripts/check-versions.ts "${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish GitHub Release
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.gate.outputs.tag }}
+    env:
+      TAG: ${{ needs.gate.outputs.tag }}
+    steps:
+      - name: Checkout verified release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
 
       - name: Extract release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_COMMIT: ${{ needs.gate.outputs.commit }}
         run: |
+          remote_commit=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TAG}" --jq .sha)
+          if [[ "$remote_commit" != "$VERIFIED_COMMIT" ]]; then
+            echo "Release tag $TAG changed during CI verification ($remote_commit != $VERIFIED_COMMIT)." >&2
+            exit 1
+          fi
           NOTES_FILE="$RUNNER_TEMP/hobotnica-release-notes.md"
-          awk -v heading="## [${GITHUB_REF_NAME#v}]" '
+          awk -v heading="## [${TAG#v}]" '
             active && /^## / { exit }
             active { print }
             index($0, heading " - ") == 1 || $0 == heading { active = 1 }
@@ -41,8 +119,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          if draft_state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft_state" == "false" ]]; then
+              echo "Release $TAG is already published."
+              exit 0
+            fi
+            echo "Release $TAG exists as a draft; publish or delete the draft before re-running." >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
           CORE_AND_PRE="${VERSION%%+*}"
           flags=()
           if [[ "$CORE_AND_PRE" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Hobotnica $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/hobotnica-release-notes.md" "${flags[@]}"
+          gh release create "$TAG" --verify-tag --title "Hobotnica $TAG" --notes-file "$RUNNER_TEMP/hobotnica-release-notes.md" "${flags[@]}"

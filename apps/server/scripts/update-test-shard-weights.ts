@@ -6,7 +6,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-const MIN_RECORDED_SECONDS = 0.5;
+const CI_EXCLUDES = [
+  "--exclude",
+  "src/preview/ServerBrowser*.test.ts",
+  "--exclude",
+  "src/htmlRender/HtmlRender.test.ts",
+  "--exclude",
+  "integration/transferBudgetV2.integration.test.ts",
+];
 
 interface VitestJsonReport {
   readonly testResults: ReadonlyArray<{
@@ -18,6 +25,13 @@ interface VitestJsonReport {
 
 const serverDir = NodeURL.fileURLToPath(new URL("..", import.meta.url));
 const weightsPath = NodePath.join(serverDir, "src/testUtils/shardWeights.json");
+const testCommand = [NodeURL.fileURLToPath(import.meta.resolve("vite-plus/bin")), "test"];
+const discovery = NodeChildProcess.execFileSync(
+  process.execPath,
+  [...testCommand, "list", "--filesOnly", "--json", ...CI_EXCLUDES],
+  { cwd: serverDir, encoding: "utf8" },
+);
+const discovered = JSON.parse(discovery) as ReadonlyArray<{ readonly file: string }>;
 const reportDir = NodeFS.mkdtempSync(
   NodePath.join(NodeOS.tmpdir(), "hobotnica-server-test-report-"),
 );
@@ -29,36 +43,37 @@ try {
   const result = NodeChildProcess.spawnSync(
     process.execPath,
     [
-      NodeURL.fileURLToPath(import.meta.resolve("vite-plus/bin")),
-      "test",
+      ...testCommand,
       "run",
-      "--exclude",
-      "src/preview/ServerBrowser*.test.ts",
-      "--exclude",
-      "src/htmlRender/HtmlRender.test.ts",
+      "--maxWorkers=4",
+      ...CI_EXCLUDES,
       "--reporter=json",
       `--outputFile=${reportPath}`,
     ],
     { cwd: serverDir, stdio: "inherit" },
   );
   if (result.error) throw result.error;
+  if (result.signal) throw new Error(`Vitest exited with ${result.signal}.`);
   report = JSON.parse(NodeFS.readFileSync(reportPath, "utf8"));
 } finally {
   NodeFS.rmSync(reportDir, { recursive: true, force: true });
 }
 
+const durations = new Map(
+  report.testResults.map(({ name, startTime, endTime }) => [name, endTime - startTime]),
+);
 const weights = Object.fromEntries(
-  report.testResults
-    .map(
-      (file) =>
-        [
-          NodePath.relative(serverDir, file.name).replaceAll("\\", "/"),
-          (file.endTime - file.startTime) / 1000,
-        ] as const,
-    )
-    .filter(([, seconds]) => Number.isFinite(seconds) && seconds >= MIN_RECORDED_SECONDS)
-    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([file, seconds]) => [file, Math.round(seconds * 10) / 10]),
+  discovered
+    .map(({ file }) => {
+      const duration = durations.get(file);
+      if (duration === undefined || !Number.isFinite(duration) || duration < 0)
+        throw new Error(`Missing Vitest duration for ${file}.`);
+      return [
+        NodePath.relative(serverDir, file).replaceAll("\\", "/"),
+        Math.round(duration) / 1000,
+      ] as const;
+    })
+    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
 );
 
 NodeFS.writeFileSync(weightsPath, `${JSON.stringify(weights, null, 2)}\n`);

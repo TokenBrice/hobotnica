@@ -40,6 +40,7 @@ const BUILD_ONLY_DEPS = { hobotnica: ["@hobotnica/cockpit"] };
 
 const OWN_TEST_JOB = new Set(["hobotnica", "@hobotnica/cockpit", "@hobotnica/monorepo"]);
 const DESKTOP = /^apps\/desktop\//;
+const JS_MANIFESTS = new Set(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]);
 
 function readWorkspace() {
   const patterns = [];
@@ -86,8 +87,6 @@ function readWorkspace() {
 function ownersOf(file, packages) {
   const extra = EXTRA_OWNERS.flatMap(([pattern, names]) => (pattern.test(file) ? names : []));
   if (INERT.some((pattern) => pattern.test(file))) return extra;
-  // A manifest can change dependencies or versions other packages read.
-  if (path.posix.basename(file) === "package.json") return null;
   if (DESKTOP.test(file)) return extra;
   if (RUNS_EVERYTHING.some((pattern) => pattern.test(file))) return null;
 
@@ -101,18 +100,28 @@ function ownersOf(file, packages) {
 function decide(files, packages, full) {
   const all = new Set(packages.map((pkg) => pkg.name));
   let affected = new Set();
-  let everything = full || files === null;
+  let failOpen = files === null;
+  let allJs = false;
 
   for (const file of files ?? []) {
+    if (
+      !DESKTOP.test(file) &&
+      (JS_MANIFESTS.has(file) || packages.some((pkg) => file === `${pkg.dir}/package.json`))
+    ) {
+      allJs = true;
+      console.error(`Runs every JS job: ${file}`);
+      continue;
+    }
     const owners = ownersOf(file, packages);
     if (owners === null) {
-      everything = true;
+      failOpen = true;
       console.error(`Runs everything: ${file}`);
     } else {
       for (const owner of owners) affected.add(owner);
     }
   }
 
+  const everything = full || failOpen || allJs;
   if (everything) {
     affected = all;
   } else {
@@ -145,7 +154,7 @@ function decide(files, packages, full) {
       test_packages: everything ? "" : tested.map((pkg) => pkg.name).join(" "),
       test_cockpit: has("@hobotnica/cockpit"),
       test_server: has("hobotnica"),
-      test_desktop: everything || (files ?? []).some((file) => DESKTOP.test(file)),
+      test_desktop: full || failOpen || (files ?? []).some((file) => DESKTOP.test(file)),
     },
   };
 }

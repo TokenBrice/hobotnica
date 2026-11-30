@@ -6,6 +6,9 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
+import ts from "typescript-legacy";
+import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-packages.ts";
+import { deriveRuntimeLockfile } from "./lib/stage-runtime-deps.ts";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
 const cockpitSrcDir = NodePath.join(repoRoot, "apps/cockpit/src");
@@ -35,6 +38,164 @@ function assertCondition(condition: unknown, message: string): asserts condition
   if (!condition) {
     throw new Error(`smoke:artifact failed: ${message}`);
   }
+}
+
+export function verifyExternalImports(
+  filename: string,
+  source: string,
+  dependencies: ReadonlySet<string>,
+): void {
+  const tree = ts.createSourceFile(filename, source, ts.ScriptTarget.ESNext, true);
+  const loaders = new Set(["require", "__require"]);
+  const imports: Array<{ loader: string; specifier: string }> = [];
+
+  function record(loader: string, specifier: ts.Node | undefined) {
+    if (specifier && ts.isStringLiteralLike(specifier)) {
+      imports.push({ loader, specifier: specifier.text });
+    }
+  }
+
+  const isCreateRequireFactory = (node: ts.Expression): boolean => {
+    const callee = ts.isPropertyAccessExpression(node) ? node.name : node;
+    return ts.isIdentifier(callee) && /^createRequire(?:\$\d+)?$/.test(callee.text);
+  };
+
+  function visit(node: ts.Node) {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      record("import", node.moduleSpecifier);
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      ts.isCallExpression(node.initializer) &&
+      isCreateRequireFactory(node.initializer.expression)
+    ) {
+      loaders.add(node.name.text);
+    }
+    if (ts.isCallExpression(node)) {
+      const loader = node.expression;
+      if (loader.kind === ts.SyntaxKind.ImportKeyword) record("import", node.arguments[0]);
+      if (ts.isCallExpression(loader) && isCreateRequireFactory(loader.expression)) {
+        record("require", node.arguments[0]);
+      }
+      if (ts.isIdentifier(loader)) {
+        const arg = node.arguments[0];
+        if (
+          loader.text === "__require" &&
+          arg &&
+          ts.isStringLiteralLike(arg) &&
+          (arg.text === "bufferutil" || arg.text === "utf-8-validate")
+        ) {
+          // ws catches missing native accelerators and falls back to JavaScript.
+          const block = ts.findAncestor(node.parent, ts.isStatement)?.parent;
+          if (
+            block &&
+            ts.isTryStatement(block.parent) &&
+            block === block.parent.tryBlock &&
+            block.parent.catchClause?.block.statements.length === 0
+          )
+            return;
+        }
+        record(loader.text, arg);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(tree);
+  for (const { loader, specifier } of imports) {
+    if (loader !== "import" && !loaders.has(loader)) continue;
+    if (NodeModule.isBuiltin(specifier) || /^(?:[./#]|[a-z]+:)/i.test(specifier)) continue;
+    const segments = specifier.split("/");
+    const name = segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+    assertCondition(
+      dependencies.has(name),
+      `${filename} imports unstaged runtime dependency ${specifier}`,
+    );
+  }
+}
+
+function stageRuntimeDependencies(stageRoot: string, declared: Readonly<Record<string, string>>) {
+  const installHint = "Run `vp i` first to populate the local pnpm store.";
+  const modulesFile = NodePath.join(repoRoot, "node_modules", ".modules.yaml");
+  assertCondition(NodeFS.existsSync(modulesFile), `Missing ${modulesFile}. ${installHint}`);
+  const { storeDir } = JSON.parse(NodeFS.readFileSync(modulesFile, "utf8")) as {
+    storeDir?: string;
+  };
+  assertCondition(storeDir, `Missing pnpm storeDir in ${modulesFile}. ${installHint}`);
+  const runtime = selectCliRuntimeExternalDependencies(declared);
+  // Outbound HTTP loads Undici via createRequire, outside the bundler's import graph.
+  if (declared.undici !== undefined) runtime.undici = declared.undici;
+  const dependencies = Object.fromEntries(
+    Object.keys(runtime).map((name) => {
+      const manifest = NodePath.join(serverNodeModulesSource, name, "package.json");
+      assertCondition(
+        NodeFS.existsSync(manifest),
+        `Missing installed runtime package ${name}. ${installHint}`,
+      );
+      const { version } = JSON.parse(NodeFS.readFileSync(manifest, "utf8")) as { version: string };
+      return [name, version];
+    }),
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(stageRoot, "package.json"),
+    JSON.stringify({ name: "hobotnica", private: true, type: "module", dependencies }) + "\n",
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(stageRoot, "pnpm-lock.yaml"),
+    deriveRuntimeLockfile(
+      NodeFS.readFileSync(NodePath.join(repoRoot, "pnpm-lock.yaml"), "utf8"),
+      "apps/server",
+      dependencies,
+    ),
+  );
+  const install = NodeChildProcess.spawnSync(
+    "pnpm",
+    [
+      "--dir",
+      stageRoot,
+      "install",
+      "--ignore-workspace",
+      "--ignore-scripts",
+      "--frozen-lockfile",
+      "--offline",
+      "--trust-lockfile",
+      "--frozen-store",
+      "--store-dir",
+      NodePath.dirname(storeDir),
+      "--package-import-method",
+      "copy",
+      "--node-linker",
+      "isolated",
+      "--config.enable-global-virtual-store=false",
+    ],
+    {
+      // Vite+ selects the workspace's pinned pnpm before it applies --dir.
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        TMPDIR: stageRoot,
+        TMP: stageRoot,
+        TEMP: stageRoot,
+        pnpm_config_cache_dir: NodePath.join(stageRoot, "pnpm-metadata"),
+      },
+    },
+  );
+  assertCondition(
+    install.status === 0,
+    `Offline runtime install failed. ${installHint}\n${install.error?.message ?? ""}\n${install.stdout ?? ""}${install.stderr ?? ""}`,
+  );
+  const stagePrefix = NodeFS.realpathSync(stageRoot) + NodePath.sep;
+  for (const name of Object.keys(dependencies)) {
+    const pkg = NodePath.join(stageRoot, "node_modules", name);
+    assertCondition(
+      NodeFS.existsSync(pkg) && NodeFS.realpathSync(pkg).startsWith(stagePrefix),
+      `Runtime dependency ${name} was not installed inside the smoke stage.`,
+    );
+  }
+  return new Set(Object.keys(dependencies));
 }
 
 async function allocateFreePort(): Promise<number> {
@@ -635,13 +796,14 @@ async function main(): Promise<void> {
   );
   assertCondition(
     NodeFS.existsSync(serverNodeModulesSource),
-    `Missing server dependencies at ${serverNodeModulesSource}.`,
+    `Missing server dependencies at ${serverNodeModulesSource}. Run \`vp i\` first.`,
   );
 
   const serverPackageJson = JSON.parse(NodeFS.readFileSync(serverPackageJsonSource, "utf8")) as {
     readonly name?: unknown;
     readonly version?: unknown;
     readonly bin?: Record<string, unknown>;
+    readonly dependencies: Readonly<Record<string, string>>;
   };
   assertCondition(
     serverPackageJson.name === "hobotnica",
@@ -657,7 +819,6 @@ async function main(): Promise<void> {
 
   const stageRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-smoke-"));
   const stagedDist = NodePath.join(stageRoot, "dist");
-  const stagedNodeModules = NodePath.join(stageRoot, "node_modules");
   const stagedBinDir = NodePath.join(stageRoot, "bin");
   const stagedHobotnicaBin = NodePath.join(stagedBinDir, "hobotnica");
   const tempHome = NodePath.join(stageRoot, "home");
@@ -665,9 +826,15 @@ async function main(): Promise<void> {
   let serverChild: NodeChildProcess.ChildProcess | null = null;
 
   try {
-    NodeFS.cpSync(serverPackageJsonSource, NodePath.join(stageRoot, "package.json"));
     NodeFS.cpSync(serverDistSource, stagedDist, { recursive: true });
-    NodeFS.symlinkSync(serverNodeModulesSource, stagedNodeModules, "dir");
+    const dependencies = stageRuntimeDependencies(stageRoot, serverPackageJson.dependencies);
+    for (const filename of NodeFS.readdirSync(stagedDist).filter((name) => name.endsWith(".mjs"))) {
+      verifyExternalImports(
+        filename,
+        NodeFS.readFileSync(NodePath.join(stagedDist, filename), "utf8"),
+        dependencies,
+      );
+    }
     NodeFS.mkdirSync(stagedBinDir, { recursive: true });
     NodeFS.mkdirSync(tempHome, { recursive: true });
 
@@ -818,4 +985,4 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+if (import.meta.main) await main();
