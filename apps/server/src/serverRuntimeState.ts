@@ -10,13 +10,14 @@ import { formatHostForUrl, isWildcardHost } from "@hobotnica/shared/hostClassifi
 import packageJson from "../package.json" with { type: "json" };
 import type * as ServerConfig from "./config.ts";
 
-import { isProcessAlive, legacyOwnerIsLive } from "./legacyServerOwner.ts";
+import { isProcessAlive, legacyOwnerIsLive, readProcessStartedAt } from "./legacyServerOwner.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import { isServerOwnershipHeld } from "./serverOwnershipLock.ts";
 
 export const PersistedServerRuntimeState = Schema.Struct({
   version: Schema.Literal(1),
   pid: Schema.Int,
+  processStartedAt: Schema.optional(Schema.String),
   ownerId: Schema.optional(Schema.String),
   controlSocketPath: Schema.optional(Schema.String),
   host: Schema.optional(Schema.String),
@@ -68,7 +69,9 @@ const runtimeOriginForConfig = (
   return `http://${hostname}:${port}`;
 };
 
-export const makePersistedServerRuntimeState = (input: {
+export const makePersistedServerRuntimeState = Effect.fn(
+  "serverRuntimeState.makePersistedServerRuntimeState",
+)(function* (input: {
   readonly config: Pick<
     ServerConfig.ServerConfig["Service"],
     "host" | "privateNetworkOnly" | "devUrl"
@@ -77,10 +80,13 @@ export const makePersistedServerRuntimeState = (input: {
   readonly serviceManaged?: boolean;
   readonly buildInfo?: ServerBuildInfo;
   readonly managedPolicy?: PersistedServerRuntimeState["managedPolicy"];
-}): Effect.Effect<PersistedServerRuntimeState> =>
-  Effect.map(DateTime.now, (now) => ({
+}) {
+  const now = yield* DateTime.now;
+  const processStartedAt = yield* readProcessStartedAt(process.pid);
+  return {
     version: 1,
     pid: process.pid,
+    ...(processStartedAt === undefined ? {} : { processStartedAt }),
     ...(input.config.host ? { host: input.config.host } : {}),
     ...(input.config.privateNetworkOnly ? { privateNetworkOnly: true } : {}),
     port: input.port,
@@ -91,7 +97,8 @@ export const makePersistedServerRuntimeState = (input: {
     serverVersion: packageJson.version,
     ...(input.buildInfo === undefined ? {} : { buildInfo: input.buildInfo }),
     ...(input.managedPolicy === undefined ? {} : { managedPolicy: input.managedPolicy }),
-  }));
+  } satisfies PersistedServerRuntimeState;
+});
 
 export const persistServerRuntimeState = (input: {
   readonly path: string;
@@ -191,7 +198,6 @@ export const readPersistedServerRuntimeState = Effect.fn(
   }),
 );
 
-/** A lock-aware record needs both a live PID and a held ownership lock. */
 export const readLiveServerRuntimeState = Effect.fn(
   "serverRuntimeState.readLiveServerRuntimeState",
 )(function* (path: string) {
@@ -201,6 +207,9 @@ export const readLiveServerRuntimeState = Effect.fn(
   const live =
     state.ownerId === undefined
       ? yield* legacyOwnerIsLive(state).pipe(Effect.provide(ProcessRunner.layer))
-      : isProcessAlive(state.pid) && isServerOwnershipHeld(path);
+      : isProcessAlive(state.pid) &&
+        isServerOwnershipHeld(path) &&
+        (state.processStartedAt === undefined ||
+          (yield* readProcessStartedAt(state.pid)) === state.processStartedAt);
   return live ? record : Option.none<PersistedServerRuntimeState>();
 });

@@ -55,7 +55,7 @@ export class RunningServerControlSocketError extends Schema.TaggedError<RunningS
 ) {
   override readonly [Runtime.errorReported] = false;
   override get message(): string {
-    return "The running server has no usable owner-private Unix control socket. Restart Hobotnica with an up-to-date server and a shorter, owner-private state directory, then retry.";
+    return "The running server has no usable owner-private Unix control socket. Use an HTTPS server origin, or restart Hobotnica with an up-to-date server and a shorter, owner-private state directory.";
   }
 }
 
@@ -72,18 +72,28 @@ export const ownerControlTransport = Effect.fn("RunningServer.ownerControlTransp
     const uid = yield* HostProcess.UserId;
     const validSocket = yield* Effect.gen(function* () {
       const parent = yield* fs.realPath(path.dirname(statePath));
-      if (controlSocketPath !== path.join(parent, "local-control.sock")) return false;
+      if (uid === undefined || controlSocketPath !== path.join(parent, "local-control.sock")) {
+        return false;
+      }
       yield* assertNotStockT3Home(controlSocketPath);
-      const dir = yield* fs.lstat(parent);
+      const ancestry = [parent];
+      for (let dir = parent; path.dirname(dir) !== dir; dir = path.dirname(dir)) {
+        ancestry.unshift(path.dirname(dir));
+      }
+      for (const ancestor of ancestry) {
+        const dir = yield* fs.lstat(ancestor);
+        if (
+          dir.type !== "Directory" ||
+          !(Option.contains(dir.uid, 0) || Option.contains(dir.uid, uid)) ||
+          ((dir.mode & 0o022) !== 0 && (dir.mode & 0o1000) === 0) ||
+          (ancestor === parent && (!Option.contains(dir.uid, uid) || (dir.mode & 0o077) !== 0))
+        ) {
+          return false;
+        }
+      }
       const socket = yield* fs.lstat(controlSocketPath);
       return (
-        uid !== undefined &&
-        dir.type === "Directory" &&
-        Option.contains(dir.uid, uid) &&
-        (dir.mode & 0o077) === 0 &&
-        socket.type === "Socket" &&
-        Option.contains(socket.uid, uid) &&
-        (socket.mode & 0o077) === 0
+        socket.type === "Socket" && Option.contains(socket.uid, uid) && (socket.mode & 0o077) === 0
       );
     }).pipe(Effect.orElseSucceed(() => false));
     if (!validSocket) {
@@ -105,7 +115,7 @@ export const ownerControlTransport = Effect.fn("RunningServer.ownerControlTransp
   }
 
   const protocol = URL.parse(state.origin)?.protocol;
-  if (protocol !== "https:" && !(platform === "win32" && protocol === "http:")) {
+  if (protocol !== "https:") {
     return yield* new RunningServerControlSocketError({ cause: "No private transport" });
   }
   const fetchVerified: typeof globalThis.fetch = (input, init) =>

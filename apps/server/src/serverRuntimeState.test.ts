@@ -79,26 +79,55 @@ describe("server ownership", () => {
     }).pipe(Effect.provide(layerOwnership)),
   );
 
-  it.effect("requires a live ownership lock for a modern runtime record despite a live PID", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-live-owner-" });
-      const statePath = path.join(root, "server-runtime.json");
-      const state = { ...(yield* makeState), ownerId: "unrelated-process" };
-      yield* ServerRuntimeState.persistServerRuntimeState({ path: statePath, state });
-      assert.isTrue(Option.isNone(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)));
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* ServerOwnership.holdServerOwnershipLock(statePath);
-          assert.deepEqual(
-            Option.getOrThrow(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)),
-            state,
+  it.effect(
+    "requires a live ownership lock and matching process start for a modern runtime record",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-live-owner-" });
+        const statePath = path.join(root, "server-runtime.json");
+        const procFs: FileSystem.FileSystem = {
+          ...fs,
+          readFileString: (file) => {
+            if (file === `/proc/${process.pid}/stat`) {
+              return Effect.succeed(`${process.pid} (test) S ${"0 ".repeat(18)}12345 0`);
+            }
+            if (file === "/proc/sys/kernel/random/boot_id") return Effect.succeed("test-boot\n");
+            return fs.readFileString(file);
+          },
+        };
+        yield* Effect.gen(function* () {
+          const state = { ...(yield* makeState), ownerId: "unrelated-process" };
+          assert.equal(state.processStartedAt, "test-boot:12345");
+          yield* ServerRuntimeState.persistServerRuntimeState({ path: statePath, state });
+          assert.isTrue(
+            Option.isNone(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)),
           );
-        }),
-      );
-      assert.isTrue(Option.isNone(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)));
-    }).pipe(Effect.provide(layerOwnership)),
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* ServerOwnership.holdServerOwnershipLock(statePath);
+              assert.deepEqual(
+                Option.getOrThrow(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)),
+                state,
+              );
+              yield* ServerRuntimeState.persistServerRuntimeState({
+                path: statePath,
+                state: { ...state, processStartedAt: "test-boot:12344" },
+              });
+              assert.isTrue(
+                Option.isNone(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)),
+              );
+            }),
+          );
+          assert.isTrue(
+            Option.isNone(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)),
+          );
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, procFs),
+          Effect.provideService(HostProcess.Platform, "linux"),
+        );
+      }).pipe(Effect.provide(layerOwnership)),
   );
 
   it.effect("rejects locking stock ~/.t3 before creating directories or lock files", () =>

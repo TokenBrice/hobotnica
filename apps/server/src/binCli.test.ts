@@ -137,6 +137,12 @@ it.live("keeps migration warnings out of JSON thread output", () =>
       },
       { concurrency: "unbounded" },
     );
+    if (platform === "win32") {
+      assert.notStrictEqual(Number(exitCode), 0);
+      assert.include(stderr, "no usable owner-private Unix control socket");
+      assert.deepEqual(requests, []);
+      return;
+    }
     assert.strictEqual(Number(exitCode), 0, stderr);
     assert.deepStrictEqual(JSON.parse(stdout), []);
     assert.isAtLeast(requests.length, 3);

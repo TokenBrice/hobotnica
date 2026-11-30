@@ -1,6 +1,7 @@
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as ProcessRunner from "./processRunner.ts";
 import { windowsPowerShellPath } from "@hobotnica/shared/windowsSystem";
@@ -47,6 +48,22 @@ export const isProcessAlive = (pid: number): boolean => {
     return error instanceof Error && "code" in error && error.code === "EPERM";
   }
 };
+
+export const readProcessStartedAt = Effect.fn("legacyServerOwner.readProcessStartedAt")(
+  function* (pid: number) {
+    if ((yield* HostProcess.Platform) !== "linux" || !Number.isSafeInteger(pid) || pid <= 0) {
+      return undefined;
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const stat = yield* fs.readFileString(`/proc/${pid}/stat`);
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const ticks = fields[19];
+    if (fields[0] === "Z" || ticks === undefined || !/^\d+$/u.test(ticks)) return undefined;
+    const bootId = (yield* fs.readFileString("/proc/sys/kernel/random/boot_id")).trim();
+    return bootId === "" ? undefined : `${bootId}:${ticks}`;
+  },
+  Effect.orElseSucceed(() => undefined),
+);
 
 // Pre-lock servers publish only runtime state; require start-time proof of PID reuse before treating it as stale.
 export const legacyOwnerIsLive = Effect.fn("legacyOwnerIsLive")(function* (state: {

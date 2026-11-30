@@ -34,6 +34,7 @@ import {
 import { base64UrlEncode, timingSafeEqualStrings } from "../security/utils.ts";
 import { forkParked } from "../serverActivation.ts";
 import { sanitizeExternalText } from "./externalText.ts";
+import { makeVerifiedLoopbackClient } from "./loopbackPeerUid.ts";
 
 export const DEFAULT_CLAUDEVILLE_BASE_URL = "http://127.0.0.1:4000";
 export const CLAUDEVILLE_PROTOCOL_VERSION = "hobotnica-telemetry.v1";
@@ -55,6 +56,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const LEVEL_05_HOOK_PROVIDERS = new Set(["claude", "codex", "antigravity"]);
 const FOCUS_TIMEOUT_MS = 2_000;
 const PUSH_TIMEOUT_MS = 2_000;
+const POST_ACK_MAX_BYTES = 64 * 1024;
 const PORTRAIT_TIMEOUT_MS = 1_500;
 const PORTRAIT_STATUS_FRESH_TTL_MS = 10_000;
 const PORTRAIT_STATUS_MAX_BODY_BYTES = 4_096;
@@ -230,7 +232,9 @@ export class ClaudeVilleBridge extends Context.Service<ClaudeVilleBridge, Claude
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
-const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonObject = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
 
 function byteLength(value: string): number {
   return textEncoder.encode(value).byteLength;
@@ -927,6 +931,11 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     return timingSafeEqualStrings(trimmed, diskToken);
   });
 
+  const warnUnverifiedPeerUid = yield* Effect.cached(
+    Effect.logWarning("ClaudeVille TCP peer UID verification is only available on Linux"),
+  );
+  const scopedHttpClient = HttpClient.withScope(httpClient);
+
   const postJson = Effect.fnUntraced(function* (
     pathname: string,
     payload: unknown,
@@ -946,23 +955,45 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
         }
       }
       const prepared = yield* HttpClientRequest.bodyJson(request, payload);
-      const response = yield* httpClient.execute(prepared);
+      const platform = yield* HostProcess.Platform;
+      if (platform !== "linux") yield* warnUnverifiedPeerUid;
+      const dispatcher =
+        platform === "linux"
+          ? yield* Effect.gen(function* () {
+              const uid = yield* HostProcess.UserId;
+              const signal = yield* Effect.abortSignal;
+              return yield* Effect.acquireRelease(
+                Effect.sync(() => makeVerifiedLoopbackClient(baseUrl, uid, signal)),
+                (client) => Effect.promise(() => client.destroy()),
+              );
+            })
+          : undefined;
+      const init: RequestInit = { redirect: "error" };
+      if (dispatcher !== undefined) {
+        // Node fetch and the installed Undici share the dispatcher protocol.
+        init.dispatcher = dispatcher as unknown as NonNullable<RequestInit["dispatcher"]>;
+      }
+      const response = yield* scopedHttpClient
+        .execute(prepared)
+        .pipe(Effect.provideService(FetchHttpClient.RequestInit, init));
       // Reject every redirect status explicitly in addition to FetchHttpClient redirect:"error".
       if (response.status >= 300 && response.status < 400) {
         return null;
       }
-      const body = yield* response.json.pipe(
-        Effect.map((parsed) =>
-          typeof parsed === "object" && parsed !== null
-            ? (parsed as Record<string, unknown>)
-            : null,
-        ),
-        Effect.orElseSucceed(() => null),
+      if (Number(response.headers["content-length"]) > POST_ACK_MAX_BYTES) return null;
+      const bytes = yield* readBoundedBytes(response.stream, POST_ACK_MAX_BYTES).pipe(
+        Effect.orElseSucceed(() => undefined),
       );
+      if (bytes === null) return null;
+      const body =
+        bytes === undefined
+          ? null
+          : yield* decodeJsonObject(textDecoder.decode(bytes)).pipe(
+              Effect.orElseSucceed(() => null),
+            );
       return { status: response.status, json: body };
     }).pipe(
-      // Block HTTP redirects so bridge tokens and payloads can never leave loopback.
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.scoped,
       // Timeout covers both the HTTP roundtrip and full response body read.
       Effect.timeoutOption(Duration.millis(timeoutMs)),
       Effect.map((result) => (Option.isSome(result) ? result.value : null)),
@@ -997,12 +1028,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
       if (bytes === null) {
         return { status: response.status, json: null };
       }
-      const body = yield* decodeUnknownJson(textDecoder.decode(bytes)).pipe(
-        Effect.map((parsed) =>
-          typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>)
-            : null,
-        ),
+      const body = yield* decodeJsonObject(textDecoder.decode(bytes)).pipe(
         Effect.orElseSucceed(() => null),
       );
       return { status: response.status, json: body };
@@ -1016,7 +1042,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     );
   });
 
-  // Shared across bounded portrait status and PNG fetches.
+  // Shared across POST acknowledgements and portrait reads.
   const readBoundedBytes = Effect.fnUntraced(function* (
     stream: Stream.Stream<Uint8Array, HttpClientError.HttpClientError>,
     maxBytes: number,
@@ -1036,7 +1062,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
       }),
       Stream.runDrain,
     );
-    if (exceeded || totalBytes === 0) return null;
+    if (exceeded) return null;
     if (chunks.length === 1) return chunks[0]!;
     const merged = new Uint8Array(totalBytes);
     let offset = 0;

@@ -494,7 +494,11 @@ fn with_fresh_nonce(target: &Url, nonce: &str) -> Option<Url> {
         return None;
     }
     let mut launch = target.clone();
-    launch.set_fragment(Some(&format!("nonce={nonce}")));
+    let fragment = target.fragment().map_or_else(
+        || format!("nonce={nonce}"),
+        |fragment| format!("nonce={nonce}&{fragment}"),
+    );
+    launch.set_fragment(Some(&fragment));
     Some(launch)
 }
 
@@ -505,7 +509,17 @@ pub fn url_origin_root(url: &Url) -> Url {
 fn sanitize_launch_target(mut url: Url) -> Url {
     let _ = url.set_username("");
     let _ = url.set_password(None);
-    url.set_fragment(None);
+    if let Some(fragment) = url.fragment() {
+        let fragment = fragment
+            .split('&')
+            .filter(|part| {
+                !url::form_urlencoded::parse(part.as_bytes())
+                    .any(|(key, _)| key == "nonce" || key == "token")
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        url.set_fragment((!fragment.is_empty()).then_some(fragment.as_str()));
+    }
     let query: Vec<_> = url
         .query_pairs()
         .filter(|(key, _)| key != "nonce" && key != "token")
@@ -895,7 +909,17 @@ require('node:https').get(process.argv[1], { agent: false, rejectUnauthorized: t
         env: &EnvSnapshot,
         runtime: Option<&LocalRuntime>,
         supplied: Option<&Url>,
+        ready: bool,
     ) -> Option<Url> {
+        if !ready {
+            return None;
+        }
+        if self.base_url.scheme() == "https"
+            && is_loopback_host(&self.base_url)
+            && runtime.is_none()
+        {
+            return Some(self.base_url.clone());
+        }
         if !self.requires_local_auth(env) {
             return Some(supplied.unwrap_or(&self.base_url).clone());
         }
@@ -942,13 +966,19 @@ require('node:https').get(process.argv[1], { agent: false, rejectUnauthorized: t
         if !matches_socket_peer(&stream, record.pid, uid) {
             return None;
         }
-        if let Some(url) = supplied {
+        // In dev the recorded Vite origin is the browser entry point.
+        let advertised = Url::parse(record.dev_url.as_deref().unwrap_or(&record.origin)).ok()?;
+        let mut target = url_origin_root(&advertised);
+        target.set_path(self.base_url.path());
+        target.set_query(self.base_url.query());
+        target.set_fragment(self.base_url.fragment());
+        if let Some(url) = supplied.filter(|url| url.origin() == target.origin()) {
             return Some(url.clone());
         }
         let token = state_dir.join("secrets/owner-token.bin");
         reject_stock_t3_path("owner token", &token, &self.stock_homes).ok()?;
         let nonce = request_launch_nonce(stream, record.port, &read_token(&token)?)?;
-        with_fresh_nonce(&self.base_url, &nonce)
+        with_fresh_nonce(&target, &nonce)
     }
 
     pub fn from_snapshot(env: &EnvSnapshot) -> Result<Self, String> {
@@ -1344,7 +1374,9 @@ mod tests {
             fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
 
             assert_eq!(
-                cfg.verified_launch(&env, None, None).unwrap().as_str(),
+                cfg.verified_launch(&env, None, None, true)
+                    .unwrap()
+                    .as_str(),
                 format!("{scheme}://example.invalid/thread/123?foo=1")
             );
             assert_eq!(
@@ -1417,7 +1449,7 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn write_runtime(state: &Path, socket: &Path, pid: u32, dev_url: &str) {
+    fn write_runtime(state: &Path, socket: &Path, pid: u32, port: u16, dev_url: Option<&str>) {
         fs::write(
             state.join("server-runtime.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -1425,8 +1457,8 @@ mod tests {
                 "pid": pid,
                 "startedAt": "2026-11-30T15:00:00Z",
                 "ownerId": "current-owner",
-                "origin": "http://127.0.0.1:13873",
-                "port": 13873,
+                "origin": format!("http://127.0.0.1:{port}"),
+                "port": port,
                 "devUrl": dev_url,
                 "controlSocketPath": socket
             }))
@@ -1438,17 +1470,34 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn verifies_private_unix_peer_before_minting_with_the_dev_token() {
+        check_socket_launch(
+            "http://127.0.0.1:5833",
+            13873,
+            Some("http://localhost:5833"),
+            "http://localhost:5833",
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hands_nonce_to_the_exact_runtime_origin_even_with_an_ipv6_base_url() {
+        check_socket_launch("http://[::1]:3873", 3873, None, "http://127.0.0.1:3873");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_socket_launch(base: &str, port: u16, dev_url: Option<&str>, expected: &str) {
         use std::io::{BufRead, BufReader};
         use std::os::unix::net::UnixListener;
 
-        let (home, env, config, state) = socket_fixture("ctl");
+        let (home, env, mut config, state) = socket_fixture(&format!("ctl-{port}"));
+        config.base_url = Url::parse(&format!("{base}/thread/123?foo=1#section")).unwrap();
         let token = state.join("secrets/owner-token.bin");
         fs::write(&token, [255u8; 32]).unwrap();
         fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
         let socket = state.join("local-control.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-        write_runtime(&state, &socket, std::process::id(), "http://localhost:5833");
+        write_runtime(&state, &socket, std::process::id(), port, dev_url);
 
         let nonce = "a".repeat(43);
         let body = serde_json::json!({ "nonce": nonce }).to_string();
@@ -1465,7 +1514,7 @@ mod tests {
                 headers.push(line);
             }
             assert_eq!(headers[0], "POST /api/auth/launch-nonce HTTP/1.0\r\n");
-            assert_eq!(headers[1], "Host: 127.0.0.1:13873\r\n");
+            assert_eq!(headers[1], format!("Host: 127.0.0.1:{port}\r\n"));
             assert_eq!(
                 headers[2],
                 format!("Authorization: Bearer {}8\r\n", "_".repeat(42))
@@ -1480,10 +1529,46 @@ mod tests {
 
         let runtime = config.server_runtime().unwrap();
         assert_eq!(
-            config.verified_launch(&env, Some(&runtime), None),
-            with_fresh_nonce(&config.base_url, &nonce)
+            config
+                .verified_launch(&env, Some(&runtime), None, true)
+                .unwrap()
+                .as_str(),
+            format!("{expected}/thread/123?foo=1#nonce={nonce}&section")
         );
         server.join().unwrap();
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ready_https_proxy_without_an_associated_runtime_uses_browser_authentication() {
+        let (home, mut env, mut config, state) = socket_fixture("tls");
+        config.base_url = Url::parse("https://localhost:7443").unwrap();
+        write_runtime(
+            &state,
+            &state.join("local-control.sock"),
+            std::process::id(),
+            3873,
+            None,
+        );
+        let token = state.join("secrets/owner-token.bin");
+        let nonce = with_fresh_nonce(&config.base_url, &"a".repeat(43)).unwrap();
+        let probe = home.join("probe");
+        env.hobotnica_node_bin = Some(probe.to_string_lossy().into_owned());
+        fs::write(&probe, "#!/bin/sh\n[ \"$3\" = 'https://localhost:7443/' ] && [ \"$4\" = local ] && printf ready\n").unwrap();
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let runtime = config.server_runtime();
+        assert!(runtime.is_none());
+        assert!(config
+            .verified_launch(&env, runtime.as_ref(), Some(&nonce), false)
+            .is_none());
+        let ready = config.is_server_ready(&env, Duration::from_secs(1));
+        assert_eq!(
+            config.verified_launch(&env, runtime.as_ref(), Some(&nonce), ready),
+            Some(config.base_url.clone())
+        );
+        assert!(!token.exists());
         fs::remove_dir_all(home).unwrap();
     }
 
@@ -1495,16 +1580,16 @@ mod tests {
         let (home, mut env, config, state) = socket_fixture("bad-ctl");
         let socket = state.join("local-control.sock");
         let pid = std::process::id();
-        let correct_url = "http://localhost:5833";
+        let correct_url = Some("http://localhost:5833");
 
         assert!(config.server_runtime().is_none());
-        assert!(config.verified_launch(&env, None, None).is_none());
-        write_runtime(&state, &socket, pid, "http://localhost:9000");
+        assert!(config.verified_launch(&env, None, None, true).is_none());
+        write_runtime(&state, &socket, pid, 13873, Some("http://localhost:9000"));
         assert!(config.server_runtime().is_none());
-        write_runtime(&state, &socket, u32::MAX, correct_url);
+        write_runtime(&state, &socket, u32::MAX, 13873, correct_url);
         assert!(config.server_runtime().is_none());
 
-        write_runtime(&state, &socket, pid, correct_url);
+        write_runtime(&state, &socket, pid, 13873, correct_url);
         let runtime = config.server_runtime().unwrap();
         let no_read = |_: &Path| panic!("owner token read before server verification");
         assert!(config.socket_launch(&runtime, None, no_read).is_none());
@@ -1524,6 +1609,7 @@ mod tests {
             &state,
             &socket,
             unsafe { libc::getppid() } as u32,
+            13873,
             correct_url,
         );
         let wrong_peer = config.server_runtime().unwrap();
@@ -1532,11 +1618,13 @@ mod tests {
         assert_eq!(rejected.read(&mut [0u8; 1]).unwrap(), 0);
         drop(listener);
         assert!(config.socket_launch(&runtime, None, no_read).is_none());
-        assert!(config.verified_launch(&env, Some(&runtime), None).is_none());
+        assert!(config
+            .verified_launch(&env, Some(&runtime), None, true)
+            .is_none());
 
         env.no_mint = Some("1".into());
         assert_eq!(
-            config.verified_launch(&env, None, None),
+            config.verified_launch(&env, None, None, true),
             Some(config.base_url.clone())
         );
         fs::remove_dir_all(home).unwrap();

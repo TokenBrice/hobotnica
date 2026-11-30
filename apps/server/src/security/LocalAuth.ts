@@ -179,6 +179,7 @@ export const make = Effect.gen(function* () {
 
   const noncesRef = yield* SynchronizedRef.make<ReadonlyMap<string, number>>(new Map());
   const sessionsPath = path.join(config.secretsDir, "sessions.json");
+  const pendingRevocations = new Set<string>();
   const inspectSessionsFile = Effect.gen(function* () {
     yield* assertNotStockT3Home(sessionsPath);
     const info = yield* fs.lstat(sessionsPath).pipe(
@@ -235,20 +236,44 @@ export const make = Effect.gen(function* () {
             yield* file.sync;
           }),
         );
+        if (Array.from(pendingRevocations).some((hash) => sessions.has(hash))) return false;
         yield* fs.rename(tempPath, sessionsPath);
         yield* syncSessionsDirectory;
+        return true;
       }),
     );
 
-  const loadedSessions = yield* Effect.gen(function* () {
+  const persistSessionUpdate = Effect.fn("LocalAuth.persistSessionUpdate")(function* (
+    sessions: ReadonlyMap<string, StoredSession>,
+  ) {
+    const next = new Map(sessions);
+    while (true) {
+      const covered = [...pendingRevocations];
+      for (const hash of covered) next.delete(hash);
+      if (!(yield* persistSessions(next))) continue;
+      // A revocation can arrive while rename or directory sync is in flight.
+      if (Array.from(pendingRevocations).some((hash) => next.has(hash))) continue;
+      for (const hash of covered) pendingRevocations.delete(hash);
+      return next;
+    }
+  });
+
+  const loadSessions = Effect.gen(function* () {
     const sessions = new Map<string, StoredSession>();
     const info = yield* inspectSessionsFile;
-    if (Option.isNone(info)) return sessions;
+    if (Option.isNone(info)) return { sessions, needsPrune: false };
     if ((info.value.mode & 0o777) !== 0o600 || info.value.size > 64n * 1024n) {
       return yield* new SessionFileError();
     }
     const body = yield* fs.readFileString(sessionsPath);
-    const records = yield* decodePersistedSessions(body);
+    const decoded = yield* decodePersistedSessions(body).pipe(Effect.option);
+    if (Option.isNone(decoded)) {
+      yield* Effect.logWarning(
+        "Could not decode the browser session file. Starting without sessions.",
+      );
+      return { sessions, needsPrune: false };
+    }
+    const records = decoded.value;
     const nowMs = yield* Clock.currentTimeMillis;
     for (const record of records) {
       if (record.expiresAtMs <= nowMs) continue;
@@ -258,33 +283,41 @@ export const make = Effect.gen(function* () {
         invalidated: yield* Deferred.make<void>(),
       });
     }
-    if (sessions.size !== records.length) {
-      yield* persistSessions(sessions).pipe(
-        Effect.catch(() => Effect.logWarning("Could not prune the browser session file.")),
-      );
-    }
-    return sessions;
-  }).pipe(
-    Effect.catch(() =>
-      Effect.logWarning("Could not load the browser session file. Starting without sessions.").pipe(
-        Effect.as(new Map<string, StoredSession>()),
-      ),
-    ),
+    return { sessions, needsPrune: sessions.size !== records.length };
+  });
+  const loaded = yield* loadSessions.pipe(
+    Effect.tapError(() => Effect.logWarning("Could not load the browser session file.")),
+    Effect.option,
   );
-  const sessionsRef = yield* Ref.make<ReadonlyMap<string, StoredSession>>(loadedSessions);
+  let sessionStoreLoadFailed = Option.isNone(loaded);
+  if (Option.isSome(loaded) && loaded.value.needsPrune) {
+    yield* persistSessionUpdate(loaded.value.sessions).pipe(
+      Effect.catch(() => Effect.logWarning("Could not prune the browser session file.")),
+    );
+  }
+  const sessionsRef = yield* Ref.make<ReadonlyMap<string, StoredSession>>(
+    Option.match(loaded, { onNone: () => new Map(), onSome: ({ sessions }) => sessions }),
+  );
   const sessionWrites = yield* Semaphore.make(1);
-  const pendingRevocations = new Set<string>();
-  const persistSessionUpdate = (sessions: ReadonlyMap<string, StoredSession>) =>
-    persistSessions(sessions).pipe(Effect.tap(() => Effect.sync(() => pendingRevocations.clear())));
 
   const publishSessions = Effect.fn("LocalAuth.publishSessions")(function* (
-    current: ReadonlyMap<string, StoredSession>,
-    next: ReadonlyMap<string, StoredSession>,
+    sessions: ReadonlyMap<string, StoredSession>,
   ) {
-    yield* Ref.set(sessionsRef, next);
-    for (const [key, session] of current) {
-      if (!next.has(key)) yield* Deferred.succeed(session.invalidated, undefined);
+    const invalidated = yield* Ref.modify(sessionsRef, (current) => {
+      const next = new Map(sessions);
+      for (const hash of pendingRevocations) next.delete(hash);
+      return [[...current.values()].filter(({ tokenHash }) => !next.has(tokenHash)), next];
+    });
+    for (const session of invalidated) {
+      yield* Deferred.succeed(session.invalidated, undefined);
     }
+  });
+
+  const reloadSessionStore = Effect.gen(function* () {
+    if (!sessionStoreLoadFailed) return;
+    const { sessions } = yield* loadSessions;
+    yield* publishSessions(sessions);
+    sessionStoreLoadFailed = false;
   });
 
   const hashToken = (token: string) =>
@@ -365,6 +398,7 @@ export const make = Effect.gen(function* () {
       const tokenHash = yield* hashToken(sessionToken);
       const invalidated = yield* Deferred.make<void>();
       yield* Effect.gen(function* () {
+        yield* reloadSessionStore;
         const current = yield* Ref.get(sessionsRef);
         const next = new Map(current);
         const writeTimeMs = yield* Clock.currentTimeMillis;
@@ -376,11 +410,12 @@ export const make = Effect.gen(function* () {
           if (oldest !== undefined) next.delete(oldest);
         }
         next.set(tokenHash, { sessionId, tokenHash, expiresAtMs, expiresAt, invalidated });
-        yield* persistSessionUpdate(next).pipe(
-          Effect.catch(() => Effect.die(new Error("Could not persist browser sessions."))),
-        );
-        yield* publishSessions(current, next);
-      }).pipe(Effect.uninterruptible, sessionWrites.withPermits(1));
+        yield* publishSessions(yield* persistSessionUpdate(next));
+      }).pipe(
+        Effect.catch(() => Effect.die(new Error("Could not persist browser sessions."))),
+        Effect.uninterruptible,
+        sessionWrites.withPermits(1),
+      );
 
       return { sessionId, sessionToken, expiresAt };
     },
@@ -392,21 +427,35 @@ export const make = Effect.gen(function* () {
     if (sessionToken.trim().length === 0) return false;
     const tokenHash = yield* hashToken(sessionToken);
     return yield* Effect.gen(function* () {
-      const current = yield* Ref.get(sessionsRef);
-      let next = current;
-      if (current.has(tokenHash)) {
-        const updated = new Map(current);
-        updated.delete(tokenHash);
-        next = updated;
+      const session = yield* Ref.modify<
+        ReadonlyMap<string, StoredSession>,
+        StoredSession | false | undefined
+      >(sessionsRef, (current) => {
+        const session = current.get(tokenHash);
+        if (
+          session === undefined &&
+          !sessionStoreLoadFailed &&
+          !pendingRevocations.has(tokenHash)
+        ) {
+          return [false, current];
+        }
         pendingRevocations.add(tokenHash);
-        yield* publishSessions(current, next);
-      }
-      if (!pendingRevocations.has(tokenHash)) return false;
-      yield* persistSessionUpdate(next).pipe(
+        const next = new Map(current);
+        next.delete(tokenHash);
+        return [session, next];
+      });
+      if (session === false) return false;
+      if (session !== undefined) yield* Deferred.succeed(session.invalidated, undefined);
+      yield* Effect.gen(function* () {
+        if (!pendingRevocations.has(tokenHash)) return;
+        yield* reloadSessionStore;
+        yield* persistSessionUpdate(yield* Ref.get(sessionsRef));
+      }).pipe(
         Effect.mapError((cause) => new LocalAuthSessionRevocationError({ cause })),
+        sessionWrites.withPermits(1),
       );
       return true;
-    }).pipe(Effect.uninterruptible, sessionWrites.withPermits(1));
+    }).pipe(Effect.uninterruptible);
   });
 
   const awaitExpiry = Effect.fn("LocalAuth.awaitExpiry")(function* (expiresAtMs: number) {
@@ -424,7 +473,7 @@ export const make = Effect.gen(function* () {
       if (!current.has(tokenHash)) return;
       const next = new Map(current);
       next.delete(tokenHash);
-      yield* publishSessions(current, next);
+      yield* publishSessions(next);
     },
     Effect.uninterruptible,
     sessionWrites.withPermits(1),

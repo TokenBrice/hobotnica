@@ -38,8 +38,12 @@ systemd's MainPID before submitting a restart.
 
 On Unix, `hobotnica open`, `hobotnica project`, and `hobotnica thread` send local owner
 credentials over the `0600` control socket in the `0700` state directory. The socket shares
-the regular HTTP Host and authentication checks. The Linux desktop verifies the socket peer's
-UID and PID against the runtime record before reading the owner token to mint a launch nonce.
+the regular HTTP Host and authentication checks. The CLI requires root- or user-owned socket
+ancestors, with sticky permissions on any shared writable directory. HTTPS is the only TCP
+transport for CLI owner credentials. The Linux desktop verifies the socket peer's UID and PID
+before reading the owner token, then sends the nonce to the runtime record's exact advertised
+browser origin. A configured loopback HTTPS origin without a matching runtime record uses browser
+authentication once TLS readiness succeeds.
 The desktop checks paths against the lexical and resolved `.t3` directories under both
 `$HOME` and the effective user's account home.
 
@@ -150,6 +154,12 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
 
 ## Personal Linux workstation integrations
 
+- **ClaudeVille authenticated POSTs** on Linux require the reverse established TCP
+  tuple of the connected loopback socket in `/proc/net/tcp` or `/proc/net/tcp6`
+  to belong to Hobotnica's UID before any HTTP bytes are sent. If verification
+  fails, Hobotnica closes the socket. Each table is read asynchronously with a 4 MiB cap.
+  IPv4 verification also works on hosts without `/proc/net/tcp6`. POST acknowledgements are capped at 64 KiB
+  on all platforms.
 - **Wayland presence** is opt-in. The active-window check is read-only.
   Desktop alerts use an argv-only `notify-send -- <summary> <body>` call with
   bounded, control- and bidi-stripped, Pango-escaped text. An already focused

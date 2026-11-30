@@ -286,7 +286,8 @@ impl LaunchRecovery {
                 if monitor {
                     server.observe(
                         ready
-                            && (!recovery.config.requires_local_auth(&recovery.env)
+                            && (https
+                                || !recovery.config.requires_local_auth(&recovery.env)
                                 || boot.is_some()),
                         boot,
                     );
@@ -294,19 +295,18 @@ impl LaunchRecovery {
                 recovery.pending.store(false, Ordering::Release);
                 return;
             }
-            let launch = ready
-                .then(|| {
-                    let mut initial_launch = recovery.initial_launch.lock().unwrap();
-                    if restarted {
-                        initial_launch.take();
-                    }
-                    recovery.config.verified_launch(
-                        &recovery.env,
-                        runtime.as_ref(),
-                        initial_launch.as_ref(),
-                    )
-                })
-                .flatten();
+            let launch = {
+                let mut initial_launch = recovery.initial_launch.lock().unwrap();
+                if restarted {
+                    initial_launch.take();
+                }
+                recovery.config.verified_launch(
+                    &recovery.env,
+                    runtime.as_ref(),
+                    initial_launch.as_ref(),
+                    ready,
+                )
+            };
             if monitor {
                 server.observe(launch.is_some(), boot);
             }
@@ -339,10 +339,19 @@ impl LaunchRecovery {
                                         .find(|(key, _)| key == "resume")
                                         .and_then(|(_, value)| Url::parse(&value).ok())
                                 });
-                            let mut target = recovery_target(
-                                &main_recovery.config.base_url,
-                                resume.as_ref().or(current.as_ref()),
+                            let current_route = resume.as_ref().or(current.as_ref());
+                            let route = recovery_target(
+                                if current_route.is_some_and(|url| url.origin() == launch.origin()) {
+                                    &launch
+                                } else {
+                                    &main_recovery.config.base_url
+                                },
+                                current_route,
                             );
+                            let mut target = url_origin_root(&launch);
+                            target.set_path(route.path());
+                            target.set_query(route.query());
+                            target.set_fragment(route.fragment());
                             #[cfg(target_os = "linux")]
                             if let Some(path) = replacement {
                                 *main_recovery.replacement.lock().unwrap() =
@@ -1068,7 +1077,7 @@ mod tests {
             assert!(config.initial_launch_url.is_some());
             discard_resume_nonce(&mut config, Some(std::ffi::OsStr::new(RESUME_ARG)));
             assert!(config.initial_launch_url.is_none());
-            assert!(config.verified_launch(&env, None, None).is_none());
+            assert!(config.verified_launch(&env, None, None, false).is_none());
             fs::remove_dir_all(home).unwrap();
         }
 

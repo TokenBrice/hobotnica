@@ -34,11 +34,30 @@ import {
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
 import { openCommand } from "./open.ts";
+import { serverClient } from "./runningServer.ts";
 
 class OpenTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.auth) {}
 
 describe("hobotnica open", () => {
-  it.live(
+  const refuseBeforeReadingToken = Layer.mock(ServerSecretStore.ServerSecretStore)({
+    getOrCreateRandom: () => Effect.die("Owner token was read for an untrusted transport"),
+  });
+
+  it.effect("refuses plain HTTP on Windows before reading the owner token", () =>
+    Effect.gen(function* () {
+      const state = yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3873,
+      });
+      const refusal = yield* serverClient(state, "server-runtime.json").pipe(Effect.flip);
+      expect(refusal._tag).toBe("RunningServerControlSocketError");
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "win32"),
+      Effect.provide(Layer.merge(NodeServices.layer, refuseBeforeReadingToken)),
+    ),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "reads the 0600 owner token, mints a fresh launch URL via POST /api/auth/launch-nonce, and prints or launches it",
     () =>
       Effect.scoped(
@@ -124,6 +143,15 @@ describe("hobotnica open", () => {
             yield* fs.chmod(controlSocketPath, 0o660);
             expect((yield* attempt)._tag).toBe("RunningServerControlSocketError");
             yield* fs.chmod(controlSocketPath, 0o600);
+
+            const ancestor = path.dirname(stateDir);
+            yield* fs.chmod(ancestor, 0o777);
+            const refusal = yield* serverClient({ ...state, controlSocketPath }, statePath).pipe(
+              Effect.provide(refuseBeforeReadingToken),
+              Effect.flip,
+              Effect.ensuring(fs.chmod(ancestor, 0o700).pipe(Effect.orDie)),
+            );
+            expect(refusal._tag).toBe("RunningServerControlSocketError");
           }
 
           // 1. `--print` prints only the fresh `#nonce=...` launch URL without launching a browser.

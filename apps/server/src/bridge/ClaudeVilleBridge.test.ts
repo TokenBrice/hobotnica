@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - verifies 0600 file permissions and real loopback HTTP redirect/timeout behavior.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -89,9 +90,11 @@ function makeEntry(
 
 function listenLoopback(
   handler: NodeHttp.RequestListener,
+  onConnection?: (socket: NodeNet.Socket) => void,
 ): Promise<{ readonly url: string; readonly close: () => Promise<void> }> {
   return new Promise((resolve, reject) => {
     const server = NodeHttp.createServer(handler);
+    if (onConnection !== undefined) server.on("connection", onConnection);
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
@@ -458,6 +461,71 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
       ),
   );
 
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "sends zero HTTP bytes when asynchronous verification rejects the connected TCP peer",
+    () =>
+      Effect.gen(function* () {
+        const uid = yield* HostProcess.UserId;
+        assert.isDefined(uid);
+        if (uid === undefined) return;
+        const rejectedSocketBytes = Promise.withResolvers<number>();
+        let observeRejectedSocket = false;
+        const requests: Array<{ authorization: string | undefined; body: string }> = [];
+        const server = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            listenLoopback(
+              (request, response) => {
+                request.setEncoding("utf8");
+                let body = "";
+                request.on("data", (chunk: string) => {
+                  body += chunk;
+                });
+                request.on("end", () => {
+                  requests.push({ authorization: request.headers.authorization, body });
+                  response.end(JSON.stringify({ focused: true }));
+                });
+              },
+              (socket) => {
+                if (observeRejectedSocket) {
+                  socket.once("close", () => rejectedSocketBytes.resolve(socket.bytesRead));
+                }
+              },
+            ),
+          ),
+          (server) => Effect.promise(() => server.close()),
+        );
+        const bridge = yield* ClaudeVilleBridge.make({ baseUrl: server.url, pushEnabled: false });
+        const input = { threadId: ThreadId.make("test-thread") };
+        assert.deepEqual(yield* bridge.focus(input), { ok: true, status: "focused" });
+        assert.deepEqual(requests, [
+          {
+            authorization: `Bearer ${NodeFS.readFileSync(bridge.tokenPath, "utf8").trim()}`,
+            body: JSON.stringify({ sessionId: input.threadId, threadId: input.threadId }),
+          },
+        ]);
+
+        observeRejectedSocket = true;
+        const rejected = yield* bridge
+          .focus(input)
+          .pipe(Effect.provideService(HostProcess.UserId, uid + 1));
+        assert.equal(rejected.status, "unreachable");
+        assert.equal(yield* Effect.promise(() => rejectedSocketBytes.promise), 0);
+        assert.lengthOf(requests, 1);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            FetchHttpClient.layer,
+            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-peer-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
+      ),
+  );
+
   it.effect(
     "creates a 0600 bridge token file, handles focus responses, targets most recently focused window, and protects POST /api/cockpit/focus",
     () =>
@@ -470,6 +538,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
         }> = [];
         let focusStatus = 200;
         let focusResponseBody: Record<string, unknown> | null = null;
+        let focusResponse: Response | undefined;
         let focusFailNetwork = false;
 
         const mockHttpClient = HttpClient.make((request) =>
@@ -490,10 +559,11 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
             });
             return HttpClientResponse.fromWeb(
               request,
-              new Response(JSON.stringify(focusResponseBody ?? { ok: focusStatus === 200 }), {
-                status: focusStatus,
-                headers: { "content-type": "application/json" },
-              }),
+              focusResponse ??
+                new Response(JSON.stringify(focusResponseBody ?? { ok: focusStatus === 200 }), {
+                  status: focusStatus,
+                  headers: { "content-type": "application/json" },
+                }),
             );
           }),
         );
@@ -571,6 +641,40 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           detail: "No ClaudeVille window is connected.",
         });
         focusResponseBody = null;
+
+        for (const contentLength of [undefined, "65537"]) {
+          let pulls = 0;
+          let cancelled = false;
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                pulls += 1;
+                if (pulls === 1) controller.enqueue(new Uint8Array(65_536));
+                else if (pulls === 2) controller.enqueue(new Uint8Array(1));
+                else controller.close();
+              },
+              cancel() {
+                cancelled = true;
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          focusResponse = new Response(body, {
+            headers: contentLength === undefined ? {} : { "content-length": contentLength },
+          });
+          assert.equal(
+            (yield* bridge.focus({ threadId: ThreadId.make("t-1") })).status,
+            "unreachable",
+          );
+          assert.equal(pulls, contentLength === undefined ? 2 : 0);
+          if (contentLength === undefined) assert.isTrue(cancelled);
+        }
+        focusResponse = new Response(null, { status: 204 });
+        assert.deepEqual(yield* bridge.focus({ threadId: ThreadId.make("t-1") }), {
+          ok: true,
+          status: "focused",
+        });
+        focusResponse = undefined;
 
         focusStatus = 307;
         const redirectRes = yield* bridge.focus({ threadId: ThreadId.make("t-1") });

@@ -203,6 +203,155 @@ describe("LocalAuth", () => {
   );
 
   it.effect(
+    "retries logout after a startup read failure and clears the cookie only after durable revocation",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-auth-load-error-" });
+        const sessionsPath = NodePath.join(baseDir, "userdata", "secrets", "sessions.json");
+        const restart = () => LocalAuth.LocalAuth.pipe(Effect.provide(makeAuthTestLayer(baseDir)));
+        const initial = yield* restart();
+        const revoked = yield* initial.createSession();
+        const retained = yield* initial.createSession();
+        const before = yield* fs.readFileString(sessionsPath);
+        let readFails = true;
+        let failedReads = 0;
+        yield* Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          if (!NetAddress.isInetAddress(server.address)) throw new Error("Expected TCP server");
+          const origin = `http://127.0.0.1:${server.address.port}`;
+          const http = yield* HttpClient.HttpClient;
+          const auth = yield* LocalAuth.LocalAuth;
+          const { sessionCookieName: name } = yield* auth.getDescriptor();
+          const headers = { origin, cookie: `${name}=${revoked.sessionToken}` };
+          const logout = () => http.del("/api/auth/session", { headers });
+          expect(failedReads).toBe(1);
+
+          const failed = yield* logout();
+          expect(failed.status).toBe(500);
+          expect(failed.headers["set-cookie"]).toBeUndefined();
+          expect(failedReads).toBe(2);
+          expect((yield* http.get("/api/projects", { headers })).status).toBe(401);
+          expect(yield* fs.readFileString(sessionsPath)).toBe(before);
+
+          readFails = false;
+          const recovered = yield* logout();
+          expect(recovered.status).toBe(200);
+          expect(recovered.headers["set-cookie"]).toContain(`${name}=;`);
+          expect(recovered.headers["set-cookie"]).toMatch(/Max-Age=0/i);
+        }).pipe(
+          Effect.provide(
+            makeServedHttpLayer(baseDir, {
+              ...fs,
+              readFileString: (file, encoding) =>
+                file === sessionsPath && readFails
+                  ? Effect.sync(() => {
+                      failedReads += 1;
+                    }).pipe(
+                      Effect.andThen(
+                        Effect.fail(
+                          PlatformError.systemError({
+                            _tag: "Unknown",
+                            module: "FileSystem",
+                            method: "readFileString",
+                          }),
+                        ),
+                      ),
+                    )
+                  : fs.readFileString(file, encoding),
+            }),
+          ),
+        );
+
+        const reloaded = yield* restart();
+        const { sessionCookieName: name } = yield* reloaded.getDescriptor();
+        for (const [session, authenticated] of [
+          [revoked, false],
+          [retained, true],
+        ] as const) {
+          const request = HttpServerRequest.fromWeb(
+            new Request("http://127.0.0.1/api/auth/session", {
+              headers: { cookie: `${name}=${session.sessionToken}` },
+            }),
+          );
+          expect((yield* reloaded.getSessionState(request)).authenticated).toBe(authenticated);
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
+  );
+
+  it.effect(
+    "invalidates a session while a login is blocked in fsync and excludes it from the login snapshot",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "hobotnica-auth-stalled-login-",
+        });
+        const syncing = yield* Deferred.make<void>();
+        const releaseSync = yield* Deferred.make<void>();
+        const committed: string[] = [];
+        let blockLogin = false;
+        const localAuth = yield* LocalAuth.LocalAuth.pipe(
+          Effect.provide(
+            makeAuthTestLayer(baseDir, {
+              ...fs,
+              open: (path, options) =>
+                fs.open(path, options).pipe(
+                  Effect.map((file) =>
+                    blockLogin && options?.flag === "wx"
+                      ? Object.defineProperty(file, "sync", {
+                          value: Deferred.succeed(syncing, undefined).pipe(
+                            Effect.andThen(Deferred.await(releaseSync)),
+                            Effect.andThen(file.sync),
+                          ),
+                        })
+                      : file,
+                  ),
+                ),
+              rename: (from, to) =>
+                fs.readFileString(from).pipe(
+                  Effect.tap((body) =>
+                    Effect.sync(() => {
+                      committed.push(body);
+                    }),
+                  ),
+                  Effect.andThen(fs.rename(from, to)),
+                ),
+            }),
+          ),
+        );
+        const revoked = yield* localAuth.createSession();
+        const { sessionCookieName: name } = yield* localAuth.getDescriptor();
+        const request = HttpServerRequest.fromWeb(
+          new Request("http://127.0.0.1/api/auth/session", {
+            headers: { cookie: `${name}=${revoked.sessionToken}` },
+          }),
+        );
+        const session = yield* localAuth.authenticateHttp(request);
+        const watcher = yield* Effect.forkChild(localAuth.awaitSessionInvalidation(session), {
+          startImmediately: true,
+        });
+        blockLogin = true;
+        yield* Effect.gen(function* () {
+          const login = yield* Effect.forkChild(localAuth.createSession());
+          yield* Deferred.await(syncing);
+          const logout = yield* Effect.forkChild(
+            localAuth.revokeSessionToken(revoked.sessionToken),
+          );
+          yield* Fiber.join(watcher);
+          expect((yield* localAuth.getSessionState(request)).authenticated).toBe(false);
+          expect(login.pollUnsafe()).toBeUndefined();
+          yield* Deferred.succeed(releaseSync, undefined);
+          yield* Fiber.join(login);
+          expect(yield* Fiber.join(logout)).toBe(true);
+          expect((yield* localAuth.getSessionState(request)).authenticated).toBe(false);
+          expect(committed.length).toBeGreaterThan(1);
+          for (const body of committed.slice(1)) expect(body).not.toContain(revoked.sessionId);
+        }).pipe(Effect.ensuring(Deferred.succeed(releaseSync, undefined)));
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
+  );
+
+  it.effect(
     "persists a durable owner token in secrets/ with 0600 permissions and never in process.env",
     () =>
       Effect.scoped(
