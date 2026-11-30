@@ -9,7 +9,7 @@ vp run --filter hobotnica build
 vp run desktop:build
 ```
 
-The first command creates `apps/server/dist/bin.mjs` and bundles the cockpit UI under `apps/server/dist/client/`. The second builds the native Linux/Wayland Tauri v2 shell at `apps/desktop/target/release/hobotnica-desktop` (optional: if omitted, `hobotnica-open` falls back to Chrome `--app`).
+The first command creates `apps/server/dist/bin.mjs` and bundles the cockpit UI under `apps/server/dist/client/`. The second builds the native Linux/Wayland Tauri v2 shell and the headless `hobotnica-focus-peer` helper under `apps/desktop/target/release/`. The launcher falls back to Chrome `--app` when the shell is unavailable.
 
 ## 2. Preview with `--dry-run`
 
@@ -32,7 +32,7 @@ This installs:
 - `~/.local/share/icons/hicolor/scalable/apps/hobotnica.svg`
 - `~/.local/bin/hobotnica`
 - `~/.local/bin/hobotnica-open`
-- `~/.local/bin/hobotnica-desktop` (when `apps/desktop/target/release/hobotnica-desktop` is built)
+- `~/.local/bin/hobotnica-desktop` and `~/.local/bin/hobotnica-focus-peer` (when built)
 
 The service and desktop entries follow `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. The icon follows `XDG_DATA_HOME`. Pass `--no-enable` to install files without reloading or restarting the service.
 
@@ -54,6 +54,10 @@ Launch the Hobotnica cockpit window:
 
 - **`desktop` (default when `hobotnica-desktop` is built):** launches the native Wayland Tauri v2 shell (`class: hobotnica-desktop`) with an isolated WebKitGTK profile (`~/.local/share/hobotnica/desktop-webview`), persistent `HttpOnly` cookies, single-instance focus, and automatic `#nonce=` minting via `hobotnica open --print`.
 - **`chrome` (automatic fallback, or forced with `HOBOTNICA_LAUNCHER=chrome`):** launches Chromium with a dedicated user data dir (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica`. The portless class `chrome-127.0.0.1__-Hobotnica` can apply to app windows on any loopback port. The launcher also requests a fresh single-use `#nonce=` launch URL via `hobotnica open --print` (falling back to `http://127.0.0.1:3873` if already signed in).
+
+`hobotnica-open --thread <id>` opens a specific thread. `hobotnica focus <id>`
+(or `hobotnica thread open <id>`) first asks a visible local Cockpit to focus it.
+If no eligible window receives the request, the CLI opens the deep link.
 
 ### Wayland / Ozone platform selection for Chrome fallback (`HOBOTNICA_OZONE_PLATFORM`)
 
@@ -131,7 +135,8 @@ Enable **Wayland presence** in Hobotnica's server settings, or set
 inherits the graphical session's `HYPRLAND_INSTANCE_SIGNATURE` and D-Bus session
 environment. Install `notify-send` from your distribution's libnotify package and
 run a notification daemon to receive alerts. A focused Hobotnica window suppresses
-the alert. Presence adds no global shortcut.
+the alert. When the daemon and `notify-send` support actions, Open Hobotnica jumps
+to the thread if its request is still pending. Presence adds no global shortcut.
 
 Add `custom/hobotnica` to your Waybar modules. This example uses `jq` to translate
 the presence status class into Waybar's `class` field:
@@ -140,14 +145,17 @@ the presence status class into Waybar's `class` field:
 "custom/hobotnica": {
   "exec": "jq -c '{text, tooltip, class: .statusClass}' \"$XDG_RUNTIME_DIR/hobotnica/status.json\" 2>/dev/null || printf '%s\\n' '{\"text\":\"\",\"class\":\"hidden\"}'",
   "return-type": "json",
-  "interval": 2
+  "interval": 2,
+  "on-click": "hobotnica-open --needs-you"
 }
 ```
 
 The managed service owns the `status.json` symlink. To show a development instance,
-point its Waybar module at that instance's `status-<hash>.json` directly. The status
-contains counts and a drain indicator. It is removed when presence is disabled or
-the server shuts down.
+point its Waybar module at that instance's `status-<hash>.json` and set
+`HOBOTNICA_HOME`, `HOBOTNICA_URL`, and `HOBOTNICA_PORT` for its click command. The status
+contains counts, a drain indicator, and the oldest thread needing attention. The
+launcher resolves the thread from the selected instance at click time. The status
+file is removed when presence is disabled or the server shuts down.
 
 ### Caelestia and GitHobotnica
 

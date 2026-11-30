@@ -405,12 +405,14 @@ describe("Linux production cutover packaging", () => {
         const browserLog = NodePath.join(tempRoot, "browser-launch.txt");
         const stubDesktop = NodePath.join(tempRoot, "stub-hobotnica-desktop");
         const stubBrowser = NodePath.join(tempRoot, "stub-browser.sh");
+        const stubPeer = NodePath.join(tempRoot, "stub-focus-peer");
 
         NodeFS.mkdirSync(tempHome, { recursive: true });
         NodeFS.mkdirSync(customDataHome, { recursive: true });
         NodeFS.mkdirSync(nodeBinDir, { recursive: true });
         NodeFS.symlinkSync(process.execPath, stubNode);
         NodeFS.writeFileSync(stubBin, "#!/usr/bin/env node\n", "utf8");
+        NodeFS.writeFileSync(stubPeer, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
         NodeFS.writeFileSync(
           stubDesktop,
           [
@@ -433,6 +435,7 @@ describe("Linux production cutover packaging", () => {
           PATH: `${nodeBinDir}:${hostEnv.PATH ?? "/usr/bin:/bin"}`,
           HOBOTNICA_BIN: stubBin,
           HOBOTNICA_DESKTOP_BIN: stubDesktop,
+          HOBOTNICA_FOCUS_PEER_BIN: stubPeer,
           HOBOTNICA_HOME: customDataHome,
         };
 
@@ -450,6 +453,11 @@ describe("Linux production cutover packaging", () => {
         const installedDesktopBin = NodePath.join(tempHome, ".local", "bin", "hobotnica-desktop");
 
         expect(NodeFS.existsSync(installedDesktopBin)).toBe(true);
+        const installedPeer = NodePath.join(tempHome, ".local", "bin", "hobotnica-focus-peer");
+        expect(NodeFS.readFileSync(installedPeer, "utf8")).toBe(
+          NodeFS.readFileSync(stubPeer, "utf8"),
+        );
+        expect(NodeFS.statSync(installedPeer).mode & 0o111).toBeGreaterThan(0);
         expect(NodeFS.statSync(installedDesktopBin).mode & 0o111).toBeGreaterThan(0);
         const desktopEntryText = NodeFS.readFileSync(desktopEntryPath, "utf8");
         expect(desktopEntryText).toContain("StartupWMClass=hobotnica-desktop");
@@ -464,11 +472,15 @@ describe("Linux production cutover packaging", () => {
         }
 
         // Default auto mode launches installed hobotnica-desktop with exported server metadata.
-        const autoLaunch = NodeChildProcess.spawnSync(openBinPath, ["--flag"], {
-          cwd: tempHome,
-          env: { HOME: tempHome, PATH: "/usr/bin:/bin" },
-          encoding: "utf8",
-        });
+        const autoLaunch = NodeChildProcess.spawnSync(
+          openBinPath,
+          ["--thread", "delegated:seat%3A1", "--flag"],
+          {
+            cwd: tempHome,
+            env: { HOME: tempHome, PATH: "/usr/bin:/bin" },
+            encoding: "utf8",
+          },
+        );
         expect(autoLaunch.status, autoLaunch.stderr).toBe(0);
         const launchOut = NodeFS.readFileSync(desktopLog, "utf8");
         expect(launchOut).toContain(`HOME=${customDataHome}`);
@@ -476,7 +488,7 @@ describe("Linux production cutover packaging", () => {
         expect(launchOut).toContain("PORT=3915");
         expect(launchOut).toContain(`NODE=${NodeFS.realpathSync(stubNode)}`);
         expect(launchOut).toContain(`BIN=${stubBin}`);
-        expect(launchOut).toContain("ARGS=--flag");
+        expect(launchOut).toContain("ARGS=--thread delegated:seat%3A1 --flag");
 
         // Explicit HOBOTNICA_LAUNCHER=chrome bypasses desktop shell and launches browser fallback.
         const chromeLaunch = NodeChildProcess.spawnSync(openBinPath, [], {

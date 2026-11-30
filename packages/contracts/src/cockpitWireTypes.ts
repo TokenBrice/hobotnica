@@ -5409,6 +5409,7 @@ export interface WireIntegrationsFollowThreadResult {
 
 export interface WireCockpitSubscribeUiCommandsInput {
   readonly windowId?: string;
+  readonly visible?: boolean;
 }
 
 /** `GET /api/auth/session` response. */
@@ -5531,6 +5532,15 @@ export interface WireEmptyObject {}
 
 /** All mounted unary WS RPC endpoints. */
 export interface WireWsUnaryRpcMap {
+  readonly "cockpit.markWindowPresence": {
+    readonly payload: {
+      readonly windowId: string;
+      readonly visible: boolean;
+      readonly focused: boolean;
+    };
+    readonly response: boolean;
+    readonly stream: false;
+  };
   readonly "threads.verifyGateHistory": {
     readonly payload: { readonly threadIds: ReadonlyArray<string> };
     readonly response: ReadonlyArray<{ readonly threadId: string; readonly green: boolean }>;

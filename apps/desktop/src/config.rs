@@ -777,27 +777,6 @@ fn encode_token(bytes: &[u8; 32]) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn matches_socket_peer(stream: &UnixStream, pid: u32, uid: u32) -> bool {
-    use std::os::fd::AsRawFd;
-    let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            peer.as_mut_ptr().cast(),
-            &mut len,
-        )
-    };
-    if result != 0 || len as usize != std::mem::size_of::<libc::ucred>() {
-        return false;
-    }
-    let peer = unsafe { peer.assume_init() };
-    peer.uid == uid && u32::try_from(peer.pid) == Ok(pid)
-}
-
-#[cfg(target_os = "linux")]
 fn request_launch_nonce(mut stream: UnixStream, port: u16, token: &[u8; 32]) -> Option<String> {
     const LIMIT: usize = 4096;
     let timeout = Duration::from_secs(3);
@@ -975,7 +954,7 @@ require('node:https').get(process.argv[1], { agent: false, rejectUnauthorized: t
             return None;
         }
         let stream = UnixStream::connect(socket).ok()?;
-        if !matches_socket_peer(&stream, record.pid, uid) {
+        if !hobotnica_focus_peer::matches_socket_peer(&stream, record.pid, uid) {
             return None;
         }
         // In dev the recorded Vite origin is the browser entry point.

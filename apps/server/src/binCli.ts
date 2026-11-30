@@ -13,6 +13,7 @@ import { acpMcpBridgeCommand, acpMcpCallCommand } from "./cli/acpMcpBridge.ts";
 import { browserCommand } from "./cli/browser.ts";
 import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
 import { sharedServerCommandFlags } from "./cli/config.ts";
+import { makeFocusCommand } from "./cli/focus.ts";
 import { openCommand } from "./cli/open.ts";
 import { projectCommand } from "./cli/project.ts";
 import { threadCommand } from "./cli/thread.ts";
@@ -38,6 +39,7 @@ export const makeCli = () =>
       startCommand,
       serveCommand,
       openCommand,
+      makeFocusCommand("focus"),
       browserCommand,
       projectCommand,
       threadCommand,

@@ -13,6 +13,7 @@ import type {
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -25,6 +26,10 @@ import * as ServerConfig from "../config.ts";
 import * as DrainService from "../orchestration-v2/DrainService.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import {
+  findLocalCockpitLauncher,
+  launchLocalCockpitThread,
+} from "../process/localCockpitLauncher.ts";
 import { writePrivateFileAtomically } from "../security/privateFile.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -38,6 +43,7 @@ const encodePresence = Schema.encodeEffect(
       instanceId: Schema.String,
       activeCount: Schema.Number,
       needsYouCount: Schema.Number,
+      needsYouThreadId: Schema.optionalKey(Schema.NullOr(Schema.String)),
       pausedCount: Schema.Number,
       draining: Schema.Boolean,
       statusClass: Schema.String,
@@ -54,34 +60,79 @@ const runTerminalStatuses = new Set([
   "cancelled",
   "rolled_back",
 ]);
-const defaultExecFile: HyprlandExecFile = (command, args, options, complete) => {
-  NodeChildProcess.execFile(command, [...args], options, (error) => complete?.(error));
+type NotificationExecFile = (
+  file: string,
+  args: ReadonlyArray<string>,
+  options: { readonly timeout: number; readonly env?: NodeJS.ProcessEnv },
+  complete: (error?: Error | null, stdout?: string) => void,
+) => Effect.Effect<void> | void;
+
+const defaultExecFile: NotificationExecFile = (file, args, options, complete) => {
+  const child = NodeChildProcess.execFile(
+    file,
+    [...args],
+    {
+      ...options,
+      windowsHide: true,
+      killSignal: "SIGKILL",
+      maxBuffer: 4096,
+    },
+    (error, stdout) => {
+      void closed.then(() => complete(error, stdout));
+    },
+  );
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  return Effect.promise(async () => {
+    child.kill("SIGKILL");
+    await closed;
+  });
 };
+
+const runNotificationCommand = Effect.fn("WaylandPresence.runNotificationCommand")(function* (
+  run: NotificationExecFile,
+  file: string,
+  args: ReadonlyArray<string>,
+  timeout: number,
+  env?: NodeJS.ProcessEnv,
+) {
+  return yield* Effect.callback<string | null>((resume) => {
+    try {
+      return run(file, args, { timeout, ...(env === undefined ? {} : { env }) }, (error, stdout) =>
+        resume(Effect.succeed(error || (stdout?.length ?? 0) > 4096 ? null : (stdout ?? ""))),
+      );
+    } catch {
+      resume(Effect.succeed(null));
+    }
+  }).pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.succeed(null) }));
+});
 
 export const sendAttentionNotification = Effect.fn("WaylandPresence.notify")(function* (
   summary: string,
   body: string,
-  runNotify: HyprlandExecFile = defaultExecFile,
+  runNotify: NotificationExecFile = defaultExecFile,
   runHyprctl?: HyprlandExecFile,
+  actionable = false,
 ) {
-  if (yield* isHobotnicaWindowFocused(runHyprctl)) return true;
-  return yield* Effect.callback<boolean>((resume) => {
-    try {
-      runNotify(
-        "notify-send",
-        [
-          "--",
-          escapePango(sanitizeExternalText(summary, 120)),
-          escapePango(sanitizeExternalText(body, 240)),
-        ],
-        { timeout: 1500, windowsHide: true },
-        (error) => resume(Effect.succeed(!error)),
-      );
-    } catch {
-      resume(Effect.succeed(false));
-    }
-  }).pipe(Effect.timeoutOrElse({ duration: "1500 millis", orElse: () => Effect.succeed(false) }));
+  if (yield* isHobotnicaWindowFocused(runHyprctl)) return "";
+  return yield* runNotificationCommand(
+    runNotify,
+    "notify-send",
+    [
+      ...(actionable ? ["--action=open=Open Hobotnica", "--expire-time=15000"] : []),
+      "--",
+      escapePango(sanitizeExternalText(summary, 120)),
+      escapePango(sanitizeExternalText(body, 240)),
+    ],
+    actionable ? 17_000 : 1500,
+  );
 });
+
+type PendingAction = Effect.Success<
+  ReturnType<ProjectionStore.ProjectionStoreV2["Service"]["listPendingOperatorActions"]>
+>[number];
+
+const actionKey = (action: PendingAction) =>
+  JSON.stringify([action.threadId, action.kind, action.id, action.createdAt]);
 
 function isOwnedPrivateDirectory(
   stat: Awaited<ReturnType<typeof NodeFS.promises.lstat>>,
@@ -148,7 +199,14 @@ export const openPresenceFile = Effect.fn("WaylandPresence.openStatusFile")(func
       return;
     }
     yield* guardPaths;
-    const { activeCount, needsYouCount, pausedCount, hasNonPausedAction, draining } = counts;
+    const {
+      activeCount,
+      needsYouCount,
+      needsYouThreadId,
+      pausedCount,
+      hasNonPausedAction,
+      draining,
+    } = counts;
     const statusClass = draining
       ? "draining"
       : hasNonPausedAction
@@ -165,6 +223,7 @@ export const openPresenceFile = Effect.fn("WaylandPresence.openStatusFile")(func
       instanceId,
       activeCount,
       needsYouCount,
+      needsYouThreadId,
       pausedCount,
       draining,
       statusClass,
@@ -187,6 +246,7 @@ export const openPresenceFile = Effect.fn("WaylandPresence.openStatusFile")(func
 interface PresenceCounts {
   readonly activeCount: number;
   readonly needsYouCount: number;
+  readonly needsYouThreadId: ThreadId | null;
   readonly pausedCount: number;
   readonly hasNonPausedAction: boolean;
   readonly draining: boolean;
@@ -215,8 +275,9 @@ function relevantEvent(event: OrchestrationV2DomainEvent) {
 }
 
 export const make = Effect.fn("WaylandPresence.make")(function* (
-  runNotify?: HyprlandExecFile,
+  runNotify: NotificationExecFile = defaultExecFile,
   runHyprctl?: HyprlandExecFile,
+  launchThread: typeof launchLocalCockpitThread = launchLocalCockpitThread,
 ) {
   const platform = yield* HostProcess.Platform;
   if (platform !== "linux") return;
@@ -248,18 +309,81 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
     let lastCounts: PresenceCounts | undefined;
     let loggedNotifyFailure = false;
 
-    const notify = Effect.fn("WaylandPresence.notifyOnce")(function* (
-      summary: string,
-      body: string,
-    ) {
-      const sent = yield* sendAttentionNotification(summary, body, runNotify, runHyprctl);
-      if (!sent && !loggedNotifyFailure) {
-        loggedNotifyFailure = true;
-        yield* Effect.logWarning(
-          "Wayland presence could not reach notify-send or the notification daemon.",
-        );
-      }
+    const notificationQueue = yield* Queue.sliding<void>(1);
+    let pendingAttention: { summary: string; body: string; action: PendingAction } | undefined;
+    const queueAttention = (batch: NonNullable<typeof pendingAttention>) => {
+      pendingAttention = batch;
+      return Queue.offer(notificationQueue, undefined);
+    };
+    let capability: { readonly supported: boolean; readonly expires: number } | undefined;
+    const supportsActions = Effect.fn("WaylandPresence.supportsActions")(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      if (capability !== undefined && now < capability.expires) return capability.supported;
+      const probeEnv = { ...env, LC_ALL: "C" };
+      const help = yield* runNotificationCommand(
+        runNotify,
+        "notify-send",
+        ["--help"],
+        1500,
+        probeEnv,
+      );
+      const daemon = help?.includes("--action")
+        ? yield* runNotificationCommand(
+            runNotify,
+            "gdbus",
+            [
+              "call",
+              "--session",
+              "--dest",
+              "org.freedesktop.Notifications",
+              "--object-path",
+              "/org/freedesktop/Notifications",
+              "--method",
+              "org.freedesktop.Notifications.GetCapabilities",
+            ],
+            1500,
+            probeEnv,
+          )
+        : null;
+      const supported = daemon !== null && /['"]actions['"]/.test(daemon);
+      capability = {
+        supported,
+        expires: (yield* Clock.currentTimeMillis) + (supported ? 30_000 : 5_000),
+      };
+      return supported;
     });
+
+    const notify = Effect.fn("WaylandPresence.notifyOnce")(
+      function* (summary: string, body: string, action?: PendingAction) {
+        const launcher =
+          action !== undefined && (yield* supportsActions())
+            ? yield* findLocalCockpitLauncher().pipe(Effect.orElseSucceed(() => null))
+            : null;
+        const result = yield* sendAttentionNotification(
+          summary,
+          body,
+          runNotify,
+          runHyprctl,
+          launcher !== null,
+        );
+        if (result === null && !loggedNotifyFailure) {
+          loggedNotifyFailure = true;
+          yield* Effect.logWarning(
+            "Wayland presence could not reach notify-send or the notification daemon.",
+          );
+        }
+        if (launcher === null || action === undefined || (result !== "open" && result !== "open\n"))
+          return;
+        const thread = yield* projections.getThreadShell(action.threadId);
+        if (thread?.archivedAt !== null || thread.deletedAt !== null) return;
+        const actions = yield* projections.listPendingOperatorActions([action.threadId]);
+        if (!actions.some((candidate) => actionKey(candidate) === actionKey(action))) return;
+        const host = config.host === "::1" ? "[::1]" : "127.0.0.1";
+        const origin = config.devUrl ?? new URL(`http://${host}:${config.port}`);
+        yield* launchThread(launcher, action.threadId, config.baseDir, origin);
+      },
+      (effect) => effect.pipe(Effect.ignore({ log: true })),
+    );
 
     const setThread = (threadId: ThreadId, thread: OrchestrationV2ThreadShell | null) => {
       if (
@@ -288,14 +412,24 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
         )
           activeCount++;
       }
-      const actions = yield* projections.listPendingOperatorActions([...threads.keys()]);
+      const activeThreads = yield* projections.listActiveThreads();
+      const actions = (yield* projections.listPendingOperatorActions(
+        activeThreads.map(({ id }) => id),
+      )).toSorted(
+        (a, b) =>
+          Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+          a.threadId.localeCompare(b.threadId) ||
+          a.kind.localeCompare(b.kind) ||
+          a.id.localeCompare(b.id),
+      );
+      const needsYouThreadId = actions[0]?.threadId ?? null;
       const needsYou = new Set<ThreadId>();
       const paused = new Set<ThreadId>();
       const nextPending = new Set<string>();
       const alerts = actions.filter((action) => {
         needsYou.add(action.threadId);
         if (action.kind === "paused_task") paused.add(action.threadId);
-        const key = JSON.stringify([action.threadId, action.kind, action.id, action.createdAt]);
+        const key = actionKey(action);
         nextPending.add(key);
         return !pending.has(key);
       });
@@ -303,12 +437,20 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
       const needsYouCount = needsYou.size;
       const pausedCount = paused.size;
       const hasNonPausedAction = actions.some((action) => action.kind !== "paused_task");
-      const counts = { activeCount, needsYouCount, pausedCount, hasNonPausedAction, draining };
+      const counts = {
+        activeCount,
+        needsYouCount,
+        needsYouThreadId,
+        pausedCount,
+        hasNonPausedAction,
+        draining,
+      };
       if (
         status !== null &&
         (lastCounts === undefined ||
           activeCount !== lastCounts.activeCount ||
           needsYouCount !== lastCounts.needsYouCount ||
+          needsYouThreadId !== lastCounts.needsYouThreadId ||
           pausedCount !== lastCounts.pausedCount ||
           hasNonPausedAction !== lastCounts.hasNonPausedAction ||
           draining !== lastCounts.draining)
@@ -318,20 +460,26 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
         else yield* Effect.logWarning("Wayland presence could not write its status file.");
       }
       const [first] = alerts;
+      if (first === undefined) return;
       if (alerts.length > 1) {
         const secrets = alerts.filter((action) => action.kind === "secret").length;
-        yield* notify(
-          "Hobotnica needs attention",
-          `${alerts.length} new operator requests${secrets > 0 ? ` (${secrets} secret)` : ""}`,
-        );
-      } else if (first !== undefined) {
+        yield* queueAttention({
+          summary: "Hobotnica needs attention",
+          body: `${alerts.length} new operator requests${secrets > 0 ? ` (${secrets} secret)` : ""}`,
+          action: first,
+        });
+      } else {
         const summary = {
           paused_task: "Hobotnica task paused",
           secret: "Hobotnica needs a secret",
           question: "Hobotnica has a question",
           approval: "Hobotnica needs approval",
         }[first.kind];
-        yield* notify(summary, threads.get(first.threadId)?.title ?? "");
+        yield* queueAttention({
+          summary,
+          body: activeThreads.find(({ id }) => id === first.threadId)?.title ?? "",
+          action: first,
+        });
       }
     });
 
@@ -341,7 +489,6 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
     });
     for (const thread of initial.threads) setThread(thread.id, thread);
 
-    const notificationQueue = yield* Queue.sliding<void>(1);
     const completions = new Map<
       string,
       { readonly threadId: ThreadId; readonly kind: "run" | "wave"; readonly summary: string }
@@ -378,9 +525,16 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
       ),
     );
 
-    const terminalAlerts = Stream.fromQueue(notificationQueue).pipe(
+    const notificationWorker = Stream.fromQueue(notificationQueue).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
+          if (pendingAttention !== undefined) {
+            const { summary, body, action } = pendingAttention;
+            pendingAttention = undefined;
+            if (completions.size > 0) Queue.offerUnsafe(notificationQueue, undefined);
+            if (pending.has(actionKey(action))) yield* notify(summary, body, action);
+            return;
+          }
           const batch = [...completions];
           completions.clear();
           for (const [key] of batch) notifiedTerminal.add(key);
@@ -438,7 +592,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
       ),
     );
 
-    yield* Effect.all([collectEvents, terminalAlerts, refresh], {
+    yield* Effect.all([collectEvents, notificationWorker, refresh], {
       concurrency: "unbounded",
       discard: true,
     });

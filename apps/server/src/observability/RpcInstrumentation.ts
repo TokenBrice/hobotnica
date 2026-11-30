@@ -31,6 +31,7 @@ export const RPC_AGGREGATES = {
   [WS_METHODS.claudevilleFocus]: "bridge",
   [WS_METHODS.integrationsFollowThread]: "bridge",
   [WS_METHODS.cockpitSubscribeUiCommands]: "cockpit",
+  [WS_METHODS.cockpitMarkWindowPresence]: "cockpit",
   [WS_METHODS.projectsMutate]: "orchestration",
   [WS_METHODS.projectsEnsureScratch]: "orchestration",
   [WS_METHODS.projectsCreateNew]: "orchestration",

@@ -89,5 +89,8 @@ fi
 reject_stock_t3_path "HOBOTNICA_NODE_BIN" "$RESOLVED_NODE_BIN"
 reject_stock_t3_path "HOBOTNICA_BIN" "$RESOLVED_CLI_BIN"
 
+if [[ -z "${HOBOTNICA_FOCUS_PEER_BIN:-}" && -x "${HOME}/.local/bin/hobotnica-focus-peer" ]]; then
+  export HOBOTNICA_FOCUS_PEER_BIN="${HOME}/.local/bin/hobotnica-focus-peer"
+fi
 export HOBOTNICA_HOME
 exec "$RESOLVED_NODE_BIN" "$RESOLVED_CLI_BIN" "$@"

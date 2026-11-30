@@ -81,12 +81,14 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 HOBOTNICA_CUSTOM_BIN="${HOBOTNICA_BIN:-}"
 HOBOTNICA_BIN="${HOBOTNICA_BIN:-${REPO_ROOT}/apps/server/dist/bin.mjs}"
 HOBOTNICA_DESKTOP_BIN="${HOBOTNICA_DESKTOP_BIN:-${REPO_ROOT}/apps/desktop/target/release/hobotnica-desktop}"
+HOBOTNICA_FOCUS_PEER_BIN="${HOBOTNICA_FOCUS_PEER_BIN:-${REPO_ROOT}/apps/desktop/target/release/hobotnica-focus-peer}"
 HOBOTNICA_HOME="${HOBOTNICA_HOME:-${HOME}/.local/share/hobotnica}"
 
 reject_control_chars "HOME" "$HOME"
 reject_control_chars "HOBOTNICA_HOME" "$HOBOTNICA_HOME"
 reject_control_chars "HOBOTNICA_BIN" "$HOBOTNICA_BIN"
 reject_control_chars "HOBOTNICA_DESKTOP_BIN" "$HOBOTNICA_DESKTOP_BIN"
+reject_control_chars "HOBOTNICA_FOCUS_PEER_BIN" "$HOBOTNICA_FOCUS_PEER_BIN"
 reject_control_chars "REPO_ROOT" "$REPO_ROOT"
 
 if [[ "$HOBOTNICA_HOME" == "~" ]]; then
@@ -149,6 +151,8 @@ if is_forbidden_stock_path "$HOBOTNICA_DESKTOP_BIN"; then
     "$HOBOTNICA_DESKTOP_BIN" >&2
   exit 1
 fi
+
+reject_t3_path "HOBOTNICA_FOCUS_PEER_BIN" "$HOBOTNICA_FOCUS_PEER_BIN"
 
 HOBOTNICA_WORKDIR="$REPO_ROOT"
 RELEASE_DIR="$(resolve_canonical_path "$HOBOTNICA_HOME")/releases"
@@ -418,6 +422,7 @@ TARGET_ICON="${XDG_DATA_DIR%/}/icons/hicolor/scalable/apps/hobotnica.svg"
 TARGET_CLI_BIN="${HOME}/.local/bin/hobotnica"
 TARGET_OPEN_BIN="${HOME}/.local/bin/hobotnica-open"
 TARGET_DESKTOP_BIN="${HOME}/.local/bin/hobotnica-desktop"
+TARGET_FOCUS_PEER_BIN="${HOME}/.local/bin/hobotnica-focus-peer"
 reject_t3_path "TARGET_SERVICE" "$TARGET_SERVICE"
 reject_t3_path "TARGET_DESKTOP" "$TARGET_DESKTOP"
 reject_t3_path "TARGET_ICON" "$TARGET_ICON"
@@ -426,6 +431,7 @@ reject_t3_path "DESKTOP_BACKUP" "${TARGET_DESKTOP}.bak"
 reject_t3_path "TARGET_CLI_BIN" "$TARGET_CLI_BIN"
 reject_t3_path "TARGET_OPEN_BIN" "$TARGET_OPEN_BIN"
 reject_t3_path "TARGET_DESKTOP_BIN" "$TARGET_DESKTOP_BIN"
+reject_t3_path "TARGET_FOCUS_PEER_BIN" "$TARGET_FOCUS_PEER_BIN"
 
 HAS_DESKTOP_BIN=0
 if [[ -f "$HOBOTNICA_DESKTOP_BIN" && -x "$HOBOTNICA_DESKTOP_BIN" ]]; then
@@ -517,6 +523,9 @@ if ((DRY_RUN == 1)); then
   printf 'Target icon:     %s\n' "$TARGET_ICON"
   printf 'Target CLI:      %s\n' "$TARGET_CLI_BIN"
   printf 'Target launcher: %s\n' "$TARGET_OPEN_BIN"
+  if [[ -f "$HOBOTNICA_FOCUS_PEER_BIN" && -x "$HOBOTNICA_FOCUS_PEER_BIN" ]]; then
+    printf 'Target focus helper: %s (from %s)\n' "$TARGET_FOCUS_PEER_BIN" "$HOBOTNICA_FOCUS_PEER_BIN"
+  fi
   if ((HAS_DESKTOP_BIN == 1)); then
     printf 'Target shell:    %s (from %s)\n\n' "$TARGET_DESKTOP_BIN" "$HOBOTNICA_DESKTOP_BIN"
   else
@@ -586,12 +595,20 @@ if ((HAS_DESKTOP_BIN == 1)); then
   fi
 fi
 
+if [[ -f "$HOBOTNICA_FOCUS_PEER_BIN" && -x "$HOBOTNICA_FOCUS_PEER_BIN" ]] &&
+   [[ "$(resolve_canonical_path "$HOBOTNICA_FOCUS_PEER_BIN")" != "$(resolve_canonical_path "$TARGET_FOCUS_PEER_BIN")" ]]; then
+  install_atomic "$TARGET_FOCUS_PEER_BIN" 0755 "$HOBOTNICA_FOCUS_PEER_BIN"
+fi
+
 printf 'Installed:\n'
 printf '  %s\n' "$TARGET_SERVICE"
 printf '  %s\n' "$TARGET_DESKTOP"
 printf '  %s\n' "$TARGET_ICON"
 printf '  %s\n' "$TARGET_CLI_BIN"
 printf '  %s\n' "$TARGET_OPEN_BIN"
+if [[ -x "$TARGET_FOCUS_PEER_BIN" ]]; then
+  printf '  %s\n' "$TARGET_FOCUS_PEER_BIN"
+fi
 if ((HAS_DESKTOP_BIN == 1)); then
   printf '  %s\n\n' "$TARGET_DESKTOP_BIN"
 else

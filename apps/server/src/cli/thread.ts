@@ -15,6 +15,7 @@ import {
   type OrchestratorMcpThreadStatus,
   type OrchestratorMcpThreadTimelineItem,
 } from "@hobotnica/contracts";
+import { makeFocusCommand } from "./focus.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { THREAD_ID_ENV } from "@hobotnica/shared/mcpIdentity";
 import * as Console from "effect/Console";
@@ -1120,5 +1121,6 @@ export const threadCommand = Command.make("thread").pipe(
     threadStartCommand,
     threadSendCommand,
     threadShowCommand,
+    makeFocusCommand("open"),
   ]),
 );

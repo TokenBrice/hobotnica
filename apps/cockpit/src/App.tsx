@@ -323,14 +323,21 @@ function CockpitWorkspace() {
     }, 0);
   }, []);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribes to warm desktop launch fragments while the Cockpit is mounted
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- synchronizes native launch fragments and document presence with the connected Cockpit
   useEffect(() => {
     const onHashChange = () => {
       const { nonce, threadId } = consumeLaunchFragment();
       if (nonce === null && threadId !== null) useCockpitStore.getState().openThreadLink(threadId);
     };
+    const { markWindowPresence } = useCockpitStore.getState();
     window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("focus", markWindowPresence);
+    document.addEventListener("visibilitychange", markWindowPresence);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("focus", markWindowPresence);
+      document.removeEventListener("visibilitychange", markWindowPresence);
+    };
   }, []);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prefetches the lazy stream column once authenticated with an active thread so it overlaps WS hydration

@@ -80,5 +80,12 @@ export const IntegrationsFollowThreadResult = Schema.Struct({
 
 export const CockpitSubscribeUiCommandsInput = Schema.Struct({
   windowId: Schema.optionalKey(TrimmedNonEmptyString),
+  visible: Schema.optionalKey(Schema.Boolean),
 });
 export type CockpitSubscribeUiCommandsInput = typeof CockpitSubscribeUiCommandsInput.Type;
+
+export const CockpitMarkWindowPresenceInput = Schema.Struct({
+  windowId: TrimmedNonEmptyString,
+  visible: Schema.Boolean,
+  focused: Schema.Boolean,
+});

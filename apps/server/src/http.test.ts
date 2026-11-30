@@ -42,6 +42,7 @@ import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as HyprlandFocus from "./bridge/HyprlandFocus.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
+import { ProjectionStoreV2 } from "./orchestration-v2/ProjectionStore.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
@@ -1153,6 +1154,8 @@ describe("layerCockpitFocusRoute Hyprland focus guard", () => {
               Layer.succeed(ServerConfig.ServerConfig, { ...config, port: 3873 }),
               Layer.succeed(ClaudeVilleBridge.ClaudeVilleBridge, bridge),
               Layer.succeed(CockpitUiCommandHub.CockpitUiCommandHub, uiCommands),
+              Layer.mock(LocalAuth.LocalAuth)({ verifyOwnerToken: () => Effect.succeed(false) }),
+              Layer.mock(ProjectionStoreV2)({}),
             ),
           ),
         );

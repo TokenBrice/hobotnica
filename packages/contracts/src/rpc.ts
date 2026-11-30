@@ -22,6 +22,7 @@ import {
 import {
   ClaudeVilleFocusInput,
   ClaudeVilleFocusResult,
+  CockpitMarkWindowPresenceInput,
   CockpitSubscribeUiCommandsInput,
   CockpitUiCommand,
   IntegrationsFollowThreadInput,
@@ -179,6 +180,7 @@ export const WS_METHODS = {
   claudevilleFocus: "claudeville.focus",
   integrationsFollowThread: "integrations.followThread",
   cockpitSubscribeUiCommands: "cockpit.subscribeUiCommands",
+  cockpitMarkWindowPresence: "cockpit.markWindowPresence",
 } as const;
 
 const ProviderSetupRpcError = Schema.Union([ProviderSetupError, EnvironmentAuthorizationError]);
@@ -542,6 +544,12 @@ const WsCockpitSubscribeUiCommandsRpc = Rpc.make(WS_METHODS.cockpitSubscribeUiCo
   stream: true,
 });
 
+const WsCockpitMarkWindowPresenceRpc = Rpc.make(WS_METHODS.cockpitMarkWindowPresence, {
+  payload: CockpitMarkWindowPresenceInput,
+  success: Schema.Boolean,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsSystemRequestDrainAndRestartRpc = Rpc.make(WS_METHODS.systemRequestDrainAndRestart, {
   payload: RequestDrainAndRestartInput,
   success: ServerDrainState,
@@ -724,4 +732,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsClaudeVilleFocusRpc,
   WsIntegrationsFollowThreadRpc,
   WsCockpitSubscribeUiCommandsRpc,
+  WsCockpitMarkWindowPresenceRpc,
 );

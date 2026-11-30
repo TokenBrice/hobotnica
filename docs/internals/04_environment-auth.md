@@ -21,7 +21,7 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
   types:
   1. **Owner bearer token** (`userdata/secrets/owner-token.bin`, mode `0600`; 32 raw bytes,
      base64url-encoded when sent as a bearer token): durable per-home secret used by local CLI
-     commands (`hobotnica open`, `hobotnica project`, `hobotnica thread`) and local MCP clients.
+     commands (`hobotnica open`, `hobotnica focus`, `hobotnica project`, `hobotnica thread`) and local MCP clients.
   2. **Browser session cookie** (`HttpOnly`, `SameSite=Strict`, port-scoped name, 30-day TTL):
      issued when the cockpit exchanges either a single-use 5-minute launch nonce (`#nonce=` printed
      by startup or `hobotnica open`) or the owner token via the auth endpoint. Launch nonces are
@@ -35,6 +35,15 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
   including Host checks and route authentication. The CLI checks the live lock for lock-aware
   records and uses the private socket or configured HTTPS for owner credentials. The Linux desktop
   matches the socket peer to the runtime record before it reads the token and mints a launch nonce.
+
+- **Cockpit focus.** `POST /api/cockpit/focus` accepts the owner bearer or the revocable
+  ClaudeVille bridge bearer on loopback or the owner-private Unix listener. It rejects cookie
+  headers and caps the body at 8 KiB before decoding it. Owner requests check that the target
+  exists and queue only to a visible WebSocket subscriber with a local-owner or local-browser
+  subject. Visibility and focus updates are bound to that same authenticated connection. The
+  Linux `hobotnica focus` helper matches the connected socket's UID and PID before the CLI sends
+  the owner token through its private pipe. A confirmed `202` means no eligible window received
+  the command and allows the CLI to open a deep link.
 
 ## MCP clients (`/mcp`)
 

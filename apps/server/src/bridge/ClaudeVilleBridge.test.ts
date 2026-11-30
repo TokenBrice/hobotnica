@@ -9,6 +9,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it, vi } from "@effect/vitest";
 import {
   NodeId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -17,6 +18,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   type CockpitUiCommand,
+  type OrchestrationV2AppThread,
   type SubagentTelemetryEntry,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -39,6 +41,8 @@ import {
 
 import * as ServerConfig from "../config.ts";
 import { COCKPIT_FOCUS_PATH, layerCockpitFocusRoute } from "../http.ts";
+import * as LocalAuth from "../security/LocalAuth.ts";
+import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import * as SubagentActivityHub from "../orchestration-v2/SubagentActivityHub.ts";
 import * as ClaudeVilleBridge from "./ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./CockpitUiCommandHub.ts";
@@ -695,18 +699,116 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
         assert.equal(unreachableRes.ok, false);
         assert.equal(unreachableRes.status, "unreachable");
 
-        // Exercise POST /api/cockpit/focus route through HttpRouter.toWebHandler
+        const ownerToken = "fixture-owner-token";
+        const threadId = ThreadId.make("owner-thread");
+        const provider = ProviderInstanceId.make("codex");
+        const now = yield* DateTime.now;
+        const thread: OrchestrationV2AppThread = {
+          id: threadId,
+          projectId: ProjectId.make("focus-project"),
+          title: "Focus target",
+          providerInstanceId: provider,
+          modelSelection: { instanceId: provider, model: "test" },
+          createdBy: "user",
+          creationSource: "web",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledAt: null,
+          settledOverride: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        };
         const routeLayer = layerCockpitFocusRoute.pipe(
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(ServerConfig.ServerConfig, { ...config, port: 3873 }),
               Layer.succeed(ClaudeVilleBridge.ClaudeVilleBridge, bridge),
               Layer.succeed(CockpitUiCommandHub.CockpitUiCommandHub, uiCommands),
+              Layer.mock(LocalAuth.LocalAuth)({
+                verifyOwnerToken: (token) => Effect.succeed(token === ownerToken),
+              }),
+              Layer.mock(ProjectionStoreV2)({
+                findThread: (id) =>
+                  Effect.succeed(
+                    id === threadId
+                      ? thread
+                      : id === "deleted-thread"
+                        ? { ...thread, id, deletedAt: now }
+                        : null,
+                  ),
+              }),
             ),
           ),
         );
         const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
         yield* Effect.addFinalizer(() => Effect.promise(dispose));
+        const ownerRequest = (
+          body: string | ReadableStream<Uint8Array>,
+          headers: Record<string, string> = {},
+        ) =>
+          Effect.promise(() =>
+            handler(
+              new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
+                method: "POST",
+                headers: {
+                  host: "127.0.0.1:3873",
+                  authorization: `Bearer ${ownerToken}`,
+                  ...headers,
+                },
+                body,
+                duplex: "half",
+              }),
+            ),
+          );
+        const ownerBody = JSON.stringify({ threadId });
+        assert.equal((yield* ownerRequest(ownerBody, { cookie: "other=1" })).status, 403);
+        assert.equal(
+          (yield* ownerRequest(ownerBody, { authorization: "Bearer mcp_fixture" })).status,
+          401,
+        );
+        for (const missing of ["missing-thread", "deleted-thread"]) {
+          assert.equal((yield* ownerRequest(JSON.stringify({ threadId: missing }))).status, 404);
+        }
+        const largeBody = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(8192));
+            controller.enqueue(new Uint8Array(1));
+            controller.close();
+          },
+        });
+        assert.equal((yield* ownerRequest(largeBody)).status, 413);
+        assert.equal((yield* ownerRequest(ownerBody, { "content-length": "8193" })).status, 413);
+
+        const guestQueue = yield* Queue.unbounded<CockpitUiCommand>();
+        const guest = yield* uiCommands.subscribe({ windowId: "win-1", visible: true }).pipe(
+          Stream.runForEach((cmd) => Queue.offer(guestQueue, cmd)),
+          Effect.forkScoped,
+        );
+        yield* TestClock.adjust(1);
+        assert.isFalse(
+          yield* uiCommands.markWindowPresence(Symbol(), {
+            windowId: "win-1",
+            visible: true,
+            focused: true,
+          }),
+        );
+        const ownerMiss = yield* ownerRequest(ownerBody);
+        assert.equal(ownerMiss.status, 202);
+        assert.equal(ownerMiss.headers.get("cache-control"), "no-store");
+        assert.deepEqual(yield* Effect.promise(() => ownerMiss.json()), {
+          ok: true,
+          delivered: false,
+        });
+        assert.equal(yield* Queue.size(guestQueue), 0);
+        yield* Fiber.interrupt(guest);
 
         // 1. Non-loopback Host -> 421
         const badHost = yield* Effect.promise(() =>
@@ -757,7 +859,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
         );
         assert.equal(cookieNoOrigin.status, 403);
 
-        // 3b. Missing / invalid bearer token (even with same-origin Origin + cookie) -> 401
+        // 3b. Even a same-origin cookie request is forbidden.
         const unauth = yield* Effect.promise(() =>
           handler(
             new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
@@ -772,7 +874,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
             }),
           ),
         );
-        assert.equal(unauth.status, 401);
+        assert.equal(unauth.status, 403);
 
         // 4. Invalid body -> 400
         const badBody = yield* Effect.promise(() =>
@@ -810,20 +912,51 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           delivered: false,
         });
 
-        // 6. Two windows connected: most recently connected wins by default, and markWindowFocused switches target!
+        // 6. Two windows connected: most recently connected wins by default, and presence updates switch the target!
         const win1Queue = yield* Queue.unbounded<CockpitUiCommand>();
         const win2Queue = yield* Queue.unbounded<CockpitUiCommand>();
-        const f1 = yield* uiCommands.subscribe({ windowId: "win-1" }).pipe(
+        const ownerConnection = Symbol();
+        const f1 = yield* uiCommands.subscribe({ windowId: "win-1", ownerConnection }).pipe(
           Stream.runForEach((cmd) => Queue.offer(win1Queue, cmd)),
           Effect.forkScoped,
         );
         yield* TestClock.adjust(10);
-        const f2 = yield* uiCommands.subscribe({ windowId: "win-2" }).pipe(
-          Stream.runForEach((cmd) => Queue.offer(win2Queue, cmd)),
-          Effect.forkScoped,
-        );
+        const secondConnection = Symbol();
+        const f2 = yield* uiCommands
+          .subscribe({ windowId: "win-2", ownerConnection: secondConnection, visible: false })
+          .pipe(
+            Stream.runForEach((cmd) => Queue.offer(win2Queue, cmd)),
+            Effect.forkScoped,
+          );
         yield* TestClock.adjust(10);
 
+        const hidden = { windowId: "win-1", visible: false, focused: false };
+        assert.isTrue(yield* uiCommands.markWindowPresence(ownerConnection, hidden));
+        assert.equal((yield* ownerRequest(ownerBody)).status, 202);
+        assert.isTrue(
+          yield* uiCommands.markWindowPresence(ownerConnection, {
+            ...hidden,
+            visible: true,
+            focused: true,
+          }),
+        );
+        const ownerHit = yield* ownerRequest(ownerBody);
+        assert.equal(ownerHit.status, 200);
+        assert.deepEqual(yield* Effect.promise(() => ownerHit.json()), {
+          ok: true,
+          delivered: true,
+        });
+        const ownerCommand = yield* Queue.take(win1Queue);
+        assert(ownerCommand.type === "focus");
+        assert.equal(ownerCommand.threadId, threadId);
+
+        assert.isTrue(
+          yield* uiCommands.markWindowPresence(secondConnection, {
+            windowId: "win-2",
+            visible: true,
+            focused: true,
+          }),
+        );
         const delivered = yield* Effect.promise(() =>
           handler(
             new Request(`http://127.0.0.1:3873${COCKPIT_FOCUS_PATH}`, {
@@ -857,8 +990,20 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
 
         // Mark win-1 as most recently focused -> next focus targets win-1!
         yield* TestClock.adjust(50);
-        assert.isTrue(yield* uiCommands.markWindowFocused("win-1"));
-        assert.isFalse(yield* uiCommands.markWindowFocused("win-missing"));
+        assert.isTrue(
+          yield* uiCommands.markWindowPresence(ownerConnection, {
+            windowId: "win-1",
+            visible: true,
+            focused: true,
+          }),
+        );
+        assert.isFalse(
+          yield* uiCommands.markWindowPresence(ownerConnection, {
+            windowId: "win-2",
+            visible: false,
+            focused: false,
+          }),
+        );
         const focusDispatch = yield* Effect.acquireRelease(
           Effect.sync(() => vi.spyOn(HyprlandFocus, "triggerHyprlandFocus")),
           (spy) =>

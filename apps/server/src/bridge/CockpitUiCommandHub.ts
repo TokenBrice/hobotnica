@@ -9,6 +9,8 @@ import * as Stream from "effect/Stream";
 interface UiCommandSubscriber {
   readonly id: number;
   readonly windowId: string | undefined;
+  readonly ownerConnection: symbol | undefined;
+  visible: boolean;
   readonly connectedAtMs: number;
   lastFocusedAtMs: number;
   focusSeq: number;
@@ -22,10 +24,17 @@ export interface CockpitUiCommandHubShape {
   ) => Effect.Effect<boolean>;
   readonly dispatchFocus: (
     command: Extract<CockpitUiCommand, { type: "focus" }>,
+    ownerOnly?: boolean,
   ) => Effect.Effect<boolean>;
-  /** Records window focus recency so subsequent focus commands prefer that window. */
-  readonly markWindowFocused: (windowId: string, focusedAtMs?: number) => Effect.Effect<boolean>;
-  readonly subscribe: (input?: { readonly windowId?: string }) => Stream.Stream<CockpitUiCommand>;
+  readonly markWindowPresence: (
+    ownerConnection: symbol,
+    input: { readonly windowId: string; readonly visible: boolean; readonly focused: boolean },
+  ) => Effect.Effect<boolean>;
+  readonly subscribe: (input?: {
+    readonly windowId?: string | undefined;
+    readonly visible?: boolean | undefined;
+    readonly ownerConnection?: symbol | undefined;
+  }) => Stream.Stream<CockpitUiCommand>;
   readonly subscriberCount: Effect.Effect<number>;
 }
 
@@ -55,10 +64,12 @@ export const make = Effect.sync(() => {
   let nextFocusSeq = 1;
   const subscribers = new Map<number, UiCommandSubscriber>();
 
-  const dispatch = (command: CockpitUiCommand) =>
+  const dispatch = (command: CockpitUiCommand, ownerOnly = false) =>
     Effect.suspend(() => {
       let target: UiCommandSubscriber | undefined;
       for (const subscriber of subscribers.values()) {
+        if (ownerOnly && (subscriber.ownerConnection === undefined || !subscriber.visible))
+          continue;
         if (target === undefined || isMoreRecentlyFocused(subscriber, target)) {
           target = subscriber;
         }
@@ -69,25 +80,24 @@ export const make = Effect.sync(() => {
       return Queue.offer(target.queue, command);
     });
 
-  const markWindowFocused: CockpitUiCommandHubShape["markWindowFocused"] = (
-    windowId,
-    focusedAtMs,
-  ) =>
-    Effect.flatMap(
-      focusedAtMs === undefined ? Clock.currentTimeMillis : Effect.succeed(focusedAtMs),
-      (nowMs) =>
-        Effect.sync(() => {
-          let matched = false;
-          for (const subscriber of subscribers.values()) {
-            if (subscriber.windowId === windowId) {
-              subscriber.lastFocusedAtMs = Math.max(nowMs, subscriber.lastFocusedAtMs);
-              subscriber.focusSeq = nextFocusSeq++;
-              matched = true;
-            }
-          }
-          return matched;
-        }),
-    );
+  const markWindowPresence = Effect.fn("CockpitUiCommandHub.markWindowPresence")(function* (
+    ownerConnection: symbol,
+    { windowId, visible, focused }: Parameters<CockpitUiCommandHubShape["markWindowPresence"]>[1],
+  ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    let matched = false;
+    for (const subscriber of subscribers.values()) {
+      if (subscriber.ownerConnection !== ownerConnection || subscriber.windowId !== windowId)
+        continue;
+      subscriber.visible = visible;
+      if (visible && focused) {
+        subscriber.lastFocusedAtMs = nowMs;
+        subscriber.focusSeq = nextFocusSeq++;
+      }
+      matched = true;
+    }
+    return matched;
+  });
 
   const subscribe: CockpitUiCommandHubShape["subscribe"] = (input) =>
     Stream.unwrap(
@@ -98,6 +108,8 @@ export const make = Effect.sync(() => {
         const subscriber: UiCommandSubscriber = {
           id,
           windowId: input?.windowId,
+          ownerConnection: input?.ownerConnection,
+          visible: input?.visible ?? true,
           connectedAtMs: nowMs,
           lastFocusedAtMs: nowMs,
           focusSeq: nextFocusSeq++,
@@ -118,7 +130,7 @@ export const make = Effect.sync(() => {
   return CockpitUiCommandHub.of({
     dispatchFocus: dispatch,
     dispatchDraft: dispatch,
-    markWindowFocused,
+    markWindowPresence,
     subscribe,
     subscriberCount,
   });

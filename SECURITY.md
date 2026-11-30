@@ -47,6 +47,12 @@ authentication once TLS readiness succeeds.
 The desktop checks paths against the lexical and resolved `.t3` directories under both
 `$HOME` and the effective user's account home.
 
+`hobotnica focus` uses only the Linux control socket. Its headless helper verifies the UID and
+PID of the connected peer before the parent sends the owner token over stdin.
+`POST /api/cockpit/focus` accepts owner or ClaudeVille bridge bearers, rejects all cookies,
+and checks loopback and the 8 KiB body limit. Owner focus targets go only to visible
+subscribers bound to an authenticated local owner WebSocket.
+
 ## Operator-approved verification gates
 
 `hobotnica.json` can propose verification commands. The local operator approves an exact definition
@@ -185,10 +191,11 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
   IPv4 verification also works on hosts without `/proc/net/tcp6`. POST acknowledgements are capped at 64 KiB
   on all platforms.
 - **Wayland presence** is opt-in. The active-window check is read-only.
-  Desktop alerts use an argv-only `notify-send -- <summary> <body>` call with
-  bounded, control- and bidi-stripped, Pango-escaped text. An already focused
-  Hobotnica window suppresses the alert. The status file contains only an instance
-  hash, counts, drain state, a status class, and escaped display text. Hobotnica
+  Desktop alerts use an argv-only `notify-send` call with bounded, control- and
+  bidi-stripped, Pango-escaped text. A focused Hobotnica window suppresses the
+  alert. An Open action is dispatched through the absolute local launcher after
+  checking that the request is still pending. The private status file includes
+  the ID of the oldest thread needing attention. Hobotnica
   requires an owner-only `0700` runtime directory, rejects symlink directories,
   and checks the presence paths against the stock `~/.t3` boundary before writing.
   It creates a private `0600` temporary file using

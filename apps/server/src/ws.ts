@@ -1498,6 +1498,7 @@ export const layerWsRpc = (
 
       const localOwner =
         currentSession.subject === "local-owner" || currentSession.subject === "local-browser";
+      const ownerConnection = localOwner ? Symbol() : undefined;
       const checkpointOperations = Option.getOrUndefined(
         yield* Effect.serviceOption(CheckpointOperations),
       );
@@ -1933,7 +1934,16 @@ export const layerWsRpc = (
                 gitHobotnica: "unreachable" as const,
               })),
         [WS_METHODS.cockpitSubscribeUiCommands]: (input) =>
-          cockpitUiCommandHub === undefined ? Stream.never : cockpitUiCommandHub.subscribe(input),
+          cockpitUiCommandHub?.subscribe({
+            windowId: input.windowId,
+            visible: input.visible,
+            ownerConnection,
+          }) ?? Stream.never,
+        [WS_METHODS.cockpitMarkWindowPresence]: (input) =>
+          ownerConnection === undefined
+            ? Effect.fail(localOwnerRequired())
+            : (cockpitUiCommandHub?.markWindowPresence(ownerConnection, input) ??
+              Effect.succeed(false)),
         [WS_METHODS.secretsAnswerRequest]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(secretRequests.answer(input)),

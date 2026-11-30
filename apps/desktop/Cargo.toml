@@ -1,3 +1,8 @@
+[workspace]
+members = ["focus-peer"]
+default-members = [".", "focus-peer"]
+resolver = "2"
+
 [package]
 name = "hobotnica-desktop"
 version = "0.2.3"
@@ -24,6 +29,7 @@ tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+hobotnica-focus-peer = { path = "focus-peer" }
 libc = "0.2"
 webkit2gtk = "2"
 

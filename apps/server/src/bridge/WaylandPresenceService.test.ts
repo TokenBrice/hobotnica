@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Watches atomic presence file renames to synchronize the lifecycle test.
+import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -16,6 +18,7 @@ import {
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -30,6 +33,7 @@ import * as DrainService from "../orchestration-v2/DrainService.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as Settings from "../serverSettings.ts";
+import type { launchLocalCockpitThread } from "../process/localCockpitLauncher.ts";
 import type { HyprlandExecFile } from "./HyprlandFocus.ts";
 import { make, openPresenceFile, sendAttentionNotification } from "./WaylandPresenceService.ts";
 
@@ -39,20 +43,25 @@ it.effect("suppresses focused alerts, escapes external text, and tolerates a mis
     const runHyprctl: HyprlandExecFile = (_file, _args, _options, complete) =>
       complete?.(null, JSON.stringify({ class: windowClass }));
     const notifications: Array<ReadonlyArray<string>> = [];
-    const failedNotify: HyprlandExecFile = (file, args, _options, complete) => {
+    const failedNotify: NonNullable<Parameters<typeof make>[0]> = (
+      file,
+      args,
+      _options,
+      complete,
+    ) => {
       expect(file).toBe("notify-send");
       notifications.push(args);
       complete?.(new Error("no notification daemon"));
     };
 
     expect(yield* sendAttentionNotification("ignored", "ignored", failedNotify, runHyprctl)).toBe(
-      true,
+      "",
     );
     expect(notifications).toEqual([]);
     windowClass = "other-window";
     expect(
       yield* sendAttentionNotification("--<Q&>\u0000", "A\u202e<B>\n&", failedNotify, runHyprctl),
-    ).toBe(false);
+    ).toBeNull();
     expect(notifications).toEqual([["--", "--&lt;Q&amp;&gt;", "A&lt;B&gt;&amp;"]]);
   }).pipe(
     Effect.provideService(HostProcess.Platform, "linux"),
@@ -72,7 +81,13 @@ it.effect(
       const runtimeDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-presence-" });
       const directory = path.join(runtimeDir, "hobotnica");
       const link = path.join(directory, "status.json");
-      const counts = { activeCount: 3, needsYouCount: 2, pausedCount: 1, draining: false };
+      const counts = {
+        activeCount: 3,
+        needsYouCount: 2,
+        needsYouThreadId: ThreadId.make("oldest"),
+        pausedCount: 1,
+        draining: false,
+      };
 
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -190,13 +205,23 @@ type ReadPendingActions =
 const startPresence = Effect.fn("test.startPresence")(function* (
   getShell: () => OrchestrationV2ThreadShell,
   readActions: ReadPendingActions,
-  runNotify: HyprlandExecFile,
+  runNotify: NonNullable<Parameters<typeof make>[0]>,
+  options?: {
+    readonly active?: () => readonly OrchestrationV2ThreadShell[];
+    readonly launch?: typeof launchLocalCockpitThread;
+  },
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const runtimeDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-presence-" });
   const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
-  yield* make(runNotify, (_file, _args, _options, complete) => complete?.(null, "{}")).pipe(
+  const launcher = path.join(runtimeDir, "hobotnica-open");
+  yield* fs.writeFileString(launcher, "", { mode: 0o700 });
+  yield* make(
+    runNotify,
+    (_file, _args, _options, complete) => complete?.(null, "{}"),
+    options?.launch,
+  ).pipe(
     Effect.provide(
       Layer.mergeAll(
         ServerConfig.layerTest(runtimeDir, runtimeDir),
@@ -206,7 +231,13 @@ const startPresence = Effect.fn("test.startPresence")(function* (
           stream: () => Stream.fromQueue(events),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadShell: () => Effect.sync(getShell),
+          getThreadShell: (id) =>
+            Effect.sync(() =>
+              options?.active
+                ? (options.active().find((thread) => thread.id === id) ?? null)
+                : getShell(),
+            ),
+          listActiveThreads: () => Effect.sync(() => options?.active?.() ?? [getShell()]),
           getShellSnapshot: () =>
             Effect.sync(() => ({
               schemaVersion: 1,
@@ -233,12 +264,15 @@ const startPresence = Effect.fn("test.startPresence")(function* (
     Effect.provideService(HostProcess.Environment, {
       XDG_RUNTIME_DIR: runtimeDir,
       HOBOTNICA_SERVICE_MANAGED: "1",
+      HOBOTNICA_OPEN_BIN: launcher,
     }),
   );
   let sequence = 0;
   return {
     emit: (event: OrchestrationV2DomainEvent) =>
       Queue.offer(events, { sequence: ++sequence, commandId: null, event }),
+    launcher,
+    directory: path.join(runtimeDir, "hobotnica"),
     status: fs.readFileString(path.join(runtimeDir, "hobotnica", "status.json")),
   };
 });
@@ -268,6 +302,7 @@ it.effect("announces a secret behind nine approvals and keeps IDs outside the sh
       }),
       (ids) => Effect.sync(() => actions.filter((action) => ids.includes(action.threadId))),
       (_file, args, _options, complete) => {
+        if (args[0] === "--help") return complete(null, "No options");
         Queue.offerUnsafe(notifications, args);
         complete?.();
       },
@@ -370,4 +405,125 @@ it.effect("summarizes queued terminal bursts with exact run and wave counts", ()
     yield* TestClock.adjust("150 millis");
     expect(yield* Queue.size(notifications)).toBe(0);
   }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "tracks equal-count target changes and coalesces actionable alerts until timeout or shutdown",
+  () =>
+    Effect.gen(function* () {
+      const cancelled = yield* Queue.unbounded<ReadonlyArray<string>>();
+      const notifications = yield* Queue.unbounded<{
+        args: ReadonlyArray<string>;
+        complete: (stdout: string) => void;
+      }>();
+      const launched = yield* Deferred.make<{ launcher: string; threadId: string }>();
+      let capabilities = "(['body'],)";
+      let probes = 0;
+      const first = { ...shell, id: ThreadId.make("first"), title: "First" };
+      const second = { ...shell, id: ThreadId.make("second"), title: "Second" };
+      const third = { ...shell, id: ThreadId.make("third"), title: "Third" };
+      const fourth = { ...shell, id: ThreadId.make("fourth"), title: "Fourth" };
+      const approve = (id: ThreadId, actionId = id as string) => ({
+        threadId: id,
+        kind: "approval" as const,
+        id: actionId,
+        createdAt: DateTime.formatIso(now),
+      });
+      let actions = [approve(first.id)];
+      const scoped = Effect.gen(function* () {
+        const presence = yield* startPresence(
+          () => first,
+          (ids) => Effect.sync(() => actions.filter((action) => ids.includes(action.threadId))),
+          (file, args, options, complete) => {
+            if (args[0] === "--help") {
+              expect(options.env?.LC_ALL).toBe("C");
+              return complete(null, "--action");
+            }
+            if (file === "gdbus") {
+              probes++;
+              return complete(null, capabilities);
+            }
+            Queue.offerUnsafe(notifications, {
+              args,
+              complete: (stdout) => complete(null, stdout),
+            });
+            return Queue.offer(cancelled, args).pipe(Effect.asVoid);
+          },
+          {
+            active: () => [first, second, third, fourth],
+            launch: (launcher, threadId) =>
+              Deferred.succeed(launched, { launcher, threadId }).pipe(Effect.asVoid),
+          },
+        );
+        const plain = yield* Queue.take(notifications);
+        expect(plain.args).toEqual(["--", "Hobotnica needs approval", "First"]);
+        expect(JSON.parse(yield* presence.status)).toMatchObject({
+          needsYouCount: 1,
+          needsYouThreadId: first.id,
+        });
+        plain.complete("");
+        const writes = yield* Queue.unbounded<void>();
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            NodeFS.watch(presence.directory, (_event, name) => {
+              if (name && /^status-[a-f0-9]{24}\.json$/.test(name))
+                Queue.offerUnsafe(writes, undefined);
+            }),
+          ),
+          (watcher) => Effect.sync(() => watcher.close()),
+        );
+
+        capabilities = "(['actions'],)";
+        yield* TestClock.adjust("6 seconds");
+        actions = [approve(second.id)];
+        yield* TestClock.adjust("2 seconds");
+        const clickable = yield* Queue.take(notifications);
+        yield* Queue.take(writes);
+        expect(clickable.args).toEqual([
+          "--action=open=Open Hobotnica",
+          "--expire-time=15000",
+          "--",
+          "Hobotnica needs approval",
+          "Second",
+        ]);
+        expect(JSON.parse(yield* presence.status)).toMatchObject({
+          needsYouCount: 1,
+          needsYouThreadId: second.id,
+        });
+        expect(probes).toBe(2);
+
+        actions = [approve(third.id)];
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(writes);
+        actions = [approve(fourth.id)];
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(writes);
+        expect(yield* Queue.size(notifications)).toBe(0);
+        expect(JSON.parse(yield* presence.status)).toMatchObject({
+          needsYouCount: 1,
+          needsYouThreadId: fourth.id,
+        });
+        clickable.complete("open\n");
+        const slid = yield* Queue.take(notifications);
+        expect(slid.args.at(-1)).toBe("Fourth");
+        expect(yield* Deferred.isDone(launched)).toBe(false);
+        slid.complete("open\n");
+        expect(yield* Deferred.await(launched)).toEqual({
+          launcher: presence.launcher,
+          threadId: fourth.id,
+        });
+
+        actions = [approve(first.id, "again")];
+        yield* TestClock.adjust("2 seconds");
+        const timedOut = yield* Queue.take(notifications);
+        yield* TestClock.adjust("17 seconds");
+        expect(yield* Queue.take(cancelled)).toEqual(timedOut.args);
+
+        actions = [approve(second.id, "shutdown")];
+        yield* TestClock.adjust("2 seconds");
+        return (yield* Queue.take(notifications)).args;
+      });
+      const onShutdown = yield* Effect.scoped(scoped);
+      expect(yield* Queue.take(cancelled)).toEqual(onShutdown);
+    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );

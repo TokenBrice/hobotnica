@@ -25,6 +25,7 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as ServerConfig from "./config.ts";
+import { ProjectionStoreV2 } from "./orchestration-v2/ProjectionStore.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
@@ -733,75 +734,82 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
   }),
 );
 
-const decodeCockpitFocusRequest = Schema.decodeUnknownEffect(CockpitFocusRequest);
+const decodeCockpitFocusRequest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(CockpitFocusRequest),
+);
+const COCKPIT_FOCUS_MAX_BYTES = 8 * 1024;
 
 export const layerCockpitFocusRoute = Layer.unwrap(
   Effect.gen(function* () {
     const bridge = yield* ClaudeVilleBridge.ClaudeVilleBridge;
     const uiCommands = yield* CockpitUiCommandHub.CockpitUiCommandHub;
-    const maybeConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const localAuth = yield* LocalAuth.LocalAuth;
+    const projections = yield* ProjectionStoreV2;
+    const policy = { ...(yield* LoopbackGuard.resolveActivePolicy), allowNonLoopback: false };
 
-    return HttpRouter.add(
-      "POST",
-      COCKPIT_FOCUS_PATH,
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        if (Option.isSome(maybeConfig)) {
-          const policy = yield* LoopbackGuard.resolveActivePolicy.pipe(
-            Effect.provideService(ServerConfig.ServerConfig, maybeConfig.value),
-          );
-          const check = LoopbackGuard.checkHttpServerRequest(request, policy);
-          if (!check.ok) {
-            return LoopbackGuard.rejectionResponse(check);
-          }
+    const focus = Effect.fn("http.cockpitFocus")(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const json = (body: object, status: number) =>
+        HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } });
+      const guard = LoopbackGuard.checkHttpServerRequest(request, policy);
+      if (!guard.ok) return LoopbackGuard.rejectionResponse(guard);
+      if (request.headers.cookie !== undefined) return json({ error: "cookies_forbidden" }, 403);
+
+      const bearer = parseBearerToken(request);
+      if (bearer === undefined) return json({ error: "unauthorized" }, 401);
+      const owner = yield* localAuth.verifyOwnerToken(bearer);
+      if (!owner && !(yield* bridge.verifyBridgeToken(bearer))) {
+        return json({ error: "unauthorized" }, 401);
+      }
+
+      if (Number(request.headers["content-length"]) > COCKPIT_FOCUS_MAX_BYTES) {
+        return json({ error: "body_too_large" }, 413);
+      }
+      const bytes = new Uint8Array(COCKPIT_FOCUS_MAX_BYTES);
+      let size = 0;
+      const read = yield* request.stream.pipe(
+        Stream.runForEach((chunk) => {
+          if (size + chunk.byteLength > bytes.length) return Effect.fail("body_too_large" as const);
+          bytes.set(chunk, size);
+          size += chunk.byteLength;
+          return Effect.void;
+        }),
+        Effect.result,
+      );
+      if (read._tag === "Failure") {
+        return read.failure === "body_too_large"
+          ? json({ error: "body_too_large" }, 413)
+          : json({ error: "invalid_request" }, 400);
+      }
+      const parsed = yield* Effect.try({
+        try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)),
+        catch: () => "invalid_utf8" as const,
+      }).pipe(Effect.flatMap(decodeCockpitFocusRequest), Effect.option);
+      if (Option.isNone(parsed)) return json({ error: "invalid_request" }, 400);
+      if (owner) {
+        for (const threadId of [parsed.value.threadId, parsed.value.childThreadId]) {
+          if (threadId == null) continue;
+          const target = yield* projections.findThread(threadId).pipe(Effect.result);
+          if (target._tag === "Failure") return json({ error: "internal_error" }, 500);
+          if (target.success?.deletedAt !== null) return json({ error: "thread_not_found" }, 404);
         }
+      }
 
-        // Non-cookie bearer auth only; cookies are never accepted for bridge focus commands.
-        const bearer = parseBearerToken(request);
-        if (bearer === undefined) {
-          return HttpServerResponse.jsonUnsafe(
-            { error: "unauthorized", message: "Missing bridge bearer token." },
-            { status: 401, headers: { "cache-control": "no-store" } },
-          );
-        }
-
-        const valid = yield* bridge.verifyBridgeToken(bearer);
-        if (!valid) {
-          return HttpServerResponse.jsonUnsafe(
-            { error: "unauthorized", message: "Invalid bridge bearer token." },
-            { status: 401, headers: { "cache-control": "no-store" } },
-          );
-        }
-
-        const rawBody = yield* request.json.pipe(Effect.orElseSucceed(() => undefined));
-        const parsed = yield* decodeCockpitFocusRequest(rawBody).pipe(Effect.option);
-        if (Option.isNone(parsed)) {
-          return HttpServerResponse.jsonUnsafe(
-            { error: "invalid_request", message: "Invalid cockpit focus request body." },
-            { status: 400, headers: { "cache-control": "no-store" } },
-          );
-        }
-
-        const issuedAtMs = yield* Clock.currentTimeMillis;
-        const delivered = yield* uiCommands.dispatchFocus({
+      const issuedAtMs = yield* Clock.currentTimeMillis;
+      const delivered = yield* uiCommands.dispatchFocus(
+        {
           type: "focus",
-          ...(parsed.value.mode === undefined ? {} : { mode: parsed.value.mode }),
-          threadId: parsed.value.threadId,
-          ...(parsed.value.subagentId === undefined ? {} : { subagentId: parsed.value.subagentId }),
-          ...(parsed.value.childThreadId === undefined
-            ? {}
-            : { childThreadId: parsed.value.childThreadId }),
+          ...parsed.value,
           issuedAtMs,
-        });
-        if (delivered && parsed.value.mode !== "follow") {
-          yield* HyprlandFocus.triggerHyprlandFocus();
-        }
-        return HttpServerResponse.jsonUnsafe(
-          { ok: true, delivered },
-          { status: delivered ? 200 : 202, headers: { "cache-control": "no-store" } },
-        );
-      }),
-    );
+        },
+        owner,
+      );
+      if (delivered && parsed.value.mode !== "follow") {
+        yield* HyprlandFocus.triggerHyprlandFocus();
+      }
+      return json({ ok: true, delivered }, delivered ? 200 : 202);
+    });
+    return HttpRouter.add("POST", COCKPIT_FOCUS_PATH, focus());
   }),
 );
 

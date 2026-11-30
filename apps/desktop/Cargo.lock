@@ -1489,6 +1489,7 @@ name = "hobotnica-desktop"
 version = "0.2.3"
 dependencies = [
  "gtk",
+ "hobotnica-focus-peer",
  "libc",
  "serde",
  "serde_json",
@@ -1497,6 +1498,14 @@ dependencies = [
  "tauri-plugin-single-instance",
  "url",
  "webkit2gtk",
+]
+
+[[package]]
+name = "hobotnica-focus-peer"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
 ]
 
 [[package]]

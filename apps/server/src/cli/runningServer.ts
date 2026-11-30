@@ -59,14 +59,12 @@ export class RunningServerControlSocketError extends Schema.TaggedError<RunningS
   }
 }
 
-export const ownerControlTransport = Effect.fn("RunningServer.ownerControlTransport")(function* (
-  state: PersistedServerRuntimeState,
-  statePath: string,
-) {
-  const platform = yield* HostProcess.Platform;
-  const { controlSocketPath } = state;
-  const fetchHttp = yield* FetchHttpClient.Fetch;
-  if (platform !== "win32" && controlSocketPath !== undefined) {
+export const requireOwnerControlSocket = Effect.fn("RunningServer.requireOwnerControlSocket")(
+  function* (state: PersistedServerRuntimeState, statePath: string) {
+    const { controlSocketPath } = state;
+    if (controlSocketPath === undefined) {
+      return yield* new RunningServerControlSocketError({ cause: "No Unix control socket" });
+    }
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const uid = yield* HostProcess.UserId;
@@ -99,6 +97,19 @@ export const ownerControlTransport = Effect.fn("RunningServer.ownerControlTransp
     if (!validSocket) {
       return yield* new RunningServerControlSocketError({ cause: "Invalid socket or parent" });
     }
+    return controlSocketPath;
+  },
+);
+
+export const ownerControlTransport = Effect.fn("RunningServer.ownerControlTransport")(function* (
+  state: PersistedServerRuntimeState,
+  statePath: string,
+) {
+  const platform = yield* HostProcess.Platform;
+  const { controlSocketPath } = state;
+  const fetchHttp = yield* FetchHttpClient.Fetch;
+  if (platform !== "win32" && controlSocketPath !== undefined) {
+    yield* requireOwnerControlSocket(state, statePath);
     const dispatcher = yield* Effect.acquireRelease(
       Effect.sync(() => new Undici.Agent({ connect: { socketPath: controlSocketPath } })),
       (agent) => Effect.promise(() => agent.destroy()).pipe(Effect.ignore),

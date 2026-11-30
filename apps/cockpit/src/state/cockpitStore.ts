@@ -435,6 +435,7 @@ export interface CockpitStoreState {
   readonly verifyGateConfirming: boolean;
   readonly setVerifyGateConfirming: (confirming: boolean) => void;
 
+  readonly markWindowPresence: () => void;
   readonly openThreadLink: (threadId: string) => void;
   readonly initialize: () => Promise<WireLocalAuthSessionState>;
   readonly flushUnsavedWork: () => void;
@@ -2780,7 +2781,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (client === null || client.connectionState !== "connected") return;
       uiCommandsStream.start(
         client,
-        { windowId: uiCommandsWindowId },
+        {
+          windowId: uiCommandsWindowId,
+          visible: globalThis.document?.visibilityState !== "hidden",
+        },
         {
           onValue: (rawCommand) => {
             applyCockpitUiCommand(rawCommand);
@@ -2986,6 +2990,18 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       openVerifyGateDiff: (verifyGateDiffTarget) =>
         set({ verifyGateDiffTarget, verifyGateConfirming: false }),
       setVerifyGateConfirming: (verifyGateConfirming) => set({ verifyGateConfirming }),
+
+      markWindowPresence: () => {
+        if (rpcClient?.connectionState !== "connected") return;
+        const doc = globalThis.document;
+        void rpcClient
+          .callUnary("cockpit.markWindowPresence", {
+            windowId: uiCommandsWindowId,
+            visible: doc?.visibilityState !== "hidden",
+            focused: doc?.hasFocus() ?? false,
+          })
+          .catch(() => undefined);
+      },
 
       openThreadLink: (threadId) => {
         pendingThreadLink = { threadId, warm: true };
