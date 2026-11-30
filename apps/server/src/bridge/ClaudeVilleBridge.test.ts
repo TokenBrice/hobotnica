@@ -221,6 +221,10 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
       "zai",
     );
     assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("grok", "grok-4.7", "grok"),
+      "grok",
+    );
+    assert.equal(
       ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "grok-3", "acpRegistry_grok"),
       "acpregistry",
     );

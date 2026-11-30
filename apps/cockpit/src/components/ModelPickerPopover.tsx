@@ -40,6 +40,7 @@ const CANONICAL_RAIL_ORDER: ReadonlyArray<CanonicalProviderKey> = [
   "claude",
   "gemini",
   "glm",
+  "grok",
 ];
 
 export interface ModelPickerPopoverProps {

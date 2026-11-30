@@ -347,6 +347,9 @@ describe("provider enabled defaults", () => {
   it("resolves instance enabled state with explicit false winning", () => {
     const antigravity = ProviderDriverKind.make("antigravity");
     const codex = ProviderDriverKind.make("codex");
+    const grok = ProviderDriverKind.make("grok");
+    expect(resolveProviderInstanceEnabled({ driver: grok })).toBe(false);
+    expect(resolveProviderInstanceEnabled({ driver: grok, enabled: true })).toBe(true);
     expect(resolveProviderInstanceEnabled({ driver: antigravity, config: {} })).toBe(false);
     expect(resolveProviderInstanceEnabled({ driver: codex, config: {} })).toBe(true);
     expect(

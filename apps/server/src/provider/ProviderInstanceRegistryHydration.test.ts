@@ -3,6 +3,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  resolveProviderInstanceEnabled,
   SecretProviderId,
   SecretProviderKind,
   type ServerSettings,
@@ -108,6 +109,14 @@ describe("deriveProviderInstanceConfigMap", () => {
     const merged = deriveProviderInstanceConfigMap(settings);
 
     expect(merged[instanceId]).toBe(settings.providerInstances[instanceId]);
+  });
+
+  it("seeds the built-in grok default instance disabled until enabled in settings", () => {
+    const merged = deriveProviderInstanceConfigMap(DEFAULT_SERVER_SETTINGS);
+    const grok = merged[ProviderInstanceId.make("grok")];
+
+    expect(grok).toEqual({ driver: ProviderDriverKind.make("grok") });
+    expect(resolveProviderInstanceEnabled(grok!)).toBe(false);
   });
 });
 

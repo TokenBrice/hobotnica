@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.2.2] - 2026-11-30
 
+### Added
+
+- **Grok Build provider (`@hobotnica/provider-grok`):** Added an opt-in first-party ACP driver for xAI's `grok agent stdio` CLI with a **Settings → Providers & Auth** card (enable toggle, optional **Binary path** override, and `grok login` guidance), Model Picker rail entry, inline vector icon, and distinct accent token. Auto-detects `grok` across `PATH`, `$GROK_HOME/bin/grok`, and `~/.grok/bin/grok` (for `systemd --user` setups), discovers models and server-advertised reasoning effort levels, isolates `GROK_HOME` per instance for additional and `XAI_API_KEY` accounts, and keeps zero-phone-home defaults (`supportsTextGeneration: false`, manual `grok update`, no remote billing scraping or periodic OAuth probing).
+- **X (Twitter) search and delegation support for Grok:** Use Grok Build in direct threads, `delegate_task`, `delegate_wave`, and Team Rosters; when your Grok account has X search enabled, native search calls render as standard search activity in the timeline.
+
 ### Changed
 
 - **Model-and-effort-only team rosters:** Simplified team roster seats to configure **provider, model, effort/options, and count** only, removing the `Role`, `Isolation`, and `Brief template` fields from the Cockpit `Settings → Teams` editor and `Save as roster` dialog, grouping saved wave seats strictly by `(provider, model, effort)`, and displaying model/provider/effort in the Composer matched-roster popover instead of role names.

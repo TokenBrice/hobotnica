@@ -33,9 +33,13 @@ it("normalizes Caelestia colors and requires AA contrast for text and controls",
   expect(meetsWcagAa("ffffff", "#949494", 3)).toBe(true);
   expect(meetsWcagAa("ffffff", "#959595", 3)).toBe(false);
   expect(meetsWcagAa("var(--foo)", "#ffffff", 3)).toBe(false);
-  expect(mapCaelestiaScheme(scheme())).toMatchObject({
+  expect(mapCaelestiaScheme(scheme("121019", "dark", { success: "5cd99f" }))).toMatchObject({
     active: "caelestia",
-    tokens: { "--surface-canvas": "#121019", "--ink-primary": "#f2eff8" },
+    tokens: {
+      "--surface-canvas": "#121019",
+      "--ink-primary": "#f2eff8",
+      "--provider-grok": "#5cd99f",
+    },
     htmlRenderTheme: { "--background": "#121019", "--foreground": "#f2eff8" },
   });
   expect(mapCaelestiaScheme(scheme("121019", "light"))).toEqual({

@@ -2,6 +2,7 @@ import {
   AcpRegistryDriver,
   type AcpRegistryDriverEnv,
 } from "@hobotnica/provider-acp-registry/server";
+import { GrokDriver, type GrokDriverEnv } from "@hobotnica/provider-grok/server";
 import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
@@ -11,11 +12,13 @@ export type BuiltInDriversEnv =
   | AcpRegistryDriverEnv
   | AntigravityDriverEnv
   | ClaudeDriverEnv
-  | CodexDriverEnv;
+  | CodexDriverEnv
+  | GrokDriverEnv;
 
 export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
   CodexDriver,
   ClaudeDriver,
   AntigravityDriver,
+  GrokDriver,
   AcpRegistryDriver,
 ];

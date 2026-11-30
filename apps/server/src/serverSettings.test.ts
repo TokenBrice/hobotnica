@@ -1358,7 +1358,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const fs = yield* FileSystem.FileSystem;
         const store = yield* ServerSecretStore.ServerSecretStore;
         const instanceId = ProviderInstanceId.make("antigravity_secrets");
-        const removedDriverId = ProviderInstanceId.make("grok_removed");
+        const removedDriverId = ProviderInstanceId.make("cursor_removed");
         const routerId = ProviderInstanceId.make("openrouter_secrets");
         const saved = yield* service.updateSettings({
           providerInstances: {
@@ -1371,8 +1371,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               ],
             },
             [removedDriverId]: {
-              driver: ProviderDriverKind.make("grok"),
+              driver: ProviderDriverKind.make("cursor"),
               config: { apiKey: "removed-driver-secret" },
+            },
+            [ProviderInstanceId.make("grok")]: {
+              driver: ProviderDriverKind.make("grok"),
+              enabled: true,
+              config: { binaryPath: "/opt/grok/bin/grok" },
             },
           },
           sourceControlHosts: {
@@ -1415,6 +1420,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.isUndefined(saved.sourceControlHosts.gitcafe);
         assert.isUndefined(saved.sourceControlHosts.gitlab);
         assert.isUndefined(saved.providerInstances[removedDriverId]?.config);
+        assert.deepEqual(saved.providerInstances[ProviderInstanceId.make("grok")]?.config, {
+          binaryPath: "/opt/grok/bin/grok",
+        });
         assert.include(JSON.stringify(client), "https://example.test");
         const echoed = yield* service.updateSettings({
           providerInstances: client.providerInstances,
@@ -1514,10 +1522,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             gitlab: { tokens: { "gitlab.com": "glpat-raw-token" }, nested: ["arr-secret"] },
           },
           providerInstances: {
-            grok: {
-              driver: "grok",
+            cursor: {
+              driver: "cursor",
               config: {
-                apiKey: "xai-raw-token",
+                apiKey: "cursor-raw-token",
                 nested: { secret: "nested-provider-secret", count: 3, enabled: true },
                 tokens: ["list-token"],
               },
@@ -1535,7 +1543,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           "me@example.test",
           "glpat-raw-token",
           "arr-secret",
-          "xai-raw-token",
+          "cursor-raw-token",
           "nested-provider-secret",
           "list-token",
         ]) {
@@ -1553,7 +1561,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           tokens: { "gitlab.com": SECRET_REDACTED },
           nested: [SECRET_REDACTED],
         });
-        assert.deepEqual(redacted.providerInstances[ProviderInstanceId.make("grok")]?.config, {
+        assert.deepEqual(redacted.providerInstances[ProviderInstanceId.make("cursor")]?.config, {
           apiKey: SECRET_REDACTED,
           nested: { secret: SECRET_REDACTED, count: 3, enabled: true },
           tokens: [SECRET_REDACTED],

@@ -12,6 +12,7 @@ import {
 } from "@hobotnica/contracts";
 import * as Predicate from "effect/Predicate";
 import { acpRegistryClient } from "@hobotnica/provider-acp-registry/client";
+import { grokClient } from "@hobotnica/provider-grok/client";
 import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 import {
   readSecretFieldValues,
@@ -26,7 +27,7 @@ const providerSecretFields = new Map<string, ReadonlyArray<string>>([
   ["codex", secretSettingsFields(CodexSettings)],
   ["claudeAgent", secretSettingsFields(ClaudeSettings)],
   ["antigravity", secretSettingsFields(AntigravitySettings)],
-  ...[acpRegistryClient].map(
+  ...[acpRegistryClient, grokClient].map(
     (definition) =>
       [definition.driverKind, secretSettingsFields(definition.settingsSchema)] as const,
   ),

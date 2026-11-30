@@ -9,7 +9,7 @@ import type {
   WireServerProviderUsageWindow,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-export type CanonicalProviderKey = "codex" | "claude" | "gemini" | "glm";
+export type CanonicalProviderKey = "codex" | "claude" | "gemini" | "glm" | "grok";
 
 export interface ProviderVisualMeta {
   readonly key: CanonicalProviderKey | "custom";
@@ -53,6 +53,14 @@ export const CANONICAL_PROVIDER_META: Readonly<Record<CanonicalProviderKey, Prov
     loginCommand: "",
     driverAliases: ["glm", "glm-acp-agent", "acp-registry", "acp"],
   },
+  grok: {
+    key: "grok",
+    label: "Grok",
+    colorVar: "var(--provider-grok)",
+    glyph: "✕",
+    loginCommand: "grok login",
+    driverAliases: ["grok", "grok-build"],
+  },
 };
 
 export const CANONICAL_PROVIDER_LIST: ReadonlyArray<ProviderVisualMeta> = [
@@ -60,6 +68,7 @@ export const CANONICAL_PROVIDER_LIST: ReadonlyArray<ProviderVisualMeta> = [
   CANONICAL_PROVIDER_META.claude,
   CANONICAL_PROVIDER_META.gemini,
   CANONICAL_PROVIDER_META.glm,
+  CANONICAL_PROVIDER_META.grok,
 ];
 
 const FALLBACK_PROVIDER_META: ProviderVisualMeta = {
@@ -235,6 +244,7 @@ const DEFAULT_DESCRIPTORS_BY_PROVIDER: Readonly<
       ],
     },
   ],
+  grok: [],
 };
 
 export function resolveProviderVisualMeta(

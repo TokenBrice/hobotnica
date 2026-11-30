@@ -5,8 +5,9 @@ Provider protocols, account ownership, permissions, and capabilities belong at t
 clients read declared capabilities, never provider names.
 
 Hobotnica ships first-party drivers for **Claude Code** (`ClaudeDriver`), **Codex** (`CodexDriver`),
-and **Antigravity** (`AntigravityDriver`), alongside generic **ACP** registry and local command
-providers (`packages/provider-acp`, `packages/provider-acp-registry`).
+**Antigravity** (`AntigravityDriver`), and **Grok** (`GrokDriver` in `packages/provider-grok`, a
+dedicated ACP flavor), alongside generic **ACP** registry and local command providers
+(`packages/provider-acp`, `packages/provider-acp-registry`).
 
 ## Identity and integration shape
 

@@ -9,7 +9,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 ### Core concepts
 
 - **Local server & Cockpit**: The `hobotnica` server runs on the machine holding your code and provider CLIs, binding strictly to loopback (`127.0.0.1`, default port `3873`). The browser-based cockpit connects over authenticated HTTP and WebSocket to manage threads, subagent fleets, and GitHub pull requests.
-- **Hobotnica is not a harness**: It drives the agent harnesses you already have—**Claude Code**, **Codex**, **Google Antigravity**, and any [ACP](./providers-acp.md) agent (including GLM / Z.AI via ACP). You can switch providers or models mid-thread and let one agent delegate tasks to another.
+- **Hobotnica drives your existing agents.** Use Claude Code, Codex, Google Antigravity, Grok Build, or any ACP-compatible agent, including GLM / Z.AI. You can switch providers or models mid-thread and let one agent delegate tasks to another. [Grok Build](./providers-grok.md) · [ACP providers](./providers-acp.md)
 - **Projects**: A project points to a folder on your machine (a single Git repo, a [multi-repo folder](./multi-repo-projects.md), or a plain folder).
 - **Threads & Worktrees**: Each task gets its own **thread**. Run a thread in the project's main checkout, or create an isolated Git **worktree** so multiple agents can work in parallel without stepping on each other.
 - **Fleet Rail & Council Compare**: Inspect parallel delegated and provider-native subagents in the **Fleet Rail** (`Alt+3`), drill into live output in the **Live Child Inspector** (`Alt+4`), and compare outputs side-by-side in **Council Compare** (`Alt+C`).
@@ -68,6 +68,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 - [Codex](./providers-codex.md) — Codex CLI login, shadow-home multi-account, image generation, async questions, and options.
 - [Claude](./providers-claude.md) — Multi-account `CLAUDE_CONFIG_DIR`, idle compaction, skills, MCP OAuth, and OpenRouter.
 - [Antigravity](./providers-antigravity.md) — Managed runtime, Google/Vertex sign-in and `agy` CLI import, skills, and attachments.
+- [Grok Build](./providers-grok.md) — CLI setup, permissions, and X search in direct and delegated threads.
 - [ACP providers](./providers-acp.md) — ACP Registry agents, local ACP commands, and GLM (Z.AI) ACP setup.
 
 ### Integrations & operations

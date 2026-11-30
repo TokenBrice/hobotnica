@@ -231,6 +231,7 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
     "--provider-claude": tertiary,
     "--provider-gemini": secondary,
     "--provider-glm": info,
+    "--provider-grok": success,
     "--surface-diff-add": alpha(success, 0.1),
     "--surface-diff-del": alpha(danger, 0.1),
     "--surface-diff-hunk": alpha(ink, 0.035),

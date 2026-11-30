@@ -6,7 +6,9 @@ const PROVIDER_ENV_PREFIXES = [
   "ANTHROPIC_",
   "CLAUDE_",
   "CODEX_",
+  "GROK_",
   "OPENAI_",
+  "XAI_",
   "HOBOTNICA_",
   "T3CODE_",
 ];

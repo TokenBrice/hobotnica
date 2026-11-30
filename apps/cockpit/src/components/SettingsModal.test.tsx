@@ -341,7 +341,7 @@ describe("SettingsModal", () => {
       root.render(<Harness />);
     });
 
-    expect(container.textContent).toContain("Providers · 1/4 ready");
+    expect(container.textContent).toContain("Providers · 1/5 ready");
     expect(subscribeProviderAuth).toHaveBeenCalledWith("antigravity");
     expect(unsubscribeProviderAuth).not.toHaveBeenCalled();
 
@@ -1116,7 +1116,7 @@ describe("SettingsModal", () => {
       root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
     });
 
-    expect(container.textContent).toContain("Providers · 1/5 ready");
+    expect(container.textContent).toContain("Providers · 1/6 ready");
     expect(container.textContent).toContain("codex login");
     expect(container.textContent).toContain("claude /login");
     expect(container.textContent).toContain("Additional Providers");
@@ -1462,6 +1462,141 @@ describe("SettingsModal", () => {
       instanceId: "antigravity",
       methodId: "agy-cli-import",
     });
+  });
+
+  it("enables and disables the Grok instance", async () => {
+    const settings = makeSettings();
+    const updateSettings = vi.fn().mockResolvedValue(settings);
+    const refreshProviders = vi.fn().mockResolvedValue([]);
+    useCockpitStore.setState({ settings, providers: [], updateSettings, refreshProviders });
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const card = container.querySelector('[data-provider-card="grok"]')!;
+    expect(card.textContent).toContain("grok login");
+    await act(async () => {
+      findButtonByText(card, "Enable")!.click();
+    });
+    const instance = { driver: "grok", displayName: "Grok", enabled: true };
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: {},
+      providerInstanceMutation: { operation: "upsert", instanceId: "grok", instance },
+    });
+
+    act(() => {
+      useCockpitStore.setState({
+        settings: {
+          ...settings,
+          providerInstances: { ...settings.providerInstances, grok: instance },
+        },
+        providers: [makeProvider({ instanceId: "grok", ...instance })],
+      });
+    });
+    await act(async () => {
+      findButtonByText(card, "Disable")!.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: {},
+      providerInstanceMutation: {
+        operation: "upsert",
+        instanceId: "grok",
+        instance: { ...instance, enabled: false },
+      },
+    });
+    expect(refreshProviders).toHaveBeenLastCalledWith({
+      instanceId: "grok",
+      fresh: true,
+      refreshModels: true,
+    });
+  });
+
+  it("saves and clears the Grok binary override while preserving existing instance settings", async () => {
+    const instance = {
+      driver: "grok",
+      displayName: "Grok Work",
+      enabled: false,
+      accentColor: "#8899aa",
+      environment: [{ name: "GROK_HOME", value: "/opt/grok" }],
+    };
+    const config = { customModels: [{ slug: "grok-test" }] };
+    const provider = makeProvider({ instanceId: "grok-work", ...instance });
+    const settings = makeSettings({ providerInstances: { "grok-work": { ...instance, config } } });
+    const updateSettings = vi.fn().mockResolvedValue(settings);
+    const refreshProviders = vi.fn().mockResolvedValue([provider]);
+    useCockpitStore.setState({ settings, providers: [provider], updateSettings, refreshProviders });
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const card = container.querySelector('[data-provider-card="grok"]')!;
+    const input = card.querySelector<HTMLInputElement>('input[placeholder="grok"]')!;
+    const save = findButtonByText(card, /^Save$/)!;
+    expect(input.value).toBe("");
+    expect(save.disabled).toBe(true);
+    const binaryPath = "/opt/tools/Grok Build/grok";
+    const withOverride = { ...instance, config: { ...config, binaryPath } };
+    act(() => setInputValue(input, ` ${binaryPath} `));
+    await act(async () => save.click());
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: {},
+      providerInstanceMutation: {
+        operation: "upsert",
+        instanceId: "grok-work",
+        instance: withOverride,
+      },
+    });
+    expect(refreshProviders).toHaveBeenCalledExactlyOnceWith({
+      instanceId: "grok-work",
+      fresh: true,
+      refreshModels: true,
+    });
+    expect(updateSettings).toHaveBeenCalledBefore(refreshProviders);
+
+    act(() => {
+      useCockpitStore.setState({
+        settings: { ...settings, providerInstances: { "grok-work": withOverride } },
+      });
+    });
+    expect(input.value).toBe(binaryPath);
+    act(() => setInputValue(input, "  "));
+    await act(async () => save.click());
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: {},
+      providerInstanceMutation: {
+        operation: "upsert",
+        instanceId: "grok-work",
+        instance: { ...instance, config },
+      },
+    });
+    expect(refreshProviders).toHaveBeenCalledTimes(2);
+    expect(refreshProviders).toHaveBeenLastCalledWith({
+      instanceId: "grok-work",
+      fresh: true,
+      refreshModels: true,
+    });
+  });
+
+  it("shows binary path settings and missing CLI guidance for an additional Grok instance", () => {
+    const grok = makeProvider({ instanceId: "grok", driver: "grok", displayName: "Grok" });
+    const additionalGrok = makeProvider({
+      instanceId: "work",
+      driver: "grok",
+      displayName: "Work",
+      installed: false,
+      status: "error",
+      message: "Grok CLI not found",
+    });
+    useCockpitStore.setState({ settings: makeSettings(), providers: [grok, additionalGrok] });
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const card = container.querySelector('[data-provider-card="work"]');
+    expect(card?.querySelector('input[placeholder="grok"]')).not.toBeNull();
+    expect(card?.textContent).toContain(
+      "set the binary path above or add it to PATH, then refresh.",
+    );
   });
 
   it("preserves GLM commandArgs with spaces when only commandPath changes and quote-parses edited args", async () => {

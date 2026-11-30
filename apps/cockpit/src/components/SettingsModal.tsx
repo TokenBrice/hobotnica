@@ -74,6 +74,7 @@ const DEFAULT_PROVIDER_BINARY: Readonly<Record<CanonicalProviderKey, string>> = 
   claude: "claude",
   gemini: "agy",
   glm: DEFAULT_GLM_COMMAND_PATH,
+  grok: "grok",
 };
 const GLM_API_KEY_HINT =
   "Requires Z_AI_API_KEY (or ZAI_API_KEY) in the Hobotnica systemd user environment.";
@@ -98,6 +99,7 @@ const CANONICAL_SETTINGS_PROVIDERS: ReadonlyArray<CanonicalProviderCardSpec> = [
   },
   { key: "gemini", defaultLabel: "Antigravity", loginCommand: "" },
   { key: "glm", defaultLabel: "GLM (Z.AI)", loginCommand: "" },
+  { key: "grok", defaultLabel: "Grok", loginCommand: CANONICAL_PROVIDER_META.grok.loginCommand },
 ];
 
 interface NavTabItem {
@@ -357,6 +359,12 @@ function isAntigravityProvider(
   );
 }
 
+function readProviderConfig(config: unknown): Readonly<Record<string, unknown>> {
+  return typeof config === "object" && config !== null && !Array.isArray(config)
+    ? (config as Readonly<Record<string, unknown>>)
+    : {};
+}
+
 function extractLocalAcpConfig(instance: WireProviderInstanceConfig | undefined): {
   readonly rawConfig: Readonly<Record<string, unknown>>;
   readonly commandPath: string;
@@ -364,13 +372,7 @@ function extractLocalAcpConfig(instance: WireProviderInstanceConfig | undefined)
   readonly hasCommandArgs: boolean;
   readonly commandArgsText: string;
 } {
-  const rawConfig =
-    instance &&
-    typeof instance.config === "object" &&
-    instance.config !== null &&
-    !Array.isArray(instance.config)
-      ? (instance.config as Readonly<Record<string, unknown>>)
-      : {};
+  const rawConfig = readProviderConfig(instance?.config);
   const commandPath =
     typeof rawConfig.commandPath === "string" && rawConfig.commandPath.trim().length > 0
       ? rawConfig.commandPath
@@ -981,7 +983,10 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
 
-  const [busyToggleId, setBusyToggleId] = useState<string | null>(null);
+  const [busyProviderId, setBusyProviderId] = useState<string | null>(null);
+  const [grokPathDraft, setGrokPathDraft] = useState<{ instanceId: string; value: string } | null>(
+    null,
+  );
   const [refreshingInstanceId, setRefreshingInstanceId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -1059,8 +1064,8 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
     provider: WireProviderStatus | null,
     canonicalKey?: CanonicalProviderKey,
   ) => {
-    if (busyToggleId !== null) return;
-    setBusyToggleId(toggleKey);
+    if (busyProviderId !== null) return;
+    setBusyProviderId(toggleKey);
     onActionError(null);
     try {
       if (provider === null) {
@@ -1090,6 +1095,21 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
               instance: {
                 driver: "antigravity",
                 displayName: "Antigravity",
+                enabled: true,
+              },
+            },
+          });
+        } else if (canonicalKey === "grok") {
+          const existingInstance = settings?.providerInstances.grok;
+          await updateSettings({
+            patch: {},
+            providerInstanceMutation: {
+              operation: "upsert",
+              instanceId: "grok",
+              instance: {
+                ...existingInstance,
+                driver: "grok",
+                displayName: existingInstance?.displayName ?? "Grok",
                 enabled: true,
               },
             },
@@ -1132,7 +1152,49 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
     } catch (error) {
       onActionError(errorMessageOf(error));
     } finally {
-      setBusyToggleId(null);
+      setBusyProviderId(null);
+    }
+  };
+
+  const handleSaveGrokPath = async (
+    event: FormEvent,
+    provider: WireProviderStatus | null,
+    cardKey: string,
+  ) => {
+    event.preventDefault();
+    const grokId = provider?.instanceId ?? "grok";
+    if (busyProviderId !== null || grokPathDraft?.instanceId !== grokId) return;
+
+    const existingInstance = settings?.providerInstances[grokId];
+    const config = { ...readProviderConfig(existingInstance?.config) };
+    const binaryPath = grokPathDraft.value.trim();
+    if (binaryPath) config.binaryPath = binaryPath;
+    else delete config.binaryPath;
+
+    setBusyProviderId(cardKey);
+    onActionError(null);
+    try {
+      await updateSettings({
+        patch: {},
+        providerInstanceMutation: {
+          operation: "upsert",
+          instanceId: grokId,
+          instance: {
+            ...(existingInstance ?? {
+              driver: provider?.driver ?? "grok",
+              displayName: provider?.displayName ?? "Grok",
+              enabled: provider?.enabled ?? false,
+            }),
+            config,
+          },
+        },
+      });
+      await refreshProviders({ instanceId: grokId, fresh: true, refreshModels: true });
+      setGrokPathDraft((draft) => (draft?.instanceId === grokId ? null : draft));
+    } catch (error) {
+      onActionError(errorMessageOf(error));
+    } finally {
+      setBusyProviderId(null);
     }
   };
 
@@ -1144,20 +1206,21 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
     readonly provider: WireProviderStatus | null;
   }) => {
     const { cardKey, canonicalKey, defaultLabel, loginCommand, provider } = input;
-    const isBusy = busyToggleId === cardKey;
+    const isBusy = busyProviderId === cardKey;
     const isRefreshing =
       refreshingAll || (provider !== null && refreshingInstanceId === provider.instanceId);
     const displayName = provider?.displayName || defaultLabel;
     const isAntigravity = isAntigravityProvider(provider, canonicalKey);
     const isGlm = canonicalKey === "glm";
+    const isGrok = canonicalKey === "grok" || provider?.driver.toLowerCase() === "grok";
     const glmId = provider?.instanceId ?? DEFAULT_GLM_INSTANCE_ID;
+    const grokId = provider?.instanceId ?? "grok";
+    const instanceId = provider?.instanceId ?? (isGlm ? glmId : isGrok ? grokId : null);
     const existingInstance =
-      provider !== null
-        ? settings?.providerInstances?.[provider.instanceId]
-        : isGlm
-          ? settings?.providerInstances?.[DEFAULT_GLM_INSTANCE_ID]
-          : undefined;
-    const { rawConfig } = extractLocalAcpConfig(existingInstance);
+      instanceId === null ? undefined : settings?.providerInstances[instanceId];
+    const rawConfig = readProviderConfig(existingInstance?.config);
+    const savedGrokPath = typeof rawConfig.binaryPath === "string" ? rawConfig.binaryPath : "";
+    const grokPath = grokPathDraft?.instanceId === grokId ? grokPathDraft.value : savedGrokPath;
     const configuredCommandPath =
       [rawConfig.commandPath, rawConfig.binaryPath].find(
         (value): value is string => typeof value === "string" && value.trim().length > 0,
@@ -1168,8 +1231,9 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
         ? null
         : (modelRefreshErrors[provider.instanceId] ?? provider.modelRefreshError ?? null);
     const binaryMissing = isBinaryMissing(provider);
+    const binaryKey = isGrok ? "grok" : canonicalKey;
     const expectedBinary =
-      configuredCommandPath ?? (canonicalKey ? DEFAULT_PROVIDER_BINARY[canonicalKey] : null);
+      configuredCommandPath ?? (binaryKey ? DEFAULT_PROVIDER_BINARY[binaryKey] : null);
     const binaryIsPath = expectedBinary !== null && /[/\\]/.test(expectedBinary);
     const showCliLoginChip =
       !binaryMissing &&
@@ -1273,6 +1337,34 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
           />
         ) : null}
 
+        {isGrok ? (
+          <form
+            onSubmit={(event) => void handleSaveGrokPath(event, provider, cardKey)}
+            className="mt-2.5 flex items-end gap-2 border-t border-[var(--hairline-subtle)] pt-2.5"
+          >
+            <label className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="text-2xs font-medium text-[var(--ink-muted)]">Binary path</span>
+              <input
+                type="text"
+                value={grokPath}
+                readOnly={isBusy}
+                onChange={(event) =>
+                  setGrokPathDraft({ instanceId: grokId, value: event.target.value })
+                }
+                placeholder={DEFAULT_PROVIDER_BINARY.grok}
+                className="min-w-0 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={busyProviderId !== null || grokPath.trim() === savedGrokPath}
+              className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Save
+            </button>
+          </form>
+        ) : null}
+
         {binaryMissing || (diagnosticText && provider?.status !== "ready") ? (
           <p
             className={`mt-2 break-words rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs ${
@@ -1291,11 +1383,14 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
                 ) : (
                   "the provider CLI"
                 )}
-                {binaryIsPath
-                  ? " exists and is executable"
-                  : isGlm
-                    ? " or set the executable path above"
-                    : " or add it to PATH"}
+                {binaryIsPath ? " exists and is executable" : null}
+                {isGrok
+                  ? `${binaryIsPath ? "," : ""} or set the binary path above or add it to PATH`
+                  : binaryIsPath
+                    ? null
+                    : isGlm
+                      ? " or set the executable path above"
+                      : " or add it to PATH"}
                 {isGlm ? ", then Save & Test." : ", then refresh."}
               </span>
             ) : null}

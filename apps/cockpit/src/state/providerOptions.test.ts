@@ -1,4 +1,7 @@
-import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireProviderOptionDescriptor,
+  WireProviderStatus,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -24,7 +27,7 @@ import {
 } from "./providerOptions.ts";
 
 describe("providerOptions", () => {
-  it("defines canonical visual metadata and login commands for Codex, Claude, Gemini, and GLM", () => {
+  it("defines canonical visual metadata and login commands", () => {
     expect(CANONICAL_PROVIDER_META.codex).toMatchObject({
       glyph: "◆",
       loginCommand: "codex login",
@@ -40,6 +43,10 @@ describe("providerOptions", () => {
     expect(CANONICAL_PROVIDER_META.glm).toMatchObject({
       glyph: "■",
       loginCommand: "",
+    });
+    expect(CANONICAL_PROVIDER_META.grok).toMatchObject({
+      glyph: "✕",
+      loginCommand: "grok login",
     });
 
     expect(resolveProviderVisualMeta("claudeAgent").key).toBe("claude");
@@ -61,6 +68,56 @@ describe("providerOptions", () => {
     expect(RUNTIME_MODE_OPTIONS[0]?.id).toBe("full-access");
     expect(INTERACTION_MODE_OPTIONS.map((mode) => mode.id)).toEqual(["default", "plan"]);
     expect(BUILTIN_SLASH_COMMANDS.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it("omits Grok reasoning when models have no advertised descriptors", () => {
+    const provider = {
+      driver: "grok",
+      instanceId: "grok",
+      models: [
+        { slug: "grok-build", name: "Grok Build", isCustom: false, capabilities: null },
+        { slug: "custom-grok", name: "Custom Grok", isCustom: true, capabilities: {} },
+      ],
+    };
+    expect(resolveModelOptionDescriptors(provider, "grok-build")).toEqual([]);
+    expect(resolveModelOptionDescriptors(provider, "custom-grok")).toEqual([]);
+  });
+
+  it("preserves the reasoning options advertised for each Grok model", () => {
+    const options = [
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High", isDefault: true },
+    ];
+    const grok45: WireProviderOptionDescriptor = {
+      id: "reasoningEffort",
+      label: "Reasoning",
+      type: "select",
+      role: "reasoning",
+      currentValue: "high",
+      options,
+    };
+    const grok47 = { ...grok45, options: [...options, { id: "xhigh", label: "Extra High" }] };
+    const provider = {
+      driver: "grok",
+      instanceId: "grok",
+      models: [
+        {
+          slug: "grok-4.7",
+          name: "Grok 4.7",
+          isCustom: false,
+          capabilities: { optionDescriptors: [grok47] },
+        },
+        {
+          slug: "grok-4.5",
+          name: "Grok 4.5",
+          isCustom: false,
+          capabilities: { optionDescriptors: [grok45] },
+        },
+      ],
+    };
+    expect(resolveModelOptionDescriptors(provider, "grok-4.7")).toEqual([grok47]);
+    expect(resolveModelOptionDescriptors(provider, "grok-4.5")).toEqual([grok45]);
   });
 
   it("handles Claude ultracode (sticky) vs ultrathink (non-sticky auto-cleared after send) and Codex serviceTier", () => {
