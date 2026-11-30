@@ -1,8 +1,14 @@
 import { assert, it } from "@effect/vitest";
+import { ThreadId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 
-import { checkOutput, outputRequestProblem, rejectionText } from "./runOutput.ts";
+import {
+  checkOutput,
+  delegatedWakeDetail,
+  outputRequestProblem,
+  rejectionText,
+} from "./runOutput.ts";
 
 const open = { type: "object", properties: { verdict: { type: "string" } }, required: ["verdict"] };
 const closed = { ...open, additionalProperties: false };
@@ -34,4 +40,41 @@ it("a command its provider runs itself cannot be asked for a result", () => {
     assert.include(outputRequestProblem(open, { text }) ?? "", "command");
   }
   assert.isNull(outputRequestProblem(open, { text: "Review the changes" }));
+});
+
+it("rejects output schemas with invalid keywords or unusable references", () => {
+  for (const schema of [{ type: "invalid" }, { $ref: "#/$defs/missing" }] as const) {
+    assert.equal(
+      outputRequestProblem(schema, { text: "Review the changes" }),
+      "The output schema is not a usable JSON Schema.",
+    );
+  }
+});
+
+it("keeps all twenty task handles when multibyte seat labels exceed the wake budget", () => {
+  const seats = Array.from({ length: 20 }, (_, index) => ({
+    taskId: `task-${index}`,
+    childThreadId: ThreadId.make(`child-${index}`),
+    label: "界".repeat(512),
+    status: "completed",
+  }));
+  const formatted = delegatedWakeDetail("Wave settled", seats);
+  assert.isAtMost(Buffer.byteLength(formatted, "utf8"), 16_000);
+  for (const { taskId } of seats) assert.include(formatted, `"taskId":"${taskId}"`);
+});
+
+it("reports overflow when the task handles alone exceed the wake budget", () => {
+  const seats = Array.from({ length: 20 }, (_, index) => ({
+    taskId: `task-${index}-${"界".repeat(512)}`,
+    childThreadId: null,
+    status: "completed",
+  }));
+  const formatted = delegatedWakeDetail("Wave settled", seats);
+  const lines = formatted.split("\n");
+  assert.isAtMost(Buffer.byteLength(formatted, "utf8"), 16_000);
+  assert.equal(lines.at(-1), `...and ${seats.length - (lines.length - 2)} more seats`);
+  assert.deepEqual(
+    lines.slice(1, -1).map((line) => JSON.parse(line).taskId),
+    seats.slice(0, lines.length - 2).map(({ taskId }) => taskId),
+  );
 });

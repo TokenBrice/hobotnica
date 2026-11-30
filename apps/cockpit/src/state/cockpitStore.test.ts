@@ -14,7 +14,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { CockpitHttpError } from "../wire/httpClient.ts";
 import { CockpitRpcClient, type WebSocketLike } from "../wire/rpcClient.ts";
+import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { createCockpitStore } from "./cockpitStore.ts";
+import { createInitialShellState } from "./shellReducer.ts";
 import {
   PERSISTENCE_KEYS,
   readPersistedDrafts,
@@ -3882,6 +3884,102 @@ describe("cockpitStore", () => {
     ).toBe(true);
     expect(store.getState().projectClonesById).toEqual({});
     expect(store.getState().providerAuthByInstanceId).toEqual({});
+  });
+
+  it("keeps a primary approval actionable after eight older questions fill the shell summaries", () => {
+    const thread = makeThreadShell("review", {
+      pendingRuntimeRequest: {
+        id: "new-approval",
+        kind: "file-change",
+        createdAt: "2026-04-11T12:00:00.000Z",
+      },
+      pendingOperatorActionCount: 9,
+      pendingOperatorActions: Array.from({ length: 8 }, (_, index) => ({
+        id: `question-${index}`,
+        kind: "question",
+        createdAt: "2026-04-11T11:00:00.000Z",
+        summary: "Question awaiting response",
+      })),
+    });
+    const rows = deriveAttentionInbox({
+      ...createInitialShellState(),
+      threadsById: { [thread.id]: thread },
+    });
+    expect(rows).toHaveLength(9);
+    expect(rows.at(-1)).toMatchObject({
+      action: { id: "new-approval", kind: "approval" },
+      destination: thread.id,
+      focus: { requestId: "new-approval", sourceAction: { threadId: thread.id, kind: "approval" } },
+    });
+  });
+
+  it("restores Compare with projection-only seats after the origin snapshot arrives", async () => {
+    const socket = new FakeWebSocket();
+    const store = createCockpitStore({
+      storage: makeMemoryStorage(),
+      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+      fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws",
+          webSocketFactory: () => socket,
+        }),
+    });
+    await store.getState().initialize();
+    socket.open();
+    store.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: { origin: makeThreadShell("origin"), review: makeThreadShell("review") },
+      },
+    }));
+    const seatKeys = ["child-a", "child-b"];
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeProjection("origin"),
+      subagents: seatKeys.map((childThreadId) => ({
+        id: `seat-${childThreadId}`,
+        threadId: "origin",
+        runId: "run-1",
+        parentNodeId: "node-1",
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: "codex",
+        providerThreadId: null,
+        childThreadId,
+        nativeTaskRef: null,
+        prompt: "Review",
+        title: childThreadId,
+        model: "gpt-6.1-sol",
+        status: "running",
+        result: null,
+        startedAt: T0,
+        completedAt: null,
+        updatedAt: T0,
+      })),
+    };
+    const sendOriginSnapshot = () => {
+      const request = socket
+        .findRequests("orchestration.subscribeThread")
+        .findLast(({ payload }) => payload.threadId === "origin")!;
+      socket.receiveJson({
+        _tag: "Chunk",
+        requestId: request.id,
+        values: [{ kind: "snapshot", snapshotSequence: 10, projection }],
+      });
+    };
+    store.getState().selectThread("origin");
+    sendOriginSnapshot();
+    store.getState().openCompareWithKeys("origin", seatKeys);
+    store.getState().jumpToAttention("review");
+    store.getState().returnToInterruptedWork();
+    expect(store.getState().activeThread.projection).toBeNull();
+    expect(store.getState().compareOpen).toBe(false);
+    sendOriginSnapshot();
+    expect(store.getState().compareOpen).toBe(true);
+    expect(store.getState().compareSeatKeysByThreadId.origin).toEqual(seatKeys);
+    store.getState().reset();
   });
 
   it("returns to the original thread across chained jumps and reads its current draft", () => {

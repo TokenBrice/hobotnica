@@ -606,6 +606,7 @@ for (const reason of ["timed_out", "aborted"] as const) {
               command:
                 'mkfifo "$TMPDIR/pipe" && exec 3<>"$TMPDIR/pipe"; (trap "printf killed > child-terminated; exit 0" TERM; echo child-ready; read line <&3) & wait',
               timeoutMs: 100,
+              maxConsecutiveFailures: 1,
             }),
           ],
           onCommandOutput: (chunk) => {
@@ -619,6 +620,9 @@ for (const reason of ["timed_out", "aborted"] as const) {
         const during = yield* list();
         assert.isTrue(during && "gates" in during && during.gates[0]?.running);
         assert.equal(during && "gates" in during ? during.gates[0]?.status : null, "unrun");
+        assert.equal(during && "gates" in during ? during.gates[0]?.consecutiveFailures : null, 0);
+        assert.isTrue(during && "gates" in during && during.gates[0]?.canRun);
+        assert.isUndefined(during && "gates" in during ? during.gates[0]?.refusalReason : null);
         const [activeTemp] = yield* fs.readDirectory(path.join(home, "verify-tmp"));
         if (activeTemp === undefined) return assert.fail("gate has no private temp directory");
         const publicTemp = yield* fs.makeTempDirectoryScoped({ directory: "/tmp" });

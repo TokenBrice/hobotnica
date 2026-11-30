@@ -9,6 +9,7 @@ import {
   type ServerProvider,
   TeamRoster,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -37,8 +38,11 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import type * as Tracer from "effect/Tracer";
 
-import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import { McpInvocationContext, type McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import * as ThreadMcpHandlers from "../mcp/toolkits/thread/handlers.ts";
+import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -50,6 +54,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
@@ -1427,6 +1432,24 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           assert.isUndefined(
             yield* sink.waves!.find(parent.threadId, { clientRequestId: "bad-schema" }),
           );
+          const unusableSchema = yield* mcp
+            .delegateWave(scope, {
+              clientRequestId: "unusable-schema",
+              roster: "review",
+              tasks: [
+                { task: "Inspect", target: { environmentId: EnvironmentId.make("other") } },
+                { task: "Inspect", outputSchema: { type: "invalid" } },
+              ],
+            })
+            .pipe(Effect.flip);
+          assert.equal(unusableSchema.code, "invalid_request");
+          assert.include(
+            unusableSchema.message,
+            "Seat 2: The output schema is not a usable JSON Schema.",
+          );
+          assert.isUndefined(
+            yield* sink.waves!.find(parent.threadId, { clientRequestId: "unusable-schema" }),
+          );
           const overridden = yield* mcp.delegateWave(scope, {
             clientRequestId: "override-schema",
             roster: "review",
@@ -2064,6 +2087,130 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         0,
       );
     }),
+  );
+
+  it.effect.each(["open", "settled"] as const)(
+    "answers a message-based question when the delegated task is %s",
+    (taskState) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const parent = yield* seed(`answer-${taskState}`);
+        const waveRequest = request(parent, "ask", "all_settled", 1);
+        const outputSchema = { type: "string", enum: ["blue"] };
+        const { wave } = yield* orchestrator.dispatch({
+          ...waveRequest,
+          manifest: {
+            ...waveRequest.manifest,
+            seats: waveRequest.manifest.seats.map((seat) => ({ ...seat, outputSchema })),
+          },
+        });
+        const child = childId(yield* launch(parent.threadId, wave!.waveId, 0));
+        const records = orchestrator.getThreadRecords(child, ["runs"]);
+        const source = (yield* records).runs[0]!;
+        assert.isDefined(source.delegatedTaskId);
+        if (taskState === "settled") yield* finish(child);
+        const now = yield* DateTime.now;
+        const nodeId = NodeId.make(`node:question-${taskState}`);
+        const id = RuntimeRequestId.make(`request:answer-${taskState}`);
+        const scope = { threadId: child, runId: source.id, nodeId, occurredAt: now };
+        yield* sink.write({
+          events: [
+            {
+              ...scope,
+              id: EventId.make(`event:${id}:request`),
+              type: "runtime-request.updated",
+              payload: {
+                id,
+                nodeId,
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+                createdAt: now,
+                resolvedAt: null,
+              },
+            },
+            {
+              ...scope,
+              id: EventId.make(`event:${id}:item`),
+              type: "turn-item.updated",
+              payload: {
+                id: TurnItemId.make(`item:${id}`),
+                type: "user_input_request",
+                threadId: child,
+                runId: source.id,
+                nodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 0,
+                status: "waiting",
+                title: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+                requestId: id,
+                questions: [
+                  { id: "color", header: "Color", question: "Which color?", options: [] },
+                ],
+              },
+            },
+          ],
+        });
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`command:${id}:answer`),
+          threadId: child,
+          requestId: id,
+          answers: { color: "blue" },
+        });
+        const answer = (yield* records).runs.find(
+          (run) => run.userMessageId === MessageId.make(`async-answer:${id}`),
+        )!;
+        if (taskState === "settled") {
+          assert.isDefined(answer.delegatedTaskId);
+          assert.notEqual(answer.delegatedTaskId, source.delegatedTaskId);
+          assert.isUndefined(answer.outputSchema);
+          return;
+        }
+        assert.equal(answer.status, "queued");
+        assert.equal(answer.delegatedTaskId, source.delegatedTaskId);
+        assert.deepEqual(answer.outputSchema, outputSchema);
+        yield* sink.write({
+          events: [
+            {
+              ...scope,
+              id: EventId.make(`event:${id}:source-completed`),
+              type: "run.updated",
+              payload: { ...source, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        yield* orchestrator.recoverDelegatedTask(child, { completedRunId: source.id });
+        assert.equal((yield* orchestrator.getThreadShell(child))?.activeRunId, answer.id);
+
+        yield* Effect.gen(function* () {
+          const toolkit = yield* ThreadToolkit;
+          const result = yield* toolkit.handle("hobotnica_submit_output", { json: '"blue"' });
+          yield* Stream.runDrain(result);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              McpToolAccess.HandlersLayer.layer(ThreadMcpHandlers.layer),
+              ThreadManagementService.layer.pipe(Layer.provide(CommandReceiptStore.layer)),
+              NodeCrypto.layer,
+            ),
+          ),
+          Effect.provideService(McpInvocationContext, mcpScope(child)),
+        );
+        assert.equal(
+          (yield* records).runs.find((run) => run.id === answer.id)?.output?.value,
+          "blue",
+        );
+      }),
   );
 
   it.effect.each(["runtime", "interaction", "provider"] as const)(

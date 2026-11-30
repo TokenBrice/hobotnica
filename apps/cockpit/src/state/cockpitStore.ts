@@ -1871,6 +1871,17 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           )
             ? null
             : state.lastError;
+          const pendingCompareKeys =
+            !state.compareOpen &&
+            state.activeThread.projection === null &&
+            activeThread.projection !== null
+              ? state.compareSeatKeysByThreadId[threadId]
+              : undefined;
+          const compareKeys = pendingCompareKeys?.filter((key) =>
+            selectThreadFleet({ ...state, activeThread }, threadId).some(
+              (agent) => agent.key === key,
+            ),
+          );
           if (
             activeThread === state.activeThread &&
             threadSubagentsByThreadId === state.threadSubagentsByThreadId &&
@@ -1879,7 +1890,19 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           ) {
             return state;
           }
-          return { activeThread, fleetOpenByThreadId, lastError, threadSubagentsByThreadId };
+          return {
+            activeThread,
+            fleetOpenByThreadId,
+            lastError,
+            threadSubagentsByThreadId,
+            ...(compareKeys === undefined
+              ? {}
+              : {
+                  compareOpen: compareKeys.length >= 2,
+                  compareSeatKeysByThreadId:
+                    compareKeys.length >= 2 ? { [threadId]: compareKeys } : {},
+                }),
+          };
         });
         reconcilePendingFocus();
       };
@@ -3916,11 +3939,16 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           if (point.fleetOpen === undefined) delete fleetOpenByThreadId[threadId];
           else fleetOpenByThreadId[threadId] = point.fleetOpen;
         }
+        const current = get();
+        const awaitingSnapshot = current.activeThread.projection === null;
+        // Projection-only seats can be resolved only when the origin snapshot arrives.
         const seatKeys =
           compare?.kind === "fleet" && threadId !== null
-            ? compare.seatKeys.filter((key) =>
-                selectThreadFleet(get(), threadId).some((agent) => agent.key === key),
-              )
+            ? awaitingSnapshot
+              ? compare.seatKeys
+              : compare.seatKeys.filter((key) =>
+                  selectThreadFleet(current, threadId).some((agent) => agent.key === key),
+                )
             : [];
         set({
           attentionReturnPoint: null,
@@ -3931,7 +3959,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               ? "orchestrate"
               : point.halfTileMode,
           inspectorTab: inspectorTarget === null ? "all" : (inspector?.tab ?? "all"),
-          compareOpen: seatKeys.length >= 2,
+          compareOpen: !awaitingSnapshot && seatKeys.length >= 2,
           compareSeatKeysByThreadId:
             seatKeys.length >= 2 && threadId !== null ? { [threadId]: seatKeys } : {},
           visualCompareOpen:

@@ -12792,7 +12792,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           },
         );
 
-        // Case 2: 8 older questions + 1 newer approval -> newer approval takes priority and stays inside the 8-item window.
+        // The primary approval is exposed separately from the eight oldest actions.
         const mixedThreadId = ThreadId.make("thread:pending-align:8q-1a");
         const mixedRunId = RunId.make("run:pending-align:8q-1a");
         yield* setupThread(mixedThreadId, mixedRunId, "Eight questions and one approval");

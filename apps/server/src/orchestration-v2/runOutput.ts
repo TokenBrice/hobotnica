@@ -9,12 +9,15 @@ import {
 } from "@hobotnica/contracts";
 import { formatThreadLink } from "@hobotnica/shared/threadLinks";
 import { splitsSurrogatePair } from "@hobotnica/shared/assistantCitations";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import * as Effect from "effect/Effect";
 import * as JsonSchema from "effect/JsonSchema";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaRepresentation from "effect/SchemaRepresentation";
+
+import { truncateUtf8Head } from "./storageCaps.ts";
 
 type OutputSchema = Readonly<Record<string, Schema.Json>>;
 
@@ -29,14 +32,18 @@ const compile = (schema: OutputSchema) =>
 
 // The schema travels with the run to every client, and into the prompt of every turn that owes it.
 const MAX_SCHEMA_CHARS = 32_000;
+const schemaValidator = new Ajv2020({ validateFormats: false });
 
 /** Why a declared output schema cannot be used, or null when it can. */
-const outputSchemaProblem = (schema: OutputSchema): string | null =>
-  JSON.stringify(schema).length > MAX_SCHEMA_CHARS
-    ? `The output schema is larger than ${MAX_SCHEMA_CHARS} characters.`
-    : Result.isFailure(compile(schema))
-      ? "The output schema is not a usable JSON Schema."
-      : null;
+const outputSchemaProblem = (schema: OutputSchema): string | null => {
+  if (JSON.stringify(schema).length > MAX_SCHEMA_CHARS) {
+    return `The output schema is larger than ${MAX_SCHEMA_CHARS} characters.`;
+  }
+  const valid = Result.try(() => schemaValidator.validateSchema(schema));
+  return Result.isSuccess(valid) && valid.success === true && Result.isSuccess(compile(schema))
+    ? null
+    : "The output schema is not a usable JSON Schema.";
+};
 
 /** Whether a message is a command its provider runs itself, which takes no appended instructions. */
 export const isProviderCommand = (message: {
@@ -171,30 +178,56 @@ export function delegatedWakeDetail(
   heading: string,
   results: ReadonlyArray<DelegatedWakeResult>,
 ): string {
-  const entries = results.map(({ summary, structuredResult, remoteChild, ...result }) => {
+  const entries = results.map(({ label, summary, structuredResult, remoteChild, ...result }) => {
     const ref =
       remoteChild ??
       (result.childThreadId === null
         ? null
         : { threadId: result.childThreadId, environmentId: null });
     const structured = structuredResult ?? { status: "not_requested", sourceRunId: null };
-    const base = {
-      ...result,
+    const structuredHandle =
+      structured.status === "accepted"
+        ? { status: structured.status, sourceRunId: structured.sourceRunId, valueOmitted: true }
+        : structured;
+    const display = {
+      taskId: result.taskId,
+      childThreadId: result.childThreadId,
+      label,
+      status: result.status,
       link: ref === null ? null : formatThreadLink(ref, remoteChild?.title),
-      structuredResult:
-        structured.status === "accepted"
-          ? { status: structured.status, sourceRunId: structured.sourceRunId, valueOmitted: true }
-          : structured,
+      structuredResult: structuredHandle,
     };
-    return { base, structured, summary };
+    const base = { ...result, structuredResult: structuredHandle };
+    const line = JSON.stringify(base);
+    return { base, display, structured, summary, line, bytes: Buffer.byteLength(line) + 1 };
   });
-  const lines = entries.map(({ base }) => JSON.stringify(base));
-  let remaining = MAX_DELEGATED_RESULT_BYTES - Buffer.byteLength([heading, ...lines].join("\n"));
-  const detailLines = entries.map(({ base, structured, summary }, index) => {
-    let detail: Omit<typeof base, "structuredResult"> & {
-      structuredResult: typeof base.structuredResult | DelegatedStructuredResult;
-    } = base;
-    let line = lines[index]!;
+  const overflowNotice = (count: number) => `\n...and ${count} more seats`;
+  const baseBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  const reserve =
+    results.length > 0 && Buffer.byteLength(heading) + baseBytes > MAX_DELEGATED_RESULT_BYTES
+      ? Buffer.byteLength(overflowNotice(results.length))
+      : 0;
+  const boundedHeading = truncateUtf8Head(heading, MAX_DELEGATED_RESULT_BYTES - reserve, "");
+  let remaining = MAX_DELEGATED_RESULT_BYTES - reserve - Buffer.byteLength(boundedHeading);
+  let count = 0;
+  for (const entry of entries) {
+    if (entry.bytes > remaining) break;
+    count += 1;
+    remaining -= entry.bytes;
+  }
+  const included = entries.slice(0, count).map(({ base, display, line, ...entry }) => {
+    const json = JSON.stringify(display);
+    const extra = Buffer.byteLength(json) - Buffer.byteLength(line);
+    if (extra > remaining) return { base, line, ...entry };
+    remaining -= extra;
+    return { base: display, line: json, ...entry };
+  });
+  const detailLines = included.map(({ base, structured, summary, line }) => {
+    let detail:
+      | typeof base
+      | (Omit<typeof base, "structuredResult"> & {
+          structuredResult: DelegatedStructuredResult;
+        }) = base;
     if (structured.status === "accepted") {
       const candidate = { ...base, structuredResult: structured };
       const json = JSON.stringify(candidate);
@@ -216,5 +249,8 @@ export function delegatedWakeDetail(
     }
     return line;
   });
-  return [heading, ...detailLines].join("\n");
+  return (
+    [boundedHeading, ...detailLines].join("\n") +
+    (count < results.length ? overflowNotice(results.length - count) : "")
+  );
 }

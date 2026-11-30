@@ -14,16 +14,27 @@ const KIND_LABELS = {
   paused_task: "Paused task",
 };
 
-export function jumpToOldestAttention(): void {
+function attentionShortcutState() {
   const state = useCockpitStore.getState();
   if (
     state.authStatus !== "authenticated" ||
     state.attentionInboxOpen ||
     state.commandPaletteOpen ||
     state.settingsModalOpen ||
-    state.addProjectModalOpen
+    state.addProjectModalOpen ||
+    state.verifyGateDiffTarget !== null
   )
-    return;
+    return null;
+  return state;
+}
+
+export function openAttentionInbox(): void {
+  attentionShortcutState()?.setAttentionInboxOpen(true);
+}
+
+export function jumpToOldestAttention(): void {
+  const state = attentionShortcutState();
+  if (state === null) return;
   const oldest = deriveAttentionInbox(state.shell)[0];
   if (oldest) {
     state.jumpToAttention(oldest.destination, oldest.focus);

@@ -223,10 +223,10 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const { name: gate, definitionHash, approvedAt } = approval;
         const identity = { threadId: thread.id, gate, definitionHash, approvedAt };
-        const [latest, consecutiveFailures] = yield* Effect.all([
-          projection.getLatestVerification(identity),
-          projection.getVerificationFailures(identity),
-        ]).pipe(Effect.mapError(unavailable));
+        const latest = yield* projection
+          .getLatestVerification(identity)
+          .pipe(Effect.mapError(unavailable));
+        const consecutiveFailures = latest?.consecutiveFailures ?? 0;
         const maxConsecutiveFailures =
           approval.maxConsecutiveFailures ?? VerifyGateDefaultMaxConsecutiveFailures;
         const refusalReason =

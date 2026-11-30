@@ -2967,6 +2967,20 @@ const make = Effect.gen(function* () {
                 ...(interactionMode === undefined ? {} : { interactionMode }),
               };
             });
+      const seatFailure = (seatIndex: number, error: OrchestratorMcpFailure) => {
+        const title = tasks[seatIndex]?.title;
+        return failure(
+          error.code,
+          `Seat ${seatIndex + 1}${title === undefined ? "" : ` (${title})`}: ${error.message}`,
+        );
+      };
+      const briefs = tasks.map(taskPrompt);
+      for (const [seatIndex, task] of tasks.entries()) {
+        if (task.outputSchema === undefined) continue;
+        const problem = outputRequestProblem(task.outputSchema, { text: briefs[seatIndex]! });
+        if (problem !== null)
+          return yield* seatFailure(seatIndex, failure("invalid_request", problem));
+      }
       const cwd = yield* parentWorkspaceCwd(parent);
       const worktreeStrategy = yield* Effect.cached(delegatedWorkspaceStrategy(parent, true));
       const seats = yield* Effect.forEach(tasks, (task, seatIndex) =>
@@ -2987,11 +3001,6 @@ const make = Effect.gen(function* () {
               "invalid_request",
               "Seat brief must contain 1 to 120,000 characters.",
             );
-          }
-          const brief = taskPrompt(task);
-          if (task.outputSchema !== undefined) {
-            const problem = outputRequestProblem(task.outputSchema, { text: brief });
-            if (problem !== null) return yield* failure("invalid_request", problem);
           }
           const target = yield* resolveTargetRechecking({
             parent,
@@ -3022,7 +3031,7 @@ const make = Effect.gen(function* () {
           const workspaceStrategy =
             task.isolation === "worktree" ? yield* worktreeStrategy : undefined;
           return {
-            brief,
+            brief: briefs[seatIndex]!,
             ...(task.outputSchema === undefined ? {} : { outputSchema: task.outputSchema }),
             ...(input.maxAutoContinuations === undefined
               ? {}
@@ -3033,14 +3042,7 @@ const make = Effect.gen(function* () {
             interactionMode,
             ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
           };
-        }).pipe(
-          Effect.mapError((error) =>
-            failure(
-              error.code,
-              `Seat ${seatIndex + 1}${task.title === undefined ? "" : ` (${task.title})`}: ${error.message}`,
-            ),
-          ),
-        ),
+        }).pipe(Effect.mapError((error) => seatFailure(seatIndex, error))),
       );
       const sharedSeats = seats.flatMap((seat, index) =>
         seat.workspaceStrategy === undefined

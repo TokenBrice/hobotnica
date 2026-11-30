@@ -712,14 +712,15 @@ function CockpitWorkspace() {
           return false;
         }
 
-        if (matchesLetterShortcut(shortcut, "u", "KeyU")) {
+        if (currentState.verifyGateDiffTarget !== null) return false;
+
+        const jumpToOldest = matchesLetterShortcut(shortcut, "u", "KeyU");
+        if (jumpToOldest || matchesLetterShortcut(shortcut, "i", "KeyI")) {
           void loadAttentionInbox()
-            .then(({ jumpToOldestAttention }) => jumpToOldestAttention())
+            .then(({ jumpToOldestAttention, openAttentionInbox }) =>
+              jumpToOldest ? jumpToOldestAttention() : openAttentionInbox(),
+            )
             .catch((error: unknown) => reportCommandFailure("open Needs You", error));
-          return true;
-        }
-        if (matchesLetterShortcut(shortcut, "i", "KeyI")) {
-          currentState.setAttentionInboxOpen(true);
           return true;
         }
         if (matchesLetterShortcut(shortcut, "r", "KeyR") && currentState.attentionReturnPoint) {

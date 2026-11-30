@@ -2990,6 +2990,7 @@ export type WireOrchestrationV2DomainEvent =
           readonly seatId: string;
           readonly label?: string;
           readonly brief: string;
+          readonly outputSchema?: WireJsonObject;
           readonly modelSelection: WireModelSelection;
           readonly runtimeMode: WireRuntimeMode;
           readonly interactionMode: WireProviderInteractionMode;

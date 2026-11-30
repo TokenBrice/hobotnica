@@ -555,6 +555,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const ownerPatch = {
         projectSettingsOverrides: { [projectId]: { verifyGates: [gate, legacy] } },
       };
+      const unapproved = yield* settings.updateSettings(ownerPatch, false).pipe(Effect.flip);
+      assert.equal(unapproved.operation, "approve-verify-gates");
       const resetPatch = { projectSettingsOverrides: { [projectId]: null } };
       const invalid = yield* decodeServerSettingsPatch({
         projectSettingsOverrides: {
@@ -580,6 +582,21 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       yield* Fiber.join(snapshot);
       yield* Fiber.join(owner);
       assert.equal((yield* Fiber.join(nonOwner)).operation, "approve-verify-gates");
+      const changedDefinition = { ...definition, command: "false" };
+      const changedGate = {
+        ...changedDefinition,
+        definitionHash: verifyGateDefinitionHash(changedDefinition),
+        approvedAt: gate.approvedAt,
+      };
+      const changed = yield* settings
+        .updateSettings(
+          { projectSettingsOverrides: { [projectId]: { verifyGates: [changedGate, legacy] } } },
+          false,
+        )
+        .pipe(Effect.flip);
+      assert.equal(changed.operation, "approve-verify-gates");
+      const unchanged = yield* settings.updateSettings(ownerPatch, false);
+      assert.deepEqual(unchanged.projectSettingsOverrides[projectId]?.verifyGates, [gate, legacy]);
       const instanceId = ProviderInstanceId.make("verification-denied");
       const rejected = yield* settings
         .updateProviderInstance(

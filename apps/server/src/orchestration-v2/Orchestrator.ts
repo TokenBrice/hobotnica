@@ -7157,6 +7157,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     initialTaskId?: NodeId,
+    answeredRunId?: RunId,
   ) {
     const capContinuation =
       "turnLimitContinuation" in command ? command.turnLimitContinuation : undefined;
@@ -7188,6 +7189,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               command.steerFollowUpOfRunId,
               command.delegatedCompletion?.parentRunId,
               capContinuation?.sourceRunId,
+              answeredRunId,
               ...(command.dispatchMode.type === "steer_active" ||
               command.dispatchMode.type === "restart_active"
                 ? [command.dispatchMode.targetRunId]
@@ -7609,18 +7611,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const owningThreadId = projection.thread.lineage.parentThreadId;
     if (
       taskWakeSource === undefined &&
-      wakeNotification !== undefined &&
       owningThreadId !== null &&
       projection.thread.lineage.relationshipToParent === "subagent" &&
-      (wakeNotification.source.kind === "command" ||
-        wakeNotification.source.kind === "subagent" ||
-        wakeNotification.source.kind === "background_task" ||
-        (wakeNotification.source.kind === "monitor" &&
-          wakeNotification.outcome !== "updated" &&
-          monitorPullRequestStamps(wakeNotification.source).length === 0))
+      (answeredRunId !== undefined ||
+        (wakeNotification !== undefined &&
+          (wakeNotification.source.kind === "command" ||
+            wakeNotification.source.kind === "subagent" ||
+            wakeNotification.source.kind === "background_task" ||
+            (wakeNotification.source.kind === "monitor" &&
+              wakeNotification.outcome !== "updated" &&
+              monitorPullRequestStamps(wakeNotification.source).length === 0))))
     ) {
-      const source = latestExecutedRun(projection.runs);
-      if (source?.delegatedTaskId !== undefined && source.outputSchema !== undefined) {
+      const source =
+        answeredRunId === undefined
+          ? latestExecutedRun(projection.runs)
+          : projection.runs.find((run) => run.id === answeredRunId);
+      if (
+        source?.delegatedTaskId !== undefined &&
+        (answeredRunId !== undefined || source.outputSchema !== undefined)
+      ) {
         const { subagents } = yield* projectionStore
           .getThreadRecords(owningThreadId, ["subagents"], {
             subagentIds: [source.delegatedTaskId],
@@ -12422,7 +12431,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           creationSource: "server" as const,
           dispatchMode,
         };
-        yield* dispatchMessage(answer, events, effects);
+        yield* dispatchMessage(
+          answer,
+          events,
+          effects,
+          undefined,
+          requestNode?.runId ?? approvalTurnItem?.runId ?? undefined,
+        );
         return yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));
       }
       if (providerSessionId === null) return;

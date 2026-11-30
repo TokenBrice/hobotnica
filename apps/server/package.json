@@ -50,6 +50,7 @@
     "@hobotnica/source-control-core": "workspace:*",
     "@hobotnica/source-control-definitions": "workspace:*",
     "@hobotnica/source-control-github": "workspace:*",
+    "ajv": "8.20.0",
     "character-entities": "2.0.2",
     "diff": "9.0.0",
     "effect": "catalog:",

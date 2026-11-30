@@ -476,33 +476,51 @@ describe("App topmost-layer Escape arbiter", () => {
     expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
   });
 
-  it("closes the Attention Inbox before the verification diff and guards return shortcuts", async () => {
+  it("guards attention shortcuts while the verification diff is open", async () => {
     await act(async () => {
       root.render(<App />);
       await vi.dynamicImportSettled();
     });
-    const pressAlt = (key: string) =>
+    const pressAlt = (key: string, beforeLoad?: () => void) =>
       act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true, cancelable: true }));
+        beforeLoad?.();
         await vi.dynamicImportSettled();
       });
+    const review = {
+      ...threadShell,
+      id: "thread-review",
+      pendingRuntimeRequest: { id: "approval-1", kind: "file-change" as const, createdAt: T0 },
+    };
+    const openVerifyDiff = () =>
+      useCockpitStore
+        .getState()
+        .openVerifyGateDiff({ threadId: threadShell.id, gate: "typecheck", treeOid: "oid-1" });
     act(() => {
+      useCockpitStore.setState(({ shell }) => ({
+        shell: { ...shell, threadsById: { ...shell.threadsById, [review.id]: review } },
+      }));
       const state = useCockpitStore.getState();
       state.jumpToAttention(threadShell.id);
-      state.openVerifyGateDiff({ threadId: threadShell.id, gate: "typecheck", treeOid: "oid-1" });
+      openVerifyDiff();
     });
     await pressAlt("i");
-    expect(container.querySelector('[role="dialog"][aria-label="Attention Inbox"]')).not.toBeNull();
+    expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
+    await pressAlt("u");
+    expect(useCockpitStore.getState().activeThreadId).toBe(threadShell.id);
     await pressAlt("r");
     expect(useCockpitStore.getState().attentionReturnPoint).not.toBeNull();
 
     pressEscape();
-    expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
-    expect(useCockpitStore.getState().verifyGateDiffTarget).not.toBeNull();
-    pressEscape();
     expect(useCockpitStore.getState().verifyGateDiffTarget).toBeNull();
     await pressAlt("r");
     expect(useCockpitStore.getState().attentionReturnPoint).toBeNull();
+
+    await pressAlt("i", openVerifyDiff);
+    expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
+    pressEscape();
+    await pressAlt("u", openVerifyDiff);
+    expect(useCockpitStore.getState().activeThreadId).toBe(threadShell.id);
   });
 
   it("closes a context menu opened over the image lightbox before the lightbox", async () => {
