@@ -674,6 +674,7 @@ function resolvePrimaryPullRequest(thread: WireOrchestrationV2ThreadShell): {
 export type ThreadCardStatusKind =
   | "approval"
   | "input"
+  | "paused"
   | "preparing"
   | "goal"
   | "working"
@@ -687,6 +688,7 @@ export interface ResolveThreadCardStatusOptions {
   readonly activeChildCount?: number;
   readonly childNeedsApproval?: boolean;
   readonly childNeedsInput?: boolean;
+  readonly childHasPausedTask?: boolean;
   readonly childPendingCount?: number;
   readonly lastVisitedAt?: string | null;
 }
@@ -740,17 +742,15 @@ export function resolveThreadCardStatus(
 
   const pendingKind = thread.pendingRuntimeRequest?.kind ?? null;
   const ownOpActions = thread.pendingOperatorActions;
+  const hasKnownOwnOpActions = Array.isArray(ownOpActions) && ownOpActions.length > 0;
   const hasOpApprovalOrSecret =
     ownOpActions?.some((action) => action.kind === "approval" || action.kind === "secret") ?? false;
-  const hasOpQuestionOnly =
-    Array.isArray(ownOpActions) &&
-    ownOpActions.length > 0 &&
-    !hasOpApprovalOrSecret &&
-    ownOpActions.every((action) => action.kind === "question");
+  const hasOpQuestion = ownOpActions?.some((action) => action.kind === "question") ?? false;
+  const hasOpPausedTask = ownOpActions?.some((action) => action.kind === "paused_task") ?? false;
   const hasApprovalRequest =
     hasOpApprovalOrSecret || (pendingKind !== null && pendingKind !== "user_input");
   const hasUnexplainedOperatorAction =
-    ownPending > 0 && pendingKind !== "user_input" && !hasOpQuestionOnly;
+    ownPending > 0 && pendingKind !== "user_input" && !hasKnownOwnOpActions;
 
   if (hasApprovalRequest || options?.childNeedsApproval === true || hasUnexplainedOperatorAction) {
     return {
@@ -761,10 +761,19 @@ export function resolveThreadCardStatus(
     };
   }
 
-  if (pendingKind === "user_input" || hasOpQuestionOnly || options?.childNeedsInput === true) {
+  if (pendingKind === "user_input" || hasOpQuestion || options?.childNeedsInput === true) {
     return {
       kind: "input",
       label: "Input",
+      startedAtMs: runStartedAtMs,
+      attentionCount: Math.max(1, totalAttentionCount),
+    };
+  }
+
+  if (hasOpPausedTask || options?.childHasPausedTask === true) {
+    return {
+      kind: "paused",
+      label: "Paused",
       startedAtMs: runStartedAtMs,
       attentionCount: Math.max(1, totalAttentionCount),
     };
@@ -870,6 +879,7 @@ export interface FlatNavThreadSummary extends NavThreadSummary {
   readonly project: WireOrchestrationProjectShell | null;
   readonly childNeedsApproval: boolean;
   readonly childNeedsInput: boolean;
+  readonly childHasPausedTask: boolean;
 }
 
 export interface SelectFlatNavThreadsOptions {
@@ -975,6 +985,7 @@ export function createSettledNavSummaryFromAppThread(
     pendingOperatorActionCount: 0,
     childNeedsApproval: false,
     childNeedsInput: false,
+    childHasPausedTask: false,
     primaryPullRequest: pr.primary,
     pullRequestCount: pr.count,
   };
@@ -992,6 +1003,7 @@ export function selectFlatNavThreads(
   const childPendingByRootId = new Map<string, number>();
   const childNeedsApprovalByRootId = new Set<string>();
   const childNeedsInputByRootId = new Set<string>();
+  const childHasPausedTaskByRootId = new Set<string>();
 
   for (const thread of allThreads) {
     if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
@@ -1010,6 +1022,9 @@ export function selectFlatNavThreads(
       }
       if (thread.pendingOperatorActions.some((action) => action.kind === "question")) {
         childNeedsInputByRootId.add(rootId);
+      }
+      if (thread.pendingOperatorActions.some((action) => action.kind === "paused_task")) {
+        childHasPausedTaskByRootId.add(rootId);
       }
     } else if (thread.pendingRuntimeRequest?.kind === "user_input") {
       childNeedsInputByRootId.add(rootId);
@@ -1049,6 +1064,7 @@ export function selectFlatNavThreads(
         ownPendingOperatorActionCount(effectiveThread) + (childPendingByRootId.get(thread.id) ?? 0),
       childNeedsApproval: childNeedsApprovalByRootId.has(thread.id),
       childNeedsInput: childNeedsInputByRootId.has(thread.id),
+      childHasPausedTask: childHasPausedTaskByRootId.has(thread.id),
       primaryPullRequest: pr.primary,
       pullRequestCount: pr.count,
     };

@@ -717,7 +717,7 @@ function LiveChildInspectorBody({
       childShell.pendingOperatorActionCount > 0);
   const hasPendingAttention =
     childPendingActions.length > 0 ||
-    status?.needsOperatorAttention === true ||
+    (status?.needsOperatorAttention === true && status.kind !== "paused") ||
     (matchedEntry === null && hasChildShellOperatorRequest);
 
   const firstPendingRequestId: string | null = (() => {
@@ -1243,7 +1243,7 @@ function LiveChildInspectorBody({
               <Pin className="h-3.5 w-3.5" />
             </button>
 
-            {isActive ? (
+            {isActive || matchedEntry?.isPaused ? (
               <button
                 type="button"
                 disabled={stopping}
@@ -1421,6 +1421,7 @@ function LiveChildInspectorBody({
               taskId={matchedEntry.subagentId}
               pause={matchedEntry.pause}
               withPrompt={true}
+              allowStop={true}
             />
           </div>
         ) : null}

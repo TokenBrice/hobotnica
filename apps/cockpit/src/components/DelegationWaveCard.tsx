@@ -338,7 +338,8 @@ const SubagentChildRow = memo(function SubagentChildRow({
       ? Math.min(100, Math.max(0, Math.round((planProgress.completed / planProgress.total) * 100)))
       : 0;
   const effectiveCompletedAtMs =
-    agent.completedAtMs ?? (status.isTerminal && agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
+    agent.completedAtMs ??
+    ((status.isTerminal || agent.isPaused) && agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
   const statusDetail = status.detail ?? status.label;
 
   const detailToneClass =

@@ -542,6 +542,57 @@ describe("shellReducer", () => {
       attentionCount: 1,
     });
 
+    // 2b. paused_task resolves to paused (never approval), while input/approval still outrank it
+    expect(
+      resolveThreadCardStatus(
+        makeThread("t2b", "p", {
+          latestRunStartedAt: tStart,
+          pendingOperatorActionCount: 1,
+          pendingOperatorActions: [
+            {
+              kind: "paused_task",
+              id: "sub-1",
+              summary: "Delegated task paused",
+              createdAt: tAct,
+            },
+          ],
+        }),
+      ),
+    ).toEqual({
+      kind: "paused",
+      label: "Paused",
+      startedAtMs: Date.parse(tStart),
+      attentionCount: 1,
+    });
+
+    expect(
+      resolveThreadCardStatus(
+        makeThread("t2c", "p", {
+          latestRunStartedAt: tStart,
+          pendingOperatorActionCount: 2,
+          pendingOperatorActions: [
+            {
+              kind: "question",
+              id: "q-1",
+              summary: "Which target?",
+              createdAt: tAct,
+            },
+            {
+              kind: "paused_task",
+              id: "sub-1",
+              summary: "Delegated task paused",
+              createdAt: tAct,
+            },
+          ],
+        }),
+      ),
+    ).toEqual({
+      kind: "input",
+      label: "Input",
+      startedAtMs: Date.parse(tStart),
+      attentionCount: 2,
+    });
+
     // 3. preparing
     expect(
       resolveThreadCardStatus(
@@ -1065,6 +1116,49 @@ describe("shellReducer", () => {
       label: "Approval",
       startedAtMs: Date.parse(tAct),
       attentionCount: 2,
+    });
+
+    // Nested child with paused_task propagates childHasPausedTask (not childNeedsApproval).
+    const childPaused = makeThread("child-paused", "proj-a", {
+      lineage: {
+        parentThreadId: "root-running",
+        relationshipToParent: "subagent",
+        rootThreadId: "root-running",
+      },
+      pendingOperatorActionCount: 1,
+      pendingOperatorActions: [
+        {
+          kind: "paused_task",
+          id: "sub-nested-1",
+          summary: "Delegated task paused",
+          createdAt: tAct,
+        },
+      ],
+    });
+    const pausedState = applyShellStreamItem(createInitialShellState(), {
+      kind: "snapshot",
+      snapshot: {
+        schemaVersion: 2,
+        snapshotSequence: 81,
+        projects: [projA],
+        threads: [parent, childPaused],
+        archivedThreads: [],
+      },
+    });
+    const pausedFlat = selectFlatNavThreads(pausedState);
+    expect(pausedFlat.active[0]?.childNeedsApproval).toBe(false);
+    expect(pausedFlat.active[0]?.childNeedsInput).toBe(false);
+    expect(pausedFlat.active[0]?.childHasPausedTask).toBe(true);
+    expect(
+      resolveThreadCardStatus(parent, {
+        childHasPausedTask: true,
+        childPendingCount: 1,
+      }),
+    ).toEqual({
+      kind: "paused",
+      label: "Paused",
+      startedAtMs: Date.parse(tAct),
+      attentionCount: 1,
     });
   });
 

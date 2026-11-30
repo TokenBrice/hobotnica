@@ -297,6 +297,7 @@ function PausedTaskCard({
           parentThreadId={threadId}
           taskId={agent.subagentId}
           pause={agent.pause}
+          allowStop={true}
         />
       </div>
     </div>

@@ -47,6 +47,7 @@ export interface NewThreadDraftProps {
 const RECENT_THREAD_STATUS_DOT_COLOR: Readonly<Record<ThreadCardStatusKind, string>> = {
   approval: "var(--status-needs-you)",
   input: "var(--status-input)",
+  paused: "var(--status-needs-you)",
   preparing: "var(--status-working)",
   goal: "var(--status-working)",
   working: "var(--status-working)",

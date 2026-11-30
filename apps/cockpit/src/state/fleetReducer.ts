@@ -603,18 +603,39 @@ function deriveFleetAgents(
           : summary.status
         : (summary?.status ?? proj?.status ?? null);
 
+    const pauseSource = [
+      { source: telemetry, at: telemetry?.updatedAtMs ?? -1 },
+      { source: summary, at: summary?.updatedAtMs ?? -1 },
+      { source: proj, at: projUpdatedMs ?? -1 },
+    ].reduce((best, next) => (next.source !== null && next.at > best.at ? next : best)).source;
+    const pauseSourcePaused =
+      pauseSource?.workState === "paused" && pauseSource.pause !== undefined;
+
     let phase: WireSubagentActivityPhase;
     let status: WireOrchestrationV2SubagentStatus;
 
     if (telemetry !== null) {
       if (
         durableStatus !== null &&
-        TERMINAL_STATUSES.has(durableStatus) &&
-        !TERMINAL_PHASES.has(telemetry.phase) &&
-        durableUpdatedAtMs > telemetry.updatedAtMs
+        durableUpdatedAtMs > telemetry.updatedAtMs &&
+        (TERMINAL_STATUSES.has(durableStatus)
+          ? !TERMINAL_PHASES.has(telemetry.phase) || telemetry.workState === "paused"
+          : telemetry.workState === "paused" || pauseSourcePaused)
       ) {
         status = durableStatus;
         phase = phaseFromStatus(durableStatus);
+      } else if (
+        pauseSourcePaused &&
+        (durableStatus === null ||
+          !TERMINAL_STATUSES.has(durableStatus) ||
+          durableUpdatedAtMs < telemetry.updatedAtMs)
+      ) {
+        // Paused telemetry carries phase="interrupted" while the task remains resumable; keep status non-terminal so pause metadata is preserved.
+        phase = telemetry.phase;
+        status =
+          durableStatus !== null && !TERMINAL_STATUSES.has(durableStatus)
+            ? durableStatus
+            : "waiting";
       } else {
         phase = telemetry.phase;
         if (durableStatus !== null && !TERMINAL_PHASES.has(telemetry.phase)) {
@@ -659,22 +680,13 @@ function deriveFleetAgents(
       phase = "starting";
     }
 
-    const pauseSource = [
-      { source: telemetry, at: telemetry?.updatedAtMs ?? -1 },
-      { source: summary, at: summary?.updatedAtMs ?? -1 },
-      { source: proj, at: projUpdatedMs ?? -1 },
-    ].reduce((best, next) => (next.source !== null && next.at > best.at ? next : best)).source;
-    const pause =
-      pauseSource?.workState === "paused" &&
-      pauseSource.pause !== undefined &&
-      !TERMINAL_STATUSES.has(status)
-        ? pauseSource.pause
-        : null;
+    const pause = pauseSourcePaused && !TERMINAL_STATUSES.has(status) ? pauseSource.pause : null;
     const isActive =
       pause === null &&
       (ACTIVE_PHASES.has(phase) || (!TERMINAL_PHASES.has(phase) && ACTIVE_STATUSES.has(status)));
-    const isFailed = FAILED_PHASES.has(phase) || FAILED_STATUSES.has(status);
-    const isStopped = !isFailed && (STOPPED_PHASES.has(phase) || STOPPED_STATUSES.has(status));
+    const isFailed = pause === null && (FAILED_PHASES.has(phase) || FAILED_STATUSES.has(status));
+    const isStopped =
+      pause === null && !isFailed && (STOPPED_PHASES.has(phase) || STOPPED_STATUSES.has(status));
 
     const role = nonEmptyString(telemetry?.role) ?? nonEmptyString(summary?.role) ?? null;
     const rawTitle =

@@ -3930,10 +3930,18 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           await get().forceStopThread(childThreadId);
         };
 
+        const isPausedTask =
+          projSub?.workState === "paused" ||
+          summary?.workState === "paused" ||
+          telemetry?.workState === "paused";
         const [parentResult, childResult] = await Promise.allSettled([
           runParentStop(),
           runChildStop(),
         ]);
+
+        if (isPausedTask && parentResult.status === "rejected") {
+          throw parentResult.reason;
+        }
 
         if (childThreadId !== null) {
           if (childResult.status === "rejected") {

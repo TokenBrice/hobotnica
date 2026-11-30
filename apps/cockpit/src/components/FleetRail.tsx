@@ -247,7 +247,8 @@ const FleetAgentRow = memo(function FleetAgentRow({
       ? Math.min(100, Math.max(0, Math.round((planProgress.completed / planProgress.total) * 100)))
       : 0;
   const effectiveCompletedAtMs =
-    agent.completedAtMs ?? (status.isTerminal && agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
+    agent.completedAtMs ??
+    ((status.isTerminal || agent.isPaused) && agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
   const firstOpPending = agent.operatorPendingActions[0] ?? null;
   const awaitingAge =
     firstOpPending !== null ? formatRelativeAge(firstOpPending.awaitingSinceMs) : "";
@@ -389,7 +390,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                 : "pointer-events-none opacity-0 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100"
             }`}
           >
-            {agent.isActive ? (
+            {agent.isActive || agent.isPaused ? (
               <button
                 type="button"
                 disabled={stopping}
@@ -478,7 +479,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                     <span>Open in ClaudeVille</span>
                   </button>
 
-                  {agent.isActive ? (
+                  {agent.isActive || agent.isPaused ? (
                     <button
                       type="button"
                       role="menuitem"
@@ -877,7 +878,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const handleStopWave = async (waveId: string) => {
     if (stoppingWaveIds[waveId]) return;
     const activeIds = allAgents
-      .filter((agent) => agent.waveId === waveId && agent.isActive)
+      .filter((agent) => agent.waveId === waveId && (agent.isActive || agent.isPaused))
       .map((agent) => agent.subagentId);
     if (activeIds.length === 0) return;
 
@@ -1144,7 +1145,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
               .filter((part) => part !== null)
               .join(" · ");
             const showCompare = wave.totalCount >= 2;
-            const showStopWave = wave.activeCount > 0;
+            const showStopWave = wave.activeCount > 0 || wave.pausedCount > 0;
 
             return (
               <section

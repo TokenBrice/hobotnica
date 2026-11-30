@@ -12,6 +12,7 @@ import {
   CircleCheck,
   CircleDashed,
   CircleDotDashed,
+  CirclePause,
   Command,
   Cpu,
   Folder,
@@ -291,6 +292,7 @@ function resolvePortraitMood(status: ThreadCardStatus): ClaudeVillePortraitMood 
   switch (status.kind) {
     case "approval":
     case "input":
+    case "paused":
     case "failed":
     case "limited":
       return "blocked";
@@ -313,6 +315,7 @@ function resolvePortraitStatusPip(status: ThreadCardStatus): {
 } {
   switch (status.kind) {
     case "approval":
+    case "paused":
     case "limited":
       return { colorVar: "--status-needs-you", active: true };
     case "input":
@@ -381,6 +384,13 @@ function ThreadCardStatusBadge({
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-input)] tabular-nums">
           <MessageCircleQuestion className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>{status.attentionCount > 1 ? `Input · ${status.attentionCount}` : "Input"}</span>
+        </span>
+      );
+    case "paused":
+      return (
+        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)] tabular-nums">
+          <CirclePause className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{status.attentionCount > 1 ? `Paused · ${status.attentionCount}` : "Paused"}</span>
         </span>
       );
     case "preparing":
@@ -653,6 +663,7 @@ const ThreadCard = memo(function ThreadCard({
   const effectiveChildNeedsApproval =
     summary.childNeedsApproval || (telemetrySummary?.needsApproval ?? false);
   const effectiveChildNeedsInput = summary.childNeedsInput;
+  const effectiveChildHasPausedTask = summary.childHasPausedTask;
   const childPendingCount = Math.max(
     0,
     summary.pendingOperatorActionCount - ownPendingCount(summary),
@@ -661,17 +672,22 @@ const ThreadCard = memo(function ThreadCard({
     activeChildCount: effectiveActiveChildCount,
     childNeedsApproval: effectiveChildNeedsApproval,
     childNeedsInput: effectiveChildNeedsInput,
+    childHasPausedTask: effectiveChildHasPausedTask,
     childPendingCount,
     lastVisitedAt,
   });
 
   const isPinned = thread.pinnedAt != null;
   const isCriticalStatus =
-    status.kind === "approval" || status.kind === "input" || status.kind === "failed";
+    status.kind === "approval" ||
+    status.kind === "input" ||
+    status.kind === "paused" ||
+    status.kind === "failed";
   const isEmphasizedTitle =
     isSelected ||
     status.kind === "approval" ||
     status.kind === "input" ||
+    status.kind === "paused" ||
     status.kind === "preparing" ||
     status.kind === "goal" ||
     status.kind === "working" ||
@@ -694,7 +710,7 @@ const ThreadCard = memo(function ThreadCard({
     showProviderIcons;
 
   const urgencyCardClass =
-    status.kind === "approval"
+    status.kind === "approval" || status.kind === "paused"
       ? `border-l-2 border-l-[var(--status-needs-you)] ${
           isSelected
             ? ROW_BG_SELECTED_CLASS
@@ -787,7 +803,9 @@ const ThreadCard = memo(function ThreadCard({
             <span
               aria-label={`${effectiveActiveChildCount} active subagents`}
               className={`inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium tabular-nums ${
-                effectiveChildNeedsApproval
+                effectiveChildNeedsApproval ||
+                effectiveChildHasPausedTask ||
+                status.kind === "paused"
                   ? "text-[var(--status-needs-you)]"
                   : effectiveChildNeedsInput
                     ? "text-[var(--status-input)]"

@@ -198,7 +198,7 @@ function makeTelemetry(
 
 function makePausedTelemetry(key: string, pause: WireDelegatedTaskPause) {
   return makeTelemetry(key, {
-    phase: "thinking",
+    phase: "interrupted",
     completedAtMs: null,
     workState: "paused",
     pause,
@@ -707,7 +707,29 @@ describe("Phase 2.2 cockpit guardrails", () => {
       seedPaused({ p1: makePause() }, { subagents: [projectedTask({})] });
       expect(agentFor().pause).toBeNull();
       expect(agentFor().isPaused).toBe(false);
+      expect(agentFor().isActive).toBe(true);
+      expect(agentFor().isStopped).toBe(false);
       expect(describeAgentStatus(agentFor()).kind).not.toBe("paused");
+
+      const paused = makePause();
+      seedPaused(
+        { p1: paused },
+        { subagents: [projectedTask({ status: "waiting", workState: "paused", pause: paused })] },
+      );
+      expect(agentFor().pause).toEqual(paused);
+      expect(agentFor().isPaused).toBe(true);
+      expect(agentFor().isActive).toBe(false);
+      expect(agentFor().isStopped).toBe(false);
+      expect(describeAgentStatus(agentFor()).kind).toBe("paused");
+
+      seedPaused(
+        { p1: paused },
+        { subagents: [projectedTask({ status: "cancelled", completedAt: T0 })] },
+      );
+      expect(agentFor().pause).toBeNull();
+      expect(agentFor().isPaused).toBe(false);
+      expect(agentFor().isStopped).toBe(true);
+      expect(describeAgentStatus(agentFor()).kind).toBe("stopped");
 
       const projectedPause = makePause({ sourceRunId: "child-run-2" });
       seedPaused(
@@ -838,11 +860,13 @@ describe("Phase 2.2 cockpit guardrails", () => {
       expect(resume).toHaveBeenCalledWith(THREAD_ID, "sub-p1", "child-run-1", "");
     });
 
-    it("disables Continue with an inline reason when the session cannot continue or no continuations remain", () => {
+    it("disables Continue with an inline reason when the session cannot continue or no continuations remain, and allows stopping the paused task", async () => {
       seedPaused({
         p1: makePause({ canContinueInSession: false }),
         p2: makePause({ sourceRunId: "child-run-2", remainingContinuations: 0 }),
       });
+      const stopSubagent = vi.fn().mockResolvedValue(undefined);
+      useCockpitStore.setState({ stopSubagent });
       act(() => {
         root.render(<NeedsYouTray threadId={THREAD_ID} />);
       });
@@ -854,6 +878,11 @@ describe("Phase 2.2 cockpit guardrails", () => {
       expect(first?.textContent).toContain("Its original session can no longer continue.");
       expect(findButton(second!, "Continue")?.disabled).toBe(true);
       expect(second?.textContent).toContain("No continuations left for this task.");
+      await act(async () => {
+        findButton(first!, "Stop")!.click();
+        await Promise.resolve();
+      });
+      expect(stopSubagent).toHaveBeenCalledWith(THREAD_ID, { subagentId: "sub-p1" });
     });
 
     it("FleetRail shows a Paused badge, N paused in the clipped wave counts, and turn progress only with an explicit limit", () => {
@@ -870,6 +899,11 @@ describe("Phase 2.2 cockpit guardrails", () => {
       expect(counts.querySelector("[data-wave-paused-count]")?.textContent).toBe("4 paused");
       expect(counts.className).toContain("overflow-hidden");
       expect(container.querySelectorAll("[data-fleet-paused-badge]")).toHaveLength(4);
+      const attentionTab = Array.from(container.querySelectorAll('[role="tab"]')).find((tab) =>
+        tab.textContent?.includes("Attention"),
+      );
+      expect(attentionTab?.textContent).toContain("4");
+      expect(container.querySelectorAll('button[aria-label^="Stop Seat "]')).toHaveLength(4);
       const progress = Array.from(container.querySelectorAll("[data-turn-progress]"));
       expect(
         progress.map((node) => [node.textContent, node.getAttribute("data-turn-progress")]),

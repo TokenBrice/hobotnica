@@ -9,6 +9,7 @@ export interface PausedTaskContinueProps {
   readonly taskId: string;
   readonly pause: WireDelegatedTaskPause;
   readonly withPrompt?: boolean;
+  readonly allowStop?: boolean;
 }
 
 export function PausedTaskContinue({
@@ -16,16 +17,19 @@ export function PausedTaskContinue({
   taskId,
   pause,
   withPrompt = false,
+  allowStop = false,
 }: PausedTaskContinueProps) {
   const resumeDelegatedTask = useCockpitStore((state) => state.resumeDelegatedTask);
+  const stopSubagent = useCockpitStore((state) => state.stopSubagent);
   const pending = useCockpitStore((state) => state.resumingTaskIds[taskId] === true);
+  const [stopping, setStopping] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [error, setError] = useState<string | null>(null);
   const blocked = describePausedContinueBlock(pause);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (blocked !== null || pending) return;
+    if (blocked !== null || pending || stopping) return;
     setError(null);
     try {
       await resumeDelegatedTask(parentThreadId, taskId, pause.sourceRunId, prompt);
@@ -35,7 +39,20 @@ export function PausedTaskContinue({
     }
   };
 
-  return (
+  const handleStop = async () => {
+    if (stopping || pending) return;
+    setStopping(true);
+    setError(null);
+    try {
+      await stopSubagent(parentThreadId, { subagentId: taskId });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const form = (
     <form
       onSubmit={(event) => void handleSubmit(event)}
       data-paused-continue="true"
@@ -53,7 +70,7 @@ export function PausedTaskContinue({
       ) : null}
       <button
         type="submit"
-        disabled={blocked !== null || pending}
+        disabled={blocked !== null || pending || stopping}
         title={blocked ?? `Continue in its original session (${pause.remainingContinuations} left)`}
         className="shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2 py-0.5 text-2xs font-medium text-[var(--status-needs-you)] transition-colors hover:bg-[var(--status-needs-you)]/20 disabled:cursor-not-allowed disabled:opacity-50"
       >
@@ -68,6 +85,22 @@ export function PausedTaskContinue({
         </span>
       ) : null}
     </form>
+  );
+
+  if (!allowStop) return form;
+
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      {form}
+      <button
+        type="button"
+        disabled={stopping || pending}
+        onClick={() => void handleStop()}
+        className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--status-failed)]/40 hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {stopping ? "Stopping..." : "Stop"}
+      </button>
+    </div>
   );
 }
 
