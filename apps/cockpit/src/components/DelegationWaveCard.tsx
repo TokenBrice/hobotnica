@@ -611,8 +611,8 @@ function SaveRosterDialog({
         </header>
         <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4">
           <p className="mb-2.5 text-2xs text-[var(--ink-secondary)]">
-            Seats come from this wave. Task prompts are not saved; add a brief template per seat if
-            you want one.
+            Seats come from this wave&apos;s models and efforts. Task prompts and roles are left to
+            the orchestrating agent.
           </p>
           <RosterEditor
             draft={draft}

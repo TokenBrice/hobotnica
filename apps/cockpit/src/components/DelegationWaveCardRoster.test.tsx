@@ -167,6 +167,8 @@ describe("DelegationWaveCard Save as roster", () => {
     expect(dialog.querySelector('[aria-label="Seat 1 role"]')).toBeNull();
     expect(dialog.querySelector('[aria-label="Seat 1 isolation"]')).toBeNull();
     expect(dialog.querySelectorAll("textarea")).toHaveLength(0);
+    expect(dialog.textContent).toContain("Seats come from this wave's models and efforts.");
+    expect(dialog.textContent).not.toContain("brief template");
     expect(dialog.innerHTML).not.toContain("PRIVATE TASK PROMPT");
     expect(dialog.innerHTML).not.toContain("private auth change");
     expect(findButton("Save roster")!.disabled).toBe(true);

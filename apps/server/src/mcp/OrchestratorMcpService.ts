@@ -54,6 +54,7 @@ import {
   type RuntimeMode,
   type ServerProvider,
   type ServerProviderModel,
+  type TeamRoster,
   ThreadId,
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
@@ -89,6 +90,7 @@ import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
   subagentStopNotice,
+  subagentThreadTitle,
   delegatedTaskProgress,
   delegatedTaskReportRuns,
 } from "@hobotnica/provider-core/server/subagentProjection";
@@ -848,6 +850,51 @@ function canExposeTaskRunResult(run: OrchestrationV2Run | undefined): run is Orc
 
 function stablePart(value: string): string {
   return encodeURIComponent(value);
+}
+
+function mergeRosterSeatTarget(
+  seatTarget: TeamRoster["seats"][number]["target"],
+  overrideTarget: OrchestratorMcpTarget | undefined,
+): OrchestratorMcpTarget | undefined {
+  if (overrideTarget === undefined) return seatTarget;
+  if (seatTarget === undefined) return overrideTarget;
+  const switchedInstance =
+    overrideTarget.providerInstanceId !== undefined &&
+    overrideTarget.providerInstanceId !== seatTarget.providerInstanceId;
+  const switchedDriver =
+    overrideTarget.driverKind !== undefined && overrideTarget.driverKind !== seatTarget.driverKind;
+  if (switchedInstance || (switchedDriver && overrideTarget.providerInstanceId === undefined)) {
+    return overrideTarget;
+  }
+  const modelChanged =
+    overrideTarget.model !== undefined && overrideTarget.model !== seatTarget.model;
+  let options: ReadonlyArray<ProviderOptionSelection> | undefined;
+  if (overrideTarget.options === undefined) {
+    options = modelChanged ? undefined : seatTarget.options;
+  } else if (overrideTarget.options.length === 0) {
+    options = [];
+  } else if (!modelChanged && seatTarget.options !== undefined && seatTarget.options.length > 0) {
+    const merged = new Map(seatTarget.options.map((selection) => [selection.id, selection]));
+    for (const selection of overrideTarget.options) {
+      merged.set(selection.id, selection);
+    }
+    options = [...merged.values()];
+  } else {
+    options = overrideTarget.options;
+  }
+  const providerInstanceId = overrideTarget.providerInstanceId ?? seatTarget.providerInstanceId;
+  const driverKind = overrideTarget.driverKind ?? seatTarget.driverKind;
+  const model = overrideTarget.model ?? seatTarget.model;
+  return {
+    ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
+    ...(driverKind === undefined ? {} : { driverKind }),
+    ...(model === undefined ? {} : { model }),
+    ...(options === undefined ? {} : { options }),
+    ...(overrideTarget.environmentId === undefined
+      ? {}
+      : { environmentId: overrideTarget.environmentId }),
+    ...(overrideTarget.projectId === undefined ? {} : { projectId: overrideTarget.projectId }),
+  };
 }
 
 function waveRequestFingerprint(input: OrchestratorMcpDelegateWaveInput) {
@@ -2634,9 +2681,7 @@ const make = Effect.gen(function* () {
               ? {}
               : { providerInstanceId: seat.target.providerInstanceId }),
             ...(seat.target?.model === undefined ? {} : { model: seat.target.model }),
-            ...(seat.target?.options === undefined || seat.target.options.length === 0
-              ? {}
-              : { options: seat.target.options }),
+            ...(seat.target?.options === undefined ? {} : { options: seat.target.options }),
           })),
         })),
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -2805,20 +2850,31 @@ const make = Effect.gen(function* () {
           : expandedRosterSeats.map((seat, seatIndex) => {
               const override = input.tasks?.[seatIndex];
               const rawBrief = override?.task ?? input.seatBriefs?.[seatIndex] ?? input.brief!;
-              const resolvedTask = (seat.briefTemplate ?? "{{brief}}")
-                .replace(/\{\{(brief|seatLabel)\}\}/gu, (_, key) =>
-                  key === "brief"
-                    ? rawBrief
-                    : (override?.title ?? seat.label ?? `Seat ${seatIndex + 1}`),
-                )
-                .trim();
-              const target = override?.target ?? seat.target;
+              const resolvedTask =
+                override !== undefined
+                  ? override.task.trim()
+                  : (seat.briefTemplate ?? "{{brief}}")
+                      .replace(/\{\{(brief|seatLabel)\}\}/gu, (_, key) =>
+                        key === "brief" ? rawBrief : (seat.label ?? `Seat ${seatIndex + 1}`),
+                      )
+                      .trim();
+              const title =
+                override !== undefined
+                  ? override.title
+                  : seat.briefTemplate !== undefined && rawBrief.trim().length > 0
+                    ? subagentThreadTitle({
+                        parentTitle: parent.thread.title,
+                        prompt: rawBrief,
+                        ordinal: seatIndex + 1,
+                      })
+                    : undefined;
+              const target = mergeRosterSeatTarget(seat.target, override?.target);
               const isolation = override?.isolation ?? seat.isolation;
               const runtimeMode = override?.runtimeMode ?? seat.runtimeMode;
               const interactionMode = override?.interactionMode ?? seat.interactionMode;
               return {
                 task: resolvedTask,
-                ...(override?.title === undefined ? {} : { title: override.title }),
+                ...(title === undefined ? {} : { title }),
                 ...(override?.role === undefined ? {} : { role: override.role }),
                 ...(target === undefined ? {} : { target }),
                 ...(isolation === undefined ? {} : { isolation }),

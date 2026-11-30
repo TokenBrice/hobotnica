@@ -2042,7 +2042,17 @@ describe("SettingsModal", () => {
       id: "repo-review",
       name: "Repo Review",
       keywords: ["repo review"],
-      seats: [{ id: "seat-1", label: "reviewer", count: 2 }],
+      seats: [
+        {
+          id: "seat-1",
+          label: "reviewer",
+          count: 2,
+          isolation: "worktree" as const,
+          runtimeMode: "approval-required" as const,
+          interactionMode: "plan" as const,
+          briefTemplate: "{{seatLabel}}: {{brief}}",
+        },
+      ],
     };
     const repoSweep = {
       id: "repo-sweep",
@@ -2111,6 +2121,10 @@ describe("SettingsModal", () => {
     act(() => {
       useCockpitStore.setState({ settings });
     });
+    act(() => {
+      setInputValue(input("Roster keywords"), "repo review, deep review");
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
     await act(async () => {
       findButtonByText(container, "Save roster")!.click();
     });
@@ -2119,10 +2133,8 @@ describe("SettingsModal", () => {
         teamRosters: [
           localOverride,
           {
-            id: "repo-review",
-            name: "Repo Review",
-            keywords: ["repo review"],
-            seats: [{ id: "seat-1", count: 2 }],
+            ...repoReview,
+            keywords: ["repo review", "deep review"],
           },
         ],
       },

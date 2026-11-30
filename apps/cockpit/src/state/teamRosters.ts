@@ -75,11 +75,15 @@ export function rosterFromDraft(draft: RosterDraft): WireTeamRoster {
     id: draft.id.trim(),
     name: draft.name.trim(),
     keywords: parseRosterKeywords(draft.keywordsText),
-    seats: draft.seats.map((seat) => ({
-      id: seat.id,
-      ...(seat.count === undefined ? {} : { count: seat.count }),
-      ...(seat.target === undefined ? {} : { target: seat.target }),
-    })),
+    seats: draft.seats.map((seat) => {
+      const { count, target, ...rest } = seat;
+      return {
+        ...rest,
+        id: seat.id,
+        ...(count === undefined ? {} : { count }),
+        ...(target === undefined ? {} : { target }),
+      };
+    }),
     ...(draft.maxParallelText.trim().length > 0 && Number.isFinite(maxParallel)
       ? { maxParallel }
       : {}),

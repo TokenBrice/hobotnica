@@ -67,6 +67,7 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.4" };
+const altInstanceId = ProviderInstanceId.make("claudeAgent");
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
@@ -74,12 +75,17 @@ const adapter = {
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Wave tests settle recorded runs without provider processes"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
+const altAdapter = {
+  ...adapter,
+  instanceId: altInstanceId,
+  driver: ProviderDriverKind.make("claudeAgent"),
+} as ProviderAdapter.ProviderAdapterV2["Service"];
 
 const database = SqlitePersistence.layerMemory;
 const settingsLayer = ServerSettings.layerTest({ continueThreadsAfterServerUpdate: false });
 const harness = ProviderReplayHarness.layerWithRegistry(
   { name: "durable-wave" },
-  ProviderAdapterRegistry.layerFromAdapters([adapter]),
+  ProviderAdapterRegistry.layerFromAdapters([adapter, altAdapter]),
   { databaseLayer: database, runEffectWorker: false, serverSettingsLayer: settingsLayer },
 );
 const storage = Layer.mergeAll(
@@ -1093,7 +1099,19 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                     label: "Reasoning",
                     type: "select",
                     role: "reasoning",
-                    options: [{ id: "high", label: "High" }],
+                    options: [
+                      { id: "high", label: "High" },
+                      { id: "xhigh", label: "Extra High" },
+                    ],
+                  },
+                  {
+                    id: "serviceTier",
+                    label: "Service Tier",
+                    type: "select",
+                    options: [
+                      { id: "default", label: "Default" },
+                      { id: "priority", label: "Priority" },
+                    ],
                   },
                 ],
               },
@@ -1102,7 +1120,19 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           slashCommands: [],
           skills: [],
         };
-        const providers = Effect.succeed([provider]);
+        const altProvider: ServerProvider = {
+          ...provider,
+          instanceId: altInstanceId,
+          driver: altAdapter.driver,
+          models: [
+            {
+              ...provider.models[0]!,
+              slug: "alt-model",
+              name: "alt-model",
+            },
+          ],
+        };
+        const providers = Effect.succeed([provider, altProvider]);
         const now = yield* DateTime.now;
         const admittedCommit = "a".repeat(40);
         let head = admittedCommit;
@@ -1153,9 +1183,33 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 id: "seat-1",
                 count: 2,
                 target: {
+                  providerInstanceId: altInstanceId,
+                  model: "alt-model",
+                  options: [
+                    { id: "reasoningEffort", value: "high" },
+                    { id: "serviceTier", value: "priority" },
+                  ],
+                },
+              },
+            ],
+          },
+          {
+            id: "legacy-literal",
+            name: "Legacy Literal",
+            keywords: ["legacy literal"],
+            seats: [
+              {
+                id: "seat-1",
+                label: "Reviewer",
+                briefTemplate: "Review dependencies",
+              },
+              {
+                id: "seat-2",
+                label: "Cleared",
+                target: {
                   providerInstanceId: instanceId,
                   model: modelSelection.model,
-                  options: [{ id: "reasoningEffort", value: "high" }],
+                  options: [],
                 },
               },
             ],
@@ -1199,7 +1253,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 refreshInstance: () => providers,
                 refreshWorkspaceSnapshot: () => providers,
               }),
-              ProviderAdapterRegistry.layerFromAdapters([adapter]),
+              ProviderAdapterRegistry.layerFromAdapters([adapter, altAdapter]),
               Layer.mock(ProjectService.ProjectService)({
                 workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
                 getById: () => Effect.succeedSome(workspaceProject),
@@ -1293,8 +1347,12 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           );
           assert.deepEqual(
             sharedMembers.map((row) => row.label),
-            [null, null],
+            ["read the diff", "read the diff"],
           );
+          const sharedChild = childId(yield* launch(parent.threadId, shared.waveId, 0));
+          const sharedChildRecord = yield* orchestrator.getThreadRecords(sharedChild, []);
+          assert.equal(sharedChildRecord.thread.title, "read the diff");
+          yield* finish(sharedChild);
           const individualMembers = yield* sink.waves!.members(individual.waveId);
           assert.deepEqual(
             individualMembers.map((row) => row.resolved_brief),
@@ -1302,7 +1360,37 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           );
           assert.deepEqual(
             individualMembers.map((row) => row.label),
-            [null, null],
+            ["read A", "read B"],
+          );
+          const legacyLiteralBrief = yield* mcp.delegateWave(scope, {
+            clientRequestId: "legacy-literal-brief",
+            roster: "legacy-literal",
+            brief: "check workspace",
+          });
+          const legacyLiteralBriefMembers = yield* sink.waves!.members(legacyLiteralBrief.waveId);
+          assert.deepEqual(
+            legacyLiteralBriefMembers.map((row) => row.label),
+            ["check workspace", null],
+          );
+          const legacyNoTemplateChild = childId(
+            yield* launch(parent.threadId, legacyLiteralBrief.waveId, 1),
+          );
+          const legacyNoTemplateRecord = yield* orchestrator.getThreadRecords(
+            legacyNoTemplateChild,
+            [],
+          );
+          assert.equal(legacyNoTemplateRecord.thread.title, "check workspace");
+          yield* finish(legacyNoTemplateChild);
+          const legacyLiteralExplicit = yield* mcp.delegateWave(scope, {
+            clientRequestId: "legacy-literal-explicit",
+            roster: "legacy-literal",
+            tasks: [{ task: "Audit OAuth flow" }, { task: "Verify token refresh" }],
+          });
+          assert.deepEqual(
+            (yield* sink.waves!.members(legacyLiteralExplicit.waveId)).map(
+              (row) => row.resolved_brief,
+            ),
+            ["Audit OAuth flow", "Verify token refresh"],
           );
           const orchestratorDefined = yield* mcp.delegateWave(scope, {
             clientRequestId: "orchestrator-defined",
@@ -1313,6 +1401,9 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 role: "review",
                 isolation: "worktree",
                 task: "Check auth invariants",
+                target: {
+                  options: [{ id: "reasoningEffort", value: "xhigh" }],
+                },
               },
               {
                 title: "Perf check",
@@ -1338,11 +1429,40 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           );
           const councilFirstRecord = yield* orchestrator.getThreadRecords(councilFirst, ["runs"]);
           assert.equal(councilFirstRecord.thread.title, "Auth audit");
+          assert.equal(councilFirstRecord.thread.modelSelection.instanceId, altInstanceId);
+          assert.equal(councilFirstRecord.thread.modelSelection.model, "alt-model");
           assert.deepEqual(councilFirstRecord.thread.modelSelection.options, [
-            { id: "reasoningEffort", value: "high" },
+            { id: "reasoningEffort", value: "xhigh" },
+            { id: "serviceTier", value: "priority" },
           ]);
           assert.equal(councilFirstRecord.runs[0]?.workspacePreparation?.type, "worktree");
           yield* finish(councilFirst);
+          const decodeWaveInput = Schema.decodeUnknownEffect(OrchestratorMcpDelegateWaveInput);
+          const reorderedFirst = yield* mcp.delegateWave(
+            scope,
+            yield* decodeWaveInput({
+              clientRequestId: "reordered-options",
+              tasks: [
+                {
+                  task: "Check options",
+                  target: { options: { serviceTier: "priority", reasoningEffort: "high" } },
+                },
+              ],
+            }),
+          );
+          const reorderedRetry = yield* mcp.delegateWave(
+            scope,
+            yield* decodeWaveInput({
+              clientRequestId: "reordered-options",
+              tasks: [
+                {
+                  task: "Check options",
+                  target: { options: { reasoningEffort: "high", serviceTier: "priority" } },
+                },
+              ],
+            }),
+          );
+          assert.equal(reorderedRetry.waveId, reorderedFirst.waveId);
           const pinned = yield* mcp.delegateWave(scope, {
             clientRequestId: "pinned-worktree",
             maxParallel: 1,
@@ -1373,9 +1493,25 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 seats: [
                   {
                     count: 2,
+                    providerInstanceId: altInstanceId,
+                    model: "alt-model",
+                    options: [
+                      { id: "reasoningEffort", value: "high" },
+                      { id: "serviceTier", value: "priority" },
+                    ],
+                  },
+                ],
+              },
+              {
+                id: "legacy-literal",
+                seatCount: 2,
+                seats: [
+                  { count: 1 },
+                  {
+                    count: 1,
                     providerInstanceId: instanceId,
                     model: modelSelection.model,
-                    options: [{ id: "reasoningEffort", value: "high" }],
+                    options: [],
                   },
                 ],
               },

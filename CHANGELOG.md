@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Model-and-effort-only team rosters:** Simplified team roster seats to configure **provider, model, effort/options, and count** only, removing the `Role`, `Isolation`, and `Brief template` fields from the Cockpit `Settings → Teams` editor and `Save as roster` dialog, grouping saved wave seats strictly by `(provider, model, effort)`, and displaying model/provider/effort in the Composer matched-roster popover instead of role names.
-- **Orchestrator-defined seat roles and readable Fleet titles:** Stopped stamping legacy `seat.label` values onto spawned child thread titles in Fleet, exposed seat `options` (without `label`) in `orchestrator_capabilities`, and extended `delegate_wave` to accept per-seat `tasks` alongside `roster` so the orchestrating agent controls each seat's `title`, `role`, `isolation`, and prompt while inheriting provider/model/effort from the roster. Existing `settings.json` and `hobotnica.json` rosters with legacy seat fields continue to decode without errors.
+- **Orchestrator-defined seat roles and readable Fleet titles:** Stopped stamping legacy `seat.label` values onto spawned child thread titles in Fleet (including when a legacy `briefTemplate` prefixes `{{seatLabel}}`), exposed seat `options` (including explicit `[]` resets, without `label`) in `orchestrator_capabilities`, and extended `delegate_wave` to accept per-seat `tasks` alongside `roster` so the orchestrating agent controls each seat's `title`, `role`, `isolation`, and authoritative prompt while inheriting or partially overriding the roster seat's provider/model/effort (with key-order-independent option-map retry fingerprints). Existing `settings.json` and `hobotnica.json` rosters with legacy seat fields continue to decode and round-trip without stripping hidden execution settings on edit.
 
 ## [0.2.1] - 2026-11-30
 
@@ -140,7 +140,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/TokenBrice/hobotnica/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/TokenBrice/hobotnica/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/TokenBrice/hobotnica/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/TokenBrice/hobotnica/compare/v0.1.2...v0.1.3

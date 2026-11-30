@@ -83,7 +83,11 @@ const OrchestratorMcpTargetOptionsFromRecord = Schema.Record(
     Schema.Array(ProviderOptionSelection),
     SchemaTransformation.transformEffect({
       decode: (record) =>
-        Effect.succeed(Object.entries(record).map(([id, value]) => ({ id, value }))),
+        Effect.succeed(
+          Object.entries(record)
+            .sort(([left], [right]) => (left < right ? -1 : Number(left !== right)))
+            .map(([id, value]) => ({ id, value })),
+        ),
       encode: (selections: ReadonlyArray<ProviderOptionSelection>) =>
         Effect.succeed(
           Object.fromEntries(selections.map((selection) => [selection.id, selection.value])),
