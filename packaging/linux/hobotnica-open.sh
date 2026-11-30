@@ -34,24 +34,24 @@ resolve_canonical_path() {
   elif command -v python3 >/dev/null 2>&1; then
     python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$target"
   else
-    printf '%s\n' "$target"
+    printf 'Error: cannot resolve %s without realpath or python3.\n' "$target" >&2
+    return 1
   fi
 }
 
-reject_stock_t3_home() {
-  local candidate="$1"
-  local raw_stock="${HOME%/}/.t3"
-  local canonical_stock
-  canonical_stock="$(resolve_canonical_path "$raw_stock")"
-  local canonical_candidate
-  canonical_candidate="$(resolve_canonical_path "$candidate")"
-
-  if [[ "$candidate" == "$raw_stock" || "$candidate" == "$raw_stock/"* \
-     || "$canonical_candidate" == "$canonical_stock" || "$canonical_candidate" == "$canonical_stock/"* ]]; then
-    printf 'Error: refusing HOBOTNICA_HOME=%s (resolves to %s); Hobotnica must not share %s.\n' \
-      "$candidate" "$canonical_candidate" "$raw_stock" >&2
-    exit 1
-  fi
+reject_stock_t3_path() {
+  local label="$1" candidate="$2" canonical_candidate="$3"
+  local home raw_stock canonical_stock
+  for home in "$HOME" "$ACCOUNT_HOME"; do
+    raw_stock="${home%/}/.t3"
+    canonical_stock="$(resolve_canonical_path "$raw_stock")"
+    if [[ "$candidate" == "$raw_stock" || "$candidate" == "$raw_stock/"* \
+       || "$canonical_candidate" == "$canonical_stock" || "$canonical_candidate" == "${canonical_stock%/}/"* ]]; then
+      printf 'Error: refusing %s=%s (resolves to %s); Hobotnica must not share %s.\n' \
+        "$label" "$candidate" "$canonical_candidate" "$raw_stock" >&2
+      exit 1
+    fi
+  done
 }
 
 resolve_node_and_cli_bins() {
@@ -155,7 +155,10 @@ mint_launch_url() {
   fi
 }
 
-reject_stock_t3_home "$HOBOTNICA_HOME"
+ACCOUNT_HOME="$(getent passwd "$(id -u)" | cut -d: -f6 || true)"
+ACCOUNT_HOME="${ACCOUNT_HOME:-$HOME}"
+CANONICAL_HOME="$(resolve_canonical_path "$HOBOTNICA_HOME")"
+reject_stock_t3_path HOBOTNICA_HOME "$HOBOTNICA_HOME" "$CANONICAL_HOME"
 
 if ! [[ "$HOBOTNICA_PORT" =~ ^[1-9][0-9]*$ ]] || ((10#$HOBOTNICA_PORT < 1 || 10#$HOBOTNICA_PORT > 65535)); then
   printf 'Error: invalid HOBOTNICA_PORT=%s (expected 1-65535).\n' "$HOBOTNICA_PORT" >&2
@@ -202,8 +205,14 @@ if [[ -n "$DESKTOP_BIN" ]]; then
   exec "$DESKTOP_BIN" "$@"
 fi
 
+RAW_PROFILE_DIR="${CANONICAL_HOME%/}/chrome-profile"
+PROFILE_DIR="$(resolve_canonical_path "$RAW_PROFILE_DIR")"
+reject_stock_t3_path chrome-profile "$RAW_PROFILE_DIR" "$PROFILE_DIR"
+if [[ "$PROFILE_DIR" != "${CANONICAL_HOME%/}/"* ]]; then
+  printf 'Error: refusing chrome-profile=%s outside HOBOTNICA_HOME.\n' "$PROFILE_DIR" >&2
+  exit 1
+fi
 BROWSER="$(detect_browser)"
-PROFILE_DIR="${HOBOTNICA_HOME%/}/chrome-profile"
 (umask 077 && mkdir -p "$PROFILE_DIR")
 
 if [[ "$HOBOTNICA_HOST" == *:* && "$HOBOTNICA_HOST" != \[*\] ]]; then

@@ -3283,7 +3283,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               !command.args.includes("-h") &&
               (command.args.includes("worktree") ||
                 command.args[0] === "branch" ||
-                command.args[0] === "checkout")
+                command.args[0] === "checkout" ||
+                command.args.includes(`${refName}^{commit}`))
             ) {
               locales.push(command.options.env?.LANGUAGE);
             }
@@ -7546,104 +7547,156 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
-    it.effect.each(["main", "linked"] as const)(
-      "removes its worktree and branch when cancelled before the claim (%s)",
-      (checkout) =>
-        Effect.gen(function* () {
-          const repo = yield* makeTmpDir();
-          const { initialBranch } = yield* initRepoWithCommit(repo);
-          const cwd =
-            checkout === "main"
-              ? repo
-              : NodePath.join(yield* makeTmpDir("git-linked-"), "checkout");
-          if (checkout === "linked") {
-            yield* git(repo, ["config", "worktree.useRelativePaths", "true"]);
-            yield* git(repo, ["worktree", "add", "--detach", cwd]);
-          }
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const driver = yield* GitVcsDriver.GitVcsDriver;
-          const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "cancelled ü");
-          const hookPath = path.join(repo, ".git/hooks/post-checkout");
-          const connected = Promise.withResolvers<void>();
-          const sockets = new Set<NodeNet.Socket>();
-          const server = yield* Effect.acquireRelease(
-            Effect.sync(() =>
-              NodeNet.createServer((socket) => {
-                sockets.add(socket);
-                connected.resolve();
-              }),
-            ),
-            (server) =>
-              Effect.sync(() => {
-                for (const socket of sockets) socket.destroy();
-                server.close();
-              }),
-          );
-          yield* Effect.promise(
-            () =>
-              new Promise<void>((resolve, reject) => {
-                server.once("error", reject);
-                server.listen(0, "127.0.0.1", resolve);
-              }),
-          );
-          const address = server.address();
-          assert.isTrue(address !== null && typeof address !== "string");
-          if (address === null || typeof address === "string") return;
-          const gate = path.join(cwd, "hook-gate.cjs");
-          yield* fs.writeFileString(
-            gate,
-            `const s = require('node:net').connect(${address.port}, '127.0.0.1'); s.on('connect', () => process.stderr.write('Updating files:  50% (1/1000)\\n')); s.resume();`,
-          );
-          yield* writeTextFile(
-            repo,
-            ".git/hooks/post-checkout",
-            `#!/bin/sh\nexec "${process.execPath.replaceAll("\\", "/")}" "${gate.replaceAll("\\", "/")}"\n`,
-          );
-          yield* fs.chmod(hookPath, 0o755);
-          const hookStarted = yield* Deferred.make<void>();
-          let claims = 0;
-          const input = {
-            cwd,
-            path: worktreePath,
-            refName: initialBranch,
-            newRefName: "t3/cancel",
-          };
-          const worktrees = git(cwd, ["worktree", "list", "--porcelain"]);
+    it.effect.each([
+      ["main", "clean"],
+      ["linked", "clean"],
+      ["main", "committed"],
+      ["main", "untracked"],
+      ["main", "staged"],
+      ["main", "unstaged"],
+      ["main", "assume-unchanged"],
+      ["main", "checked out elsewhere"],
+    ] as const)("cancels a worktree before the claim (%s, %s)", ([checkout, state]) =>
+      Effect.gen(function* () {
+        const repo = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(repo);
+        const start = yield* git(repo, ["rev-parse", "HEAD"]);
+        const cwd =
+          checkout === "main" ? repo : NodePath.join(yield* makeTmpDir("git-linked-"), "checkout");
+        if (checkout === "linked") {
+          yield* git(repo, ["config", "worktree.useRelativePaths", "true"]);
+          yield* git(repo, ["worktree", "add", "--detach", cwd]);
+        }
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "cancelled ü");
+        const hookPath = path.join(repo, ".git/hooks/post-checkout");
+        const connected = Promise.withResolvers<void>();
+        const sockets = new Set<NodeNet.Socket>();
+        const server = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            NodeNet.createServer((socket) => {
+              sockets.add(socket);
+              connected.resolve();
+            }),
+          ),
+          (server) =>
+            Effect.sync(() => {
+              for (const socket of sockets) socket.destroy();
+              server.close();
+            }),
+        );
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              server.once("error", reject);
+              server.listen(0, "127.0.0.1", resolve);
+            }),
+        );
+        const address = server.address();
+        assert.isTrue(address !== null && typeof address !== "string");
+        if (address === null || typeof address === "string") return;
+        const gate = path.join(cwd, "hook-gate.cjs");
+        yield* fs.writeFileString(
+          gate,
+          `const s = require('node:net').connect(${address.port}, '127.0.0.1'); s.on('connect', () => process.stderr.write('Updating files:  50% (1/1000)\\n')); s.resume();`,
+        );
+        yield* writeTextFile(
+          repo,
+          ".git/hooks/post-checkout",
+          [
+            "#!/bin/sh",
+            "set -e",
+            // Detach without invoking the hook again, so only the expected OID protects the ref.
+            state === "committed"
+              ? "git commit --allow-empty -m 'hook commit' && git update-ref --no-deref HEAD \"$(git rev-parse HEAD)\""
+              : "",
+            state === "untracked" || state === "staged"
+              ? "printf 'hook output\\n' > hook-output.txt"
+              : "",
+            state === "staged" ? "git add hook-output.txt" : "",
+            state === "assume-unchanged" ? "git update-index --assume-unchanged README.md" : "",
+            state === "unstaged" || state === "assume-unchanged"
+              ? "printf 'hook output\\n' >> README.md"
+              : "",
+            `exec "${process.execPath.replaceAll("\\", "/")}" "${gate.replaceAll("\\", "/")}"`,
+          ].join("\n"),
+        );
+        yield* fs.chmod(hookPath, 0o755);
+        const hookStarted = yield* Deferred.make<void>();
+        let claims = 0;
+        const input = {
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "t3/cancel",
+        };
+        const worktrees = git(cwd, ["worktree", "list", "--porcelain"]);
 
-          const cancelled = yield* driver
-            .createWorktree(input, {
-              progress: {
-                onCheckoutProgress: ({ total }) =>
-                  total === 1000 ? Deferred.succeed(hookStarted, undefined) : Effect.void,
-                onWorktreeClaimed: () => Effect.sync(() => void claims++),
-              },
-            })
-            .pipe(Effect.forkChild);
-          yield* Deferred.await(hookStarted);
-          yield* Effect.promise(() => connected.promise);
-          assert.include(yield* worktrees, worktreePath);
-          yield* Fiber.interrupt(cancelled);
-
-          assert.equal(claims, 0);
-          assert.notInclude(yield* worktrees, worktreePath);
-          assert.equal(yield* git(cwd, ["branch", "--list", "t3/cancel"]), "");
-          assert.isFalse(yield* fs.exists(worktreePath));
-
-          // A retry gets the same path and branch, and a claimed worktree outlives a later cancel.
+        const cancelled = yield* driver
+          .createWorktree(input, {
+            progress: {
+              onCheckoutProgress: ({ total }) =>
+                total === 1000 ? Deferred.succeed(hookStarted, undefined) : Effect.void,
+              onWorktreeClaimed: () => Effect.sync(() => void claims++),
+            },
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(hookStarted);
+        yield* Effect.promise(() => connected.promise);
+        assert.include(yield* worktrees, worktreePath);
+        const hookHead = yield* git(worktreePath, ["rev-parse", "HEAD"]);
+        if (state === "checked out elsewhere") {
           yield* fs.remove(hookPath);
-          const claimed = yield* Deferred.make<void>();
-          const retry = yield* driver
-            .createWorktree(input, {
-              progress: { onWorktreeClaimed: () => Deferred.succeed(claimed, undefined) },
-            })
-            .pipe(Effect.forkChild);
-          yield* Deferred.await(claimed);
-          yield* Fiber.interrupt(retry);
+          yield* git(repo, ["switch", "--ignore-other-worktrees", "t3/cancel"]);
+        }
+        yield* Fiber.interrupt(cancelled);
+
+        assert.equal(claims, 0);
+        assert.notInclude(yield* worktrees, "locked");
+        if (state === "committed") {
+          assert.notEqual(hookHead, start);
+          assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/t3/cancel"]), hookHead);
+          return;
+        }
+        if (
+          state === "untracked" ||
+          state === "staged" ||
+          state === "unstaged" ||
+          state === "assume-unchanged"
+        ) {
           assert.include(yield* worktrees, worktreePath);
-          assert.notInclude(yield* worktrees, "locked");
           assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "t3/cancel");
-        }),
+          const file =
+            state === "untracked" || state === "staged" ? "hook-output.txt" : "README.md";
+          assert.include(yield* fs.readFileString(path.join(worktreePath, file)), "hook output\n");
+          assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/t3/cancel"]), start);
+          return;
+        }
+        if (state === "checked out elsewhere") {
+          assert.equal(yield* git(repo, ["branch", "--show-current"]), "t3/cancel");
+          assert.equal(yield* git(repo, ["rev-parse", "refs/heads/t3/cancel"]), start);
+          return;
+        }
+        assert.notInclude(yield* worktrees, worktreePath);
+        assert.equal(yield* git(cwd, ["branch", "--list", "t3/cancel"]), "");
+        assert.isFalse(yield* fs.exists(worktreePath));
+
+        // A retry gets the same path and branch, and a claimed worktree outlives a later cancel.
+        yield* fs.remove(hookPath);
+        const claimed = yield* Deferred.make<void>();
+        const retry = yield* driver
+          .createWorktree(input, {
+            progress: { onWorktreeClaimed: () => Deferred.succeed(claimed, undefined) },
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(claimed);
+        yield* Fiber.interrupt(retry);
+        assert.include(yield* worktrees, worktreePath);
+        assert.notInclude(yield* worktrees, "locked");
+        assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "t3/cancel");
+      }),
     );
 
     it.effect("uses parallel checkout without skipping filters or hooks", () =>

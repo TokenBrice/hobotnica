@@ -735,6 +735,71 @@ describe("Linux production cutover packaging", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("validates the Chrome profile against both homes before minting or launching", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const home = NodePath.join(root, "override");
+      const stock = NodePath.join(root, "account", ".t3");
+      const data = NodePath.join(root, "data");
+      for (const directory of [home, stock, data])
+        yield* fs.makeDirectory(directory, { recursive: true });
+      const sentinel = NodePath.join(stock, "sentinel");
+      const missing = NodePath.join(stock, "missing");
+      yield* fs.writeFileString(sentinel, "protected\n");
+      const browser = NodePath.join(root, "browser");
+      const log = NodePath.join(root, "browser-args");
+      const nonceLog = NodePath.join(root, "nonce");
+      const cli = NodePath.join(root, "stub.mjs");
+      const getent = NodePath.join(root, "getent");
+      yield* fs.writeFileString(browser, '#!/bin/bash\nprintf \'%s\\n\' "$@" > "$BROWSER_LOG"\n');
+      yield* fs.writeFileString(
+        getent,
+        "#!/bin/bash\nprintf 'test:x:1000:1000::%s:/bin/bash\\n' \"$ACCOUNT_HOME\"\n",
+      );
+      yield* fs.writeFileString(
+        cli,
+        "import { writeFileSync } from 'node:fs'; writeFileSync(process.env.NONCE_LOG, 'minted');\n",
+      );
+      yield* fs.chmod(browser, 0o755);
+      yield* fs.chmod(getent, 0o755);
+      const hostEnv = yield* HostProcess.Environment;
+      const env = {
+        HOME: home,
+        PATH: `${root}:${hostEnv.PATH ?? "/usr/bin:/bin"}`,
+        ACCOUNT_HOME: NodePath.dirname(stock),
+        BROWSER_LOG: log,
+        NONCE_LOG: nonceLog,
+        HOBOTNICA_BROWSER_EXECUTABLE: browser,
+        HOBOTNICA_BIN: cli,
+        HOBOTNICA_NODE_BIN: process.execPath,
+        HOBOTNICA_LAUNCHER: "chrome",
+      };
+      const launch = (dataHome: string) =>
+        runScript(OPEN_SCRIPT, [], { ...env, HOBOTNICA_HOME: dataHome });
+      expect(launch(NodePath.join(stock, "other")).stderr).toMatch(/refusing HOBOTNICA_HOME/i);
+      const profile = NodePath.join(data, "chrome-profile");
+      for (const target of [stock, missing, home]) {
+        yield* fs.symlink(target, profile);
+        const refused = launch(data);
+        expect(refused.status).toBe(1);
+        expect(refused.stderr).toMatch(/refusing.*chrome-profile/i);
+        yield* fs.remove(profile);
+      }
+      expect(yield* fs.exists(log)).toBe(false);
+      expect(yield* fs.exists(nonceLog)).toBe(false);
+      expect(yield* fs.exists(missing)).toBe(false);
+      expect(yield* fs.readFileString(sentinel)).toBe("protected\n");
+
+      const alias = NodePath.join(root, "alias");
+      yield* fs.symlink(data, alias);
+      const allowed = launch(alias);
+      expect(allowed.status, allowed.stderr).toBe(0);
+      expect((yield* fs.readFileString(log)).split("\n")).toContain(`--user-data-dir=${profile}`);
+      expect(yield* fs.exists(nonceLog)).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "installs ~/.local/bin/hobotnica wrapper forwarding arguments and HOBOTNICA_HOME safely",
     () =>

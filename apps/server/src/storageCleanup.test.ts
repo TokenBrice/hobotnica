@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
@@ -795,7 +796,8 @@ it.live("keeps an ignored repository inside a registered submodule", () =>
 it.live("removes a task folder's clean worktrees and keeps the one with uncommitted work", () =>
   runCleanupTest(
     Effect.gen(function* () {
-      const { service, fs, repo, command, setTaskFolders, setThreads } = yield* cleanupFixture();
+      const { service, fs, repo, command, setPolicy, setTaskFolders, setThreads } =
+        yield* cleanupFixture();
       const trackedRepository = Effect.fnUntraced(function* (name: string) {
         const folder = `${repo}/dist/${name}`;
         yield* fs.makeDirectory(folder, { recursive: true });
@@ -803,6 +805,7 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
         yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
         yield* command(folder, ["config", "user.name", "Cleanup test"]);
         yield* fs.writeFileString(`${folder}/tracked.txt`, "original\n");
+        yield* fs.writeFileString(`${folder}/.gitignore`, ".env\n");
         yield* command(folder, ["add", "."]);
         yield* command(folder, ["commit", "-m", "initial"]);
         return { name, path: folder };
@@ -856,6 +859,20 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
       expect((yield* taskFolders.find(root))?.repositories).toHaveLength(2);
 
       yield* command(`${root}/dist/api`, ["checkout", "--", "tracked.txt"]);
+      setPolicy("tracked-changes");
+      const checkout = `${root}/dist/api`;
+      yield* fs.writeFileString(`${checkout}/.env`, "ignored task data\n");
+      yield* fs.writeFileString(`${checkout}/notes.txt`, "untracked task data\n");
+      yield* command(api.path, ["worktree", "lock", checkout]);
+      expect(
+        (yield* service.runNow).entries.find((entry) => entry.path === checkout),
+      ).toMatchObject({
+        outcome: "kept",
+        reason: "Git worktree is locked",
+      });
+      expect(yield* fs.readFileString(`${checkout}/.env`)).toBe("ignored task data\n");
+      expect(yield* fs.readFileString(`${checkout}/notes.txt`)).toBe("untracked task data\n");
+      yield* command(api.path, ["worktree", "unlock", checkout]);
       // Git deletes the checkout, then fails on metadata it cannot delete.
       const adminDir = (yield* command(`${root}/dist/api`, [
         "rev-parse",
@@ -2780,6 +2797,7 @@ describe("storage cleanup reports and local file policies", () => {
           "--absolute-git-dir",
         ])).stdout.trim();
         // Stands in for root-owned files a container wrote into the worktree's git dir.
+        const backlink = yield* fixture.fs.readFileString(`${adminDir}/gitdir`);
         const stuck = `${adminDir}/scratch/fanal`;
         yield* fixture.fs.makeDirectory(stuck, { recursive: true });
         yield* fixture.fs.writeFileString(`${stuck}/f`, "x\n");
@@ -2800,6 +2818,7 @@ describe("storage cleanup reports and local file policies", () => {
         expect((yield* fixture.service.runNow).entries).toEqual(later.entries);
         expect(yield* fixture.fs.exists(stuck)).toBe(true);
         yield* fixture.fs.chmod(stuck, 0o755);
+        yield* fixture.fs.writeFileString(`${adminDir}/gitdir`, backlink);
         expect((yield* fixture.service.runNow).entries).toEqual([
           expect.objectContaining({ path: fixture.worktree, outcome: "removed" }),
         ]);
@@ -2815,34 +2834,72 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
-  it.live("leaves git metadata that a recreated worktree took over from a failed removal", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const fixture = yield* cleanupFixture();
-        const adminDir = (yield* fixture.command(fixture.worktree, [
-          "rev-parse",
-          "--absolute-git-dir",
-        ])).stdout.trim();
-        const stuck = `${adminDir}/scratch`;
-        yield* fixture.fs.makeDirectory(stuck);
-        yield* fixture.fs.writeFileString(`${stuck}/f`, "x\n");
-        yield* fixture.fs.chmod(stuck, 0o555);
-        yield* Effect.addFinalizer(() => fixture.fs.chmod(stuck, 0o755).pipe(Effect.ignore));
-        yield* fixture.service.runNow;
-        // The user repairs and prunes the leftover, then the thread resumes under the same name.
-        yield* fixture.fs.chmod(stuck, 0o755);
-        yield* fixture.command(fixture.repo, ["worktree", "prune"]);
-        yield* fixture.command(fixture.repo, ["worktree", "add", fixture.worktree, "feature"]);
-        // Only the cleanup rules remove it now: its metadata is no longer a leftover.
-        expect((yield* fixture.service.runNow).entries).toEqual([
-          expect.objectContaining({
-            path: fixture.worktree,
-            outcome: "removed",
-            reason: expect.stringMatching(/^Inactive for/),
-          }),
-        ]);
-      }),
-    ),
+  it.live.each(["readable", "permission denied", "missing"] as const)(
+    "preserves recreated worktree metadata when its backlink is %s",
+    (backlink) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          let deniedPath: string | undefined;
+          let deniedReads = 0;
+          const fixture = yield* cleanupFixture().pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              readFileString: (target, encoding) => {
+                if (target !== deniedPath) return fs.readFileString(target, encoding);
+                deniedReads++;
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "readFileString",
+                    pathOrDescriptor: target,
+                    description: "EACCES",
+                  }),
+                );
+              },
+            }),
+          );
+          const adminDir = (yield* fixture.command(fixture.worktree, [
+            "rev-parse",
+            "--absolute-git-dir",
+          ])).stdout.trim();
+          const stuck = `${adminDir}/scratch`;
+          yield* fixture.fs.makeDirectory(stuck);
+          yield* fixture.fs.writeFileString(`${stuck}/f`, "x\n");
+          yield* fixture.fs.chmod(stuck, 0o555);
+          yield* Effect.addFinalizer(() => fixture.fs.chmod(stuck, 0o755).pipe(Effect.ignore));
+          yield* fixture.service.runNow;
+          // The user repairs and prunes the leftover, then the thread resumes under the same name.
+          yield* fixture.fs.chmod(stuck, 0o755);
+          yield* fixture.command(fixture.repo, ["worktree", "prune"]);
+          yield* fixture.command(fixture.repo, ["worktree", "add", fixture.worktree, "feature"]);
+          if (backlink !== "readable") {
+            fixture.setThreads([]);
+            const index = yield* fs.readFile(`${adminDir}/index`);
+            const head = yield* fs.readFileString(`${adminDir}/HEAD`);
+            if (backlink === "missing") yield* fs.remove(`${adminDir}/gitdir`);
+            else deniedPath = `${adminDir}/gitdir`;
+            for (let sweep = 0; sweep < 2; sweep++) {
+              expect((yield* fixture.service.runNow).entries).toContainEqual(
+                expect.objectContaining({ path: fixture.worktree, outcome: "failed" }),
+              );
+              expect(yield* fs.readFile(`${adminDir}/index`)).toEqual(index);
+              expect(yield* fs.readFileString(`${adminDir}/HEAD`)).toBe(head);
+            }
+            expect(deniedReads).toBe(backlink === "permission denied" ? 2 : 0);
+            return;
+          }
+          // Only the cleanup rules remove it now: its metadata is no longer a leftover.
+          expect((yield* fixture.service.runNow).entries).toEqual([
+            expect.objectContaining({
+              path: fixture.worktree,
+              outcome: "removed",
+              reason: expect.stringMatching(/^Inactive for/),
+            }),
+          ]);
+        }),
+      ),
   );
   it.live("skips a stored worktree path whose parent is a regular file", () =>
     runCleanupTest(
@@ -3339,19 +3396,49 @@ describe("storage cleanup reports and local file policies", () => {
         yield* command(worktree, ["-c", "sequence.editor=echo break >>", "rebase", "-i", "--root"]);
         expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
         yield* command(worktree, ["rebase", "--abort"]);
-        yield* command(worktree, ["checkout", "-b", "topic", "main"]);
-        yield* command(worktree, ["commit", "--allow-empty", "-m", "topic"]);
-        yield* command(worktree, ["checkout", "--detach", "main"]);
-        yield* fs.writeFileString(`${worktree}/tracked.txt`, "autostashed\n");
-        yield* command(worktree, ["merge", "--autostash", "--no-ff", "--no-commit", "topic"]);
-        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
-        yield* command(worktree, ["merge", "--abort"]);
-        expect(yield* fs.readFileString(`${worktree}/tracked.txt`)).toBe("autostashed\n");
-        yield* command(worktree, ["checkout", "--", "tracked.txt"]);
         yield* command(worktree, ["bisect", "start"]);
         expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
         yield* command(worktree, ["bisect", "reset"]);
         expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+      }),
+    ),
+  );
+  it.live.each(["attached", "detached"] as const)(
+    "preserves a paused autostash merge with %s HEAD",
+    (head) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { service, fs, worktree, command } = yield* cleanupFixture();
+          yield* command(worktree, ["checkout", "-b", "topic", "main"]);
+          yield* command(worktree, ["commit", "--allow-empty", "-m", "topic"]);
+          yield* command(
+            worktree,
+            head === "detached" ? ["checkout", "--detach", "main"] : ["checkout", "feature"],
+          );
+          yield* fs.writeFileString(`${worktree}/tracked.txt`, "autostashed\n");
+          yield* command(worktree, ["merge", "--autostash", "--no-ff", "--no-commit", "topic"]);
+          expect((yield* command(worktree, ["status", "--porcelain"])).stdout).toBe("");
+          expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
+          yield* command(worktree, ["merge", "--abort"]);
+          expect(yield* fs.readFileString(`${worktree}/tracked.txt`)).toBe("autostashed\n");
+        }),
+      ),
+  );
+  it.live("keeps untracked and ignored files in a locked worktree", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, repo, worktree, command, setPolicy } = yield* cleanupFixture();
+        setPolicy("tracked-changes");
+        yield* fs.writeFileString(`${worktree}/.env`, "ignored data\n");
+        yield* fs.writeFileString(`${worktree}/notes.txt`, "untracked data\n");
+        yield* command(repo, ["worktree", "lock", worktree]);
+        expect((yield* service.runNow).entries[0]).toMatchObject({
+          path: worktree,
+          outcome: "kept",
+          reason: "Git worktree is locked",
+        });
+        expect(yield* fs.readFileString(`${worktree}/.env`)).toBe("ignored data\n");
+        expect(yield* fs.readFileString(`${worktree}/notes.txt`)).toBe("untracked data\n");
       }),
     ),
   );
@@ -3946,12 +4033,13 @@ describe("storage cleanup reports and local file policies", () => {
   it.live("reports git failures without aborting the remaining categories", () =>
     runCleanupTest(
       Effect.gen(function* () {
-        const { service, worktree, command, enableFiles } = yield* cleanupFixture();
+        const { service, fs, worktree, command, enableFiles } = yield* cleanupFixture();
         enableFiles();
-        yield* command(worktree, ["worktree", "lock", worktree]);
+        const index = (yield* command(worktree, ["rev-parse", "--git-path", "index"])).stdout;
+        yield* fs.writeFileString(`${index.trim()}.lock`, "");
         const report = yield* service.runNow;
         expect(report.entries[0]).toMatchObject({ outcome: "failed" });
-        expect(report.entries[0]?.reason).toContain("git worktree remove: fatal:");
+        expect(report.entries[0]?.reason).toContain("Git index is locked");
         expect(report.entries.map((entry) => entry.kind)).toEqual([
           "worktree",
           "browser-artifacts",
