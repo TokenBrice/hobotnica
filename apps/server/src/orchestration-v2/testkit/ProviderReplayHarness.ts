@@ -45,6 +45,8 @@ import * as ProviderContinuationService from "../ProviderContinuationService.ts"
 import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
+import type * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as ProviderRegistryMock from "../../provider/testUtils/providerRegistryMock.ts";
 import * as ProviderRuntimeRecoveryService from "../ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "../ProviderSessionManager.ts";
 import * as CommandOutputRecorder from "./CommandOutputRecorder.ts";
@@ -288,6 +290,7 @@ export function layerWithRegistry<Error>(
       store: ProjectionStore.ProjectionStoreV2Shape,
     ) => ProjectionStore.ProjectionStoreV2Shape;
     readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
+    readonly providerRegistryLayer?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
     readonly managedPolicy?: ManagedPolicyDocument;
     /** The instances the ingestor reads snapshots from, such as an endpoint behind a hub. */
     readonly providerInstances?: Partial<
@@ -493,6 +496,7 @@ export function layerWithRegistry<Error>(
         layerContextHandoffServiceProvided,
         layerPersistence,
         layerProvidedRegistry,
+        options.providerRegistryLayer ?? ProviderRegistryMock.layer(),
         layerContinuationRequests,
         layerRuntime,
         layerProviderSessionManagerProvided,

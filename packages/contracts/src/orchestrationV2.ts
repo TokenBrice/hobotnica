@@ -2171,12 +2171,18 @@ export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
 });
 export type OrchestrationV2ProjectedTurnItem = typeof OrchestrationV2ProjectedTurnItem.Type;
 
+export const MAX_WAVE_SEAT_ALTERNATES = 15;
+
 export const OrchestrationV2WaveSeat = Schema.Struct({
   outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   label: Schema.optional(TrimmedNonEmptyString),
   brief: TrimmedNonEmptyString,
   modelSelection: ModelSelection,
+  alternates: Schema.optionalKey(
+    Schema.Array(ModelSelection).check(Schema.isMaxLength(MAX_WAVE_SEAT_ALTERNATES)),
+  ),
+  quotaPoolDriver: Schema.optionalKey(ProviderDriverKind),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
@@ -4185,10 +4191,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
             startPolicy: WaveSynthesisStartPolicy,
           }),
         ),
-        seats: Schema.Array(OrchestrationV2WaveSeat).check(
-          Schema.isMinLength(1),
-          Schema.isMaxLength(20),
-        ),
+        seats: Schema.Array(
+          Schema.Struct({
+            ...OrchestrationV2WaveSeat.fields,
+            quotaPoolRouting: Schema.optionalKey(
+              Schema.Struct({ sameDriver: Schema.Boolean, preserveSelection: Schema.Boolean }),
+            ),
+          }),
+        ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
       }),
     ),
   }),

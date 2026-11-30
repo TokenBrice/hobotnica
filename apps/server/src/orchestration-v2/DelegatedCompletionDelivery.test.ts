@@ -59,9 +59,10 @@ import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/P
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { PROVIDER_STOP_REASON_SIGNAL } from "@hobotnica/provider-core/server/subagentProjection";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 
 const layerPlatformTest = Layer.merge(
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, ProviderRegistryMock.layer()),
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),

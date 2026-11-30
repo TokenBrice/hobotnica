@@ -10,7 +10,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
-import { selectQuotaFailoverCandidates } from "./QuotaRoutingService.ts";
+import { selectQuotaFailoverCandidates, selectWavePoolCandidates } from "./QuotaRoutingService.ts";
 import { providerRuntimeMode } from "./RuntimePolicy.ts";
 
 const codex = ProviderInstanceId.make("codex");
@@ -260,6 +260,53 @@ it.effect("requires affirmative support for the source's effective policy", () =
       }),
     );
   }),
+);
+
+it.effect(
+  "uses a configured wave failover pool only within the seat's driver and policy constraints",
+  () =>
+    Effect.gen(function* () {
+      const policy = {
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        cwd: "/repo",
+      } as const;
+      const onClaude = provider(claude, 50);
+      const input = {
+        sourceSelection,
+        sameDriver: false,
+        preserveSelection: false,
+        settings: {
+          ...settings,
+          quotaFailoverMode: "cross-provider" as const,
+          quotaFailoverChains: { [codex]: [{ poolId: "claude", model: "model" }] },
+          quotaAccountPools: { claude: [claude] },
+        },
+        providers: [provider(codex, 100), onClaude],
+        projectId,
+        now: Date.parse(start),
+        policyFor: () => Effect.succeed(policy),
+        runtimeModeAvailable: () => Effect.succeed(true),
+      };
+      assert.deepEqual((yield* selectWavePoolCandidates(input))?.candidates, [fallback]);
+      assert.isUndefined(yield* selectWavePoolCandidates({ ...input, sameDriver: true }));
+      const differentPolicy = yield* selectWavePoolCandidates({
+        ...input,
+        policyFor: ({ instanceId }) =>
+          Effect.succeed(instanceId === claude ? { ...policy, sandboxPolicy: "override" } : policy),
+      });
+      assert.isEmpty(differentPolicy?.candidates ?? []);
+      const projectDisabled = yield* selectWavePoolCandidates({
+        ...input,
+        settings: {
+          ...input.settings,
+          projectSettingsOverrides: {
+            [projectId]: { providerInstances: { [claude]: { enabled: false } } },
+          },
+        },
+      });
+      assert.deepEqual(projectDisabled?.candidates, []);
+    }),
 );
 
 it.effect(

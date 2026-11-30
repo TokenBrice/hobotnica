@@ -17,6 +17,7 @@ import {
   ProviderTurnId,
   RuntimeRequestId,
   OrchestratorMcpDelegateWaveInput,
+  OrchestrationV2WaveSeat,
   ThreadId,
   TurnItemId,
   type OrchestrationV2Subagent,
@@ -31,6 +32,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
@@ -72,6 +74,11 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.4" };
+const decodeSeatTarget = Schema.decodeEffect(
+  Schema.fromJsonString(
+    OrchestrationV2WaveSeat.mapFields(({ brief: _brief, ...target }) => target),
+  ),
+);
 const altInstanceId = ProviderInstanceId.make("claudeAgent");
 const adapter = {
   instanceId,
@@ -452,6 +459,206 @@ const makeMcpLayer = (orchestrator: Orchestrator.OrchestratorV2["Service"]) =>
       ),
     ),
   );
+
+it.effect(
+  "balances and rechecks persisted pool seats without changing wave order or child identity",
+  () =>
+    Effect.gen(function* () {
+      const backupId = ProviderInstanceId.make("codex-backup");
+      const reserveId = ProviderInstanceId.make("codex-reserve");
+      const instances = [instanceId, backupId, reserveId];
+      const adapters = ProviderAdapterRegistry.layerFromAdapters(
+        instances.map((id) => ({ ...adapter, instanceId: id })),
+      );
+      const settings = ServerSettings.layerTest({
+        quotaAccountPools: { codex: [backupId, instanceId, reserveId] },
+        providerInstances: {
+          [backupId]: { driver: adapter.driver, enabled: true },
+          [reserveId]: { driver: adapter.driver, enabled: true },
+        },
+      });
+      const snapshots = (spent: readonly ProviderInstanceId[], reserveReady = false) =>
+        Effect.gen(function* () {
+          const checkedAt = DateTime.formatIso(yield* DateTime.now);
+          return instances.map((id): ServerProvider => ({
+            instanceId: id,
+            driver: adapter.driver,
+            enabled: true,
+            installed: true,
+            version: "test",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt,
+            models: [
+              { slug: modelSelection.model, name: "GPT", isCustom: false, capabilities: null },
+            ],
+            supportedRuntimeModes: ["full-access"],
+            slashCommands: [],
+            skills: [],
+            ...(id === reserveId && !reserveReady
+              ? {}
+              : {
+                  usageLimits: {
+                    checkedAt,
+                    windows: [
+                      {
+                        id: "primary",
+                        label: "Quota",
+                        kind: "session",
+                        usedPercent: spent.includes(id) ? 100 : 50,
+                      },
+                    ],
+                  },
+                }),
+          }));
+        });
+      const providers = yield* Ref.make(yield* snapshots([]));
+      const restricted = yield* Ref.make(false);
+      const registry = Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Ref.get(providers),
+        runtimeModeLimits: ({ instanceId: id }) =>
+          Ref.get(restricted).pipe(
+            Effect.map((limited) =>
+              limited && id === instanceId
+                ? [{ mode: "full-access", reason: "project-settings" }]
+                : [],
+            ),
+          ),
+      });
+      const runtime = ProviderReplayHarness.layerWithRegistry({ name: "wave-quota" }, adapters, {
+        databaseLayer: database,
+        runEffectWorker: false,
+        serverSettingsLayer: settings,
+        providerRegistryLayer: registry,
+      });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const sql = yield* SqlClient.SqlClient;
+        const parent = yield* seed("wave-quota");
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(
+            OrchestratorMcpService.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  NodeCrypto.layer,
+                  Layer.mock(ThreadManagementService.ThreadManagementService)({
+                    getThreadRecords: orchestrator.getThreadRecords,
+                    dispatch: orchestrator.dispatch,
+                    assertProviderInstanceEnabled: () => Effect.void,
+                    isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                  }),
+                  registry,
+                  adapters,
+                  settings,
+                  Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+                  Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+                  Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+                  Layer.mock(SecretRequests.SecretRequests)({}),
+                ),
+              ),
+            ),
+          ),
+        );
+        const scope = mcpScope(parent.threadId);
+        const input = {
+          clientRequestId: "balanced",
+          maxParallel: 1,
+          tasks: [
+            { task: "Inherited one" },
+            { task: "Named driver", target: { driverKind: adapter.driver } },
+            { task: "Inherited three" },
+            { task: "Explicit pin", target: { providerInstanceId: instanceId } },
+          ],
+        };
+        const { waveId } = yield* mcp.delegateWave(scope, input);
+        const members = sink.waves!.members(waveId);
+        const targets = (yield* members).map(({ resolved_target_json }) => resolved_target_json);
+        const decoded = yield* Effect.forEach(targets, (target) => decodeSeatTarget(target));
+        assert.deepEqual(
+          decoded.map(({ modelSelection, alternates }) => [
+            modelSelection.instanceId,
+            alternates?.map(({ instanceId }) => instanceId),
+          ]),
+          [
+            [backupId, [instanceId]],
+            [instanceId, [backupId]],
+            [backupId, [instanceId]],
+            [instanceId, undefined],
+          ],
+        );
+        assert.deepEqual(
+          (yield* members).map(({ status }) => status),
+          ["scheduled", "queued", "queued", "queued"],
+        );
+        const first = childId(yield* launch(parent.threadId, waveId, 0));
+        assert.isEmpty((yield* launch(parent.threadId, waveId, 1)).storedEvents);
+        yield* TestClock.adjust("1 minute");
+        yield* Ref.set(providers, yield* snapshots([instanceId]));
+        assert.equal((yield* mcp.delegateWave(scope, input)).waveId, waveId);
+        assert.deepEqual(
+          (yield* members).map(({ resolved_target_json }) => resolved_target_json),
+          targets,
+        );
+        yield* finish(first);
+        const releaseId = `effect:${waveId}:seat:1`;
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded' WHERE effect_id != ${releaseId}`;
+        assert.isTrue(yield* worker.runOnce());
+        const second = (yield* members)[1]!.thread_id!;
+        const readSelection = (id: ThreadId) =>
+          orchestrator
+            .getThreadRecords(id, [])
+            .pipe(Effect.map(({ thread }) => thread.modelSelection));
+        assert.equal((yield* readSelection(second)).instanceId, backupId);
+        yield* sql`
+        UPDATE orchestration_v2_effect_outbox SET status = 'running', lease_owner = 'lost-worker'
+        WHERE effect_id = ${releaseId}
+      `;
+        assert.equal((yield* outbox.reconcileAfterProcessLoss).requeued, 1);
+        assert.isTrue(yield* worker.runOnce());
+        assert.equal((yield* members)[1]!.thread_id, second);
+        assert.lengthOf((yield* orchestrator.getThreadProjection(parent.threadId)).subagents, 2);
+
+        yield* Ref.set(providers, yield* snapshots(instances, true));
+        assert.equal((yield* readSelection(second)).instanceId, backupId);
+        yield* finish(second);
+        yield* launch(parent.threadId, waveId, 2);
+        assert.deepEqual(
+          (yield* members).map(({ status }) => status),
+          ["completed", "completed", "failed", "scheduled"],
+        );
+        assert.isNull((yield* members)[2]!.thread_id);
+        const pinned = childId(yield* launch(parent.threadId, waveId, 3));
+        assert.equal((yield* readSelection(pinned)).instanceId, instanceId);
+        yield* finish(pinned);
+        assert.include(yield* sink.waves!.find(parent.threadId, { waveId }), {
+          status: "settled",
+          settled_members: 4,
+          failed_members: 1,
+        });
+
+        yield* Ref.set(providers, yield* snapshots([]));
+        const policyWave = yield* mcp.delegateWave(scope, {
+          clientRequestId: "policy",
+          tasks: [{ task: "Respect the admitted mode", runtimeMode: "full-access" }],
+        });
+        yield* Ref.set(providers, yield* snapshots([backupId]));
+        yield* Ref.set(restricted, true);
+        yield* launch(parent.threadId, policyWave.waveId, 0);
+        assert.include((yield* sink.waves!.members(policyWave.waveId))[0], {
+          status: "failed",
+          thread_id: null,
+        });
+        assert.include(yield* sink.waves!.find(parent.threadId, { waveId: policyWave.waveId }), {
+          status: "settled",
+          settled_members: 1,
+          failed_members: 1,
+        });
+      }).pipe(Effect.provide(Layer.merge(runtime, database)));
+    }),
+);
 
 it.layer(layerTest)("durable wave coordinator", (it) => {
   it.effect(

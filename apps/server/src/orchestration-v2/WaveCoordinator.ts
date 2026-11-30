@@ -3,6 +3,7 @@ import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import {
   CommandId,
   isTerminalDelegatedTaskStatus,
+  MAX_WAVE_SEAT_ALTERNATES,
   NodeId,
   MessageId,
   type OrchestrationV2DelegatedCompletionDelivery,
@@ -14,6 +15,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2WaveSynthesis,
+  type ProviderInstanceId,
   type WaveSynthesisStartPolicy,
   type WaveWakePolicy,
 } from "@hobotnica/contracts";
@@ -25,6 +27,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import { delegatedWakeDetail, MAX_DELEGATED_RESULT_BYTES } from "./runOutput.ts";
 import { truncateUtf8Head } from "./storageCaps.ts";
+import type { selectWavePoolCandidates } from "./QuotaRoutingService.ts";
 
 type WaveStatus = "running" | "stopping" | "settled";
 type TerminalStatus = Extract<
@@ -73,6 +76,48 @@ export const isSynthesisSeat = (wave: WaveRow, seatIndex: number) =>
 export const waveSeatCommandId = (waveId: string, seatIndex: number) =>
   CommandId.make(`command:${waveId}:${seatIndex}`);
 
+type WaveManifest = NonNullable<
+  Extract<OrchestrationV2ServerCommand, { type: "wave.request" }>["manifest"]
+>;
+
+export const balanceSeats = Effect.fn("WaveCoordinator.balanceSeats")(function* <E>(
+  seats: WaveManifest["seats"],
+  select: (
+    seat: OrchestrationV2WaveSeat,
+    routing: NonNullable<WaveManifest["seats"][number]["quotaPoolRouting"]>,
+  ) => Effect.Effect<Effect.Success<ReturnType<typeof selectWavePoolCandidates>>, E>,
+) {
+  const assigned = new Map<ProviderInstanceId, number>();
+  return yield* Effect.forEach(seats, ({ quotaPoolRouting, ...seat }) =>
+    Effect.gen(function* () {
+      const pool =
+        quotaPoolRouting === undefined ? undefined : yield* select(seat, quotaPoolRouting);
+      const seatsAssigned = (instanceId: ProviderInstanceId) => assigned.get(instanceId) ?? 0;
+      const primary = pool?.candidates.reduce<
+        OrchestrationV2WaveSeat["modelSelection"] | undefined
+      >(
+        (best, candidate) =>
+          best === undefined || seatsAssigned(candidate.instanceId) < seatsAssigned(best.instanceId)
+            ? candidate
+            : best,
+        undefined,
+      );
+      const modelSelection = primary ?? seat.modelSelection;
+      assigned.set(modelSelection.instanceId, seatsAssigned(modelSelection.instanceId) + 1);
+      return pool === undefined
+        ? seat
+        : {
+            ...seat,
+            modelSelection,
+            quotaPoolDriver: pool.driver,
+            alternates: pool.candidates
+              .filter((candidate) => candidate !== primary)
+              .slice(0, MAX_WAVE_SEAT_ALTERNATES),
+          };
+    }),
+  );
+});
+
 function launchEffect(threadId: ThreadId, waveId: string, seatIndex: number, commandId: CommandId) {
   return {
     id: `effect:${waveId}:seat:${seatIndex}`,
@@ -84,7 +129,7 @@ function launchEffect(threadId: ThreadId, waveId: string, seatIndex: number, com
 
 export function admit(
   command: Extract<OrchestrationV2ServerCommand, { type: "wave.request" }>,
-  manifest: NonNullable<typeof command.manifest>,
+  manifest: Omit<WaveManifest, "seats"> & { readonly seats: readonly OrchestrationV2WaveSeat[] },
   now: DateTime.Utc,
 ) {
   const waveId = `wave:${command.commandId}`;

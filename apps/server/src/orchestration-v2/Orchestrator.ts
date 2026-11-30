@@ -66,6 +66,7 @@ import {
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
+  type OrchestrationV2WaveSeat,
   isTerminalDelegatedTaskStatus,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
@@ -116,6 +117,7 @@ import {
   pendingBackgroundTurnItems,
 } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -169,6 +171,7 @@ import {
 } from "./NotificationMailbox.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as WaveCoordinator from "./WaveCoordinator.ts";
+import { recheckWavePoolSelection, selectWavePoolCandidates } from "./QuotaRoutingService.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -10873,6 +10876,55 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const waveQuotaContext = Effect.fn("Orchestrator.waveQuotaContext")(function* (
+    parent: OrchestrationV2AppThread,
+  ) {
+    const adapters = new Set(yield* providerAdapters.list());
+    const providers =
+      quotaProviders === undefined
+        ? []
+        : (yield* quotaProviders.getProviders).filter(({ instanceId }) => adapters.has(instanceId));
+    const now = yield* Clock.currentTimeMillis;
+    return (seat: OrchestrationV2WaveSeat) => ({
+      providers,
+      now,
+      projectId: parent.projectId,
+      policyFor: Effect.fn("Orchestrator.waveSeatPolicy")(function* (
+        modelSelection: ModelSelection,
+      ) {
+        const policy = yield* runtimePolicy
+          .resolve({
+            thread: {
+              ...parent,
+              modelSelection,
+              runtimeMode: seat.runtimeMode,
+              interactionMode: seat.interactionMode,
+            },
+            modelSelection,
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (
+          policy?.runtimeMode === seat.runtimeMode &&
+          policy.interactionMode === seat.interactionMode
+        )
+          return policy;
+      }),
+      runtimeModeAvailable: (
+        instanceId: ProviderInstanceId,
+        { cwd, runtimeMode }: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+      ) =>
+        cwd === null || quotaProviders === undefined
+          ? Effect.succeed(false)
+          : quotaProviders
+              .runtimeModeLimits({ instanceId, scanCwd: cwd })
+              .pipe(
+                Effect.map(
+                  (limits) => limits !== null && !limits.some(({ mode }) => mode === runtimeMode),
+                ),
+              ),
+    });
+  });
+
   const dispatchWaveRequest = Effect.fn("Orchestrator.dispatchWaveRequest")(function* (
     command: Extract<OrchestrationV2ServerCommand, { type: "wave.request" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -10920,7 +10972,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "The synthesis brief and primary seat outcomes must fit within 16,000 UTF-8 bytes.",
       });
     }
-    const plan = WaveCoordinator.admit(command, manifest, yield* DateTime.now);
+    const quotaRouting = yield* Effect.cached(
+      serverSettings.getSettings.pipe(
+        Effect.flatMap((settings) =>
+          Object.keys(settings.quotaAccountPools).length === 0
+            ? Effect.undefined
+            : waveQuotaContext(parent.thread).pipe(
+                Effect.map((context) => ({ settings, context })),
+              ),
+        ),
+      ),
+    );
+    const seats = yield* WaveCoordinator.balanceSeats(manifest.seats, (seat, routing) =>
+      Effect.flatMap(quotaRouting, (quota) =>
+        quota === undefined
+          ? Effect.undefined
+          : selectWavePoolCandidates({
+              ...quota.context(seat),
+              ...routing,
+              sourceSelection: seat.modelSelection,
+              settings: quota.settings,
+            }),
+      ),
+    ).pipe(mapDispatchError(command));
+    const plan = WaveCoordinator.admit(command, { ...manifest, seats }, yield* DateTime.now);
     yield* emit(events, command)(plan.event);
     yield* Ref.update(effects, (existing) => [...existing, ...plan.effects]);
   });
@@ -11011,7 +11086,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       run === undefined ||
       (run.delegatedCompletion !== undefined && run.delegatedCompletion.disposition !== "open") ||
       (yield* stopReachedRun(command, command.parentThreadId, run.id));
-    const refusal =
+    const selection =
       stopping || seat === undefined
         ? undefined
         : yield* Effect.gen(function* () {
@@ -11022,29 +11097,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               isRuntimeModeAbove(seat.target.runtimeMode, parent.runtimeMode) ||
               (parent.interactionMode === "plan" && seat.target.interactionMode !== "plan")
             )
-              return "A wave seat exceeds the parent thread's current mode.";
+              return { refusal: "A wave seat exceeds the parent thread's current mode." };
             const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
+            const { modelSelection, alternates, quotaPoolDriver } = seat.target;
+            if (alternates !== undefined) {
+              const context = yield* waveQuotaContext(parent);
+              const selected = yield* recheckWavePoolSelection({
+                ...context(seat.target),
+                settings,
+                primary: modelSelection,
+                alternates,
+                driver: quotaPoolDriver,
+              });
+              return selected === undefined
+                ? {
+                    refusal:
+                      "No eligible provider with confirmed quota headroom for this wave seat.",
+                  }
+                : { modelSelection: selected };
+            }
             if (
               !resolveProjectProviderInstanceEnabled(
                 settings,
                 parent.projectId,
-                seat.target.modelSelection.instanceId,
+                modelSelection.instanceId,
               )
             ) {
-              return "The provider for this project is disabled.";
+              return { refusal: "The provider for this project is disabled." };
             }
+            return { modelSelection };
           });
-    if (refusal !== undefined) {
+    if (selection?.refusal !== undefined) {
       yield* Effect.logWarning("Wave seat refused at launch", {
         waveId: command.waveId,
         seatId: seat?.seatId,
-        reason: refusal,
+        reason: selection.refusal,
       });
     }
-    if (!stopping && seat !== undefined && refusal === undefined) {
+    if (seat !== undefined && selection?.modelSelection !== undefined) {
       const seatEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const seatEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
-      const { brief, label, ...target } = seat.target;
+      const {
+        brief,
+        label,
+        alternates: _alternates,
+        quotaPoolDriver: _poolDriver,
+        ...target
+      } = seat.target;
       const isSynthesis = WaveCoordinator.isSynthesisSeat(wave, command.seatIndex);
       const title = label ?? (isSynthesis ? "Synthesis" : undefined);
       const task = isSynthesis
@@ -11064,6 +11163,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchDelegatedTaskRequest(
           {
             ...target,
+            modelSelection: selection.modelSelection,
             type: "delegated_task.request",
             commandId: command.commandId,
             parentThreadId: command.parentThreadId,

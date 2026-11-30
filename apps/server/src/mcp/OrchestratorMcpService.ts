@@ -89,6 +89,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { providerQuotaBlockedUntil } from "../orchestration-v2/QuotaRoutingService.ts";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { synthesisBriefFits } from "../orchestration-v2/WaveCoordinator.ts";
@@ -2650,6 +2651,7 @@ const make = Effect.gen(function* () {
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
       const inherited = parent?.thread.modelSelection;
+      const now = yield* Clock.currentTimeMillis;
       const searchTerms = parseCapabilitySearchTerms(input.search);
       const listForProvider = (
         provider: ServerProvider,
@@ -2734,10 +2736,12 @@ const make = Effect.gen(function* () {
             orchestrationCapableInstanceIds.has(provider.instanceId),
           );
           const { listed, omitted } = providerListings[index]!;
+          const quotaBlockedUntil = providerQuotaBlockedUntil(provider, now);
           return {
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
+            ...(quotaBlockedUntil === undefined ? {} : { quotaBlockedUntil }),
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {
@@ -2996,6 +3000,15 @@ const make = Effect.gen(function* () {
               : { maxAutoContinuations: input.maxAutoContinuations }),
             ...(task.title === undefined ? {} : { label: task.title }),
             modelSelection: target.modelSelection,
+            ...(seatIndex >= seatCount || task.target?.providerInstanceId !== undefined
+              ? {}
+              : {
+                  quotaPoolRouting: {
+                    sameDriver: task.target?.driverKind !== undefined,
+                    preserveSelection:
+                      task.target?.model !== undefined || task.target?.options !== undefined,
+                  },
+                }),
             runtimeMode,
             interactionMode,
             ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),

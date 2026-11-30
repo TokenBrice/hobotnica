@@ -10,7 +10,7 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  type OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpTarget,
   type OrchestrationV2ThreadShell,
   ProjectId,
@@ -77,6 +77,7 @@ import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
+const encodeCapabilities = Schema.encodeEffect(OrchestratorMcpCapabilitiesResult);
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -2388,6 +2389,78 @@ describe("OrchestratorMcpService provider resolution", () => {
           ]);
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
+  );
+
+  it.effect("reports only active provider-wide quota blocks in the capabilities response", () =>
+    Effect.gen(function* () {
+      const checkedAt = "2026-09-13T00:00:00.000Z";
+      const resetsAt = "2026-09-13T01:00:00.000Z";
+      const window = {
+        id: "primary",
+        kind: "session",
+        label: "Session",
+        usedPercent: 100,
+      } as const;
+      const timed = { checkedAt, windows: [{ ...window, resetsAt }] };
+      const limits = {
+        timed,
+        zero: { checkedAt, windows: [], zeroSpendCap: true },
+        resetless: { checkedAt, windows: [window] },
+        healthy: { checkedAt, windows: [{ ...window, usedPercent: 30, resetsAt }] },
+        unknown: undefined,
+        failed: { ...timed, lastProbeFailed: true },
+        model: { checkedAt, windows: [{ ...window, modelIds: ["codex-only"], resetsAt }] },
+        upstream: { checkedAt, windows: [{ ...window, providerIds: ["upstream"] }] },
+      } satisfies Record<string, ServerProvider["usageLimits"]>;
+      const providers = Object.entries(limits).map(([id, usageLimits]) => ({
+        ...providerSnapshot({
+          instanceId: ProviderInstanceId.make(id),
+          driver: ProviderDriverKind.make("codex"),
+          model: "gpt-5.4",
+        }),
+        ...(usageLimits === undefined ? {} : { usageLimits }),
+      }));
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(parentProjection([])),
+        }),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
+        adapterRegistryLayer(providers.map(({ instanceId }) => instanceId)),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* TestClock.setTime(Date.parse(checkedAt));
+        const capabilities = yield* service.capabilities(scope);
+        const encoded = yield* encodeCapabilities(capabilities);
+        const reported = encoded.providers.flatMap(({ providerInstanceId, quotaBlockedUntil }) =>
+          quotaBlockedUntil === undefined ? [] : [[providerInstanceId, quotaBlockedUntil]],
+        );
+        assert.deepEqual(reported, [
+          ["timed", resetsAt],
+          ["zero", null],
+          ["resetless", null],
+        ]);
+        const withoutQuota = {
+          ...encoded,
+          providers: encoded.providers.map(
+            ({ quotaBlockedUntil: _quota, ...provider }) => provider,
+          ),
+        };
+        assert.isAtMost(
+          Buffer.byteLength(JSON.stringify(encoded)) -
+            Buffer.byteLength(JSON.stringify(withoutQuota)),
+          100,
+        );
+        yield* TestClock.adjust("1 hour");
+        const afterReset = yield* service.capabilities(scope);
+        assert.notProperty(afterReset.providers[0]!, "quotaBlockedUntil");
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
   );
 
   describe("listed models", () => {

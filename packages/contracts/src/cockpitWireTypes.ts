@@ -3054,6 +3054,8 @@ export type WireOrchestrationV2DomainEvent =
           readonly brief: string;
           readonly outputSchema?: WireJsonObject;
           readonly modelSelection: WireModelSelection;
+          readonly alternates?: ReadonlyArray<WireModelSelection>;
+          readonly quotaPoolDriver?: string;
           readonly runtimeMode: WireRuntimeMode;
           readonly interactionMode: WireProviderInteractionMode;
           readonly maxAutoContinuations?: number;
