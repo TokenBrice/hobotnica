@@ -54,6 +54,11 @@ const candidateThreadIds = (threadId: ThreadId, environmentId: EnvironmentId) =>
   return refs.filter((ref) => ref.environmentId === environmentId).map((ref) => ref.threadId);
 };
 
+export const delegatedThreadReadCandidates = (threadId: ThreadId, environmentId: EnvironmentId) =>
+  threadId.startsWith(delegatedTaskPrefix) && !hasThreadLinks(threadId)
+    ? candidateThreadIds(threadId, environmentId)
+    : [];
+
 /**
  * Agents paste bare uuids for `mcp:<uuid>` threads, unencoded delegated-task ids, and thread links.
  * The id is never rewritten, so permission checks keyed on it still hold; the miss

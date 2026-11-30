@@ -20,6 +20,7 @@ import {
   ProviderTurnId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -4793,6 +4794,107 @@ describe("OrchestratorMcpService thread lookup", () => {
         }
       }).pipe(Effect.provide(service([delegated], sent)));
     }),
+  );
+
+  it.effect.each(["decoded", "exact", "collision", "deleted", "foreign"] as const)(
+    "resolves delegated reads with %s IDs",
+    (scenario) =>
+      Effect.gen(function* () {
+        const decodedId = ThreadId.make("thread:delegated-task:command:mcp:abc");
+        const canonical = liveThreadShell(
+          ThreadId.make("thread:delegated-task:command%3Amcp%3Aabc"),
+        );
+        const literal = liveThreadShell(decodedId);
+        const shells = [
+          canonical,
+          ...(scenario === "collision" ? [literal] : []),
+          ...(scenario === "deleted" ? [{ ...literal, deletedAt: literal.createdAt }] : []),
+        ];
+        const expected = scenario === "collision" ? literal : canonical;
+        const threadId =
+          scenario === "exact"
+            ? canonical.id
+            : scenario === "foreign"
+              ? ThreadId.make(
+                  formatThreadLink(
+                    {
+                      environmentId: EnvironmentId.make("environment:elsewhere"),
+                      threadId: canonical.id,
+                    },
+                    "Foreign",
+                  ),
+                )
+              : decodedId;
+        const sent = yield* Ref.make(0);
+        const itemId = TurnItemId.make("item:delegated-read");
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const read = mcp.readThread(client, { threadId, itemId });
+          if (scenario === "deleted" || scenario === "foreign") {
+            const error = yield* read.pipe(Effect.flip);
+            assert.equal(error.code, "thread_not_found");
+            assert.equal(error.message, `Thread ${threadId} is no longer available.`);
+            return;
+          }
+          const result = yield* read;
+          assert.equal(result.thread.threadId, expected.id);
+          assert.equal(result.items[0]?.text, `Result from ${expected.id}`);
+        }).pipe(
+          Effect.provide(
+            service(shells, sent, {
+              getProjectThreadRecords: (input) => {
+                assert.equal(input.threadId, expected.id);
+                return Effect.succeed(idleThreadProjection(expected));
+              },
+              getRunCount: (id) => {
+                assert.equal(id, expected.id);
+                return Effect.succeed(0);
+              },
+              getThreadRecords: (id) => {
+                assert.equal(id, expected.id);
+                return Effect.succeed(idleThreadProjection(expected));
+              },
+              getTimelinePage: (id, options) => {
+                assert.equal(id, expected.id);
+                assert.equal(options?.itemId, itemId);
+                return Effect.succeed({
+                  items: [
+                    {
+                      position: 0,
+                      visibility: "local",
+                      sourceThreadId: id,
+                      sourceItemId: itemId,
+                      item: {
+                        id: itemId,
+                        type: "assistant_message",
+                        threadId: id,
+                        runId: null,
+                        nodeId: null,
+                        providerThreadId: null,
+                        providerTurnId: null,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: 0,
+                        status: "completed",
+                        title: null,
+                        startedAt: null,
+                        completedAt: expected.createdAt,
+                        updatedAt: expected.createdAt,
+                        messageId: MessageId.make("message:delegated-read"),
+                        text: `Result from ${id}`,
+                        streaming: false,
+                      },
+                    },
+                  ],
+                  totalItems: 1,
+                  hasMore: false,
+                  hasEarlier: false,
+                });
+              },
+            }),
+          ),
+        );
+      }),
   );
 
   it.effect("keeps the plain message for an id that matches nothing", () =>

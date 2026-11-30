@@ -132,7 +132,12 @@ import {
   resolveRuntimeMode,
   taskPrompt,
 } from "./delegatedTaskModes.ts";
-import { assertTargetWithinLimits, isLiveCallerShell, threadNotFound } from "./threadAccess.ts";
+import {
+  assertTargetWithinLimits,
+  delegatedThreadReadCandidates,
+  isLiveCallerShell,
+  threadNotFound,
+} from "./threadAccess.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 
 // Return recoverable handles before common MCP client timeouts expire.
@@ -1622,10 +1627,21 @@ const make = Effect.gen(function* () {
     runLimit: number,
   ) {
     const { parent } = yield* loadCaller(scope, []);
-    const shell = yield* threadManagement
+    let shell = yield* threadManagement
       .getThreadShell(threadId)
       .pipe(Effect.mapError(threadManagementFailure));
-    if (shell === null || shell.deletedAt !== null) {
+    if (shell === null) {
+      for (const candidate of delegatedThreadReadCandidates(threadId, scope.environmentId)) {
+        shell = yield* threadManagement
+          .getThreadShell(candidate)
+          .pipe(Effect.mapError(threadManagementFailure));
+        if (shell !== null) break;
+      }
+    }
+    if (shell?.deletedAt != null) {
+      return yield* failure("thread_not_found", `Thread ${threadId} is no longer available.`);
+    }
+    if (shell === null) {
       return yield* threadNotFound(
         threadManagement,
         scope,
@@ -1633,7 +1649,7 @@ const make = Effect.gen(function* () {
         `Thread ${threadId} is no longer available.`,
       );
     }
-    const input = { projectId: shell.projectId, threadId };
+    const input = { projectId: shell.projectId, threadId: shell.id };
     // Acknowledging a caller's child-task result matches it against every run and transfer.
     if (
       parent !== undefined &&
@@ -1654,7 +1670,7 @@ const make = Effect.gen(function* () {
           { waveLedgerLimit: THREAD_READ_WAVE_LEDGER_LIMIT },
         )
         .pipe(Effect.mapError(threadManagementFailure));
-      return { parent, target, shell, runCount: target.runs.length } as const;
+      return { parent, target, shell, threadId: shell.id, runCount: target.runs.length } as const;
     }
     // Long threads hold thousands of runs; the read shows only the recent and active ones.
     const [records, runCount] = yield* Effect.all([
@@ -1668,7 +1684,7 @@ const make = Effect.gen(function* () {
           runtimeRequestStatuses: ["pending"],
         },
       ),
-      threadManagement.getRunCount(threadId),
+      threadManagement.getRunCount(shell.id),
     ]).pipe(Effect.mapError(threadManagementFailure));
     const { providerTurns } = yield* threadManagement
       .getProjectThreadRecords(input, ["providerTurns"], {
@@ -1676,7 +1692,7 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(threadManagementFailure));
     const target = { ...records, providerTurns, contextTransfers: [] };
-    return { parent, target, shell, runCount } as const;
+    return { parent, target, shell, threadId: shell.id, runCount } as const;
   });
 
   const loadProviders = providerRegistry.getProviders;
@@ -3472,7 +3488,7 @@ const make = Effect.gen(function* () {
     }),
     readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
       const runLimit = input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT;
-      const { parent, target, shell, runCount } = yield* loadReadableThread(
+      const { parent, target, shell, threadId, runCount } = yield* loadReadableThread(
         scope,
         input.threadId,
         runLimit,
@@ -3482,7 +3498,7 @@ const make = Effect.gen(function* () {
       const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
       const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
       const timeline = yield* threadManagement
-        .getTimelinePage(input.threadId, {
+        .getTimelinePage(threadId, {
           ...(input.afterPosition === undefined ? {} : { afterPosition: input.afterPosition }),
           ...(newestFirst
             ? { beforePosition: input.beforePosition ?? Number.POSITIVE_INFINITY }
@@ -3556,7 +3572,7 @@ const make = Effect.gen(function* () {
       );
       const page = timeline.items.slice(start, start + items.length);
       const returnedRunIds = new Set(
-        page.filter((row) => row.sourceThreadId === target.thread.id).map((row) => row.item.runId),
+        page.filter((row) => row.sourceThreadId === threadId).map((row) => row.item.runId),
       );
       const tasks =
         parent === undefined
@@ -3580,7 +3596,7 @@ const make = Effect.gen(function* () {
           const resultRunId = transfer?.sourcePoint.runId ?? delegatedTaskRun(target, task)?.id;
           const resultRunIds = resultRunId === undefined ? [] : [resultRunId];
           const resultRecords = yield* threadManagement
-            .getThreadRecords(target.thread.id, ["messages", "turnItems"], {
+            .getThreadRecords(threadId, ["messages", "turnItems"], {
               messageRoles: ["assistant"],
               messageRunIds: resultRunIds,
               turnItemRunIds: resultRunIds,
