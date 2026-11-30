@@ -235,7 +235,7 @@ export class GitHubRequestPolicy extends Context.Service<
     /** The app sign-in's own credential, whatever else outranks it; none when not signed in. */
     readonly appCredential: (
       host: string,
-    ) => Effect.Effect<Option.Option<GitHubHeldCredential>, GitHubAppSignIn.GitHubAppSessionError>;
+    ) => Effect.Effect<Option.Option<GitHubHeldCredential>, GitHubApiError>;
   }
 >()("@hobotnica/source-control-github/server/GitHubRequestPolicy") {}
 
@@ -287,9 +287,7 @@ export const make = Effect.gen(function* () {
       })),
     );
 
-  const appCredential: GitHubRequestPolicy["Service"]["appCredential"] = Effect.fn(
-    "GitHubRest.appCredential",
-  )(function* (host) {
+  const readAppCredential = Effect.fn("GitHubRest.readAppCredential")(function* (host: string) {
     const token = yield* appSignIn.token(normalizeHost(host));
     if (Option.isNone(token)) return Option.none();
     return Option.some({
@@ -297,6 +295,14 @@ export const make = Effect.gen(function* () {
       token: Redacted.make(token.value),
       fingerprint: yield* credentials.fingerprint(normalizeHost(host), token.value),
     });
+  });
+
+  const appCredential: GitHubRequestPolicy["Service"]["appCredential"] = Effect.fn(
+    "GitHubRest.appCredential",
+  )(function* (host) {
+    if (!appSignIn.enabled) return Option.none();
+    yield* credentials.saved(host);
+    return yield* readAppCredential(host);
   });
 
   const choose = Effect.fn("GitHubRest.credential")(function* (host: string, personal: boolean) {
@@ -322,10 +328,16 @@ export const make = Effect.gen(function* () {
       };
     }
     if (personal) return yield* personalCredential(host);
-    const app = yield* Effect.result(appCredential(host));
+    const app = yield* Effect.result(readAppCredential(host));
     // An app session that cannot refresh right now steps aside for the user's own credential.
     if (Result.isFailure(app)) {
-      return yield* personalCredential(host).pipe(Effect.mapError(() => app.failure));
+      return yield* personalCredential(host).pipe(
+        Effect.mapError((error) =>
+          error._tag === "ServerSettingsError" || error._tag === "SettingsSecretUnresolvedError"
+            ? error
+            : app.failure,
+        ),
+      );
     }
     if (Option.isNone(app.success)) return yield* personalCredential(host);
     return { ...app.success.value, fromApp: true } satisfies ChosenCredential;
@@ -438,7 +450,15 @@ export const make = Effect.gen(function* () {
               }),
             );
             if (held.fromApp && refusedToApp(answer)) {
-              const personal = yield* Effect.option(personalCredential(host));
+              const personal = yield* personalCredential(host).pipe(
+                Effect.asSome,
+                Effect.catchIf(
+                  (error) =>
+                    error._tag !== "ServerSettingsError" &&
+                    error._tag !== "SettingsSecretUnresolvedError",
+                  () => Effect.succeed(Option.none<ChosenCredential>()),
+                ),
+              );
               if (Option.isSome(personal)) {
                 yield* quota.observe(host, answer.headers);
                 yield* limits.recordSuccess({ ...key, lease });

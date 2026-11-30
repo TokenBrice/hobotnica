@@ -43,6 +43,7 @@ export type GitHubAppReach = "covered" | "not-covered" | "signed-out";
 interface AppCoverage {
   readonly accounts: ReadonlySet<string>;
   readonly repositories: ReadonlySet<string>;
+  readonly truncatedAccounts: ReadonlySet<string>;
 }
 
 export class GitHubAppAccess extends Context.Service<
@@ -124,6 +125,7 @@ export const make = Effect.gen(function* () {
     }
     const accounts = new Set<string>();
     const repositories = new Set<string>();
+    const truncatedAccounts = new Set<string>();
     for (const installation of installations) {
       const login = installation.account?.login.toLowerCase();
       if (login === undefined) continue;
@@ -132,9 +134,8 @@ export const make = Effect.gen(function* () {
         continue;
       }
       for (let page = 1; ; page++) {
-        // Past the cap the list is cut short; count the whole account as reached rather than nag.
         if (page > MAX_PAGES) {
-          accounts.add(login);
+          truncatedAccounts.add(login);
           break;
         }
         const listed = yield* readAsApp(
@@ -150,7 +151,7 @@ export const make = Effect.gen(function* () {
         if (listed.value.repositories.length < PAGE_SIZE) break;
       }
     }
-    return { accounts, repositories } satisfies AppCoverage;
+    return { accounts, repositories, truncatedAccounts } satisfies AppCoverage;
   });
 
   const coverage = yield* Cache.makeWith(coverageOf, {
@@ -172,7 +173,9 @@ export const make = Effect.gen(function* () {
     const owner = repository.split("/")[0] ?? "";
     return known.value.accounts.has(owner) || known.value.repositories.has(repository)
       ? ("covered" as const)
-      : ("not-covered" as const);
+      : known.value.truncatedAccounts.has(owner)
+        ? ("unknown" as const)
+        : ("not-covered" as const);
   });
 
   const reach: GitHubAppAccess["Service"]["reach"] = (host, repository) =>
@@ -205,9 +208,13 @@ export const make = Effect.gen(function* () {
   )(function* (host, repository) {
     // Pinned work cannot be handed on, so only confirmed app access keeps the app credential.
     if ((yield* coverageFor(host, repository)) === "covered") return yield* api.credential(host);
-    return yield* api
-      .credential(host, { personal: true })
-      .pipe(Effect.catch(() => api.credential(host)));
+    return yield* api.credential(host, { personal: true }).pipe(
+      Effect.catchIf(
+        (error) =>
+          error._tag !== "ServerSettingsError" && error._tag !== "SettingsSecretUnresolvedError",
+        () => api.credential(host),
+      ),
+    );
   });
 
   return GitHubAppAccess.of({ reach, viewer, credentialFor });

@@ -17,6 +17,7 @@ import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapte
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -82,6 +83,21 @@ class WorkerEntryError extends Schema.TaggedError<WorkerEntryError>()("WorkerEnt
     return `Provider worker rejected ${this.operation}.`;
   }
 }
+
+export const forwardWorkerEvents = Effect.fn("ProviderWorker.forwardEvents")(function* (
+  events: Stream.Stream<
+    ProviderAdapter.ProviderAdapterV2Event,
+    ProviderAdapter.ProviderAdapterV2Error
+  >,
+  queue: Queue.Queue<unknown, ProviderAdapter.ProviderAdapterV2Error | Cause.Done>,
+) {
+  yield* Stream.runForEach(events, (event) => Queue.offer(queue, toWire(event))).pipe(
+    Effect.onExit((exit) =>
+      Exit.isSuccess(exit) ? Queue.end(queue) : Queue.failCause(queue, exit.cause),
+    ),
+    Effect.ignoreCause,
+  );
+});
 
 const program = Effect.fn("ProviderWorker.entry")(function* (
   recordFile: string,
@@ -166,7 +182,10 @@ const program = Effect.fn("ProviderWorker.entry")(function* (
       const broker = Context.get(dependencies, Broker.CodexManagedTokenBroker);
       const brokerEndpoint = yield* broker.endpoint;
       const mcpProxy = yield* makeWorkerMcpProxy(isWorkerToolRetryable);
-      const queue = yield* Queue.unbounded<unknown>();
+      const queue = yield* Queue.unbounded<
+        unknown,
+        ProviderAdapter.ProviderAdapterV2Error | Cause.Done
+      >();
       let session: ProviderAdapter.ProviderAdapterV2SessionRuntime | undefined;
       let firstOpen = false;
       const started = makeWorkerAttempts();
@@ -206,6 +225,7 @@ const program = Effect.fn("ProviderWorker.entry")(function* (
             settings: input.settings,
             environment: input.environment,
             clientFactory: factory,
+            endEventsOnCleanExit: true,
             digest,
             fileSystem: fs,
             idAllocator,
@@ -230,9 +250,7 @@ const program = Effect.fn("ProviderWorker.entry")(function* (
             })
             .pipe(Effect.provideService(Scope.Scope, runtimeScope));
           session = runtime;
-          yield* Stream.runForEach(runtime.events, (event) =>
-            Queue.offer(queue, toWire(event)),
-          ).pipe(Effect.ensuring(Queue.shutdown(queue)), Effect.ignoreCause, Effect.forkIn(scope));
+          yield* forwardWorkerEvents(runtime.events, queue).pipe(Effect.forkIn(scope));
           return toWire(runtime.providerSession);
         }
         if (session === undefined) return yield* new WorkerEntryError({ operation });

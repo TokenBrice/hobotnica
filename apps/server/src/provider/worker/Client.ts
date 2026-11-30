@@ -5,6 +5,7 @@ import {
 } from "@hobotnica/contracts";
 import type * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -28,6 +29,7 @@ const isProviderError = Schema.is(ProviderAdapter.ProviderAdapterV2Error);
 
 class WorkerCallError extends Schema.TaggedError<WorkerCallError>()("WorkerCallError", {
   operation: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
 }) {
   override get message() {
     return `Provider worker could not complete ${this.operation}.`;
@@ -79,6 +81,11 @@ export const connect = Effect.fn("ProviderWorker.Client.connect")(function* (
 
   const read = Effect.fn("ProviderWorker.Client.read")(function* (after: number) {
     const reply = yield* call({ type: "read", lease, after });
+    if (reply.type === "ended") {
+      if (reply.cause !== undefined)
+        return yield* new WorkerCallError({ operation: "read", cause: reply.cause });
+      return undefined;
+    }
     if (reply.type !== "events") return yield* new WorkerCallError({ operation: "read" });
     return reply.events;
   });
@@ -149,6 +156,7 @@ export const runtime = Effect.fn("ProviderWorker.Client.runtime")(function* (
         return Stream.fromEffectRepeat(
           Effect.gen(function* () {
             const frames = yield* connection.read(after);
+            if (frames === undefined) return yield* Cause.done();
             return yield* Effect.forEach(frames, (frame) =>
               Effect.gen(function* () {
                 if (frame.seq !== after + 1)
@@ -167,7 +175,9 @@ export const runtime = Effect.fn("ProviderWorker.Client.runtime")(function* (
                 return yield* new WorkerCallError({ operation: "decode" });
               }),
             );
-          }).pipe(Effect.mapError(transportError)),
+          }).pipe(
+            Effect.mapError((error) => (Cause.isDone(error) ? error : transportError(error))),
+          ),
         ).pipe(Stream.flattenIterable);
       }),
     );

@@ -28,6 +28,7 @@ type Reply = { readonly status?: number; readonly body: unknown };
 interface Sent {
   readonly host: string;
   readonly path: string;
+  readonly page: string | null;
   readonly form: URLSearchParams;
   /** The bearer token, if any. */
   readonly token: string | undefined;
@@ -49,6 +50,9 @@ function harness(options: {
   readonly handle: (sent: Sent) => Reply;
   readonly signIns?: Record<string, string>;
   readonly tokens?: Record<string, string>;
+  readonly hostEnabled?: boolean;
+  readonly settingsReadsFail?: boolean;
+  readonly beforeSettingsMutation?: Effect.Effect<void>;
   /** Without one, the server has no `gh` login to fall back to. */
   readonly ghSignedIn?: boolean;
   /** Makes every settings write fail, as a full disk would. */
@@ -59,11 +63,13 @@ function harness(options: {
   readonly clientId?: string | null;
 }) {
   const requests: Array<Sent> = [];
+  let cliCalls = 0;
   const http = HttpClient.make((request) => {
     const url = new URL(request.url);
     const sent: Sent = {
       host: url.host,
       path: url.pathname,
+      page: url.searchParams.get("page"),
       form: new URLSearchParams(
         request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "",
       ),
@@ -84,38 +90,62 @@ function harness(options: {
     );
   });
   const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = () =>
-    Effect.succeed({
-      exitCode: ChildProcessSpawner.ExitCode(0),
-      stdout: options.ghSignedIn === false ? "" : "gh-token\n",
-      stderr: "",
-      stdoutTruncated: false,
-      stderrTruncated: false,
+    Effect.sync(() => {
+      cliCalls++;
+      return {
+        exitCode: ChildProcessSpawner.ExitCode(0),
+        stdout: options.ghSignedIn === false ? "" : "gh-token\n",
+        stderr: "",
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      };
     });
   const host = TestSourceControlHost.layer({
     settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       sourceControlHosts: {
-        github: { signIns: options.signIns ?? {}, tokens: options.tokens ?? {} },
+        github: {
+          signIns: options.signIns ?? {},
+          tokens: options.tokens ?? {},
+          ...(options.hostEnabled === undefined
+            ? {}
+            : { hosts: { "github.com": { enabled: options.hostEnabled } } }),
+        },
       },
     }),
     process: { run },
   });
-  const failingWrites = Layer.effect(
+  const withSettingsBehavior = Layer.effect(
     SourceControlHost.SourceControlHost,
     Effect.map(Effect.service(SourceControlHost.SourceControlHost), (service) => ({
       ...service,
       settings: {
         ...service.settings,
-        update: () =>
-          Effect.fail(
-            new ServerSettingsError({ settingsPath: "settings.json", operation: "write-file" }),
-          ),
+        ...(options.settingsReadsFail === true
+          ? {
+              getWithSecrets: () =>
+                Effect.fail(
+                  new ServerSettingsError({
+                    settingsPath: "settings.json",
+                    operation: "read-file",
+                  }),
+                ),
+            }
+          : {}),
+        mutate: (choosePatch: Parameters<typeof service.settings.mutate>[0]) =>
+          options.settingsWritesFail === true
+            ? Effect.fail(
+                new ServerSettingsError({ settingsPath: "settings.json", operation: "write-file" }),
+              )
+            : (options.beforeSettingsMutation ?? Effect.void).pipe(
+                Effect.andThen(service.settings.mutate(choosePatch)),
+              ),
       },
     })),
   ).pipe(Layer.provideMerge(host));
   const layer = GitHubAppAccess.layer.pipe(
     Layer.provideMerge(GitHubRest.layerWithDependencies),
     Layer.provideMerge(SourceControlRateLimit.layer),
-    Layer.provideMerge(options.settingsWritesFail === true ? failingWrites : host),
+    Layer.provideMerge(withSettingsBehavior),
     Layer.provide(NodeCrypto.layer),
     Layer.provide(
       FeatureFlags.layerTest({
@@ -127,7 +157,7 @@ function harness(options: {
     Layer.provide(FileSystem.layerNoop({})),
     Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
   );
-  return { layer, requests };
+  return { layer, requests, cliCalls: () => cliCalls };
 }
 
 const savedSignIns = Effect.gen(function* () {
@@ -398,26 +428,42 @@ describe("GitHubAppSignIn", () => {
       }).pipe(Effect.provide(layer));
     });
 
-    it.effect("does not bring a session back that was signed out while it refreshed", () => {
-      const released = Deferred.makeUnsafe<void>();
-      const requested = Deferred.makeUnsafe<void>();
-      const { layer } = harness({
-        signIns: { "github.com": session({ accessTokenExpiresAt: 0 }) },
-        gate: () =>
-          Deferred.succeed(requested, undefined).pipe(Effect.andThen(Deferred.await(released))),
-        handle: () => ({ body: refreshed }),
-      });
-      return Effect.gen(function* () {
-        const signIn = yield* GitHubAppSignIn.GitHubAppSignIn;
-        const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
-        const refreshing = yield* Effect.forkChild(signIn.token("github.com"));
-        yield* Deferred.await(requested);
-        yield* settings.update({ sourceControlHosts: { github: { signIns: {} } } });
-        yield* Deferred.succeed(released, undefined);
-        expect(yield* Fiber.join(refreshing)).toEqual(Option.none());
-        expect(yield* savedSignIns).toEqual({});
-      }).pipe(Effect.provide(layer));
-    });
+    it.effect.each(["signed out", "signed in again", "refresh token replaced"] as const)(
+      "preserves settings when the session is %s before the refresh can write",
+      (action) => {
+        const released = Deferred.makeUnsafe<void>();
+        const writing = Deferred.makeUnsafe<void>();
+        const { layer } = harness({
+          signIns: { "github.com": session({ accessTokenExpiresAt: 0 }) },
+          beforeSettingsMutation: Deferred.succeed(writing, undefined).pipe(
+            Effect.andThen(Deferred.await(released)),
+          ),
+          handle: () => ({ body: refreshed }),
+        });
+        return Effect.gen(function* () {
+          const signIn = yield* GitHubAppSignIn.GitHubAppSignIn;
+          const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
+          const refreshing = yield* Effect.forkChild(signIn.token("github.com"));
+          yield* Deferred.await(writing);
+          const replacement =
+            action === "signed out"
+              ? undefined
+              : session({
+                  accessToken: action === "signed in again" ? "ghu_new" : "ghu_current",
+                  refreshToken: "ghr_new",
+                });
+          const signIns = replacement === undefined ? {} : { "github.com": replacement };
+          yield* settings.update({ sourceControlHosts: { github: { signIns } } });
+          yield* Deferred.succeed(released, undefined);
+          expect(yield* Fiber.join(refreshing)).toEqual(
+            replacement === undefined
+              ? Option.none()
+              : Option.some(JSON.parse(replacement).accessToken),
+          );
+          expect(yield* savedSignIns).toEqual(signIns);
+        }).pipe(Effect.provide(layer));
+      },
+    );
   });
 });
 
@@ -438,6 +484,24 @@ describe("GitHub requests with the app sign-in", () => {
       expect(signedIn.requests.map((sent) => sent.token)).toEqual(["ghu_current"]);
       expect(withToken.requests.map((sent) => sent.token)).toEqual(["saved-pat"]);
     });
+  });
+
+  it.effect.each([
+    { name: "disabled host", hostEnabled: false, env: "ambient-token", tokens: {} },
+    { name: "saved token", hostEnabled: true, env: "", tokens: { "github.com": "saved-token" } },
+  ])("propagates settings read failures for a $name before any transport", (fixture) => {
+    vi.stubEnv("GH_TOKEN", fixture.env);
+    const { layer, requests, cliCalls } = harness({
+      hostEnabled: fixture.hostEnabled,
+      tokens: fixture.tokens,
+      settingsReadsFail: true,
+      handle: answerUser,
+    });
+    return Effect.gen(function* () {
+      expect((yield* Effect.flip(readUser))._tag).toBe("ServerSettingsError");
+      expect(cliCalls()).toBe(0);
+      expect(requests).toEqual([]);
+    }).pipe(Effect.provide(layer));
   });
 
   it.effect("asks again with the user's own credential when the app gets not found", () => {
@@ -584,6 +648,36 @@ describe("GitHubAppAccess", () => {
       expect(yield* tokenFor("someone/else")).toBe("gh-token");
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "keeps reach optimistic for truncated installs and pins an unlisted sibling to the personal token",
+    () => {
+      const { layer, requests } = harness({
+        signIns: { "github.com": session() },
+        handle: (sent) =>
+          sent.path === "/user/installations/2/repositories"
+            ? {
+                body: {
+                  repositories: Array.from({ length: 100 }, (_, index) => ({
+                    full_name: `acme/selected-${sent.page}-${index}`,
+                  })),
+                },
+              }
+            : installedOn(sent),
+      });
+      return Effect.gen(function* () {
+        const access = yield* GitHubAppAccess.GitHubAppAccess;
+        expect(yield* access.reach("github.com", "acme/private-sibling")).toBe("covered");
+        const selected = yield* access.credentialFor("github.com", "acme/selected-10-99");
+        const sibling = yield* access.credentialFor("github.com", "acme/private-sibling");
+        expect(Redacted.value(selected.token)).toBe("ghu_current");
+        expect(Redacted.value(sibling.token)).toBe("gh-token");
+        expect(
+          requests.filter(({ path }) => path === "/user/installations/2/repositories"),
+        ).toHaveLength(10);
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect("pins the user's credential while the app's reach is unknown", () => {
     const failing = (sent: Sent): Reply =>

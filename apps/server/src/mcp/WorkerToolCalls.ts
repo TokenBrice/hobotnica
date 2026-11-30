@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 
 export const workerCallOutcomeUnknown = "server restarted during tool call; outcome unknown";
+export const workerInvocationHeader = "x-hobotnica-worker-invocation-id";
 export const WorkerRetry = Context.Reference("hobotnica/mcp/WorkerToolCalls/WorkerRetry", {
   defaultValue: () => false,
 });
@@ -22,6 +23,18 @@ export const isSafeWorkerToolRetry = (annotations: Context.Context<never>) =>
   Context.get(annotations, Tool.Idempotent) &&
   (Context.get(annotations, Tool.Readonly) || !Context.get(annotations, Tool.OpenWorld));
 
+const claimPrefix = (runId: string) => `worker-mcp-call-${hashToolInput({ runId })}-`;
+
+export const clearWorkerToolCalls = Effect.fn("McpWorkerToolCalls.clear")(
+  function* (
+    store: Pick<ServerSecretStore.ServerSecretStore["Service"], "removeByPrefix">,
+    runId: string,
+  ) {
+    yield* store.removeByPrefix?.(claimPrefix(runId)) ?? Effect.void;
+  },
+  Effect.ignore({ log: true }),
+);
+
 export const makeWorkerToolCallGuard =
   (store: Pick<ServerSecretStore.ServerSecretStore["Service"], "create">) =>
   (namespace: string, runId: string) =>
@@ -29,9 +42,11 @@ export const makeWorkerToolCallGuard =
       tool: string,
       payload: unknown,
       annotations: Context.Context<never>,
+      invocationId: string | undefined,
     ) {
       if (isSafeWorkerToolRetry(annotations)) return true;
-      const name = `worker-mcp-call-${hashToolInput({ namespace, runId, tool, payload })}`;
+      if (invocationId === undefined) return false;
+      const name = claimPrefix(runId) + hashToolInput({ namespace, tool, payload, invocationId });
       return yield* store.create(name, Buffer.from([1])).pipe(
         Effect.as(true),
         Effect.orElseSucceed(() => false),

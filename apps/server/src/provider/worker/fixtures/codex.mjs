@@ -7,7 +7,7 @@ const directory = process.env.HOBOTNICA_TEST_CODEX_CONTROL;
 const cwd = process.cwd();
 const nativeThread = "pilot-native-thread";
 const nativeTurn = "pilot-native-turn";
-const emit = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
+const emit = (frame, written) => process.stdout.write(JSON.stringify(frame) + "\n", written);
 const turn = (status) => ({
   id: nativeTurn,
   items: [],
@@ -52,7 +52,8 @@ const threadResult = {
   sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
   reasoningEffort: "medium",
 };
-const notify = (method, params) => emit({ method, params: { threadId: nativeThread, ...params } });
+const notify = (method, params, written) =>
+  emit({ method, params: { threadId: nativeThread, ...params } }, written);
 const controls = new Set();
 let responded = false;
 let finished = false;
@@ -98,6 +99,9 @@ const watcher = NodeFS.watch(directory, (_event, filename) => {
         },
       });
     }
+  }
+  if (filename === "signal-exit") {
+    notify("turn/completed", { turn: turn("completed") }, () => process.exit(0));
   }
   if (filename === "signal-finish") {
     finished = true;

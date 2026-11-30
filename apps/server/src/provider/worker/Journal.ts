@@ -22,7 +22,7 @@ export class WorkerJournalError extends Schema.TaggedError<WorkerJournalError>()
   }
 }
 
-const journalJson = (value: unknown, secrets: Iterable<string>) =>
+export const journalJson = (value: unknown, secrets: Iterable<string>) =>
   JSON.stringify(value, (key, value: unknown) => {
     if (SECRET_KEY.test(key.replace(/[^a-z0-9]/giu, ""))) return "[REDACTED]";
     if (typeof value !== "string") return value;
@@ -105,13 +105,16 @@ export const makeJournal = Effect.fn("ProviderWorker.makeJournal")(function* (
       function* (after: number, limit: number) {
         yield* check;
         if (!canReplayFrom(after)) return yield* invalidSequence;
-        return yield* Effect.forEach(
-          [...unread.keys()].filter((seq) => seq > after).slice(0, limit),
-          (seq) =>
-            fs
+        const lines: string[] = [];
+        const through = Math.min(lastSeq, after + Math.trunc(limit));
+        for (let seq = after + 1; seq <= through; seq++) {
+          lines.push(
+            yield* fs
               .readFileString(path.join(directory, filename(seq)))
               .pipe(Effect.mapError(storageError)),
-        );
+          );
+        }
+        return lines;
       },
       (effect) => lock.withPermit(effect),
     ),

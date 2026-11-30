@@ -230,7 +230,14 @@ export const makeDiscovery = Effect.gen(function* () {
     probe: Effect.fn("GitHubSourceControlProvider.discovery")(function* (cwd: string) {
       const current = yield* sourceControlHost.settings
         .getWithSecrets(GitHubClient.definition.kind)
-        .pipe(Effect.orElseSucceed(() => undefined));
+        .pipe(
+          Effect.catchTags({
+            ServerSettingsError: (error) =>
+              Effect.logWarning("Could not read GitHub discovery settings", {
+                operation: error.operation,
+              }).pipe(Effect.as(undefined)),
+          }),
+        );
       const settings = readSourceControlHostSettings(
         GitHubClient.settings,
         current?.sourceControlHosts[GitHubClient.definition.kind],
@@ -393,6 +400,7 @@ function fromGitHubApiError(
     case "GitHubNotSignedInError":
     case "GitHubHostDisabledError":
     case "SettingsSecretUnresolvedError":
+    case "ServerSettingsError":
       return failure(error.message, error);
     case "GitHubApiAuthenticationError":
       return failure(

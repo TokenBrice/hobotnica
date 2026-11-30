@@ -17,7 +17,7 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpProviderSession from "@hobotnica/provider-core/server/mcpSession";
 import { routineSpan } from "@hobotnica/shared/observability";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { makeWorkerToolCallGuard } from "./WorkerToolCalls.ts";
+import { clearWorkerToolCalls, makeWorkerToolCallGuard } from "./WorkerToolCalls.ts";
 import { codexWorkerEnabled } from "../provider/worker/Identity.ts";
 
 export interface McpCredentialRequest {
@@ -43,7 +43,12 @@ export interface McpSessionRegistryShape {
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeAll: Effect.Effect<void>;
-  readonly workerToolGuard?: ReturnType<typeof makeWorkerToolCallGuard>;
+  readonly workerToolGuard?: (
+    namespace: string,
+    runId: RunId,
+    active: Effect.Effect<boolean>,
+  ) => ReturnType<ReturnType<typeof makeWorkerToolCallGuard>>;
+  readonly finishWorkerRun?: (runId: RunId) => Effect.Effect<void>;
   readonly bindWorkerRun?: (
     config: McpProviderSession.McpProviderSessionConfig,
     runId: RunId,
@@ -79,7 +84,7 @@ export interface McpSessionRegistryOptions {
   readonly now?: () => number;
   readonly persistence?: Pick<
     ServerSecretStore.ServerSecretStore["Service"],
-    "get" | "set" | "create"
+    "get" | "set" | "create" | "removeByPrefix"
   >;
 }
 
@@ -337,8 +342,6 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         : Effect.succeed(next);
     }).pipe(Effect.uninterruptible);
 
-  const workerToolGuard =
-    persistence === undefined ? undefined : makeWorkerToolCallGuard(persistence);
   return McpSessionRegistry.of({
     issue,
     resolve,
@@ -373,8 +376,28 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
               return persist(next).pipe(Effect.as(next));
             }).pipe(Effect.uninterruptible);
           }),
+          workerToolGuard: (namespace, runId, active) => {
+            const claim = makeWorkerToolCallGuard(persistence)(namespace, runId);
+            return (tool, payload, annotations, invocationId) =>
+              SynchronizedRef.modifyEffect(state, (current) =>
+                Effect.gen(function* () {
+                  const bound = [...current.records.values()].some(
+                    ({ scope }) =>
+                      scope.requestNamespace === namespace && scope.thread.workerRunId === runId,
+                  );
+                  const allowed =
+                    bound &&
+                    (yield* active) &&
+                    (yield* claim(tool, payload, annotations, invocationId));
+                  return [allowed, current] as const;
+                }),
+              );
+          },
+          finishWorkerRun: (runId) =>
+            SynchronizedRef.updateEffect(state, (current) =>
+              clearWorkerToolCalls(persistence, runId).pipe(Effect.as(current)),
+            ),
         }),
-    ...(workerToolGuard === undefined ? {} : { workerToolGuard }),
   });
 });
 
@@ -410,6 +433,9 @@ export const layerProduction = Layer.effect(
 
 export const touchActiveMcpThread = (threadId: ThreadId): Effect.Effect<void> =>
   activeMcpSessionRegistry ? activeMcpSessionRegistry.touch(threadId) : Effect.void;
+
+export const finishActiveWorkerRun = (runId: RunId): Effect.Effect<void> =>
+  activeMcpSessionRegistry?.finishWorkerRun?.(runId) ?? Effect.void;
 
 export const __testing = {
   make: makeWithOptions,

@@ -34,6 +34,7 @@ export const layer = Layer.effect(
             ),
           ),
         update: serverSettings.updateSettings,
+        mutate: serverSettings.mutateSettings,
       },
       process: { run: process.run },
       git: {

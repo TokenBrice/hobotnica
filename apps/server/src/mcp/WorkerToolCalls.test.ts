@@ -16,8 +16,8 @@ it.live("blocks an ambiguous PR response across a restart and admits an idempote
     const read = PullRequestsToolkit.tools.pull_request_read;
     let posts = 0;
     let reads = 0;
-    const post = (guard: typeof before, payload: unknown) =>
-      guard(respond.name, payload, respond.annotations).pipe(
+    const post = (guard: typeof before, payload: unknown, id = "first") =>
+      guard(respond.name, payload, respond.annotations, id).pipe(
         Effect.tap((allowed) =>
           Effect.sync(() => {
             if (allowed) posts++;
@@ -25,7 +25,7 @@ it.live("blocks an ambiguous PR response across a restart and admits an idempote
         ),
       );
     const fetch = (guard: typeof before) =>
-      guard(read.name, { thread: "thread-1" }, read.annotations).pipe(
+      guard(read.name, { thread: "thread-1" }, read.annotations, undefined).pipe(
         Effect.tap((allowed) =>
           Effect.sync(() => {
             if (allowed) reads++;
@@ -39,6 +39,9 @@ it.live("blocks an ambiguous PR response across a restart and admits an idempote
     const after = makeWorkerToolCallGuard(store)("thread-credential", "run-1");
     assert.isFalse(yield* post(after, { reviewId: 8, body: "one reply" }));
     assert.equal(posts, 1);
+    assert.isTrue(yield* post(after, { body: "one reply", reviewId: 8 }, "second"));
+    assert.equal(posts, 2);
+    assert.isFalse(yield* after(respond.name, {}, respond.annotations, undefined));
     assert.isTrue(yield* fetch(after));
     assert.equal(reads, 2);
   }).pipe(

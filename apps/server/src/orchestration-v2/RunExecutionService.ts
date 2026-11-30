@@ -2235,6 +2235,11 @@ export const layer: Layer.Layer<
                   worker.consumers.delete(workerConsumer);
               }),
             ),
+            Effect.tap(() =>
+              worker === undefined
+                ? Effect.void
+                : McpSessionRegistry.finishActiveWorkerRun(input.run.id),
+            ),
             (consume) =>
               Effect.sync(() => {
                 liveProviderWork.set(input.attempt.id, {

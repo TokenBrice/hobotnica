@@ -2193,6 +2193,7 @@ export interface CodexAdapterV2Options {
   readonly digest: Digest.Digest["Service"];
   readonly fileSystem: FileSystem.FileSystem;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
+  readonly endEventsOnCleanExit?: boolean;
   readonly serverConfig: Pick<ServerConfig["Service"], "attachmentsDir">;
   /** Omitting this leaves late completions projection-only. */
   readonly continuationRequests?: {
@@ -2291,7 +2292,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         );
         const events = yield* Queue.unbounded<
           ProviderAdapter.ProviderAdapterV2Event,
-          ProviderAdapter.ProviderAdapterEventStreamError
+          ProviderAdapter.ProviderAdapterEventStreamError | Cause.Done
         >();
         const initialized = yield* Ref.make(false);
         // After a timeout the session is retiring; waiters must not re-send to the hung app-server.
@@ -2365,9 +2366,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // Queue.fail lets readers take items already buffered before they see the failure.
         // Buffered events drain before the session manager drops this runtime; refuse work meanwhile.
         let retired = false;
-        const retireAppServer = (cause: unknown) =>
+        const retireAppServer = (cause: unknown, clean = false) =>
           Effect.suspend(() => {
             retired = true;
+            if (clean) return Queue.end(events);
             return Queue.fail(
               events,
               new ProviderAdapter.ProviderAdapterEventStreamError({
@@ -2380,7 +2382,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const rejectIfRetired = Effect.suspend(() =>
           retired ? Effect.fail(new CodexAppServerRetiredError()) : Effect.void,
         );
-        yield* client.awaitTermination.pipe(Effect.catch(retireAppServer), Effect.forkScoped);
+        yield* client.awaitTermination.pipe(
+          Effect.catch((cause) =>
+            retireAppServer(
+              cause,
+              adapterOptions.endEventsOnCleanExit === true &&
+                cause._tag === "CodexAppServerProcessExitedError" &&
+                cause.code === 0,
+            ),
+          ),
+          Effect.forkScoped,
+        );
         // The outcome of an unanswered request is unknown, so it fails rather than retries.
         const withAppServerDeadline =
           (method: string) =>

@@ -110,6 +110,8 @@ function reasonFor(
   error: GitHubRequestPolicy.GitHubApiError | GraphQLClientError.GraphQLClientError,
 ): IssueTrackerError["reason"] {
   switch (error._tag) {
+    case "ServerSettingsError":
+      return "failed";
     case "GitHubCliMissingError":
       return "missing-tool";
     case "GitHubNotSignedInError":
@@ -152,7 +154,9 @@ export const make = Effect.gen(function* () {
         reason: reasonFor(error),
         detail: GraphQLClientError.isGraphQLClientError(error)
           ? `GitHub returned an unreadable ${operation} response.`
-          : FAILURE_DETAIL[reasonFor(error)],
+          : error._tag === "ServerSettingsError"
+            ? error.message
+            : FAILURE_DETAIL[reasonFor(error)],
         ...("retryAt" in error && error.retryAt !== undefined ? { retryAt: error.retryAt } : {}),
         cause: error,
       });

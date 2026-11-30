@@ -19,6 +19,7 @@ import { readSourceControlHostSettings } from "@hobotnica/source-control-core/sh
 import {
   requireSettingsSecretLiteral,
   type ServerSettings,
+  type ServerSettingsError,
   type SettingsSecretUnresolvedError,
 } from "@hobotnica/contracts";
 
@@ -97,7 +98,8 @@ export type GitHubCredentialUnavailableError =
   | GitHubHostDisabledError
   | GitHubCliFailedError
   | GitHubCliTimeoutError
-  | SettingsSecretUnresolvedError;
+  | SettingsSecretUnresolvedError
+  | ServerSettingsError;
 
 export class GitHubCredentials extends Context.Service<
   GitHubCredentials,
@@ -110,7 +112,10 @@ export class GitHubCredentials extends Context.Service<
       host: string,
     ) => Effect.Effect<
       Option.Option<GitHubCredential>,
-      GitHubHostDisabledError | GitHubNotSignedInError | SettingsSecretUnresolvedError
+      | GitHubHostDisabledError
+      | GitHubNotSignedInError
+      | SettingsSecretUnresolvedError
+      | ServerSettingsError
     >;
     readonly fingerprint: (host: string, token: string) => Effect.Effect<string>;
     readonly invalidate: (host: string) => Effect.Effect<void>;
@@ -211,25 +216,6 @@ export const make = Effect.gen(function* () {
       settings.sourceControlHosts[GitHubClient.definition.kind],
     );
 
-  const hostChoice = (host: string) =>
-    sourceControlHost.settings.get.pipe(
-      Effect.map((settings) => readSettings(settings).hosts[host]),
-      Effect.orElseSucceed(() => undefined),
-    );
-
-  const savedToken = (host: string) =>
-    sourceControlHost.settings.getWithSecrets(GitHubClient.definition.kind).pipe(
-      Effect.map((settings) => ({
-        token: readSettings(settings).tokens[host],
-        secretProviders: settings.secretProviders,
-      })),
-      Effect.orElseSucceed(() => ({ token: undefined, secretProviders: {} })),
-      Effect.flatMap(({ token, secretProviders }) =>
-        requireSettingsSecretLiteral(token, secretProviders),
-      ),
-      Effect.map((token) => token.trim() || null),
-    );
-
   const cacheKey = (host: string, account: string | undefined) =>
     account === undefined ? host : `${host}\u0000${account}`;
 
@@ -267,35 +253,46 @@ export const make = Effect.gen(function* () {
           : MISSING_TTL,
   });
 
-  const saved = Effect.fn("GitHubCredentials.saved")(function* (rawHost: string) {
-    const host = normalizeHost(rawHost);
+  const configured = Effect.fn("GitHubCredentials.configured")(function* (host: string) {
     if (!isGitHubHost(host)) return yield* new GitHubNotSignedInError({ host });
-    if ((yield* hostChoice(host))?.enabled === false) {
-      return yield* new GitHubHostDisabledError({ host });
-    }
-    const token = yield* savedToken(host);
-    if (token === null) return Option.none<GitHubCredential>();
-    return Option.some<GitHubCredential>({
-      host,
-      token: Redacted.make(token),
-      source: "settings",
-      fingerprint: yield* fingerprintOf(host, token),
-    });
+    const current = yield* sourceControlHost.settings.getWithSecrets(GitHubClient.definition.kind);
+    const settings = readSettings(current);
+    const choice = settings.hosts[host];
+    if (choice?.enabled === false) return yield* new GitHubHostDisabledError({ host });
+
+    const token = (yield* requireSettingsSecretLiteral(
+      settings.tokens[host],
+      current.secretProviders,
+    )).trim();
+    const saved =
+      token === ""
+        ? Option.none<GitHubCredential>()
+        : Option.some<GitHubCredential>({
+            host,
+            token: Redacted.make(token),
+            source: "settings",
+            fingerprint: yield* fingerprintOf(host, token),
+          });
+    return { saved, account: choice?.account };
   });
 
   return GitHubCredentials.of({
     get: Effect.fn("GitHubCredentials.get")(function* (rawHost) {
       const host = normalizeHost(rawHost);
-      const fromSettings = yield* saved(host);
-      if (Option.isSome(fromSettings)) return fromSettings.value;
-      return yield* Cache.get(cache, cacheKey(host, (yield* hostChoice(host))?.account));
+      const { saved, account } = yield* configured(host);
+      if (Option.isSome(saved)) return saved.value;
+      return yield* Cache.get(cache, cacheKey(host, account));
     }),
-    saved,
+    saved: Effect.fn("GitHubCredentials.saved")((host) =>
+      configured(normalizeHost(host)).pipe(Effect.map(({ saved }) => saved)),
+    ),
     fingerprint: fingerprintOf,
     invalidate: Effect.fn("GitHubCredentials.invalidate")(function (rawHost) {
       const host = normalizeHost(rawHost);
-      return hostChoice(host).pipe(
-        Effect.flatMap((choice) => Cache.invalidate(cache, cacheKey(host, choice?.account))),
+      return sourceControlHost.settings.get.pipe(
+        Effect.map((settings) => readSettings(settings).hosts[host]?.account),
+        Effect.orElseSucceed(() => undefined),
+        Effect.flatMap((account) => Cache.invalidate(cache, cacheKey(host, account))),
       );
     }),
   });

@@ -27,6 +27,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestService from "../../pullRequest/PullRequestService.ts";
 import * as SecretStore from "../../security/ServerSecretStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { workerInvocationHeader } from "../../mcp/WorkerToolCalls.ts";
 import { makeWorkerMcpProxy } from "./McpProxy.ts";
 
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -51,11 +52,13 @@ it.live(
       let updates = 0;
       let upstreamEndpoint = "";
       let dropTool: string | undefined;
+      const invocationHeaders: Array<string | string[] | undefined> = [];
       const shim = NodeHttp.createServer((req, res) => {
         const forward = async () => {
           const chunks: Buffer[] = [];
           for await (const chunk of req as AsyncIterable<Buffer>) chunks.push(chunk);
           const tool = req.headers["mcp-name"];
+          invocationHeaders.push(req.headers[workerInvocationHeader]);
           if (tool === "list_thread_pull_requests") forwardedReads++;
           if (tool === "pull_request_update") forwardedUpdates++;
           const headers = Object.fromEntries(
@@ -168,12 +171,19 @@ it.live(
         );
         return registry;
       });
-      const call = (authorization: string, tool: string, input: Record<string, unknown>) =>
+      const call = (
+        authorization: string,
+        tool: string,
+        input: Record<string, unknown>,
+        id: unknown = 7,
+        spoofedId = "spoofed",
+      ) =>
         Effect.promise(async () => {
           const response = await fetch(worker.endpoint, {
             method: "POST",
             headers: {
               authorization,
+              [workerInvocationHeader]: spoofedId,
               "content-type": "application/json",
               "mcp-method": "tools/call",
               "mcp-name": tool,
@@ -181,7 +191,7 @@ it.live(
             },
             body: JSON.stringify({
               jsonrpc: "2.0",
-              id: 7,
+              id,
               method: "tools/call",
               params: {
                 name: tool,
@@ -213,6 +223,7 @@ it.live(
           );
           assert.include(result.result, "server restarted during tool call; outcome unknown");
           assert.equal(posts, 1);
+          assert.equal(invocationHeaders.at(-1), Buffer.from("7").toString("base64url"));
           dropTool = "pull_request_update";
           const update = yield* call(active.config.authorizationHeader, "pull_request_update", {
             repository: "owner/repo",
@@ -234,18 +245,38 @@ it.live(
           const registry = yield* serve();
           const entry = yield* registry.issue({ threadId, providerInstanceId });
           upstreamEndpoint = entry.config.endpoint;
-          const repeat = yield* call(creds.active, "pull_request_respond", input);
+          const repeat = yield* call(
+            creds.active,
+            "pull_request_respond",
+            input,
+            7,
+            "different-spoof",
+          );
           assert.include(repeat.result, "server restarted during tool call; outcome unknown");
           assert.equal(posts, 1);
+          const second = yield* call(creds.active, "pull_request_respond", input, "7");
+          assert.notInclude(second.result, "server restarted during tool call");
+          assert.equal(posts, 2);
 
+          for (const invalid of [null, {}, [7]]) {
+            yield* call(creds.active, "pull_request_respond", input, invalid);
+            assert.isUndefined(invocationHeaders.at(-1));
+            assert.equal(posts, 2);
+          }
+
+          const beforeRead = invocationHeaders.length;
           dropTool = "list_thread_pull_requests";
           const result = yield* call(creds.active, "list_thread_pull_requests", {});
           assert.equal(result.status, 200);
           assert.include(result.result, "pullRequests");
           assert.equal(forwardedReads, 2);
+          assert.deepEqual(
+            invocationHeaders.slice(beforeRead),
+            Array(2).fill(Buffer.from("7").toString("base64url")),
+          );
           const denied = yield* call(creds.revoked, "pull_request_respond", input);
           assert.equal(denied.status, 401);
-          assert.equal(posts, 1);
+          assert.equal(posts, 2);
         }).pipe(Effect.provide(NodeHttpServer.layerTest)),
       );
     }).pipe(

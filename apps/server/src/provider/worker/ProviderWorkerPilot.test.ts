@@ -4,12 +4,16 @@ import { assert, it } from "@effect/vitest";
 import {
   ProviderInstanceId,
   ProviderThreadId,
+  ProviderTurnId,
+  ProviderSessionId,
+  ProviderDriverKind,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import type * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -39,7 +43,8 @@ import { makeJournal } from "./Journal.ts";
 import * as Registry from "./Registry.ts";
 import * as Scope from "./Scope.ts";
 import { connectWorker, listenWorker } from "./Transport.ts";
-import { WorkerCommand, WorkerReply } from "./Host.ts";
+import { forwardWorkerEvents } from "./Entry.ts";
+import { runProviderWorkerHost, WorkerCommand, WorkerReply } from "./Host.ts";
 
 const platform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 const instance = ProviderInstanceId.make("provisioned-codex");
@@ -81,9 +86,16 @@ it.live("journals consecutive events, prunes committed entries and poisons overf
     assert.equal((yield* fs.lstat(path.join(directory, "2.json"))).mode & 0o777, 0o600);
 
     yield* journal.acknowledge(1);
-    assert.isTrue(yield* Effect.isFailure(journal.replay(0, 2)));
+    assert.equal((yield* Effect.flip(journal.replay(0, 2))).reason, "invalid-sequence");
     assert.equal(yield* journal.append({ text: "stream continued" }), 3);
-    assert.equal((yield* journal.replay(1, 2)).length, 2);
+    const backlog = yield* journal.replay(1, 2);
+    assert.deepEqual(
+      backlog.map((line) => JSON.parse(line).seq),
+      [2, 3],
+    );
+    assert.deepEqual(yield* journal.replay(1, 1), backlog.slice(0, 1));
+    assert.deepEqual(yield* journal.replay(2, 1), backlog.slice(1));
+    assert.deepEqual(yield* journal.replay(3, 1), []);
     const overflow = yield* Effect.flip(journal.append({ text: "detached worker overflow" }));
     assert.equal(overflow.reason, "overflow");
     assert.equal((yield* Effect.flip(journal.replay(1, 2))).reason, "overflow");
@@ -243,6 +255,125 @@ it.live("keeps a worker process alive through reconnect and writes each response
     yield* Queue.end(triggers);
     assert.equal(yield* host.exitCode, 0);
   }).pipe(Effect.scoped, Effect.provide(platform)),
+);
+
+it.live.each([false, true])(
+  "drains queued frames and reports the terminal cause (failure: %s)",
+  (failed) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const runtimeDir = yield* fs.makeTempDirectoryScoped({
+        directory: "/dev/shm",
+        prefix: "hb-worker-",
+      });
+      const endpoint = yield* Identity.socketDirectory(runtimeDir).pipe(
+        Effect.flatMap((directory) =>
+          Identity.workerSocketPath(directory, worker.workerIncarnationId),
+        ),
+      );
+      const state = yield* fs.makeTempDirectoryScoped();
+      const launchSecret = path.join(state, "launch.bin");
+      yield* fs.writeFile(launchSecret, secret, { mode: 0o600 });
+      const ready = yield* Deferred.make<void>();
+      const releaseJournal = yield* Deferred.make<void>();
+      const queue = yield* Queue.unbounded<
+        unknown,
+        ProviderAdapter.ProviderAdapterV2Error | Cause.Done
+      >();
+      const terminal = {
+        type: "turn.terminal",
+        driver: ProviderDriverKind.make("codex"),
+        providerThreadId: ProviderThreadId.make("provider-thread:drain"),
+        providerTurnId: ProviderTurnId.make("provider-turn:drain"),
+        runOrdinal: 1,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      } satisfies ProviderAdapter.ProviderAdapterV2Event;
+      const eventFailure = new ProviderAdapter.ProviderAdapterEventStreamError({
+        driver: terminal.driver,
+        providerSessionId: ProviderSessionId.make("provider-session:drain"),
+        cause: new Error("Native exit with bearer private-value"),
+      });
+      yield* runProviderWorkerHost({
+        endpoint,
+        identity: worker,
+        runtimeDir,
+        launchSecret,
+        journalDirectory: path.join(state, "journal"),
+        redactedValues: ["private-value"],
+        ready: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
+        open: Effect.succeed({
+          events: Stream.unwrap(
+            Deferred.await(releaseJournal).pipe(Effect.as(Stream.fromQueue(queue))),
+          ),
+          respond: () => Effect.die("Ended worker accepted a response."),
+          invoke: () => Effect.die("Ended worker accepted an invocation."),
+        }),
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(ready);
+      yield* forwardWorkerEvents(
+        failed
+          ? Stream.concat(Stream.succeed(terminal), Stream.fail(eventFailure))
+          : Stream.succeed(terminal),
+        queue,
+      );
+      const call = (command: typeof WorkerCommand.Type) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const port = yield* connectWorker({ endpoint, identity: worker, secret });
+            yield* port.write(command);
+            return yield* port.read(WorkerReply);
+          }),
+        );
+      const attached = yield* call({ type: "attach" });
+      if (attached.type !== "attached") return assert.fail("Expected a worker lease.");
+      assert.equal(attached.availableThrough, 0);
+      yield* Deferred.succeed(releaseJournal, undefined);
+      assert.deepEqual(yield* call({ type: "read", lease: attached.lease, after: 0 }), {
+        type: "events",
+        events: [{ seq: 1, event: terminal }],
+      });
+      const ended = yield* call({ type: "read", lease: attached.lease, after: 1 });
+      assert.equal(ended.type, "ended");
+      if (ended.type !== "ended") return;
+      if (failed) {
+        assert.include(JSON.stringify(ended.cause), "Native exit");
+        assert.notInclude(JSON.stringify(ended.cause), "private-value");
+      } else {
+        assert.deepEqual(ended, { type: "ended" });
+      }
+
+      const adopted = yield* call({ type: "attach" });
+      if (adopted.type !== "attached") return assert.fail("Expected an ended worker lease.");
+      assert.equal(adopted.availableThrough, 1);
+      assert.deepEqual(yield* call({ type: "read", lease: adopted.lease, after: 0 }), {
+        type: "events",
+        events: [{ seq: 1, event: terminal }],
+      });
+      assert.deepEqual(yield* call({ type: "ack", lease: adopted.lease, through: 1 }), {
+        type: "ok",
+      });
+      assert.deepEqual(yield* call({ type: "read", lease: adopted.lease, after: 1 }), ended);
+      assert.deepEqual(
+        yield* call({ type: "invoke", lease: adopted.lease, operation: "startTurn" }),
+        {
+          type: "refused",
+          reason: "journal",
+        },
+      );
+      assert.deepEqual(
+        yield* call({
+          type: "respond",
+          lease: adopted.lease,
+          requestId: RuntimeRequestId.make("request:late"),
+          response: {},
+        }),
+        { type: "refused", reason: "journal" },
+      );
+      yield* call({ type: "stop", lease: adopted.lease });
+    }).pipe(Effect.scoped, Effect.provide(platform)),
 );
 
 it.effect("requires an inactive scope and a readable, empty cgroup", () =>

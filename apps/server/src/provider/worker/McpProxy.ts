@@ -5,7 +5,7 @@ import * as NodeURL from "node:url";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { fetch, Headers, type Response } from "undici";
-import { workerCallOutcomeUnknown } from "../../mcp/WorkerToolCalls.ts";
+import { workerCallOutcomeUnknown, workerInvocationHeader } from "../../mcp/WorkerToolCalls.ts";
 
 const MAX_FRAME = 16 * 1024 * 1024;
 const RETRY_ATTEMPTS = 30;
@@ -84,8 +84,11 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
       }
       const { method, id, params }: Frame = parsed;
       const tool = isObject(params) && typeof params.name === "string" ? params.name : undefined;
-      const replayableTool = method === "tools/call" && tool !== undefined && canRetryTool(tool);
-      const replayable = replayableTool || method === "initialize" || method === "tools/list";
+      const validId = typeof id === "string" || (typeof id === "number" && Number.isFinite(id));
+      const replayableTool =
+        validId && method === "tools/call" && tool !== undefined && canRetryTool(tool);
+      const replayable =
+        validId && (replayableTool || method === "initialize" || method === "tools/list");
       const clientSession = request.headers["mcp-session-id"];
       const session =
         typeof clientSession === "string" ? target.sessions.get(clientSession) : undefined;
@@ -94,6 +97,8 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
       });
+      if (method === "tools/call" && validId)
+        headers.set(workerInvocationHeader, Buffer.from(JSON.stringify(id)).toString("base64url"));
       const version = request.headers["mcp-protocol-version"];
       if (typeof version === "string") headers.set("mcp-protocol-version", version);
       for (const key of ["mcp-method", "mcp-name", "mcp-tool-exposure", "t3-tool-exposure"]) {
@@ -117,6 +122,8 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
       const restore = async () => {
         if (session === undefined) return;
         const initializeHeaders = new Headers(headers);
+        initializeHeaders.delete(workerInvocationHeader);
+        initializeHeaders.delete("x-hobotnica-worker-retry");
         initializeHeaders.delete("mcp-session-id");
         initializeHeaders.delete("mcp-protocol-version");
         initializeHeaders.delete("mcp-method");
@@ -127,9 +134,12 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
           throw new Error("MCP session could not be renewed");
         session.upstreamSession = newSession;
         headers.set("mcp-session-id", newSession);
+        const notificationHeaders = new Headers(headers);
+        notificationHeaders.delete(workerInvocationHeader);
+        notificationHeaders.delete("x-hobotnica-worker-retry");
         await requestUpstream(
           JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-          headers,
+          notificationHeaders,
         );
       };
       const forward = async () => {
@@ -155,7 +165,7 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
           response.writeHead(200, { "content-type": "application/json" }).end(
             JSON.stringify({
               jsonrpc: "2.0",
-              id,
+              id: validId ? id : null,
               result: {
                 isError: true,
                 content: [{ type: "text", text: workerCallOutcomeUnknown }],

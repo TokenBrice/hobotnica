@@ -162,6 +162,7 @@ export class ServerSecretStore extends Context.Service<
       bytes: number,
     ) => Effect.Effect<Uint8Array, SecretStoreError>;
     readonly remove: (name: string) => Effect.Effect<void, SecretStoreError>;
+    readonly removeByPrefix?: (prefix: string) => Effect.Effect<void, SecretStoreError>;
   }
 >()("hobotnica/security/ServerSecretStore") {}
 
@@ -376,6 +377,21 @@ const makeAt = Effect.fn("ServerSecretStore.makeAt")(function* (secretsDir: stri
     create,
     getOrCreateRandom,
     remove,
+    removeByPrefix: Effect.fn("ServerSecretStore.removeByPrefix")(function* (prefix) {
+      if (prefix === "")
+        return yield* new SecretStoreNameError({ resource: "empty secret prefix" });
+      yield* resolveSecretPath(prefix);
+      const files = yield* fileSystem
+        .readDirectory(secretsDir)
+        .pipe(
+          Effect.mapError(
+            (cause) => new SecretStoreRemoveError({ resource: "secret directory", cause }),
+          ),
+        );
+      for (const file of files) {
+        if (file.startsWith(prefix) && file.endsWith(".bin")) yield* remove(file.slice(0, -4));
+      }
+    }),
   });
 });
 

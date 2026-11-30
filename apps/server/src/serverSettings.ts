@@ -38,6 +38,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Semaphore from "effect/Semaphore";
@@ -330,6 +331,10 @@ export class ServerSettingsService extends Context.Service<
       patch: ServerSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    readonly mutateSettings: (
+      patch: (current: ServerSettings) => ServerSettingsPatch | undefined,
+    ) => Effect.Effect<boolean, ServerSettingsError>;
+
     readonly updateProviderInstance: (
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
@@ -393,6 +398,18 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         validateVerifyGateApprovals(patch, "test settings").pipe(
           Effect.as(applyServerSettingsPatch(currentSettings, patch)),
         ),
+      ),
+    mutateSettings: (choosePatch) =>
+      writeSemaphore.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* Ref.get(currentSettingsRef);
+          const patch = choosePatch(current);
+          if (patch === undefined) return false;
+          yield* validateVerifyGateApprovals(patch, "test settings");
+          const next = yield* normalizeServerSettings(applyServerSettingsPatch(current, patch));
+          yield* Ref.set(currentSettingsRef, next);
+          return true;
+        }),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
@@ -909,35 +926,38 @@ const make = Effect.gen(function* () {
     const folded = settingsFileTrusted
       ? foldLegacyProjectSettings(loaded, legacyProjectRows)
       : loaded;
-    // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
-    const legacySecretsCopied = yield* Effect.forEach(
-      settingsFileTrusted
-        ? migrateLegacySourceControlSettings(folded, legacySourceControl).secretMoves
-        : [],
-      (move) =>
-        secretStore.get(move.from).pipe(
-          Effect.flatMap((secret) =>
-            Option.isNone(secret) ? Effect.void : secretStore.set(move.to, secret.value),
-          ),
-          Effect.as(true),
-          Effect.catch(() =>
-            Effect.logWarning("failed to copy a source control secret to its new name", {
-              secretName: move.to,
-            }).pipe(Effect.as(false)),
-          ),
-        ),
-    ).pipe(Effect.map((copied) => copied.every(Boolean)));
     const hasLegacySourceControl =
       settingsFileTrusted &&
-      legacySecretsCopied &&
       (legacySourceControl.bitbucket !== undefined || legacySourceControl.github !== undefined);
     const sourceControlMigration = hasLegacySourceControl
       ? migrateLegacySourceControlSettings(folded, legacySourceControl)
       : { settings: folded, secretMoves: [] };
-    const sanitized = stripUnknownSettingsSecrets(sourceControlMigration.settings);
-    const migrated = settingsFileTrusted ? yield* moveInlineSettingsSecrets(sanitized) : sanitized;
+    // Keep the legacy file and secret names until every copy succeeds.
+    for (const move of sourceControlMigration.secretMoves) {
+      const copied = yield* Effect.result(
+        secretStore
+          .get(move.from)
+          .pipe(
+            Effect.flatMap((secret) =>
+              Option.isNone(secret) ? Effect.void : secretStore.set(move.to, secret.value),
+            ),
+          ),
+      );
+      if (Result.isFailure(copied)) {
+        parseFailure = Option.some(copied.failure);
+        yield* Effect.logWarning("failed to copy a source control secret to its new name", {
+          secretName: move.to,
+        });
+        break;
+      }
+    }
+    const canRewrite = Option.isNone(parseFailure);
+    const sanitized = stripUnknownSettingsSecrets(
+      canRewrite ? sourceControlMigration.settings : folded,
+    );
+    const migrated = canRewrite ? yield* moveInlineSettingsSecrets(sanitized) : sanitized;
     if (
-      settingsFileTrusted &&
+      canRewrite &&
       (migrated !== loaded || legacyProviders !== undefined || hasLegacySourceControl)
     ) {
       yield* writeSettingsAtomically(migrated);
@@ -1205,13 +1225,24 @@ const make = Effect.gen(function* () {
     );
   };
 
+  const applyPatch = (current: ServerSettings, patch: ServerSettingsPatch) =>
+    ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+      Effect.as(applyServerSettingsPatch(current, patch)),
+    );
+
   const updateAndPersistSettings = (
-    patch: ServerSettingsPatch,
-    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
-  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+    patchInput:
+      | ServerSettingsPatch
+      | ((current: ServerSettings) => ServerSettingsPatch | undefined),
+    update: (
+      current: ServerSettings,
+      patch: ServerSettingsPatch,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>,
+  ): Effect.Effect<{ settings: ServerSettings; changed: boolean }, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        yield* validateVerifyGateApprovals(patch, settingsPath);
+        if (typeof patchInput !== "function")
+          yield* validateVerifyGateApprovals(patchInput, settingsPath);
         const { settings: current, parseFailure } = yield* reloadSettings;
         if (Option.isSome(parseFailure)) {
           return yield* new ServerSettingsError({
@@ -1220,9 +1251,16 @@ const make = Effect.gen(function* () {
             cause: parseFailure.value,
           });
         }
+        const patch =
+          typeof patchInput === "function"
+            ? patchInput(yield* materializeSettingsSecrets(current))
+            : patchInput;
+        if (patch === undefined) return { settings: current, changed: false };
+        if (typeof patchInput === "function")
+          yield* validateVerifyGateApprovals(patch, settingsPath);
         const updated = withoutRedirectedSecrets(
           current,
-          withEchoedSecretReferences(current, yield* update(current)),
+          withEchoedSecretReferences(current, yield* update(current, patch)),
         );
         const normalizedUpdated = yield* normalizeServerSettings(updated);
         const persisted = yield* persistSettingsSecrets(
@@ -1251,7 +1289,7 @@ const make = Effect.gen(function* () {
         const resolved = toEffective(materializedNext);
         materialized = { source: next, value: resolved };
         yield* emitChange(next);
-        return resolved;
+        return { settings: resolved, changed: true };
       }),
     );
 
@@ -1402,11 +1440,9 @@ const make = Effect.gen(function* () {
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
     updateSettings: (patch) =>
-      updateAndPersistSettings(patch, (current) =>
-        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
-        ),
-      ),
+      updateAndPersistSettings(patch, applyPatch).pipe(Effect.map(({ settings }) => settings)),
+    mutateSettings: (choosePatch) =>
+      updateAndPersistSettings(choosePatch, applyPatch).pipe(Effect.map(({ changed }) => changed)),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
@@ -1415,7 +1451,7 @@ const make = Effect.gen(function* () {
           const patched = applyServerSettingsPatch(current, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),
-      ),
+      ).pipe(Effect.map(({ settings }) => settings)),
     withSettingsSnapshot,
     get streamChanges() {
       return materializeChanges(Stream.fromPubSub(changesPubSub));

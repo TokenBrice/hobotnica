@@ -86,6 +86,7 @@ import {
   WorkerRetry,
   WorkerToolCallGuard,
   workerCallOutcomeUnknown,
+  workerInvocationHeader,
 } from "./WorkerToolCalls.ts";
 import { WorkerRegistry } from "../provider/worker/Registry.ts";
 import * as Deferred from "effect/Deferred";
@@ -164,6 +165,10 @@ const isUndefinedNotification = Effect.fnUntraced(function* (
     !Predicate.hasProperty(message, "id")
   );
 });
+
+const encodeInvocationId = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Union([Schema.String, Schema.Finite])),
+);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
@@ -278,7 +283,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const admitted = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     const workerRunId = admitted.thread?.workerRunId;
-    let workerToolGuard: ReturnType<NonNullable<typeof registry.workerToolGuard>> | undefined;
+    let workerToolGuard: typeof WorkerToolCallGuard.Service;
     if (workerRunId !== undefined) {
       if (workerRegistry !== undefined) yield* Deferred.await(workerRegistry.trafficReady);
       if (
@@ -288,16 +293,29 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       ) {
         return unauthorized(true);
       }
-      const shell = yield* projections.value
-        .getThreadShell(admitted.thread.threadId)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (
-        shell?.activeRunId !== workerRunId ||
-        shell.providerInstanceId !== admitted.thread.providerInstanceId
-      ) {
-        return unauthorized(true);
-      }
-      workerToolGuard = registry.workerToolGuard(admitted.requestNamespace, workerRunId);
+      const { threadId, providerInstanceId } = admitted.thread;
+      const active = projections.value.getThreadShell(threadId).pipe(
+        Effect.map(
+          (shell) =>
+            shell?.activeRunId === workerRunId && shell.providerInstanceId === providerInstanceId,
+        ),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!(yield* active)) return unauthorized(true);
+      const header = request.headers[workerInvocationHeader];
+      const envelope =
+        header === undefined
+          ? undefined
+          : yield* Effect.orElseSucceed(request.json, () => undefined);
+      const id = Predicate.isReadonlyObject(envelope) ? envelope.id : undefined;
+      const invocationId =
+        (typeof id === "string" || (typeof id === "number" && Number.isFinite(id))) &&
+        Buffer.from(encodeInvocationId(id)).toString("base64url") === header
+          ? header
+          : undefined;
+      const claim = registry.workerToolGuard(admitted.requestNamespace, workerRunId, active);
+      workerToolGuard = (tool, payload, annotations) =>
+        claim(tool, payload, annotations, invocationId);
     }
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     return yield* httpEffect.pipe(

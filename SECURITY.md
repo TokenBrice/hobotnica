@@ -103,7 +103,10 @@ pilot MCP traffic. The worker keeps a loopback MCP proxy available across a serv
 The proxy can retry idempotent reads and idempotent tools confined to the local environment.
 The server checks those annotations again on retry. A write whose reply is lost returns
 `server restarted during tool call; outcome unknown`. The server records write claims before
-execution and denies matching write replays, including across restarts.
+execution using the JSON-RPC request ID supplied by the worker proxy and denies matching write
+replays across restarts. The proxy discards any incoming invocation header. A worker write needs a
+string or finite numeric request ID. Claims are removed after the run settles and its event consumer
+detaches.
 
 ## In-scope vulnerabilities
 

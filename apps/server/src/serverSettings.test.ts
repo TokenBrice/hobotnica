@@ -67,18 +67,6 @@ const layerServerSettingsWithSecrets = () =>
     ),
   );
 
-const layerFailingSecretStore = (cause: ServerSecretStore.SecretStoreError) =>
-  Layer.succeed(
-    ServerSecretStore.ServerSecretStore,
-    ServerSecretStore.ServerSecretStore.of({
-      get: () => Effect.fail(cause),
-      set: () => Effect.void,
-      create: () => Effect.void,
-      getOrCreateRandom: () => Effect.succeed(new Uint8Array()),
-      remove: () => Effect.void,
-    }),
-  );
-
 /** Paths of fields typed `SettingsSecretValue` that clients decode with the settings schema itself. */
 function strictSecretReferencePaths(
   ast: SchemaAST.AST,
@@ -1879,43 +1867,116 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }),
   );
 
-  it.effect("keeps the retired keys for another load when a token cannot be copied", () => {
-    const legacyKey = `github-token-${Buffer.from("github.com", "utf8").toString("base64url")}`;
-    const cause = new ServerSecretStore.SecretStoreReadError({
-      resource: legacyKey,
-      cause: PlatformError.systemError({
-        _tag: "PermissionDenied",
-        module: "FileSystem",
-        method: "readFile",
-        pathOrDescriptor: legacyKey,
-        description: "Secret backend unavailable.",
-      }),
-    });
-    const layerSettings = ServerSettingsModule.layer.pipe(
-      Layer.provide(layerFailingSecretStore(cause)),
-      Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
-      Layer.provideMerge(
-        Layer.fresh(
-          ServerConfig.layerTest(process.cwd(), {
-            prefix: "t3code-server-settings-legacy-failure-test-",
-          }),
-        ),
-      ),
-    );
-    return Effect.gen(function* () {
+  it.effect("compares the materialized sign-in under the settings writer lock", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const patch = (value: string) => ({
+        sourceControlHosts: { github: { signIns: { "github.com": value } } },
+      });
+      yield* settings.updateSettings(patch("old-session"));
+      const original = yield* fs.readFileString(settingsPath);
+      assert.notInclude(original, "old-session");
+
+      const replace = () =>
+        settings.mutateSettings((current) =>
+          (current.sourceControlHosts.github?.signIns as Record<string, unknown>)?.[
+            "github.com"
+          ] === "old-session"
+            ? patch("next-session")
+            : undefined,
+        );
+      assert.isTrue(yield* replace());
+      const updated = yield* fs.readFileString(settingsPath);
+      assert.notInclude(updated, "next-session");
+      assert.isFalse(yield* replace());
+      assert.equal(yield* fs.readFileString(settingsPath), updated);
+      assert.deepEqual((yield* settings.getSettings).sourceControlHosts.github?.signIns, {
+        "github.com": "next-session",
+      });
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("preserves the legacy file and refuses saves until the token can be copied", () =>
+    Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
       const fileSystem = yield* FileSystem.FileSystem;
-      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
-      const legacy = JSON.stringify({
-        github: { tokens: { "github.com": "\u2022\u2022\u2022\u2022\u2022\u2022" } },
+      const secrets = yield* ServerSecretStore.ServerSecretStore;
+      const legacyKey = `github-token-${Buffer.from("github.com", "utf8").toString("base64url")}`;
+      const target = sourceControlHostSecretName({
+        kind: "github",
+        field: "tokens",
+        serverHost: "github.com",
       });
+      let copyBlocked = true;
+      const cause = new ServerSecretStore.SecretStoreReadError({
+        resource: legacyKey,
+        cause: PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "FileSystem",
+          method: "readFile",
+          pathOrDescriptor: legacyKey,
+          description: "Secret backend unavailable.",
+        }),
+      });
+      const layerSettings = Layer.fresh(ServerSettingsModule.layer).pipe(
+        Layer.provide(
+          Layer.succeed(ServerSecretStore.ServerSecretStore, {
+            ...secrets,
+            get: (name) =>
+              copyBlocked && name === legacyKey ? Effect.fail(cause) : secrets.get(name),
+          }),
+        ),
+      );
+      const legacy = JSON.stringify(
+        {
+          providers: {},
+          github: {
+            hosts: { "github.com": { account: "work" } },
+            tokens: { "github.com": SECRET_REDACTED },
+          },
+        },
+        null,
+        2,
+      );
+      yield* secrets.set(legacyKey, new TextEncoder().encode("ghp_saved"));
       yield* fileSystem.writeFileString(serverConfig.settingsPath, legacy);
+      yield* Effect.gen(function* () {
+        const settings = yield* ServerSettingsModule.ServerSettingsService;
+        yield* settings.getSettings;
+        assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), legacy);
+        const failedSave = yield* Effect.flip(
+          settings.updateSettings({ compactIdleThreads: false }),
+        );
+        assert.equal(failedSave._tag, "ServerSettingsError");
+        assert.equal(failedSave.operation, "read-file");
+        assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), legacy);
+      }).pipe(Effect.provide(layerSettings));
 
-      yield* Effect.exit(serverSettings.getSettings);
-
-      assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), legacy);
-    }).pipe(Effect.provide(layerSettings));
-  });
+      copyBlocked = false;
+      const loaded = yield* Effect.service(ServerSettingsModule.ServerSettingsService).pipe(
+        Effect.flatMap((settings) => settings.getSettings),
+        Effect.provide(layerSettings),
+      );
+      assert.deepEqual(loaded.sourceControlHosts.github?.hosts, {
+        "github.com": { account: "work" },
+      });
+      assert.deepEqual(loaded.sourceControlHosts.github?.tokens, { "github.com": "ghp_saved" });
+      assert.isTrue(Option.isNone(yield* secrets.get(legacyKey)));
+      assert.isTrue(Option.isSome(yield* secrets.get(target)));
+      const raw = yield* fileSystem.readFileString(serverConfig.settingsPath);
+      assert.notInclude(raw, '"providers"');
+      assert.include(raw, '"sourceControlHosts"');
+    }).pipe(
+      Effect.provide(
+        ServerSecretStore.layer.pipe(
+          Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+          Layer.provideMerge(ServerConfig.layerTest("/example", { prefix: "hb-settings-legacy-" })),
+        ),
+      ),
+    ),
+  );
 
   it.effect("migrates retired github keys on load while stripping removed bitbucket keys", () =>
     Effect.gen(function* () {

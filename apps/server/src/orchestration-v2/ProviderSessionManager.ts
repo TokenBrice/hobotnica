@@ -3238,7 +3238,10 @@ export const layerWithOptions = (
               if (current?.runtime !== entry.runtime) {
                 return;
               }
-              if (stoppedByProvider && Exit.isSuccess(exit)) {
+              if (
+                Exit.isSuccess(exit) &&
+                (stoppedByProvider || (worker !== undefined && current.busyTurns.size === 0))
+              ) {
                 yield* releaseEntry({
                   providerSessionId: entry.runtime.providerSessionId,
                   reason: "manual_shutdown",

@@ -1,7 +1,9 @@
 import { RuntimeRequestId } from "@hobotnica/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -9,7 +11,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Identity from "./Identity.ts";
-import { makeJournal, WorkerJournalError } from "./Journal.ts";
+import { journalJson, makeJournal, WorkerJournalError } from "./Journal.ts";
 import { listenWorker, MAX_FRAME_BYTES } from "./Transport.ts";
 
 const Seq = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
@@ -39,6 +41,10 @@ export const WorkerCommand = Schema.Union([
   Schema.Struct({ ...Lease, type: Schema.Literals(["disconnect", "stop"]) }),
 ]);
 
+const Ended = Schema.Struct({ type: Schema.Literal("ended"), cause: Schema.optional(Schema.Json) });
+const encodeCause = Schema.encodeSync(Schema.Defect());
+const decodeCause = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+
 export const WorkerReply = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("attached"),
@@ -48,6 +54,7 @@ export const WorkerReply = Schema.Union([
     description: Schema.optional(Schema.Unknown),
   }),
   Schema.Struct({ type: Schema.Literal("events"), events: Schema.Array(Event) }),
+  Ended,
   Schema.Struct({ type: Schema.Literal("ok") }),
   Schema.Struct({ type: Schema.Literal("result"), value: Schema.optional(Schema.Unknown) }),
   Schema.Struct({ type: Schema.Literal("error"), error: Schema.Unknown }),
@@ -101,20 +108,18 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
   const operations = yield* Semaphore.make(1);
   const control = yield* Semaphore.make(1);
   const tail = yield* SubscriptionRef.make(0);
-  const journal = yield* makeJournal(input.journalDirectory, {
-    ...input.journalLimits,
-    secrets: {
-      *[Symbol.iterator]() {
-        yield Buffer.from(secret).toString("hex");
-        yield Buffer.from(secret).toString("base64url");
-        yield* input.redactedValues;
-      },
+  const secrets = {
+    *[Symbol.iterator]() {
+      yield Buffer.from(secret).toString("hex");
+      yield Buffer.from(secret).toString("base64url");
+      yield* input.redactedValues;
     },
-  });
+  };
+  const journal = yield* makeJournal(input.journalDirectory, { ...input.journalLimits, secrets });
   const runtime = yield* input.open;
   const written = new Set<RuntimeRequestId>();
   let activeLease: string | undefined;
-  let streamEnded = false;
+  let ended: typeof Ended.Type | undefined;
   let failed = false;
   const append = (event: unknown, keep = false) =>
     journal
@@ -124,12 +129,25 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
     append(event).pipe(Effect.tap((seq) => Effect.sync(() => runtime.journaled?.(event, seq)))),
   ).pipe(
     Effect.onError(() => runtime.abort ?? Effect.void),
-    Effect.ignoreCause,
-    Effect.ensuring(
-      Effect.sync(() => {
-        streamEnded = true;
-      }).pipe(Effect.andThen(SubscriptionRef.set(tail, Number.MAX_SAFE_INTEGER))),
+    Effect.onExit((exit) =>
+      control.withPermit(
+        Effect.sync(() => {
+          if (Exit.isSuccess(exit)) {
+            ended = { type: "ended" };
+          } else {
+            const cause = journalJson(encodeCause(Cause.squash(exit.cause)), secrets);
+            ended = {
+              type: "ended",
+              cause:
+                Buffer.byteLength(cause) < MAX_FRAME_BYTES / 2
+                  ? decodeCause(cause)
+                  : "Provider event stream failed with oversized diagnostics.",
+            };
+          }
+        }).pipe(Effect.andThen(SubscriptionRef.set(tail, Number.MAX_SAFE_INTEGER))),
+      ),
     ),
+    Effect.ignoreCause,
     Effect.forkScoped,
   );
 
@@ -144,7 +162,12 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
       return { type: "ok" };
     }
     const status = yield* journal.status;
-    if (!status.available || failed || streamEnded) return { type: "refused", reason: "journal" };
+    if (
+      !status.available ||
+      failed ||
+      (ended !== undefined && (command.type === "respond" || command.type === "invoke"))
+    )
+      return { type: "refused", reason: "journal" };
     if (command.type === "attach") {
       activeLease = Buffer.from(yield* random.randomBytes(32).pipe(Effect.orDie)).toString("hex");
       const reply = {
@@ -167,7 +190,11 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
         const events = yield* Effect.forEach(lines, (line) => decodeEvent(line)).pipe(
           Effect.mapError((cause) => new WorkerJournalError({ reason: "storage", cause })),
         );
-        return { type: "events", events };
+        return events.length === 0 &&
+          ended !== undefined &&
+          command.after === (yield* journal.status).lastSeq
+          ? ended
+          : { type: "events", events };
       }
       case "ack":
         yield* journal.acknowledge(command.through);
@@ -211,7 +238,12 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
       const command = yield* port.read(WorkerCommand);
       if (command.type === "read" && activeLease === command.lease) {
         const status = yield* journal.status;
-        if (status.available && command.after === status.lastSeq) {
+        if (
+          status.available &&
+          !failed &&
+          ended === undefined &&
+          command.after === status.lastSeq
+        ) {
           yield* SubscriptionRef.changes(tail).pipe(
             Stream.filter((seq) => seq > command.after),
             Stream.runHead,

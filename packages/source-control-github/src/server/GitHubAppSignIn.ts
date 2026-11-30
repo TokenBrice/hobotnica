@@ -1,4 +1,5 @@
 import {
+  type ServerSettings,
   SourceControlProviderKind,
   SourceControlSignInError,
   type SourceControlSignInFailure,
@@ -112,46 +113,48 @@ export const make = Effect.gen(function* () {
   const isAppHost = (host: string) =>
     enabled && GitHubClient.APP_SIGN_IN.hosts.includes(host.trim().toLowerCase());
 
-  const readSignIns = sourceControlHost.settings.get.pipe(
-    Effect.map(
-      (settings) =>
-        readSourceControlHostSettings(
-          GitHubClient.settings,
-          settings.sourceControlHosts[GitHubClient.definition.kind],
-        ).signIns,
-    ),
-    Effect.orElseSucceed((): Readonly<Record<string, string>> => ({})),
-  );
+  const signInsOf = (settings: ServerSettings) =>
+    readSourceControlHostSettings(
+      GitHubClient.settings,
+      settings.sourceControlHosts[GitHubClient.definition.kind],
+    ).signIns;
 
   const readSession = (host: string) =>
-    readSignIns.pipe(Effect.map((signIns) => decodeSession(signIns[host] ?? "")));
+    sourceControlHost.settings.get.pipe(
+      Effect.map((settings) => decodeSession(signInsOf(settings)[host] ?? "")),
+      Effect.orElseSucceed(() => Option.none<GitHubAppSession>()),
+    );
 
-  const writeSession = Effect.fn("GitHubAppSignIn.writeSession")(function* (
+  const sessionPatch = (
+    settings: ServerSettings,
     host: string,
     session: GitHubAppSession | null,
-  ) {
-    const signIns = { ...(yield* readSignIns) };
+  ) => {
+    const signIns = { ...signInsOf(settings) };
     if (session === null) delete signIns[host];
     else signIns[host] = encodeSession(session);
-    yield* sourceControlHost.settings.update({
-      sourceControlHosts: { [GitHubClient.definition.kind]: { signIns } },
-    });
-  });
+    return { sourceControlHosts: { [GitHubClient.definition.kind]: { signIns } } };
+  };
 
-  /**
-   * Writes `next` only while the stored session is still the one a refresh started from, so a
-   * sign-out or a newer sign-in during the request is not undone.
-   */
-  const replaceSession = Effect.fn("GitHubAppSignIn.replaceSession")(function* (
-    host: string,
-    from: GitHubAppSession,
-    next: GitHubAppSession | null,
-  ) {
-    const current = yield* readSession(host);
-    if (Option.isNone(current) || current.value.accessToken !== from.accessToken) return false;
-    yield* writeSession(host, next);
-    return true;
-  });
+  const sameSession = (current: GitHubAppSession, expected: GitHubAppSession) =>
+    current.accessToken === expected.accessToken &&
+    current.refreshToken === expected.refreshToken &&
+    current.accessTokenExpiresAt === expected.accessTokenExpiresAt &&
+    current.refreshTokenExpiresAt === expected.refreshTokenExpiresAt;
+
+  const writeSession = Effect.fn("GitHubAppSignIn.writeSession")(
+    (host: string, session: GitHubAppSession) =>
+      sourceControlHost.settings.mutate((settings) => sessionPatch(settings, host, session)),
+  );
+
+  const replaceSession = Effect.fn("GitHubAppSignIn.replaceSession")(
+    (host: string, from: GitHubAppSession, next: GitHubAppSession | null) =>
+      sourceControlHost.settings.mutate((settings) => {
+        const current = decodeSession(signInsOf(settings)[host] ?? "");
+        if (Option.isSome(current) && sameSession(current.value, from))
+          return sessionPatch(settings, host, next);
+      }),
+  );
 
   const postForm = <S extends Schema.Top>(
     host: string,
@@ -234,10 +237,15 @@ export const make = Effect.gen(function* () {
     const saved = yield* replaceSession(host, session, next).pipe(
       Effect.retry({ times: 2, schedule: Schedule.spaced(Duration.millis(250)) }),
       Effect.catch((cause) =>
-        Effect.logError("Could not save the refreshed app sign-in; using it unsaved.", {
-          host,
-          cause,
-        }).pipe(Effect.as(true)),
+        Effect.gen(function* () {
+          const current = yield* readSession(host);
+          if (Option.isNone(current) || !sameSession(current.value, session)) return false;
+          yield* Effect.logError("Could not save the refreshed app sign-in; using it unsaved.", {
+            host,
+            cause,
+          });
+          return true;
+        }),
       ),
     );
     if (saved) return Option.some(next.accessToken);
@@ -282,8 +290,13 @@ export const make = Effect.gen(function* () {
           // A refresh ahead of expiry that fails leaves the still-valid token in use.
           return yield* refresh(host, current.value).pipe(
             Effect.catchTags({
-              GitHubAppSessionError: (error) =>
-                Option.isSome(usable) ? Effect.succeed(usable) : Effect.fail(error),
+              GitHubAppSessionError: Effect.fn("GitHubAppSignIn.recoverRefresh")(function* (error) {
+                const latest = yield* readSession(host);
+                if (Option.isNone(latest) || !sameSession(latest.value, current.value)) {
+                  return Option.map(latest, (session) => session.accessToken);
+                }
+                return Option.isSome(usable) ? usable : yield* error;
+              }),
             }),
           );
         }),
@@ -332,6 +345,7 @@ export const make = Effect.gen(function* () {
           host,
           sessionFrom(yield* Clock.currentTimeMillis, { ...response, access_token: accessToken }),
         ).pipe(
+          Effect.asVoid,
           Effect.mapError(
             (cause) =>
               new SourceControlSignInError({

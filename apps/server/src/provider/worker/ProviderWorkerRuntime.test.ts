@@ -1,13 +1,16 @@
 // @effect-diagnostics nodeBuiltinImport:off -- A captured subprocess handle lets the test crash the controller without killing its worker.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { Scope as importScope } from "effect/Scope";
-import { McpSessionRegistry as importMcpService } from "../../mcp/McpSessionRegistry.ts";
+import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import { assert, it } from "@effect/vitest";
-import { CommandId, ProviderInstanceId, RunId } from "@hobotnica/contracts";
+import { CommandId, EnvironmentId, ProviderInstanceId, RunId } from "@hobotnica/contracts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
@@ -19,6 +22,8 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../../config.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { makeWorkerToolCallGuard } from "../../mcp/WorkerToolCalls.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -27,9 +32,11 @@ import * as Recovery from "../../orchestration-v2/ProviderRuntimeRecoveryService
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as RunExecution from "../../orchestration-v2/RunExecutionService.ts";
 import * as ServerSecretStore from "../../security/ServerSecretStore.ts";
+import * as Client from "./Client.ts";
 import { adoptWorkers } from "./Adoption.ts";
 import { AdoptedWork, FencedWorkerInstances } from "./AdoptedWork.ts";
-import { WorkerJournalLimits, WorkerRegistry } from "./Registry.ts";
+import { decodeRecord, WorkerJournalLimits, WorkerRegistry } from "./Registry.ts";
+import { fromWire } from "./RuntimeWire.ts";
 import { WorkerScope, WorkerScopeError } from "./Scope.ts";
 
 import { controllerLayers, nodeLayers, startRun, threadId } from "./fixtures/controllerLayers.ts";
@@ -49,8 +56,12 @@ const controllerMessage = Schema.decodeUnknownOption(
   ]),
 );
 
+const decodeDescription = Schema.decodeUnknownEffect(
+  Schema.Struct({ providerSession: Schema.Unknown }),
+);
+
 const stopCommandId = CommandId.make("stop-worker-before-restart");
-const scenario = (mode: "overflow" | "crash" | "stop") =>
+const scenario = (mode: "overflow" | "crash" | "stop" | "exit") =>
   Effect.gen(function* () {
     const overflow = mode === "overflow";
     const fs = yield* FileSystem.FileSystem;
@@ -183,7 +194,7 @@ const scenario = (mode: "overflow" | "crash" | "stop") =>
         sessions: yield* ProviderSessionManager.ProviderSessionManagerV2,
         runs: yield* RunExecution.RunExecutionServiceV2,
         mcpSessions: yield* McpProviderSessions.McpProviderSessions,
-        mcpRegistry: yield* importMcpService,
+        mcpRegistry: yield* McpSessionRegistry.McpSessionRegistry,
       });
       assert.equal(adoption.adopted.size, 1);
       const recovered = yield* (yield* Recovery.ProviderRuntimeRecoveryService).recover.pipe(
@@ -316,7 +327,7 @@ const scenario = (mode: "overflow" | "crash" | "stop") =>
             sessions: yield* ProviderSessionManager.ProviderSessionManagerV2,
             runs: yield* RunExecution.RunExecutionServiceV2,
             mcpSessions: yield* McpProviderSessions.McpProviderSessions,
-            mcpRegistry: yield* importMcpService,
+            mcpRegistry: yield* McpSessionRegistry.McpSessionRegistry,
           });
           scopeReadable = false;
           assert.isTrue(yield* Effect.isFailure(tryAdopt));
@@ -337,6 +348,103 @@ const scenario = (mode: "overflow" | "crash" | "stop") =>
           assert.equal(projection.runs[0]?.status, "interrupted");
           assert.equal(projection.runs[0]?.id, runId);
         }),
+      );
+      return;
+    }
+    if (mode === "exit") {
+      const workers = path.join(config.stateDir, "provider-workers");
+      const file = (yield* fs.readDirectory(workers)).find((name) =>
+        /^worker-.*\.json$/u.test(name),
+      );
+      assert.isDefined(file);
+      const record = yield* fs
+        .readFileString(path.join(workers, file!))
+        .pipe(Effect.flatMap(decodeRecord));
+      const probe = yield* Client.connect(record, auth);
+      const { runtime } = yield* Client.runtime(
+        probe,
+        fromWire((yield* decodeDescription(probe.attached.description)).providerSession),
+        { stop: () => Effect.undefined },
+        record,
+      );
+      const worker = Client.getWorkerSession(runtime)!;
+      yield* fs.writeFileString(path.join(config.baseDir, "signal-exit"), "");
+      const frames = yield* Stream.runCollect(worker.frames(probe.attached.availableThrough));
+      assert.deepEqual(
+        frames.flatMap(({ event }) => (event?.type === "turn.terminal" ? [event.status] : [])),
+        ["completed"],
+      );
+      // Leave every frame unacknowledged so the next controller adopts the ended process.
+      yield* probe.disconnect;
+      const secrets = yield* ServerSecretStore.ServerSecretStore;
+      const claim = makeWorkerToolCallGuard(secrets);
+      assert.isTrue(yield* claim("active", runId)("write", {}, Context.empty(), "1"));
+      const claims = (files: string[]) =>
+        files.filter((file) => file.startsWith("worker-mcp-call-"));
+      const [completedClaim] = claims(yield* fs.readDirectory(config.secretsDir));
+      assert.isDefined(completedClaim);
+      const otherRun = RunId.make("run:still-active");
+      assert.isTrue(yield* claim("other", otherRun)("write", {}, Context.empty(), "1"));
+      const watcherReady = yield* Deferred.make<void>();
+      const cleaned = yield* fs
+        .watch(config.secretsDir, {
+          onReady: () => Deferred.doneUnsafe(watcherReady, Exit.void),
+        })
+        .pipe(
+          Stream.filter((event) => path.basename(event.path) === completedClaim),
+          Stream.runHead,
+          Effect.forkChild({ startImmediately: true }),
+        );
+      yield* Deferred.await(watcherReady);
+      const durableMcp = McpSessionRegistry.layerProduction.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            NodeHttpServer.layerTest,
+            Layer.succeed(ServerSecretStore.ServerSecretStore, secrets),
+            Layer.succeed(ServerEnvironment.ServerEnvironment, {
+              getEnvironmentId: Effect.succeed(EnvironmentId.make("worker-test-environment")),
+              getDescriptor: Effect.die("Unused descriptor"),
+            }),
+          ),
+        ),
+      );
+      yield* provideServer(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const adoption = yield* adopt;
+          const completed = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.id === runId &&
+                event.payload.status === "completed",
+            ),
+            Stream.runHead,
+            Effect.forkChild({ startImmediately: true }),
+          );
+          const released = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-session.updated" && event.payload.status === "stopped",
+            ),
+            Stream.runHead,
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* adoption.replay;
+          assert.isTrue(Option.isSome(yield* Fiber.join(completed)));
+          assert.isTrue(Option.isSome(yield* Fiber.join(released)));
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(projection.runs[0]?.status, "completed");
+          assert.equal(projection.providerSessions[0]?.lastError, null);
+          assert.isTrue(Option.isSome(yield* Fiber.join(cleaned)));
+          const remaining = claims(yield* fs.readDirectory(config.secretsDir));
+          assert.lengthOf(remaining, 1);
+          assert.notInclude(remaining, completedClaim);
+          assert.isFalse(yield* claim("other", otherRun)("write", {}, Context.empty(), "1"));
+        }),
+      ).pipe(
+        Effect.provide(durableMcp),
+        Effect.provideService(HostProcess.Environment, environment),
       );
       return;
     }
@@ -391,4 +499,8 @@ it.live("fences an overflowed real Codex worker before startup recovery", () =>
 
 it.live("delivers a pending Stop to the real Codex worker adopted after restart", () =>
   scenario("stop"),
+);
+
+it.live("adopts and releases a worker after its app-server exited with unread frames", () =>
+  scenario("exit"),
 );
