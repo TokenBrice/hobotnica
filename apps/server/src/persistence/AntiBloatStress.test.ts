@@ -14,6 +14,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@hobotnica/shared/toolOutput";
+import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -530,10 +531,8 @@ it.effect(
         assert.isAbove(pass2.deletedEventCount, 0);
         assert.equal(pass2.compactedRowCount, 0);
 
-        // Reclaim freed pages online via DatabaseStorage incremental vacuum and checkpoint WAL.
+        // Reclaim freed pages online via DatabaseStorage incremental vacuum.
         yield* storage.reclaim;
-        const checkpoint = yield* sql<{ readonly busy: number }>`PRAGMA wal_checkpoint(TRUNCATE)`;
-        assert.equal(checkpoint[0]?.busy, 0);
 
         // Assert zero inline base64 PNG blobs survive anywhere in events or turn items.
         const base64Leaks = yield* sql<{ readonly count: number }>`
@@ -610,13 +609,24 @@ it.effect(
           }
           assert.equal(childProjection.messages[0]?.text, preservedFinalAnswer(agentIndex));
         }
-
-        // Verify final SQLite file + WAL stays tiny (< 2 MiB despite >12 MiB of synthetic wave traffic).
-        const mainBytes = yield* fileSizeOrZero(fs, dbPath);
-        const walBytes = yield* fileSizeOrZero(fs, `${dbPath}-wal`);
-        const totalDiskBytes = mainBytes + walBytes;
-        assert.isAbove(mainBytes, 0);
-        assert.isBelow(totalDiskBytes, 2 * 1024 * 1024);
       }).pipe(Effect.provide(appLayer));
+
+      // Truncate the WAL after the worker pool closes so the background checkpoint worker cannot race TRUNCATE.
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const checkpoint = yield* sql<{ readonly busy: number }>`PRAGMA wal_checkpoint(TRUNCATE)`;
+        assert.equal(checkpoint[0]?.busy, 0);
+      }).pipe(
+        Effect.provide(
+          NodeSqliteClient.layer({ filename: dbPath }).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      );
+
+      // Verify final SQLite file + WAL stays tiny (< 2 MiB despite >12 MiB of synthetic wave traffic).
+      const mainBytes = yield* fileSizeOrZero(fs, dbPath);
+      const walBytes = yield* fileSizeOrZero(fs, `${dbPath}-wal`);
+      const totalDiskBytes = mainBytes + walBytes;
+      assert.isAbove(mainBytes, 0);
+      assert.isBelow(totalDiskBytes, 2 * 1024 * 1024);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
