@@ -9,6 +9,7 @@ import {
   VerifyGateDefaultTimeoutMs,
   VerifyGateError,
   VerifyGateFailure,
+  type VerifyGateListResult,
   type VerifyGateDiffInput,
   type VerifyGateResult,
 } from "@hobotnica/contracts";
@@ -167,6 +168,105 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(unavailable));
   });
 
+  const activeRun = Effect.fn("VerificationOracleService.activeRun")(function* (
+    thread: OrchestrationV2ThreadShell,
+    threadId: OrchestrationV2ThreadShell["id"],
+  ) {
+    const runId = thread.activeRunId;
+    if (thread.id !== threadId || runId === null || thread.latestRunStopRequested === true)
+      return yield* invalidRequest("Verification needs an active thread run.");
+    const records = yield* projection
+      .getThreadRecords(threadId, ["runs", "nodes", "attempts"], { runIds: [runId] })
+      .pipe(Effect.mapError(unavailable));
+    const currentRun = records.runs.find((entry) => entry.id === runId);
+    const attempt = records.attempts.find((entry) => entry.id === currentRun?.activeAttemptId);
+    if (
+      currentRun === undefined ||
+      (attempt?.startedModes !== undefined &&
+        (attempt.startedModes.runtimeMode !== "full-access" ||
+          attempt.startedModes.interactionMode !== "default"))
+    )
+      return yield* invalidRequest(
+        "Verification requires a full-access run in default interaction mode.",
+      );
+    return {
+      runId,
+      currentRun,
+      node: records.nodes.find((entry) => entry.id === currentRun.rootNodeId),
+    };
+  });
+
+  const failureCapMessage =
+    "Verification gate reached its consecutive failure cap. Ask the operator to reapprove it or start a new thread.";
+
+  const list = Effect.fn("VerificationOracleService.list")(function* <R>(
+    thread: OrchestrationV2ThreadShell,
+    check: Effect.Effect<OrchestrationV2ThreadShell, OrchestratorMcpFailure, R>,
+  ) {
+    const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
+    const approvals = (
+      current.projectSettingsOverrides[thread.projectId]?.verifyGates ?? []
+    ).filter((gate) => gate.definitionHash === verifyGateDefinitionHash(gate));
+    if (approvals.length === 0) return { gates: [], snapshotUnavailable: false };
+
+    const snapshot = yield* Effect.gen(function* () {
+      const cwd = yield* workspace(thread);
+      const temporary = yield* privateDirectory("verify-tmp", cwd);
+      return yield* git.snapshot(cwd, temporary, true);
+    }).pipe(Effect.scoped, Effect.option);
+    const eligibility = yield* check.pipe(
+      Effect.flatMap((caller) => activeRun(caller, thread.id)),
+      Effect.result,
+    );
+    const running = new Set(yield* gateLocks.activeKeys);
+    const gates = yield* Effect.forEach(approvals, (approval) =>
+      Effect.gen(function* () {
+        const { name: gate, definitionHash, approvedAt } = approval;
+        const identity = { threadId: thread.id, gate, definitionHash, approvedAt };
+        const [latest, consecutiveFailures] = yield* Effect.all([
+          projection.getLatestVerification(identity),
+          projection.getVerificationFailures(identity),
+        ]).pipe(Effect.mapError(unavailable));
+        const maxConsecutiveFailures =
+          approval.maxConsecutiveFailures ?? VerifyGateDefaultMaxConsecutiveFailures;
+        const refusalReason =
+          eligibility._tag === "Failure"
+            ? eligibility.failure.message.slice(0, 256)
+            : consecutiveFailures >= maxConsecutiveFailures
+              ? failureCapMessage
+              : undefined;
+        let status: (typeof VerifyGateListResult.Type)["gates"][number]["status"] = "unrun";
+        if (latest !== null) {
+          status = !latest.verifiedGreen ? "failed" : "stale";
+          if (
+            latest.verifiedGreen &&
+            latest.treeOid !== null &&
+            latest.headSha !== null &&
+            Option.isSome(snapshot) &&
+            sameSnapshot(snapshot.value, {
+              treeOid: latest.treeOid,
+              commitOid: latest.headSha,
+              submoduleOids: latest.submoduleOids,
+            })
+          )
+            status = "green";
+        }
+        return {
+          gate,
+          requireBefore: [...new Set(approval.requireBefore)].sort(),
+          autoRunOn: [...new Set(approval.autoRunOn)].sort(),
+          consecutiveFailures,
+          maxConsecutiveFailures,
+          canRun: refusalReason === undefined,
+          ...(refusalReason === undefined ? {} : { refusalReason }),
+          running: running.has(thread.id + "\0" + gate),
+          status,
+        };
+      }),
+    );
+    return { gates, snapshotUnavailable: Option.isNone(snapshot) };
+  });
+
   const run = Effect.fn("VerificationOracleService.run")(function* <R>(
     threadId: OrchestrationV2ThreadShell["id"],
     gate: string,
@@ -177,9 +277,6 @@ const make = Effect.gen(function* () {
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const thread = yield* restore(check);
-          const runId = thread.activeRunId;
-          if (thread.id !== threadId || runId === null)
-            return yield* invalidRequest("Verification needs an active thread run.");
           const approval = yield* restore(readApproval(thread, gate));
           const { definitionHash, approvedAt } = approval;
           const maxConsecutiveFailures =
@@ -197,8 +294,7 @@ const make = Effect.gen(function* () {
           if (previousFailures >= maxConsecutiveFailures) {
             return yield* new VerifyGateFailure({
               code: "failure_cap_reached",
-              message:
-                "Verification gate reached its consecutive failure cap. Ask the operator to reapprove it or start a new thread.",
+              message: failureCapMessage,
               gate,
               definitionHash,
               consecutiveFailures: previousFailures,
@@ -211,25 +307,7 @@ const make = Effect.gen(function* () {
           const { item, attemptId } = yield* threadCommands.withLock(
             threadId,
             Effect.gen(function* () {
-              const records = yield* projection
-                .getThreadRecords(threadId, ["runs", "nodes", "attempts"], {
-                  runIds: [runId],
-                })
-                .pipe(Effect.mapError(unavailable));
-              const currentRun = records.runs.find((entry) => entry.id === runId);
-              const attempt = records.attempts.find(
-                (entry) => entry.id === currentRun?.activeAttemptId,
-              );
-              if (
-                currentRun === undefined ||
-                (attempt?.startedModes !== undefined &&
-                  (attempt.startedModes.runtimeMode !== "full-access" ||
-                    attempt.startedModes.interactionMode !== "default"))
-              )
-                return yield* invalidRequest(
-                  "Verification requires a full-access run in default interaction mode.",
-                );
-              const node = records.nodes.find((entry) => entry.id === currentRun?.rootNodeId);
+              const { runId, currentRun, node } = yield* activeRun(thread, threadId);
               const ordinal = yield* projection
                 .getNextTurnItemOrdinal(threadId)
                 .pipe(Effect.mapError(unavailable));
@@ -246,6 +324,7 @@ const make = Effect.gen(function* () {
                 headSha: null,
                 scopeId: node?.checkpointScopeId ?? null,
                 runId,
+                trigger: "agent",
                 tailOutput: "",
                 consecutiveFailures: previousFailures + 1,
                 maxConsecutiveFailures,
@@ -276,6 +355,7 @@ const make = Effect.gen(function* () {
             }),
           );
 
+          const runId = item.runId;
           let before: VerificationGit.WorkspaceSnapshot | undefined;
           let snapshotCommit: string | null = null;
           let exitCode: number | null = null;
@@ -425,13 +505,13 @@ const make = Effect.gen(function* () {
           if (Exit.isFailure(outcome) && Cause.hasInterrupts(outcome.cause)) {
             return yield* Effect.interrupt;
           }
-          return result;
+          return { ...result, receipt: { threadId, itemId: item.id } };
         }),
       ),
     );
   });
 
-  return { run, diff };
+  return { run, list, diff };
 });
 
 export class VerificationOracleService extends Context.Service<

@@ -582,6 +582,12 @@ export interface ProjectionStoreV2Shape {
   readonly hasPendingDelegatedCompletion: (
     childThreadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly getLatestVerification: (input: {
+    readonly threadId: ThreadId;
+    readonly gate: string;
+    readonly definitionHash: string;
+    readonly approvedAt: string;
+  }) => Effect.Effect<VerifyGateResult | null, ProjectionStoreV2Error>;
   readonly getVerificationFailures: (input: {
     readonly threadId: ThreadId;
     readonly gate: string;
@@ -6239,22 +6245,41 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ? cause
         : new ProjectionStoreReadError({ threadId, cause });
 
-    const getVerificationFailures: ProjectionStoreV2Shape["getVerificationFailures"] = (input) =>
-      sql<{ readonly count: number }>`
-        SELECT json_extract(payload_json, '$.verifyGate.consecutiveFailures') AS count
-        FROM orchestration_v2_projection_turn_items
+    const verificationApprovalItems = (
+      input: Parameters<ProjectionStoreV2Shape["getLatestVerification"]>[0],
+    ) =>
+      sql`FROM orchestration_v2_projection_turn_items
         WHERE thread_id = ${input.threadId} AND type = 'dynamic_tool'
           AND CASE WHEN json_valid(payload_json) THEN
             json_extract(payload_json, '$.toolName') = 'hobotnica_verify_gate'
             AND json_extract(payload_json, '$.verifyGate.gate') = ${input.gate}
             AND json_extract(payload_json, '$.verifyGate.definitionHash') = ${input.definitionHash}
             AND json_extract(payload_json, '$.verificationApprovalAt') = ${input.approvedAt}
-          END
+          END`;
+
+    const getVerificationFailures: ProjectionStoreV2Shape["getVerificationFailures"] = (input) =>
+      sql<{ readonly count: number }>`
+        SELECT json_extract(payload_json, '$.verifyGate.consecutiveFailures') AS count
+        ${verificationApprovalItems(input)}
         ORDER BY ordinal DESC LIMIT 1
       `.pipe(
         Effect.map((rows) => rows[0]?.count ?? 0),
         Effect.mapError(controlReadError(input.threadId)),
       );
+
+    const getLatestVerification = Effect.fn("ProjectionStoreV2.getLatestVerification")(function* (
+      input: Parameters<ProjectionStoreV2Shape["getLatestVerification"]>[0],
+    ) {
+      const [item] = yield* sql<PayloadRow>`
+        SELECT payload_json ${verificationApprovalItems(input)}
+          AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
+        ORDER BY ordinal DESC, turn_item_id DESC LIMIT 1
+      `.pipe(
+        Effect.flatMap(decodeRows(decodeTurnItemPayload, input.threadId)),
+        Effect.mapError(controlReadError(input.threadId)),
+      );
+      return item?.type === "dynamic_tool" ? (item.verifyGate ?? null) : null;
+    });
 
     const getVerifiedTree: ProjectionStoreV2Shape["getVerifiedTree"] = (input) =>
       sql<PayloadRow>`
@@ -11149,6 +11174,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
+      getLatestVerification: readOnReader(getLatestVerification),
       getVerificationFailures: readOnReader(getVerificationFailures),
       getVerifiedTree: readOnReader(getVerifiedTree),
       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),

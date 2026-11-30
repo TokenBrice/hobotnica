@@ -35,6 +35,26 @@ describe("verify gate helpers", () => {
     ).resolves.toBe("77426e57389b914f12d0c5fddc6e1e1fe383ef96a481819d99758895ee91ffe1");
   });
 
+  it("matches the server policy hash and keeps the legacy hash for empty policies", async () => {
+    const definition = { name: "check", command: "vp run check:changed" };
+    await expect(
+      computeVerifyGateHash({ ...definition, requireBefore: [], autoRunOn: [] }),
+    ).resolves.toBe("9a0d90d8f0b15db6f8125a8cda5186155ce9eb62ec26a96ecb96cf4524cc340e");
+    await expect(
+      computeVerifyGateHash({
+        ...definition,
+        requireBefore: ["pr_merge", "pr_create", "pr_merge"],
+        autoRunOn: ["pre_pr"],
+      }),
+    ).resolves.toBe("fbf2ab8be7f2286da1decb592017cf915401906594332022ac6b98e8a2a90fe7");
+    expect(
+      diffVerifyGateDefinitions(
+        { ...definition, requireBefore: ["pr_merge", "pr_create"] },
+        { ...definition, requireBefore: ["pr_create", "pr_merge"], autoRunOn: [] },
+      ),
+    ).toEqual([]);
+  });
+
   it("resends the whole project entry but leaves provider instances to the server", () => {
     const settings = {
       projectSettingsOverrides: {

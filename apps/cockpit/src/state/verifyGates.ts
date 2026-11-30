@@ -42,6 +42,8 @@ export interface ResolvedVerifyGateDefinition {
   readonly timeoutMs: number;
   readonly isolatedCheckout: boolean;
   readonly maxConsecutiveFailures: number;
+  readonly requireBefore: NonNullable<WireVerifyGateDefinition["requireBefore"]>;
+  readonly autoRunOn: NonNullable<WireVerifyGateDefinition["autoRunOn"]>;
 }
 
 export function resolveVerifyGateDefinition(
@@ -55,6 +57,8 @@ export function resolveVerifyGateDefinition(
     isolatedCheckout: gate.isolatedCheckout ?? false,
     maxConsecutiveFailures:
       gate.maxConsecutiveFailures ?? VERIFY_GATE_DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    requireBefore: [...new Set(gate.requireBefore)].sort(),
+    autoRunOn: [...new Set(gate.autoRunOn)].sort(),
   };
 }
 
@@ -63,7 +67,12 @@ export async function computeVerifyGateHash(
   gate: WireVerifyGateDefinition,
   subtle: SubtleCrypto = globalThis.crypto.subtle,
 ): Promise<string> {
-  const canonical = JSON.stringify(resolveVerifyGateDefinition(gate));
+  const { requireBefore, autoRunOn, ...definition } = resolveVerifyGateDefinition(gate);
+  const canonical = JSON.stringify({
+    ...definition,
+    ...(requireBefore.length ? { requireBefore } : {}),
+    ...(autoRunOn.length ? { autoRunOn } : {}),
+  });
   const digest = await subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -78,6 +87,8 @@ export function pickVerifyGateDefinition(gate: WireVerifyGateDefinition): WireVe
     ...(gate.maxConsecutiveFailures === undefined
       ? {}
       : { maxConsecutiveFailures: gate.maxConsecutiveFailures }),
+    ...(gate.requireBefore?.length ? { requireBefore: gate.requireBefore } : {}),
+    ...(gate.autoRunOn?.length ? { autoRunOn: gate.autoRunOn } : {}),
   };
 }
 
@@ -141,8 +152,14 @@ export function diffVerifyGateDefinitions(
   const left = resolveVerifyGateDefinition(approved);
   const right = resolveVerifyGateDefinition(proposed);
   return (Object.keys(left) as Array<keyof ResolvedVerifyGateDefinition>).flatMap((field) =>
-    left[field] === right[field]
+    String(left[field]) === String(right[field])
       ? []
-      : [{ field, approved: String(left[field]), proposed: String(right[field]) }],
+      : [
+          {
+            field,
+            approved: String(left[field]) || "None",
+            proposed: String(right[field]) || "None",
+          },
+        ],
   );
 }

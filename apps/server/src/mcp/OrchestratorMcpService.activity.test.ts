@@ -5,6 +5,8 @@ import {
   type OrchestratorMcpThreadReadResult,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
+  type VerifyGateResult,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -20,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "vite-plus/test";
@@ -33,9 +36,12 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import type * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
+import * as McpToolAccess from "./McpToolAccess.ts";
+import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
+import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -544,6 +550,145 @@ it("readThread does not attribute the /compact T3 Code sends before a stale send
       expect(fromUser.map((item) => item.text)).toEqual(["use webgpu"]);
     }
   }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("reads a child's legacy verification receipt independently of activity text paging", async () => {
+  const parent = idleThreadProjection(liveThreadShell(parentThreadId));
+  const child = {
+    ...liveThreadShell(childThreadId),
+    lineage: {
+      parentThreadId,
+      rootThreadId: parentThreadId,
+      relationshipToParent: "subagent" as const,
+    },
+  };
+  const receipt = { threadId: childThreadId, itemId: TurnItemId.make("verify-gate:legacy") };
+  const result: VerifyGateResult = {
+    gate: "ci",
+    definitionHash: "d".repeat(64),
+    passed: true,
+    verifiedGreen: true,
+    exitCode: 0,
+    durationMs: 0,
+    treeOid: "a".repeat(40),
+    submoduleOids: {},
+    commitOid: "b".repeat(40),
+    headSha: "c".repeat(40),
+    scopeId: null,
+    runId: childRunId,
+    tailOutput: "output ".repeat(1_000),
+    consecutiveFailures: 0,
+    maxConsecutiveFailures: 3,
+  };
+  let item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }> = {
+    id: receipt.itemId,
+    threadId: childThreadId,
+    runId: childRunId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "completed",
+    title: "ci",
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+    type: "dynamic_tool",
+    toolName: "hobotnica_verify_gate",
+    input: { gate: "ci" },
+    output: result,
+    verificationApprovalAt: DateTime.formatIso(now),
+    verifyGate: result,
+  };
+  let deleted = false;
+  let timelineReads = 0;
+  const services = Layer.mergeAll(
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadRecords: () => Effect.succeed(parent),
+      getThreadShell: (threadId) =>
+        Effect.succeed(
+          threadId === childThreadId ? { ...child, deletedAt: deleted ? now : null } : null,
+        ),
+      getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(child)),
+      getTimelinePage: (threadId, input) =>
+        Effect.sync(() => {
+          ++timelineReads;
+          expect(threadId).toBe(childThreadId);
+          expect(input.itemId).toBe(receipt.itemId);
+          return {
+            items: [
+              {
+                position: 0,
+                visibility: "local",
+                sourceThreadId: childThreadId,
+                sourceItemId: receipt.itemId,
+                item,
+              },
+            ],
+            totalItems: 1,
+            hasMore: false,
+            hasEarlier: false,
+          };
+        }),
+    }),
+    ServerSettings.layerTest(),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(ProjectService.ProjectService)({}),
+    Layer.mock(SecretRequests.SecretRequests)({}),
+    Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+    NodeCrypto.layer,
+  );
+  await Effect.gen(function* () {
+    const toolkit = yield* OrchestratorToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer)),
+    );
+    const read = (scope = makeScope(), textOffset = 0) =>
+      toolkit
+        .handle("hobotnica_thread_read", {
+          ...receipt,
+          view: "activity",
+          maxCharsPerItem: 1,
+          textOffset,
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((responses) => responses.at(-1)?.result),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        );
+
+    const expected = {
+      receipt,
+      gate: "ci",
+      definitionHash: result.definitionHash,
+      approvalAt: DateTime.formatIso(now),
+      verdict: "green",
+      trigger: "agent",
+      headSha: result.headSha,
+      commitOid: result.commitOid,
+    };
+    expect(yield* read()).toMatchObject({ items: [{ textTruncated: true, verifyGate: expected }] });
+    expect(yield* read(makeScope(), 1)).toMatchObject({
+      items: [{ textTruncated: true, verifyGate: expected }],
+    });
+
+    item = { ...item, runId: null, verifyGate: { ...result, runId: null, trigger: "operator" } };
+    expect(yield* read()).toMatchObject({
+      items: [{ runId: null, verifyGate: { ...expected, trigger: "operator" } }],
+    });
+
+    expect(yield* read({ ...makeScope(), capabilities: new Set() })).toMatchObject({
+      code: "capability_denied",
+    });
+    deleted = true;
+    expect(yield* read()).toMatchObject({ code: "thread_not_found" });
+    expect(timelineReads).toBe(3);
+  }).pipe(
+    Effect.provide(layerOrchestratorService.pipe(Layer.provideMerge(services))),
+    Effect.runPromise,
+  );
 });
 
 it("readThread returns the newest items that fit the response budget", async () => {

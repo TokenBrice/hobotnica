@@ -2,7 +2,8 @@ import {
   WorktreeMcpFailure,
   VerifyGateFailure,
   VerifyGateName,
-  VerifyGateResult,
+  VerifyGateListResult,
+  VerifyGateToolResult,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   VcsListRefsInput,
@@ -34,7 +35,7 @@ const WorktreeToolFailure = Schema.Union([WorktreeMcpFailure, OrchestratorMcpFai
 
 const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
   description:
-    "Move THIS thread into a new git worktree on a new branch. Runs the setup script by default. A separate agent in a worktree: `delegate_task` with `isolation:'worktree'`. Call last in your turn. The move ends the live session. `continuationPrompt` resumes work there next turn. Without it, the thread waits. The worktree stays after the thread is deleted. Fails if this thread has a worktree.",
+    "Move this thread to a new worktree and branch, running setup by default. Call last: it ends the session. `continuationPrompt` resumes there. Otherwise it waits. Fails if already in a worktree. For a separate agent use `delegate_task` with `isolation:'worktree'`.",
   parameters: WorktreeMcpHandoffInput,
   success: WorktreeMcpHandoffResult,
   failure: WorktreeToolFailure,
@@ -50,7 +51,7 @@ const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
 
 const WorktreeStatusTool = Tool.make("hobotnica_worktree_status", {
   description:
-    "Report this thread's worktree: attached or not, path, branch, project root, and the `startFromOrigin` default. Check before `hobotnica_worktree_handoff`.",
+    "Report this thread’s worktree, branch, project root, and `startFromOrigin` default.",
   // No `parameters`: Tool.make defaults to Tool.EmptyParams, which serializes
   // to a top-level `type: "object"` JSON Schema. An explicit empty
   // Schema.Struct({}) serializes to `anyOf: [object, array]`, which is not a
@@ -68,8 +69,7 @@ const WorktreeStatusTool = Tool.make("hobotnica_worktree_status", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const WorktreeListTool = Tool.make("hobotnica_worktree_list", {
-  description:
-    "List branch refs and checkout paths for a thread's workspace. Omit `threadId` for this thread. Detached worktrees with no branch are left out.",
+  description: "List branch refs and checkout paths. Defaults to this thread’s workspace.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -94,7 +94,7 @@ const WorktreeListTool = Tool.make("hobotnica_worktree_list", {
 const VerifyGateTool = Tool.make(verifyGateToolName, {
   description: "Run an operator-approved verification gate in this thread.",
   parameters: Schema.Struct({ gate: VerifyGateName }),
-  success: VerifyGateResult,
+  success: VerifyGateToolResult,
   failure: Schema.Union([VerifyGateFailure, OrchestratorMcpFailure]),
   failureMode: "return",
   dependencies: [
@@ -108,9 +108,24 @@ const VerifyGateTool = Tool.make(verifyGateToolName, {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.verificationGateVisible);
 
+const VerifyGateListTool = Tool.make("hobotnica_verify_gate_list", {
+  description: "List approved verification gates and their status.",
+  success: VerifyGateListResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    VerificationOracleService,
+  ],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const WorktreeToolkit = Toolkit.make(
   WorktreeHandoffTool,
   WorktreeStatusTool,
   WorktreeListTool,
   VerifyGateTool,
+  VerifyGateListTool,
 );

@@ -4,7 +4,7 @@ import type {
   WireVerifyGateDefinition,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { Check, Copy } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
@@ -90,6 +90,10 @@ function GateDefinition({
       <dd>{resolved.isolatedCheckout ? "Yes" : "No"}</dd>
       <dt className="text-[var(--ink-muted)]">Max consecutive failures</dt>
       <dd className="tabular-nums font-mono">{resolved.maxConsecutiveFailures}</dd>
+      <dt className="text-[var(--ink-muted)]">Required before</dt>
+      <dd>{resolved.requireBefore.join(", ") || "None"}</dd>
+      <dt className="text-[var(--ink-muted)]">Auto-run on</dt>
+      <dd>{resolved.autoRunOn.join(", ") || "None"}</dd>
       <dt className="text-[var(--ink-muted)]">SHA-256</dt>
       <dd className="flex min-w-0 items-start gap-1">
         <code data-definition-hash={definitionHash} className="min-w-0 break-all font-mono">
@@ -132,6 +136,8 @@ interface GateDraft {
   readonly timeoutMs: string;
   readonly isolatedCheckout: boolean;
   readonly maxConsecutiveFailures: string;
+  readonly requireBefore: NonNullable<WireVerifyGateDefinition["requireBefore"]>;
+  readonly autoRunOn: NonNullable<WireVerifyGateDefinition["autoRunOn"]>;
 }
 
 const EMPTY_DRAFT: GateDraft = {
@@ -142,6 +148,8 @@ const EMPTY_DRAFT: GateDraft = {
   timeoutMs: String(VERIFY_GATE_DEFAULT_TIMEOUT_MS),
   isolatedCheckout: false,
   maxConsecutiveFailures: String(VERIFY_GATE_DEFAULT_MAX_CONSECUTIVE_FAILURES),
+  requireBefore: [],
+  autoRunOn: [],
 };
 
 function draftFromGate(gate: WireApprovedVerifyGate): GateDraft {
@@ -154,6 +162,8 @@ function draftFromGate(gate: WireApprovedVerifyGate): GateDraft {
     timeoutMs: String(resolved.timeoutMs),
     isolatedCheckout: resolved.isolatedCheckout,
     maxConsecutiveFailures: String(resolved.maxConsecutiveFailures),
+    requireBefore: resolved.requireBefore,
+    autoRunOn: resolved.autoRunOn,
   };
 }
 
@@ -184,6 +194,8 @@ function parseDraft(draft: GateDraft): {
             timeoutMs: timeout.value,
             isolatedCheckout: draft.isolatedCheckout,
             maxConsecutiveFailures: maxFailures.value,
+            requireBefore: draft.requireBefore,
+            autoRunOn: draft.autoRunOn,
           }
         : null,
     timeoutError: timeout.ok ? null : timeout.error,
@@ -545,6 +557,39 @@ export function VerifyGatesSection({
                 type="checkbox"
                 checked={draft.isolatedCheckout}
                 onChange={(event) => updateDraft({ isolatedCheckout: event.target.checked })}
+                className="justify-self-start"
+              />
+              {(
+                [
+                  ["pr_create", "Require before PR creation"],
+                  ["pr_merge", "Require before PR merge"],
+                ] as const
+              ).map(([policy, label]) => (
+                <Fragment key={policy}>
+                  <label htmlFor={`verify-gate-${policy}`}>{label}</label>
+                  <input
+                    id={`verify-gate-${policy}`}
+                    type="checkbox"
+                    checked={draft.requireBefore.includes(policy)}
+                    onChange={(event) =>
+                      updateDraft({
+                        requireBefore: event.target.checked
+                          ? [...draft.requireBefore, policy].sort()
+                          : draft.requireBefore.filter((entry) => entry !== policy),
+                      })
+                    }
+                    className="justify-self-start"
+                  />
+                </Fragment>
+              ))}
+              <label htmlFor="verify-gate-pre-pr">Auto-run before PR actions</label>
+              <input
+                id="verify-gate-pre-pr"
+                type="checkbox"
+                checked={draft.autoRunOn.includes("pre_pr")}
+                onChange={(event) =>
+                  updateDraft({ autoRunOn: event.target.checked ? ["pre_pr"] : [] })
+                }
                 className="justify-self-start"
               />
             </div>

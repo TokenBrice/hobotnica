@@ -53,8 +53,11 @@ The desktop checks paths against the lexical and resolved `.t3` directories unde
 through project settings. The server checks a SHA-256 digest on approval and again before execution.
 The digest covers the stored name, exact command, workspace-relative cwd, timeout, isolation flag,
 and consecutive-failure cap. Omitted values hash as their defaults (`.`, 60 seconds, in-place, and
-three failures). Gate execution reads only the saved approval. Changes to project or worktree
-`hobotnica.json` become new proposals and cannot change an approved command.
+three failures). Nonempty PR policy sets are sorted and appended to the digest input. Omitted and
+empty policies preserve the legacy digest. Only local owner sessions can change approvals through
+settings writes, including settings patches bundled with provider-instance mutations. Gate
+execution reads the saved approval. Changes to project or worktree `hobotnica.json` become new
+proposals.
 
 `hobotnica_verify_gate` uses the MCP `writesEnvironment` boundary. It requires a live local thread
 running Full access in Default mode, with a Full access parent for a delegated child. Linked threads
@@ -70,6 +73,11 @@ Ignored build output and edits reverted before the second snapshot are outside t
 The timeline stores the result and failure count. Only verified green resets the count automatically.
 After the cap, an operator can reapprove the gate with a fresh approval timestamp or use a fresh
 thread.
+
+Thread activity reads return structured receipt metadata under the existing thread read authority.
+`hobotnica_verify_gate_list` reports approval policy, status, and eligibility to thread callers with
+orchestration capability. Discovery snapshots use private scratch indexes and object stores for the
+root repository and every populated submodule.
 
 Local owner sessions can inspect a bounded diff from a verified green tree recorded in that thread
 using `threads.verifyGateDiff`. The diff uses private Git scratch storage, leaves the original

@@ -779,6 +779,8 @@ export interface WireVerifyGateDefinition {
   readonly timeoutMs?: number;
   readonly isolatedCheckout?: boolean;
   readonly maxConsecutiveFailures?: number;
+  readonly requireBefore?: ReadonlyArray<"pr_create" | "pr_merge">;
+  readonly autoRunOn?: ReadonlyArray<"pre_pr">;
 }
 
 export interface WireApprovedVerifyGate extends WireVerifyGateDefinition {
@@ -821,7 +823,8 @@ export interface WireVerifyGateResult {
   readonly commitOid: string | null;
   readonly headSha: string | null;
   readonly scopeId: string | null;
-  readonly runId: string;
+  readonly runId: string | null;
+  readonly trigger?: "agent" | "operator" | "pre_pr";
   readonly tailOutput: string;
   readonly consecutiveFailures: number;
   readonly maxConsecutiveFailures: number;

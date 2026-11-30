@@ -61,7 +61,28 @@ describe("verification gate proposals", () => {
       expect(verifyGateDefinitionHash({ ...gate, ...changes })).not.toBe(hash);
   });
 
+  it("keeps legacy hash bytes and hashes new policies as ordered sets", () => {
+    const definition = { name: "check", command: "vp run check:changed" };
+    const legacyHash = "9a0d90d8f0b15db6f8125a8cda5186155ce9eb62ec26a96ecb96cf4524cc340e";
+    expect(verifyGateDefinitionHash(definition)).toBe(legacyHash);
+    expect(verifyGateDefinitionHash({ ...definition, requireBefore: [], autoRunOn: [] })).toBe(
+      legacyHash,
+    );
+    expect(
+      verifyGateDefinitionHash({
+        ...definition,
+        requireBefore: ["pr_merge", "pr_create", "pr_merge"],
+        autoRunOn: ["pre_pr"],
+      }),
+    ).toBe("fbf2ab8be7f2286da1decb592017cf915401906594332022ac6b98e8a2a90fe7");
+  });
+
   it.each([
+    { requireBefore: ["pr_publish"] },
+    { requireBefore: ["pr_create", "pr_create"] },
+    { requireBefore: ["pr_create", "pr_merge", "pr_create"] },
+    { autoRunOn: ["post_pr"] },
+    { autoRunOn: ["pre_pr", "pre_pr"] },
     { name: "../escape" },
     { command: "   " },
     { command: "\0" },

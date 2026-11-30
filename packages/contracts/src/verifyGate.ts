@@ -1,6 +1,13 @@
 import * as Schema from "effect/Schema";
 
-import { CheckpointScopeId, IsoDateTime, NonNegativeInt, RunId, ThreadId } from "./baseSchemas.ts";
+import {
+  CheckpointScopeId,
+  IsoDateTime,
+  NonNegativeInt,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "./baseSchemas.ts";
 
 export const VerifyGateName = Schema.String.check(
   Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/),
@@ -11,6 +18,16 @@ export const VerifyGateGitOid = Schema.String.check(
 );
 export const VerifyGateDefaultTimeoutMs = 60_000;
 export const VerifyGateDefaultMaxConsecutiveFailures = 3;
+
+const VerifyGateRequireBefore = Schema.Array(Schema.Literals(["pr_create", "pr_merge"])).check(
+  Schema.isMaxLength(2),
+  Schema.isUnique(),
+);
+const VerifyGateAutoRunOn = Schema.Array(Schema.Literal("pre_pr")).check(
+  Schema.isMaxLength(1),
+  Schema.isUnique(),
+);
+const VerifyGateTrigger = Schema.Literals(["agent", "operator", "pre_pr"]);
 
 const VerifyGateFields = {
   name: VerifyGateName,
@@ -34,6 +51,8 @@ const VerifyGateFields = {
   maxConsecutiveFailures: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })),
   ),
+  requireBefore: Schema.optionalKey(VerifyGateRequireBefore),
+  autoRunOn: Schema.optionalKey(VerifyGateAutoRunOn),
 };
 
 export const VerifyGateDefinition = Schema.Struct(VerifyGateFields);
@@ -86,12 +105,47 @@ export const VerifyGateResult = Schema.Struct({
   commitOid: Schema.NullOr(VerifyGateGitOid),
   headSha: Schema.NullOr(VerifyGateGitOid),
   scopeId: Schema.NullOr(CheckpointScopeId),
-  runId: RunId,
+  runId: Schema.NullOr(RunId),
+  trigger: Schema.optionalKey(VerifyGateTrigger),
   tailOutput: Schema.String,
   consecutiveFailures: NonNegativeInt,
   maxConsecutiveFailures: NonNegativeInt,
 });
 export type VerifyGateResult = typeof VerifyGateResult.Type;
+
+const VerifyGateReceiptRef = Schema.Struct({ threadId: ThreadId, itemId: TurnItemId });
+export const VerifyGateToolResult = VerifyGateResult.mapFields((fields) => ({
+  ...fields,
+  receipt: VerifyGateReceiptRef,
+}));
+
+export const VerifyGateReceipt = Schema.Struct({
+  receipt: VerifyGateReceiptRef,
+  gate: VerifyGateName,
+  definitionHash: VerifyGateDefinitionHash,
+  approvalAt: Schema.optionalKey(IsoDateTime),
+  verdict: Schema.Literals(["green", "failed"]),
+  trigger: VerifyGateTrigger,
+  headSha: Schema.NullOr(VerifyGateGitOid),
+  commitOid: Schema.NullOr(VerifyGateGitOid),
+});
+
+export const VerifyGateListResult = Schema.Struct({
+  snapshotUnavailable: Schema.Boolean,
+  gates: Schema.Array(
+    Schema.Struct({
+      gate: VerifyGateName,
+      requireBefore: VerifyGateRequireBefore,
+      autoRunOn: VerifyGateAutoRunOn,
+      consecutiveFailures: NonNegativeInt,
+      maxConsecutiveFailures: NonNegativeInt,
+      canRun: Schema.Boolean,
+      refusalReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+      running: Schema.Boolean,
+      status: Schema.Literals(["green", "stale", "failed", "unrun"]),
+    }),
+  ),
+});
 
 export const VerifyGateDiffInput = Schema.Struct({
   threadId: ThreadId,

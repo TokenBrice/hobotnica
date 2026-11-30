@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
@@ -23,9 +24,15 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as WorktreeHandlers from "../mcp/toolkits/worktree/handlers.ts";
+import { WorktreeToolkit } from "../mcp/toolkits/worktree/tools.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as AccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
@@ -208,7 +215,7 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
   const setGates = (verifyGates: ReadonlyArray<ApprovedVerifyGate>) =>
     settings.updateSettings({ projectSettingsOverrides: { [testProject]: { verifyGates } } });
   yield* setGates(options.gates);
-  const check = Effect.succeed({
+  const shell = {
     ...AccessTestkit.liveThreadShell(threadId, {
       runtimeMode: "full-access",
       interactionMode: "default",
@@ -216,7 +223,34 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
     worktreePath: root,
     projectId: testProject,
     activeRunId: runId,
-  });
+  };
+  const check = Effect.succeed(shell);
+  const toolkit = yield* WorktreeToolkit.pipe(
+    Effect.provide(McpToolAccess.HandlersLayer.layer(WorktreeHandlers.layer)),
+  );
+  const list = (options?: { readonly runtimeMode?: "auto"; readonly noCapability?: boolean }) =>
+    toolkit.handle("hobotnica_verify_gate_list", {}).pipe(
+      Stream.unwrap,
+      Stream.runCollect,
+      Effect.map((results) => results.at(-1)?.result),
+      Effect.provideService(Oracle.VerificationOracleService, service),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("verify"),
+        requestNamespace: "verify",
+        thread: { threadId, providerInstanceId, providerSessionId: "verify" },
+        capabilities: new Set<"orchestration">(
+          options?.noCapability === true ? [] : ["orchestration"],
+        ),
+        client: undefined,
+        issuedAt: 0,
+      }),
+      Effect.provide(
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: () =>
+            Effect.succeed({ ...shell, runtimeMode: options?.runtimeMode ?? shell.runtimeMode }),
+        }),
+      ),
+    );
   return {
     fs,
     path,
@@ -227,6 +261,7 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
     gitAt,
     initRepo,
     service,
+    list,
     run: (gate: string) => service.run(threadId, gate, check),
   };
 });
@@ -324,7 +359,7 @@ it.live.skipIf(!posix)("fingerprints dirty nested submodules and rejects a damag
         command: 'printf "gitdir: missing\n" > modules/outer/nested/inner/.git',
       }),
     ];
-    const { fs, path, root, gitAt, initRepo, run, service } = yield* setup({ gates });
+    const { fs, path, root, gitAt, initRepo, run, service, list } = yield* setup({ gates });
     const base = yield* fs.makeTempDirectoryScoped();
     const inner = path.join(base, "inner");
     const outer = path.join(base, "outer");
@@ -380,9 +415,33 @@ it.live.skipIf(!posix)("fingerprints dirty nested submodules and rejects a damag
       "outer",
     );
     const nested = path.join(root, "modules/outer/nested/inner");
+    yield* fs.writeFileString(path.join(root, "untracked-root"), "discovery root blob\n");
+    yield* fs.writeFileString(
+      path.join(nested, "untracked-submodule"),
+      "discovery submodule blob\n",
+    );
+    const objectCounts = Effect.all([
+      gitAt(root, "count-objects", "-v"),
+      gitAt(nested, "count-objects", "-v"),
+    ]).pipe(Effect.map((results) => results.map((result) => result.stdout)));
+    const beforeDiscovery = yield* objectCounts;
+    assert.deepInclude(yield* list(), { snapshotUnavailable: false });
+    assert.deepEqual(yield* objectCounts, beforeDiscovery);
     yield* fs.writeFileString(path.join(nested, "tracked"), "dirty\n");
     const green = yield* run("read");
     assert.isTrue(green.verifiedGreen, green.verificationReason);
+    const greenList = yield* list();
+    assert.equal(greenList && "gates" in greenList ? greenList.gates[0]?.status : null, "green");
+    yield* fs.writeFileString(
+      path.join(nested, "untracked-submodule"),
+      "drift only inside submodule\n",
+    );
+    const stale = yield* list();
+    assert.equal(stale && "gates" in stale ? stale.gates[0]?.status : null, "stale");
+    yield* fs.writeFileString(
+      path.join(nested, "untracked-submodule"),
+      "discovery submodule blob\n",
+    );
     assert.deepEqual(Object.keys(green.submoduleOids), [
       "modules/outer",
       "modules/outer/nested/inner",
@@ -407,6 +466,7 @@ it.live.skipIf(!posix)("fingerprints dirty nested submodules and rejects a damag
     const midRunDamage = yield* run("damage");
     assert.isTrue(midRunDamage.passed);
     assert.equal(midRunDamage.verificationReason, "submodule_snapshot_unavailable");
+    assert.deepInclude(yield* list(), { snapshotUnavailable: true });
     const damaged = yield* run("read");
     assert.isFalse(damaged.verifiedGreen);
     assert.equal(damaged.verificationReason, "submodule_snapshot_unavailable");
@@ -463,9 +523,14 @@ it.live.skipIf(!posix)(
   "counts one invocation per gate and resets on verified green or reapproval",
   () =>
     Effect.gen(function* () {
-      const gate = approve({ name: "test", command: "test -f ready" });
+      const gate = approve({
+        name: "test",
+        command: "test -f ready",
+        requireBefore: ["pr_merge", "pr_create"],
+        autoRunOn: ["pre_pr"],
+      });
       const otherGate = approve({ name: "other", command: "exit 9" });
-      const { fs, path, root, run, setGates, projections } = yield* setup({
+      const { fs, path, root, run, setGates, projections, list } = yield* setup({
         gates: [gate, otherGate],
       });
       const failures = () =>
@@ -475,9 +540,34 @@ it.live.skipIf(!posix)(
           definitionHash: gate.definitionHash,
           approvedAt,
         });
+      const gateStatus = (options?: Parameters<typeof list>[0]) =>
+        list(options).pipe(
+          Effect.map((result) => (result && "gates" in result ? result.gates[0] : undefined)),
+        );
+      assert.deepEqual(yield* gateStatus(), {
+        gate: "test",
+        requireBefore: ["pr_create", "pr_merge"],
+        autoRunOn: ["pre_pr"],
+        canRun: true,
+        running: false,
+        status: "unrun",
+        consecutiveFailures: 0,
+        maxConsecutiveFailures: 3,
+      });
+      const limited = yield* gateStatus({ runtimeMode: "auto" });
+      assert.isFalse(limited?.canRun);
+      assert.include(limited?.refusalReason, "full-access/default");
+      assert.deepInclude(yield* list({ noCapability: true }), { code: "capability_denied" });
       assert.equal((yield* run("test")).consecutiveFailures, 1);
       yield* fs.writeFileString(path.join(root, "ready"), "yes");
-      assert.equal((yield* run("test")).consecutiveFailures, 0);
+      const green = yield* run("test");
+      assert.equal(green.consecutiveFailures, 0);
+      assert.equal(green.trigger, "agent");
+      const recorded = yield* projections.getTurnItem(green.receipt);
+      assert.equal(recorded?.status, "completed");
+      assert.equal(green.receipt.threadId, threadId);
+      assert.match(green.receipt.itemId, /^verify-gate:/);
+      assert.equal((yield* gateStatus())?.status, "green");
       yield* fs.remove(path.join(root, "ready"));
       const results = yield* Effect.all([run("test"), run("test"), run("test")], {
         concurrency: "unbounded",
@@ -486,6 +576,13 @@ it.live.skipIf(!posix)(
       const refusal = yield* run("test").pipe(Effect.flip);
       assert.equal(refusal._tag, "VerifyGateFailure");
       assert.equal(yield* failures(), 3);
+      yield* fs.writeFileString(path.join(root, "ready"), "yes");
+      const failed = yield* gateStatus();
+      assert.equal(failed?.status, "failed");
+      assert.isFalse(failed?.canRun);
+      assert.equal(failed?.consecutiveFailures, 3);
+      assert.equal(failed?.refusalReason, refusal.message);
+      yield* fs.remove(path.join(root, "ready"));
       assert.equal((yield* run("other")).consecutiveFailures, 1);
       yield* setGates([{ ...gate, approvedAt: "2026-10-17T01:00:00.000Z" }]);
       assert.equal((yield* run("test")).consecutiveFailures, 1);
@@ -502,7 +599,7 @@ for (const reason of ["timed_out", "aborted"] as const) {
     () =>
       Effect.gen(function* () {
         const started = yield* Deferred.make<void>();
-        const { run, fs, home, path, root, projections } = yield* setup({
+        const { run, fs, home, path, root, projections, list } = yield* setup({
           gates: [
             approve({
               name: "timeout",
@@ -519,6 +616,9 @@ for (const reason of ["timed_out", "aborted"] as const) {
         });
         const running = yield* run("timeout").pipe(Effect.forkChild);
         yield* Deferred.await(started);
+        const during = yield* list();
+        assert.isTrue(during && "gates" in during && during.gates[0]?.running);
+        assert.equal(during && "gates" in during ? during.gates[0]?.status : null, "unrun");
         const [activeTemp] = yield* fs.readDirectory(path.join(home, "verify-tmp"));
         if (activeTemp === undefined) return assert.fail("gate has no private temp directory");
         const publicTemp = yield* fs.makeTempDirectoryScoped({ directory: "/tmp" });

@@ -40,6 +40,8 @@ const project: WireOrchestrationProjectShell = {
       name: "test",
       command: "vp test run --maxWorkers=4",
       timeoutMs: 120_000,
+      requireBefore: ["pr_merge"],
+      autoRunOn: ["pre_pr"],
       definitionHash: HASH_CHANGED,
       approvalStatus: "differs",
     },
@@ -131,6 +133,8 @@ describe("VerifyGatesSection operator consent", () => {
     const changes = proposal("test").querySelector('[aria-label="Changes to test"]')!;
     expect(changes.textContent).toContain("command: vp test run -> vp test run --maxWorkers=4");
     expect(changes.textContent).toContain("timeoutMs: 60000 -> 120000");
+    expect(changes.textContent).toContain("requireBefore: None -> pr_merge");
+    expect(changes.textContent).toContain("autoRunOn: None -> pre_pr");
     expect(changes.textContent).toContain(HASH_OLD);
   });
 
@@ -166,6 +170,8 @@ describe("VerifyGatesSection operator consent", () => {
         name: "test",
         command: "vp test run --maxWorkers=4",
         timeoutMs: 120_000,
+        requireBefore: ["pr_merge"],
+        autoRunOn: ["pre_pr"],
         definitionHash: HASH_CHANGED,
         approvedAt: NOW,
       },
@@ -199,11 +205,13 @@ describe("VerifyGatesSection operator consent", () => {
     act(() => {
       setValue("verify-gate-name", "check");
       setValue("verify-gate-command", "vp run check:changed");
+      form.querySelector<HTMLInputElement>("#verify-gate-pr_create")!.click();
+      form.querySelector<HTMLInputElement>("#verify-gate-pre-pr")!.click();
     });
     await vi.waitFor(async () => {
       await act(async () => {});
       expect(form.textContent).toContain(
-        "9a0d90d8f0b15db6f8125a8cda5186155ce9eb62ec26a96ecb96cf4524cc340e",
+        "6c58c906953134ca9c3689fb89a2fccf1f478076188040c0eeb857695afdb001",
       );
     });
     expect(updateSettings).not.toHaveBeenCalled();
@@ -220,7 +228,9 @@ describe("VerifyGatesSection operator consent", () => {
         timeoutMs: 60_000,
         isolatedCheckout: false,
         maxConsecutiveFailures: 3,
-        definitionHash: "9a0d90d8f0b15db6f8125a8cda5186155ce9eb62ec26a96ecb96cf4524cc340e",
+        requireBefore: ["pr_create"],
+        autoRunOn: ["pre_pr"],
+        definitionHash: "6c58c906953134ca9c3689fb89a2fccf1f478076188040c0eeb857695afdb001",
         approvedAt: NOW,
       },
       approvedTest,

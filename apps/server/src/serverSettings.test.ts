@@ -15,6 +15,7 @@ import {
   ServerSettingsPatch,
   type SettingsSecretValue,
 } from "@hobotnica/contracts";
+import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
 import { createModelSelection } from "@hobotnica/shared/model";
 import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -525,6 +526,84 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         });
         assert.isTrue(Object.hasOwn(created.providerInstances, prototypeNamedId));
       }
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("protects a concurrently approved gate from a non-owner project reset", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const projectId = ProjectId.make("verify-policy");
+      const definition = {
+        name: "ci",
+        command: "true",
+        requireBefore: ["pr_merge"],
+        autoRunOn: ["pre_pr"],
+      } as const;
+      const gate = {
+        ...definition,
+        definitionHash: verifyGateDefinitionHash(definition),
+        approvedAt: "2026-11-29T00:00:00.000Z",
+      };
+      const legacy = {
+        name: "check",
+        command: "vp run check:changed",
+        requireBefore: [],
+        autoRunOn: [],
+        definitionHash: "9a0d90d8f0b15db6f8125a8cda5186155ce9eb62ec26a96ecb96cf4524cc340e",
+        approvedAt: gate.approvedAt,
+      };
+      const ownerPatch = {
+        projectSettingsOverrides: { [projectId]: { verifyGates: [gate, legacy] } },
+      };
+      const resetPatch = { projectSettingsOverrides: { [projectId]: null } };
+      const invalid = yield* decodeServerSettingsPatch({
+        projectSettingsOverrides: {
+          [projectId]: { verifyGates: [{ ...gate, autoRunOn: ["pre_pr", "pre_pr"] }] },
+        },
+      }).pipe(Effect.flip);
+      assert.equal(invalid._tag, "SchemaError");
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const snapshot = yield* settings
+        .withSettingsSnapshot(() =>
+          Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        )
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(entered);
+      const owner = yield* settings
+        .updateSettings(ownerPatch, true)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const nonOwner = yield* settings
+        .updateSettings(resetPatch, false)
+        .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(snapshot);
+      yield* Fiber.join(owner);
+      assert.equal((yield* Fiber.join(nonOwner)).operation, "approve-verify-gates");
+      const instanceId = ProviderInstanceId.make("verification-denied");
+      const rejected = yield* settings
+        .updateProviderInstance(
+          {
+            operation: "create",
+            instanceId,
+            instance: { driver: ProviderDriverKind.make("codex") },
+          },
+          resetPatch,
+          false,
+        )
+        .pipe(Effect.flip);
+      assert.equal(rejected.operation, "approve-verify-gates");
+      assert.isUndefined((yield* settings.getSettings).providerInstances[instanceId]);
+      const updated = yield* settings.updateSettings(
+        {
+          projectSettingsOverrides: { [projectId]: { defaultRuntimeMode: "auto" } },
+        },
+        false,
+      );
+      assert.deepEqual(updated.projectSettingsOverrides[projectId], {
+        verifyGates: [gate, legacy],
+        defaultRuntimeMode: "auto",
+      });
     }).pipe(Effect.provide(layerServerSettings())),
   );
 

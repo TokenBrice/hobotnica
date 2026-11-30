@@ -177,6 +177,38 @@ const validateVerifyGateApprovals = Effect.fn("ServerSettings.validateVerifyGate
   },
 );
 
+const approvedVerification = (settings: ServerSettings) =>
+  Object.entries(settings.projectSettingsOverrides)
+    .flatMap(([projectId, entry]) =>
+      (entry.verifyGates ?? []).map((gate) =>
+        JSON.stringify([
+          projectId,
+          gate.name,
+          gate.approvedAt,
+          gate.definitionHash,
+          verifyGateDefinitionHash(gate),
+        ]),
+      ),
+    )
+    .sort();
+
+const guardVerifyGateApprovals = Effect.fn("ServerSettings.guardVerifyGateApprovals")(function* (
+  current: ServerSettings,
+  next: ServerSettings,
+  settingsPath: string,
+  localOwner: boolean,
+) {
+  if (localOwner) return;
+  const before = approvedVerification(current);
+  const after = approvedVerification(next);
+  if (
+    before.length !== after.length ||
+    before.some((approval, index) => approval !== after[index])
+  ) {
+    return yield* new ServerSettingsError({ operation: "approve-verify-gates", settingsPath });
+  }
+});
+
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
@@ -329,6 +361,7 @@ export class ServerSettingsService extends Context.Service<
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
+      localOwner?: boolean,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly mutateSettings: (
@@ -338,6 +371,7 @@ export class ServerSettingsService extends Context.Service<
     readonly updateProviderInstance: (
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
+      localOwner?: boolean,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly withSettingsSnapshot: <A, E, R>(
@@ -377,12 +411,19 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
 
   const updateTestSettings = (
+    localOwner: boolean,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Ref.get(currentSettingsRef).pipe(
-        Effect.flatMap(update),
-        Effect.flatMap(normalizeServerSettings),
+        Effect.flatMap((current) =>
+          update(current).pipe(
+            Effect.flatMap(normalizeServerSettings),
+            Effect.tap((next) =>
+              guardVerifyGateApprovals(current, next, "test settings", localOwner),
+            ),
+          ),
+        ),
         Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
         Effect.map(resolveTextGenerationProvider),
       ),
@@ -394,8 +435,8 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     ready: Effect.void,
     getSettings,
     getSourceControlSettings: getSettings,
-    updateSettings: (patch) =>
-      updateTestSettings((currentSettings) =>
+    updateSettings: (patch, localOwner = true) =>
+      updateTestSettings(localOwner, (currentSettings) =>
         validateVerifyGateApprovals(patch, "test settings").pipe(
           Effect.as(applyServerSettingsPatch(currentSettings, patch)),
         ),
@@ -412,8 +453,8 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           return true;
         }),
       ),
-    updateProviderInstance: (mutation, patch = {}) =>
-      updateTestSettings((currentSettings) =>
+    updateProviderInstance: (mutation, patch = {}, localOwner = true) =>
+      updateTestSettings(localOwner, (currentSettings) =>
         Effect.gen(function* () {
           yield* validateVerifyGateApprovals(patch, "test settings");
           yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
@@ -1211,6 +1252,7 @@ const make = Effect.gen(function* () {
       current: ServerSettings,
       patch: ServerSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    localOwner = true,
   ): Effect.Effect<{ settings: ServerSettings; changed: boolean }, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1236,6 +1278,7 @@ const make = Effect.gen(function* () {
           withEchoedSecretReferences(current, yield* update(current, patch)),
         );
         const normalizedUpdated = yield* normalizeServerSettings(updated);
+        yield* guardVerifyGateApprovals(current, normalizedUpdated, settingsPath, localOwner);
         const persisted = yield* persistSettingsSecrets(
           current,
           withoutRemovedSecretProviderReferences(current, normalizedUpdated),
@@ -1417,18 +1460,23 @@ const make = Effect.gen(function* () {
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings(),
     getSourceControlSettings: getMaterializedSettings(true),
-    updateSettings: (patch) =>
-      updateAndPersistSettings(patch, applyPatch).pipe(Effect.map(({ settings }) => settings)),
+    updateSettings: (patch, localOwner = true) =>
+      updateAndPersistSettings(patch, applyPatch, localOwner).pipe(
+        Effect.map(({ settings }) => settings),
+      ),
     mutateSettings: (choosePatch) =>
       updateAndPersistSettings(choosePatch, applyPatch).pipe(Effect.map(({ changed }) => changed)),
-    updateProviderInstance: (mutation, patch = {}) =>
-      updateAndPersistSettings(patch, (current) =>
-        Effect.gen(function* () {
-          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
-          yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-          const patched = applyServerSettingsPatch(current, patch);
-          return applyProviderInstanceMutation(patched, mutation);
-        }),
+    updateProviderInstance: (mutation, patch = {}, localOwner = true) =>
+      updateAndPersistSettings(
+        patch,
+        (current) =>
+          Effect.gen(function* () {
+            yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+            yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+            const patched = applyServerSettingsPatch(current, patch);
+            return applyProviderInstanceMutation(patched, mutation);
+          }),
+        localOwner,
       ).pipe(Effect.map(({ settings }) => settings)),
     withSettingsSnapshot,
     get streamChanges() {

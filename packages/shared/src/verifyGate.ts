@@ -18,6 +18,10 @@ export const verifyGateDefinitionHash = (gate: VerifyGateDefinition): string =>
           isolatedCheckout: gate.isolatedCheckout ?? false,
           maxConsecutiveFailures:
             gate.maxConsecutiveFailures ?? VerifyGateDefaultMaxConsecutiveFailures,
+          ...(gate.requireBefore?.length
+            ? { requireBefore: [...new Set(gate.requireBefore)].sort() }
+            : {}),
+          ...(gate.autoRunOn?.length ? { autoRunOn: [...new Set(gate.autoRunOn)].sort() } : {}),
         }),
       ),
     ),

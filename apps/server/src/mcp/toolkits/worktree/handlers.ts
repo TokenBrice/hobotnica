@@ -1,7 +1,7 @@
 import { OrchestratorMcpFailure } from "@hobotnica/contracts";
 import * as Option from "effect/Option";
 import * as Project from "../../../project/ProjectService.ts";
-import { readThread, unavailable, type Caller } from "../../threadAccess.ts";
+import { readCaller, readThread, unavailable, type Caller } from "../../threadAccess.ts";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -32,6 +32,17 @@ const verifyAuthority = Effect.fn("mcp.verifyGateAuthority")(function* ({
 });
 
 const handlers = {
+  hobotnica_verify_gate_list: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { caller } = yield* readCaller();
+      if (caller === undefined) return yield* unavailable();
+      const service = yield* VerificationOracleService;
+      return yield* service.list(
+        caller,
+        McpToolAccess.checkEnvironmentWrite().pipe(Effect.flatMap(verifyAuthority)),
+      );
+    }),
+  ),
   hobotnica_verify_gate: McpToolAccess.writesEnvironment(({ gate }, check) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;

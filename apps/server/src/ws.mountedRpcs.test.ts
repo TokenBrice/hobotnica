@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
+import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as SecretResolver from "@hobotnica/secret-provider-core/server/SecretResolver";
 import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
@@ -12,6 +13,7 @@ import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   PublicOrchestrationV2Command,
@@ -850,8 +852,21 @@ describe("server.refreshProviders", () => {
         const reconciledMaps: Array<Readonly<Record<string, unknown>>> = [];
         let reconcileCompleted = false;
 
+        const projectId = ProjectId.make("verify-project");
+        const gate = { name: "ci", command: "true" };
         const services = makeUnusedWsServices({
           serverSettings: ServerSettings.layerTest({
+            projectSettingsOverrides: {
+              [projectId]: {
+                verifyGates: [
+                  {
+                    ...gate,
+                    definitionHash: verifyGateDefinitionHash(gate),
+                    approvedAt: "2026-11-29T00:00:00.000Z",
+                  },
+                ],
+              },
+            },
             providerInstances: {
               [antigravityId]: {
                 driver: ProviderDriverKind.make("antigravity"),
@@ -897,6 +912,35 @@ describe("server.refreshProviders", () => {
             ).pipe(Layer.provide(services)),
           ),
         );
+
+        const reset = { projectSettingsOverrides: { [projectId]: null } };
+        for (const [id, payload] of [
+          ["reset-project", { patch: reset }],
+          [
+            "reset-with-provider",
+            {
+              patch: reset,
+              providerInstanceMutation: {
+                operation: "upsert",
+                instanceId: antigravityId,
+                instance: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+              },
+            },
+          ],
+        ] as const) {
+          yield* server.write(0, {
+            _tag: "Request",
+            id: RpcMessage.RequestId(id),
+            tag: WS_METHODS.serverUpdateSettings,
+            payload,
+            headers: Headers.empty,
+          });
+          expect(Exit.findErrorOption(yield* Queue.take(exits))).toMatchObject({
+            _tag: "Some",
+            value: { _tag: "ServerSettingsError", operation: "approve-verify-gates" },
+          });
+          expect(reconciledMaps).toHaveLength(0);
+        }
 
         // Non-provider settings patch does not invoke reconcile.
         yield* server.write(0, {

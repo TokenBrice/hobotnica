@@ -8,7 +8,8 @@ import {
   EnvironmentId,
   type Project,
   type OrchestrationV2ThreadShell,
-  type VerifyGateResult,
+  type VerifyGateToolResult,
+  TurnItemId,
   type ProviderInteractionMode,
   ProviderInstanceId,
   type RuntimeMode,
@@ -335,7 +336,8 @@ it.effect.each(verificationCallers)(
       });
       const runId = caller.activeRunId;
       if (runId === null) return assert.fail("expected a live caller");
-      const result: VerifyGateResult = {
+      const result: typeof VerifyGateToolResult.Type = {
+        receipt: { threadId, itemId: TurnItemId.make("verify-gate:mock") },
         gate: "check",
         definitionHash: "e".repeat(64),
         passed: true,

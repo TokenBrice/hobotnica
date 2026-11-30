@@ -63,7 +63,6 @@ import {
   ProviderSetupError,
   type ServerConfig as ClientServerConfig,
   ServerDrainError,
-  ServerSettingsError,
   VerifyGateError,
   type ServerConfigStreamEvent,
   type ServerProvider,
@@ -2005,19 +2004,9 @@ export const layerWsRpc = (
         [WS_METHODS.serverUpdateSettings]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({ patch, providerInstanceMutation }) {
-            if (
-              !localOwner &&
-              Object.values(patch.projectSettingsOverrides ?? {}).some(
-                (entry) => entry !== null && Object.hasOwn(entry, "verifyGates"),
-              )
-            )
-              return yield* new ServerSettingsError({
-                operation: "approve-verify-gates",
-                settingsPath: config.settingsPath,
-              });
             const settings = yield* providerInstanceMutation === undefined
-              ? serverSettings.updateSettings(patch)
-              : serverSettings.updateProviderInstance(providerInstanceMutation, patch);
+              ? serverSettings.updateSettings(patch, localOwner)
+              : serverSettings.updateProviderInstance(providerInstanceMutation, patch, localOwner);
             if (
               providerInstanceMutator !== undefined &&
               (providerInstanceMutation !== undefined ||

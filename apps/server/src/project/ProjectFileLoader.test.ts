@@ -58,6 +58,32 @@ it.layer(layerTest)("ProjectFileLoader", (it) => {
       }),
     );
 
+    it.effect("loads verification policy proposals from hobotnica.json", () =>
+      Effect.gen(function* () {
+        const loader = yield* ProjectFileLoader.ProjectFileLoader;
+        const cwd = yield* makeTempDir;
+        const content =
+          '{"verifyGates":[{"name":"ci","command":"true","requireBefore":["pr_create","pr_merge"],"autoRunOn":["pre_pr"]}]}';
+        yield* writeProjectFile(cwd, "t3.json", content);
+        expect(yield* loader.load(cwd)).toEqual(Option.some({}));
+        yield* writeProjectFile(cwd, "hobotnica.json", content);
+        expect(yield* loader.load(cwd)).toEqual(
+          Option.some({
+            verifyGates: [
+              {
+                name: "ci",
+                command: "true",
+                requireBefore: ["pr_create", "pr_merge"],
+                autoRunOn: ["pre_pr"],
+              },
+            ],
+          }),
+        );
+        yield* writeProjectFile(cwd, "hobotnica.json", content.replace("pr_merge", "pr_create"));
+        expect(yield* loader.load(cwd)).toEqual(Option.none());
+      }),
+    );
+
     it("uses the actual project filename in ProjectFileLoadError.message", () => {
       const error = new ProjectFileLoader.ProjectFileLoadError({
         operation: "decode",
