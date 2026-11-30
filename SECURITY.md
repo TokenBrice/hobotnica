@@ -13,7 +13,7 @@ It is **not a sandbox**: it intentionally launches coding agents (Claude Code, C
 - preventing unauthenticated or cross-origin callers on the machine or browser from obtaining a session,
 - enforcing credential, scope, runtime-mode, and subagent boundaries on HTTP, WebSocket, and `/mcp` endpoints,
 - preventing untrusted agent/Markdown/HTML output from executing scripts or loading remote images in the cockpit origin,
-- keeping the native Linux/Wayland Tauri v2 desktop shell (`hobotnica-desktop`) confined to the configured loopback scheme/port (allowing loopback host aliases `127.0.0.1`, `localhost`, and `[::1]` plus local fallback pages, with popup windows denied) with isolated `0700` WebKitGTK storage (`<HOBOTNICA_HOME>/desktop-webview`), `withGlobalTauri: false` (zero JS->Rust IPC), and an `http`/`https`/`mailto`-only `xdg-open` allowlist gated on main-frame user gestures,
+- keeping the native Linux/Wayland Tauri v2 desktop shell (`hobotnica-desktop`) confined to the configured loopback scheme/port (allowing loopback host aliases `127.0.0.1`, `localhost`, and `[::1]` plus local fallback pages, with popup windows denied) with isolated `0700` WebKitGTK storage (`<HOBOTNICA_HOME>/desktop-webview`), `withGlobalTauri: false`, no IPC permissions for the fallback page, and an `http`/`https`/`mailto`-only `xdg-open` allowlist gated on main-frame user gestures,
 - keeping local secrets, signed assets, and bridge tokens confined, and
 - maintaining hard isolation from stock `~/.t3` and zero unrequested outbound calls.
 

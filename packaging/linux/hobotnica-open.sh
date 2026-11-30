@@ -137,14 +137,13 @@ detect_browser() {
 
 mint_launch_url() {
   local minted=""
-  resolve_node_and_cli_bins
+  local -a cli_args=(open --print --base-dir "$HOBOTNICA_HOME")
+  if [[ -n "$DEV_URL" ]]; then cli_args+=(--dev-url "$DEV_URL"); fi
 
   if [[ -n "$RESOLVED_NODE_BIN" && -x "$RESOLVED_NODE_BIN" && -n "$RESOLVED_CLI_BIN" && -f "$RESOLVED_CLI_BIN" ]]; then
-    minted="$("$RESOLVED_NODE_BIN" "$RESOLVED_CLI_BIN" open --print --base-dir "$HOBOTNICA_HOME" 2>/dev/null | tail -n 1 || true)"
+    minted="$("$RESOLVED_NODE_BIN" "$RESOLVED_CLI_BIN" "${cli_args[@]}" 2>/dev/null | tail -n 1 || true)"
   elif command -v hobotnica >/dev/null 2>&1; then
-    local -a cli_thread_args=()
-    if [[ -z "$RESOLVED_NODE_BIN" ]]; then cli_thread_args=("${THREAD_ARGS[@]}"); fi
-    minted="$(hobotnica open --print --base-dir "$HOBOTNICA_HOME" "${cli_thread_args[@]}" 2>/dev/null | tail -n 1 || true)"
+    minted="$(hobotnica "${cli_args[@]}" 2>/dev/null | tail -n 1 || true)"
   fi
 
   if [[ "$minted" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):([0-9]+)([/?#].*)?$ ]]; then
@@ -157,34 +156,19 @@ mint_launch_url() {
   fi
 }
 
-THREAD_ID=""
+TARGET_KIND=""
+TARGET_VALUE=""
+DEV_URL=""
 NEEDS_YOU=0
 if [[ "${1:-}" == --desktop-entry || "${1:-}" == hobotnica://* ]]; then
   if [[ "$1" == --desktop-entry ]]; then shift; fi
   if (($# > 0)); then
-    resolve_node_and_cli_bins
-    if [[ -z "$RESOLVED_NODE_BIN" ]]; then
-      printf 'Error: Node.js is required to open a Hobotnica URI.\n' >&2
-      exit 1
-    fi
-    if (($# != 1)) || ! THREAD_ID="$("$RESOLVED_NODE_BIN" --input-type=module - "$1" <<'JS'
-const uri = process.argv[2];
-const prefix = "hobotnica://thread/";
-try {
-  if (!uri.startsWith(prefix)) process.exit(1);
-  const segment = uri.slice(prefix.length);
-  if (segment.length > 6144 || /[^A-Za-z0-9._~!$&'()*+,;=:@%\-]/u.test(segment)) process.exit(1);
-  const id = decodeURIComponent(segment);
-  if (!id.trim() || [...id].length > 512 || /\p{Cc}/u.test(id)) process.exit(1);
-  process.stdout.write(id);
-} catch {
-  process.exit(1);
-}
-JS
-)"; then
+    if (($# != 1)) || [[ "$1" != hobotnica://thread/* ]]; then
       printf 'Error: invalid Hobotnica thread URI.\n' >&2
       exit 1
     fi
+    TARGET_KIND=uri
+    TARGET_VALUE="$1"
     shift
   fi
 fi
@@ -192,14 +176,27 @@ PASSTHROUGH=()
 while (($#)); do
   case "$1" in
     --thread)
-      if [[ -z "${2:-}" || "$2" == --* ]]; then
-        printf 'Error: --thread requires a thread ID.\n' >&2
+      if [[ -n "$TARGET_KIND" || -z "${2:-}" || "$2" == -* || "$2" == hobotnica://* ]]; then
+        printf 'Error: --thread requires a single valid thread ID.\n' >&2
         exit 1
       fi
-      THREAD_ID="$2"
+      TARGET_KIND=thread
+      TARGET_VALUE="$2"
+      shift
+      ;;
+    --dev-url)
+      if [[ -z "${2:-}" || "$2" == -* || "$2" == hobotnica://* ]]; then
+        printf 'Error: --dev-url requires a development server URL.\n' >&2
+        exit 1
+      fi
+      DEV_URL="$2"
       shift
       ;;
     --needs-you) NEEDS_YOU=1 ;;
+    --desktop-entry|*hobotnica://*)
+      printf 'Error: invalid Hobotnica thread URI placement.\n' >&2
+      exit 1
+      ;;
     *) PASSTHROUGH+=("$1") ;;
   esac
   shift
@@ -223,16 +220,29 @@ if ! [[ "$HOBOTNICA_PORT" =~ ^[1-9][0-9]*$ ]] || ((10#$HOBOTNICA_PORT < 1 || 10#
   exit 1
 fi
 
-if [[ "$NEEDS_YOU" == 1 && -z "$THREAD_ID" && "${XDG_RUNTIME_DIR:-}" == /* ]]; then
+resolve_node_and_cli_bins
+if [[ "$NEEDS_YOU" == 1 && -z "$TARGET_KIND" && "${XDG_RUNTIME_DIR:-}" == /* ]]; then
   reject_stock_t3_path XDG_RUNTIME_DIR "$XDG_RUNTIME_DIR" "$(resolve_canonical_path "$XDG_RUNTIME_DIR")"
-  resolve_node_and_cli_bins
-  if [[ -n "$RESOLVED_NODE_BIN" ]]; then
-    THREAD_ID="$("$RESOLVED_NODE_BIN" --input-type=module - "$CANONICAL_HOME" "$XDG_RUNTIME_DIR" "$HOBOTNICA_PORT" "${HOBOTNICA_URL:-}" <<'JS' || true
+  if [[ -n "$RESOLVED_NODE_BIN" ]]; then TARGET_KIND=needs-you; fi
+fi
+
+THREAD_ID=""
+if [[ -n "$TARGET_KIND" ]]; then
+  if [[ -z "$RESOLVED_NODE_BIN" ]]; then
+    printf 'Error: Node.js is required to open a Hobotnica thread.\n' >&2
+    exit 1
+  fi
+  if ! THREAD_ID="$("$RESOLVED_NODE_BIN" --input-type=module - "$TARGET_KIND" "$TARGET_VALUE" "$CANONICAL_HOME" "${XDG_RUNTIME_DIR:-}" "$HOBOTNICA_PORT" "${HOBOTNICA_URL:-$DEV_URL}" <<'JS'
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
-const [home, runtime, port, configuredUrl] = process.argv.slice(2);
+const [kind, value, home, runtime, port, configuredUrl] = process.argv.slice(2);
+function validThreadId(id) {
+  return typeof id === "string" && !id.startsWith("-") &&
+    /\P{White_Space}/u.test(id) && [...id].length <= 512 && !/\p{Cc}/u.test(id);
+}
+
 const uid = process.geteuid();
 const directory = join(runtime, "hobotnica");
 function readPrivateJson(path) {
@@ -247,10 +257,10 @@ function readPrivateJson(path) {
     closeSync(fd);
   }
 }
-try {
+function readNeedsYouThread() {
   for (const path of [runtime, directory]) {
     const stat = lstatSync(path);
-    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o777) !== 0o700) process.exit(0);
+    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o777) !== 0o700) return;
   }
   const origin = configuredUrl ? new URL(configuredUrl).origin : null;
   for (const kind of ["userdata", "dev"]) {
@@ -262,17 +272,33 @@ try {
                              : record.devUrl || String(record.port) !== port)) continue;
       const id = createHash("sha256").update(state).digest("hex").slice(0, 24);
       const status = readPrivateJson(join(directory, `status-${id}.json`));
-      const thread = status?.needsYouThreadId;
-      if (status?.version === 1 && status.instanceId === id &&
-          typeof thread === "string" && thread.trim() && [...thread].length <= 512 && !/\p{Cc}/u.test(thread)) {
-        process.stdout.write(thread);
-      }
-      break;
+      return status?.version === 1 && status.instanceId === id ? status.needsYouThreadId : undefined;
     } catch {}
   }
-} catch {}
+}
+
+try {
+  let id = value;
+  if (kind === "uri") {
+    const segment = value.slice("hobotnica://thread/".length);
+    if (segment.length > 6144 || /[^A-Za-z0-9._~!$&'()*+,;=:@%\-]/u.test(segment)) process.exit(1);
+    id = decodeURIComponent(segment);
+  } else if (kind === "needs-you") {
+    id = readNeedsYouThread();
+  }
+  if (validThreadId(id)) process.stdout.write(id);
+  else if (kind !== "needs-you") process.exit(1);
+} catch {
+  if (kind !== "needs-you") process.exit(1);
+}
 JS
-)"
+)"; then
+    if [[ "$TARGET_KIND" == uri ]]; then
+      printf 'Error: invalid Hobotnica thread URI.\n' >&2
+    else
+      printf 'Error: invalid Hobotnica thread ID.\n' >&2
+    fi
+    exit 1
   fi
 fi
 THREAD_ARGS=()
@@ -303,7 +329,6 @@ case "$HOBOTNICA_LAUNCHER" in
 esac
 
 if [[ -n "$DESKTOP_BIN" ]]; then
-  resolve_node_and_cli_bins
   export HOBOTNICA_HOME HOBOTNICA_HOST HOBOTNICA_PORT
   if [[ -n "$RESOLVED_NODE_BIN" && -x "$RESOLVED_NODE_BIN" ]]; then
     export HOBOTNICA_NODE_BIN="$RESOLVED_NODE_BIN"

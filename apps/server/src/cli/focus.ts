@@ -153,11 +153,13 @@ export const makeFocusCommand = (name: "focus" | "open") =>
 
         const launcher = yield* findLocalCockpitLauncher();
         if (launcher !== null) {
+          const runtimeDevUrl = runtime.value.devUrl ? new URL(runtime.value.devUrl) : undefined;
           yield* launchLocalCockpitThread(
             launcher,
             threadId,
             config.baseDir,
-            new URL(runtime.value.devUrl ?? runtime.value.origin),
+            runtimeDevUrl ?? new URL(runtime.value.origin),
+            runtimeDevUrl,
           );
           return;
         }

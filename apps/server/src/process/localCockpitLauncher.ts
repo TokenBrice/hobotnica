@@ -24,11 +24,14 @@ export const launchLocalCockpitThread = Effect.fn("LocalCockpitLauncher.launchTh
   threadId: string,
   baseDir: string,
   origin: URL,
+  devUrl?: URL,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const args = ["--thread", threadId];
+  if (devUrl) args.push("--dev-url", devUrl.href);
   yield* spawner
     .spawn(
-      ChildProcess.make(launcher, ["--thread", threadId], {
+      ChildProcess.make(launcher, args, {
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",

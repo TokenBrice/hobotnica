@@ -243,13 +243,33 @@ struct LaunchRecovery {
 }
 
 fn thread_argument(mut args: impl Iterator<Item = String>) -> Option<String> {
-    match args
-        .find(|arg| matches!(arg.as_str(), "--thread" | "--desktop-entry"))?
-        .as_str()
-    {
-        "--thread" => args.next().filter(|id| config::valid_thread_id(id)),
-        _ => config::thread_from_uri(&args.next()?),
+    let first = args.next()?;
+    if first == "--desktop-entry" || first.starts_with("hobotnica://") {
+        let uri = if first == "--desktop-entry" {
+            args.next()?
+        } else {
+            first
+        };
+        return if args.next().is_none() {
+            config::thread_from_uri(&uri)
+        } else {
+            None
+        };
     }
+    let mut args = std::iter::once(first).chain(args);
+    let mut thread = None;
+    while let Some(arg) = args.next() {
+        if arg == "--desktop-entry" || arg.contains("hobotnica://") {
+            return None;
+        }
+        if arg == "--thread" {
+            if thread.is_some() {
+                return None;
+            }
+            thread = Some(args.next().filter(|id| config::valid_thread_id(id))?);
+        }
+    }
+    thread
 }
 
 fn show_window(window: &tauri::WebviewWindow) {
@@ -303,7 +323,26 @@ fn discard_resume_nonce(config: &mut DesktopConfig, argument: Option<&std::ffi::
 
 impl LaunchRecovery {
     fn is_on_server(&self, current: Option<&Url>) -> bool {
-        current.is_some_and(|url| config::is_same_server_origin(url, &self.config.base_url, false))
+        current.is_some_and(|url| {
+            config::is_same_server_origin(
+                url,
+                &self.config.base_url,
+                self.config.allow_non_loopback,
+            )
+        })
+    }
+
+    fn warm_thread_target(&self, current: Url, thread: &str) -> Option<Url> {
+        (self.is_on_server(Some(&current))
+            && self.verified_origin.lock().unwrap().as_ref() == Some(&current.origin())
+            && config::launch_nonce(&current).is_none())
+        .then(|| with_thread_fragment(current, thread, false))
+    }
+
+    fn should_try_launch(&self, current: Option<&Url>, recovering: bool, monitor: bool) -> bool {
+        recovering
+            || (monitor || self.pending_thread.lock().unwrap().is_some())
+                && self.is_on_server(current)
     }
 
     fn try_launch(self: &Arc<Self>, window: &tauri::WebviewWindow, manual: bool) {
@@ -311,7 +350,7 @@ impl LaunchRecovery {
         let recovering = needs_launch(current.as_ref(), manual);
         let local = is_loopback_host(&self.config.base_url);
         let monitor = monitors_server_restart(&self.config.base_url);
-        if !(recovering || monitor && self.is_on_server(current.as_ref()))
+        if !self.should_try_launch(current.as_ref(), recovering, monitor)
             || self.pending.swap(true, Ordering::AcqRel)
         {
             return;
@@ -324,7 +363,9 @@ impl LaunchRecovery {
             let runtime = monitor.then(|| recovery.config.server_runtime()).flatten();
             let boot = runtime.as_ref().map(config::LocalRuntime::boot);
             let mut server = recovery.server.lock().unwrap();
-            let ready = if local || https {
+            let ready = if !recovering && !monitor {
+                true
+            } else if local || https {
                 server.probe(https, recovering || manual, boot.as_ref(), || {
                     recovery
                         .config
@@ -354,11 +395,9 @@ impl LaunchRecovery {
                             if let (Some(thread), Ok(current)) =
                                 (pending.as_ref(), main_window.url())
                             {
-                                if main_recovery.verified_origin.lock().unwrap().as_ref()
-                                    == Some(&current.origin())
-                                    && config::launch_nonce(&current).is_none()
+                                if let Some(target) =
+                                    main_recovery.warm_thread_target(current, thread)
                                 {
-                                    let target = with_thread_fragment(current, thread, false);
                                     if main_window.navigate(target).is_ok() {
                                         pending.take();
                                     }
@@ -1098,6 +1137,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desktop_capability_grants_no_js_ipc_permissions() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        assert_eq!(capability["permissions"], serde_json::json!([]));
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["app"]["withGlobalTauri"], false);
+    }
+
+    #[test]
     fn cold_and_warm_thread_launches_encode_the_same_id() {
         let id = "delegate:parent%3Achild + detail";
         assert_eq!(
@@ -1142,7 +1191,7 @@ mod tests {
     fn rejects_malformed_thread_uris_before_decoding_an_id() {
         for segment in [
             "", "a/b", "a?b", "a#b", "a b", "a\n", "a%", "%z0", "%FF", "%00", "a%0A", "a%C2%85",
-            "%20",
+            "%20", "-id", "%2Did",
         ] {
             assert_eq!(
                 config::thread_from_uri(&format!("hobotnica://thread/{segment}")),
@@ -1165,6 +1214,28 @@ mod tests {
             config::thread_from_uri("hobotnica://thread/a%2Fb%3Fc%23d%2B"),
             Some("a/b?c#d+".into())
         );
+    }
+
+    #[test]
+    fn rejects_invalid_direct_ids_and_misplaced_uris() {
+        let parse = |args: &[&str]| thread_argument(args.iter().map(|arg| (*arg).to_owned()));
+        for id in [
+            "",
+            " ",
+            "-id",
+            "id\n",
+            "a\0b",
+            "a\u{85}b",
+            &"🦑".repeat(513),
+        ] {
+            assert_eq!(parse(&["--thread", id]), None, "{id:?}");
+        }
+        let uri = "hobotnica://thread/demo%2B";
+        assert_eq!(parse(&[uri]).as_deref(), Some("demo+"));
+        assert_eq!(parse(&["--flag", uri]), None);
+        assert_eq!(parse(&["--thread", "demo", uri]), None);
+        assert_eq!(parse(&["--flag", "--desktop-entry", uri]), None);
+        assert_eq!(parse(&["--desktop-entry", uri, "--flag"]), None);
     }
 
     #[test]
@@ -1238,6 +1309,50 @@ mod tests {
 
         fn test_dir() -> PathBuf {
             glib::mkdtemp(std::env::temp_dir().join("hobotnica-desktop-XXXXXX")).unwrap()
+        }
+
+        #[test]
+        fn warm_thread_navigation_requires_the_allowed_and_verified_origin() {
+            let home = test_dir();
+            let current = Url::parse("http://cockpit.invalid:3873/?tab=active").unwrap();
+            let env = EnvSnapshot {
+                home: Some(home.as_os_str().to_owned()),
+                hobotnica_url: Some(current.to_string()),
+                allow_non_loopback: Some("1".into()),
+                ..EnvSnapshot::default()
+            };
+            let mut recovery = LaunchRecovery {
+                config: DesktopConfig::from_snapshot(&env).unwrap(),
+                env,
+                initial_launch: Mutex::new(None),
+                pending_thread: Arc::new(Mutex::new(None)),
+                verified_origin: Mutex::new(None),
+                server: Mutex::new(ServerRecovery::default()),
+                pending: AtomicBool::new(false),
+                replacement: Arc::new(Mutex::new(None)),
+            };
+            let should_try = |recovery: &LaunchRecovery| {
+                recovery.should_try_launch(Some(&current), false, monitors_server_restart(&current))
+            };
+            assert!(!should_try(&recovery));
+            *recovery.pending_thread.lock().unwrap() = Some("demo".into());
+            assert!(should_try(&recovery));
+            assert!(recovery
+                .warm_thread_target(current.clone(), "demo")
+                .is_none());
+            *recovery.verified_origin.lock().unwrap() = Some(current.origin());
+            let target = recovery
+                .warm_thread_target(current.clone(), "demo")
+                .unwrap();
+            assert_eq!(target.origin(), current.origin());
+            assert_eq!(target.query(), current.query());
+            assert_eq!(target.fragment(), Some("thread=demo"));
+            let unverified = Url::parse("http://other.invalid:3873/").unwrap();
+            assert!(recovery.warm_thread_target(unverified, "demo").is_none());
+            recovery.config.allow_non_loopback = false;
+            assert!(!should_try(&recovery));
+            assert!(recovery.warm_thread_target(current, "demo").is_none());
+            fs::remove_dir_all(home).unwrap();
         }
 
         #[test]

@@ -177,7 +177,10 @@ impl WindowState {
 }
 
 pub fn valid_thread_id(id: &str) -> bool {
-    !id.trim().is_empty() && id.chars().count() <= 512 && !id.chars().any(char::is_control)
+    !id.starts_with('-')
+        && !id.trim().is_empty()
+        && id.chars().count() <= 512
+        && !id.chars().any(char::is_control)
 }
 
 pub fn thread_from_uri(uri: &str) -> Option<String> {

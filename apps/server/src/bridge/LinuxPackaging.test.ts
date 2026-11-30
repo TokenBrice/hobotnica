@@ -165,7 +165,8 @@ describe("Linux production cutover packaging", () => {
             "const baseDir = idx >= 0 ? args[idx + 1] : '';",
             `if (args[0] === 'open' && args.includes('--print') && baseDir === ${JSON.stringify(customDataHome)}) {`,
             "  const params = new URLSearchParams({ nonce: 'TESTNONCE' });",
-            "  console.log('http://127.0.0.1:3873/#' + params);",
+            "  const devUrl = args[args.indexOf('--dev-url') + 1];",
+            "  console.log((args.includes('--dev-url') ? devUrl : 'http://127.0.0.1:3873/') + '#' + params);",
             "} else {",
             "  process.exit(2);",
             "}",
@@ -279,6 +280,49 @@ describe("Linux production cutover packaging", () => {
         expect(noWaylandArgs).not.toContain("--ozone-platform=wayland");
         expect(noWaylandArgs).not.toContain("--ozone-platform=x11");
 
+        const launchChromium = (args: string[], env?: NodeJS.ProcessEnv) =>
+          NodeChildProcess.spawnSync(OPEN_SCRIPT, args, {
+            cwd: tempHome,
+            env: {
+              HOME: tempHome,
+              PATH: "/usr/bin:/bin",
+              HOBOTNICA_HOME: customDataHome,
+              HOBOTNICA_NODE_BIN: spacedNodeBin,
+              HOBOTNICA_BIN: mockBin,
+              HOBOTNICA_LAUNCHER: "chrome",
+              HOBOTNICA_BROWSER_EXECUTABLE: stubBrowser,
+              ...env,
+            },
+            encoding: "utf8",
+          });
+        const direct = launchChromium(["--thread", "demo"]);
+        expect(direct.status, direct.stderr).toBe(0);
+        expect(NodeFS.readFileSync(browserArgsLog, "utf8")).toContain(
+          "--app=http://127.0.0.1:3873/#nonce=TESTNONCE&thread=demo\n",
+        );
+        const devUrl = "http://127.0.0.1:5833/";
+        const dev = launchChromium(["--thread", "demo", "--dev-url", devUrl], {
+          HOBOTNICA_PORT: "5833",
+        });
+        expect(dev.status, dev.stderr).toBe(0);
+        const devArgs = NodeFS.readFileSync(browserArgsLog, "utf8");
+        expect(devArgs).toContain(`--app=${devUrl}#nonce=TESTNONCE&thread=demo\n`);
+        expect(devArgs).not.toContain("--dev-url");
+        for (const args of [
+          ...["", " ", "-demo", "demo\n", "a\u0085b", "🦑".repeat(513)].map((id) => [
+            "--thread",
+            id,
+          ]),
+          ["--flag", "hobotnica://thread/demo"],
+          ["--thread", "demo", "hobotnica://thread/demo"],
+          ["--thread", "hobotnica://thread/demo"],
+          ["--needs-you", "--desktop-entry", "hobotnica://thread/demo"],
+        ]) {
+          const invalid = launchChromium(args);
+          expect(invalid.status, JSON.stringify(args)).toBe(1);
+        }
+        expect(NodeFS.readFileSync(browserArgsLog, "utf8")).toBe(devArgs);
+
         const runtimeDir = NodePath.join(tempRoot, "runtime");
         const presenceDir = NodePath.join(runtimeDir, "hobotnica");
         const stateDir = NodePath.join(customDataHome, "userdata");
@@ -295,8 +339,9 @@ describe("Linux production cutover packaging", () => {
           .digest("hex")
           .slice(0, 24);
         const threadId = "delegated:child%3Aseat";
+        const statusPath = NodePath.join(presenceDir, `status-${instanceId}.json`);
         NodeFS.writeFileSync(
-          NodePath.join(presenceDir, `status-${instanceId}.json`),
+          statusPath,
           JSON.stringify({ version: 1, instanceId, needsYouThreadId: threadId }),
           { mode: 0o600 },
         );
@@ -317,6 +362,17 @@ describe("Linux production cutover packaging", () => {
         );
         expect(clickedArgs).not.toContain("--thread");
         expect(clickedArgs).not.toContain("--needs-you");
+        for (const id of ["", "-demo", "demo\n", "a\0b", "a".repeat(513)]) {
+          NodeFS.writeFileSync(
+            statusPath,
+            JSON.stringify({ version: 1, instanceId, needsYouThreadId: id }),
+          );
+          const invalid = launchChromium(["--needs-you"], { XDG_RUNTIME_DIR: runtimeDir });
+          expect(invalid.status, invalid.stderr).toBe(0);
+          expect(NodeFS.readFileSync(browserArgsLog, "utf8")).toContain(
+            "--app=http://127.0.0.1:3873/#nonce=TESTNONCE\n",
+          );
+        }
 
         const uriThreadId = `thread:delegated-task:command%3Amcp%3A${"c".repeat(150)}`;
         const uriLaunch = NodeChildProcess.spawnSync(
@@ -565,6 +621,8 @@ describe("Linux production cutover packaging", () => {
             "%00",
             "%0A",
             "%C2%85",
+            "-demo",
+            "%2Ddemo",
             "a".repeat(513),
           ].map((segment) => [`hobotnica://thread/${segment}`]),
           ["https://example.test/thread/a"],

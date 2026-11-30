@@ -190,6 +190,7 @@ describe("App topmost-layer Escape arbiter", () => {
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   const composerTextarea = () =>
@@ -212,6 +213,79 @@ describe("App topmost-layer Escape arbiter", () => {
       );
     });
   }
+
+  it("opens the latest warm thread link after auth bootstrap and shell synchronization", async () => {
+    const bootstrap = Promise.withResolvers<Response>();
+    const fetchAuth = vi.fn(() => bootstrap.promise);
+    vi.stubGlobal("fetch", fetchAuth);
+    const socket = Object.assign(new EventTarget(), {
+      readyState: 0,
+      send: vi.fn<(data: string) => void>(),
+      close: vi.fn(),
+    });
+    vi.stubGlobal("WebSocket", function () {
+      return socket;
+    });
+    useCockpitStore.setState({
+      authStatus: "unknown",
+      connectionState: "idle",
+      initialize: originalStoreState.initialize,
+      shell: createInitialShellState(),
+      activeThreadId: null,
+      activeThread: createInitialActiveThreadState(),
+    });
+    const originalUrl = window.location.href;
+    const latestId = "thread-2";
+    try {
+      window.history.replaceState(null, "", "#thread=thread-1");
+      act(() => root.render(<App />));
+      expect(fetchAuth).toHaveBeenCalledWith("/api/auth/session", expect.anything());
+      act(() => {
+        window.history.replaceState(null, "", `#thread=${latestId}`);
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      expect(window.location.hash).toBe("");
+      expect(useCockpitStore.getState().authStatus).toBe("unknown");
+
+      await act(async () => {
+        bootstrap.resolve(Response.json({ authenticated: true, mode: "local" }));
+        await useCockpitStore.getState().initialize();
+        socket.readyState = 1;
+        socket.dispatchEvent(new Event("open"));
+      });
+      expect(useCockpitStore.getState().activeThreadId).toBeNull();
+      const shellRequest = socket.send.mock.calls
+        .map(([frame]) => JSON.parse(frame))
+        .find((frame) => frame.tag === "orchestration.subscribeShell");
+      await act(async () => {
+        socket.dispatchEvent(
+          new MessageEvent("message", {
+            data: JSON.stringify({
+              _tag: "Chunk",
+              requestId: shellRequest.id,
+              values: [
+                {
+                  kind: "snapshot",
+                  snapshot: {
+                    schemaVersion: 2,
+                    snapshotSequence: 1,
+                    projects: [project],
+                    threads: [threadShell, { ...threadShell, id: latestId }],
+                    archivedThreads: [],
+                  },
+                },
+                { kind: "synchronized" },
+              ],
+            }),
+          }),
+        );
+        await vi.dynamicImportSettled();
+      });
+      expect(useCockpitStore.getState().activeThreadId).toBe(latestId);
+    } finally {
+      window.history.replaceState(null, "", originalUrl);
+    }
+  });
 
   it("preserves /clear for its own thread across composer remounts until send succeeds", async () => {
     await import("./components/StreamColumn.tsx");

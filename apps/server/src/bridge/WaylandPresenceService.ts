@@ -380,7 +380,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
         if (!actions.some((candidate) => actionKey(candidate) === actionKey(action))) return;
         const host = config.host === "::1" ? "[::1]" : "127.0.0.1";
         const origin = config.devUrl ?? new URL(`http://${host}:${config.port}`);
-        yield* launchThread(launcher, action.threadId, config.baseDir, origin);
+        yield* launchThread(launcher, action.threadId, config.baseDir, origin, config.devUrl);
       },
       (effect) => effect.pipe(Effect.ignore({ log: true })),
     );

@@ -1,6 +1,7 @@
 import { Suspense, useEffect, type ReactNode } from "react";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { consumeLaunchFragment } from "../wire/httpClient.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 
 const AuthTokenForm = retryableLazy(() =>
@@ -15,9 +16,15 @@ export function AuthGate({ children }: AuthGateProps) {
   const authStatus = useCockpitStore((state) => state.authStatus);
   const initialize = useCockpitStore((state) => state.initialize);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- starts the shared local auth bootstrap and WS connection on mount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- listens for warm launches throughout auth bootstrap and sign-in
   useEffect(() => {
+    const onHashChange = () => {
+      const { nonce, threadId } = consumeLaunchFragment();
+      if (nonce === null && threadId !== null) useCockpitStore.getState().openThreadLink(threadId);
+    };
+    window.addEventListener("hashchange", onHashChange);
     void initialize().catch(() => undefined);
+    return () => window.removeEventListener("hashchange", onHashChange);
   }, [initialize]);
 
   if (authStatus === "authenticated") {

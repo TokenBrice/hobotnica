@@ -17,7 +17,6 @@ import {
   type RefObject,
 } from "react";
 
-import { consumeLaunchFragment } from "./wire/httpClient.ts";
 import { AppStatusBanner } from "./components/AppStatusBanner.tsx";
 import { AuthGate } from "./components/AuthGate.tsx";
 import type { ComposerSubmitPayload } from "./components/Composer.tsx";
@@ -323,18 +322,12 @@ function CockpitWorkspace() {
     }, 0);
   }, []);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- synchronizes native launch fragments and document presence with the connected Cockpit
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- synchronizes document presence with the connected Cockpit
   useEffect(() => {
-    const onHashChange = () => {
-      const { nonce, threadId } = consumeLaunchFragment();
-      if (nonce === null && threadId !== null) useCockpitStore.getState().openThreadLink(threadId);
-    };
     const { markWindowPresence } = useCockpitStore.getState();
-    window.addEventListener("hashchange", onHashChange);
     window.addEventListener("focus", markWindowPresence);
     document.addEventListener("visibilitychange", markWindowPresence);
     return () => {
-      window.removeEventListener("hashchange", onHashChange);
       window.removeEventListener("focus", markWindowPresence);
       document.removeEventListener("visibilitychange", markWindowPresence);
     };
