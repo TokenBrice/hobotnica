@@ -73,6 +73,15 @@ const SERVER_MCP_TOOLKITS = [
 ] as const;
 
 describe("AgentInstructionsSmoke", () => {
+  it("advertises an optional JSON Schema on direct tasks and wave seats", () => {
+    const direct = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_task);
+    const wave = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_wave);
+    const field = { outputSchema: { type: "object", description: "JSON Schema for the result." } };
+    expect(direct.properties).toMatchObject(field);
+    expect(direct.required).not.toContain("outputSchema");
+    expect(wave.properties).toMatchObject({ tasks: { items: { properties: field } } });
+  });
+
   it("assembles Claude, Codex, and ACP instructions with Hobotnica identity and zero legacy tokens", () => {
     const { systemPrompt } = makeClaudeQueryOptions({
       modelSelection: {

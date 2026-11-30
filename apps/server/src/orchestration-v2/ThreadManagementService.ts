@@ -75,7 +75,12 @@ import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
-import { checkOutput, outputRequestProblem } from "./runOutput.ts";
+import {
+  checkOutput,
+  delegatedOutputTooLarge,
+  MAX_DELEGATED_RESULT_BYTES,
+  outputRequestProblem,
+} from "./runOutput.ts";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
 
@@ -955,6 +960,7 @@ const make = Effect.gen(function* () {
     const asked = records.runs
       .filter(
         (candidate) =>
+          candidate.delegatedTaskId === undefined &&
           candidate.outputSchema !== undefined &&
           candidate.status !== "queued" &&
           !cancelledBeforeStart(candidate),
@@ -981,6 +987,12 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         problem: checked.failure.problem,
         ...(checked.failure.cause === undefined ? {} : { cause: checked.failure.cause }),
+      });
+    }
+    if (run.delegatedTaskId !== undefined && delegatedOutputTooLarge(checked.success)) {
+      return yield* new ThreadManagementRunOutputRejectedError({
+        threadId: input.threadId,
+        problem: `The delegated result exceeds ${MAX_DELEGATED_RESULT_BYTES} UTF-8 bytes.`,
       });
     }
     yield* dispatch({
@@ -1037,6 +1049,7 @@ const make = Effect.gen(function* () {
         isTerminalRunStatus(run.status) && (yield* orchestrator.restartContinuationPending(run));
       const owesOutput =
         input.untilOutput === true &&
+        run.delegatedTaskId === undefined &&
         run.status === "completed" &&
         run.outputSchema !== undefined &&
         run.output === undefined;
@@ -1827,12 +1840,16 @@ const make = Effect.gen(function* () {
     getMessageCount: orchestrator.getMessageCount,
     getRunCount: orchestrator.getRunCount,
     getMessagesById: orchestrator.getMessagesById,
-    getTurnItem: Effect.fn("ThreadManagementService.getTurnItem")(function (input) {
-      return orchestrator
-        .getTurnItem(input)
-        .pipe(
-          Effect.map((item) => ({ item: item === null ? null : projectTurnItemForDetail(item) })),
-        );
+    getTurnItem: Effect.fn("ThreadManagementService.getTurnItem")(function* (input) {
+      const item = yield* orchestrator.getTurnItem(input);
+      if (item === null) return { item };
+      const detail = projectTurnItemForDetail(item);
+      if (item.type !== "subagent" || item.origin !== "app_owned") return { item: detail };
+      const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"], {
+        subagentIds: [item.subagentId],
+      });
+      const structuredResult = subagents.find(({ id }) => id === item.subagentId)?.structuredResult;
+      return structuredResult === undefined ? { item: detail } : { item: detail, structuredResult };
     }),
     getThreadRecords: orchestrator.getThreadRecords,
     getThreadProjection: orchestrator.getThreadProjection,

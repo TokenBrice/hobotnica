@@ -75,23 +75,21 @@ const DelegateWaveTool = Tool.make("delegate_wave", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task` to spawn, test, or delegate work in Fleet. No parent history or secrets. Keep `taskId` for `task_status`/`task_cancel`.",
+    "Start one child agent with only `task` to spawn, test, or delegate work in Fleet. No history/secrets. Keep `taskId`.",
   parameters: OrchestratorMcpDelegateTaskInput.mapFields((fields) => ({
     ...fields,
     isolation: fields.isolation.annotate({
-      description:
-        "shared (default): parent checkout. worktree: separate checkout/PR from parent commit. No uncommitted edits.",
+      description: "shared (default): parent checkout. worktree: from parent commit.",
     }),
     mode: fields.mode.annotate({
-      description:
-        "Default async. wait only for a result needed this turn; questions/approvals end wait.",
+      description: "Default async. Questions/approvals end wait.",
     }),
     timeoutMs: fields.timeoutMs.annotate({
-      description: "wait only, max 45 s. Child keeps running.",
+      description: "Wait up to 45 s. Child keeps running.",
     }),
     runtimeMode: fields.runtimeMode.annotate({
       description:
-        "Only for user-requested supervision. Narrow modes pause for approval, not read-only. Above yours fails.",
+        "User-requested supervision only. Narrow modes need approval. Above yours fails.",
     }),
   })),
   success: OrchestratorMcpDelegateTaskResult,

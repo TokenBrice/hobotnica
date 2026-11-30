@@ -1,5 +1,6 @@
 import type {
   WireDelegatedTaskPause,
+  WireDelegatedVerdict,
   WireOrchestrationV2DynamicToolTurnItem,
   WireOrchestrationV2Subagent,
   WireOrchestrationV2SubagentStatus,
@@ -65,7 +66,9 @@ export interface FleetAgentEntry {
   readonly promptPreview: string;
   readonly resultPreview: string | null;
   readonly fullResult: string | null;
+  readonly structuredVerdict?: WireDelegatedVerdict;
   readonly turnItemId: string | null;
+  readonly turnItemSettled?: boolean;
   readonly nativeSessionId: string | null;
   readonly startedAtMs: number;
   readonly updatedAtMs: number;
@@ -824,7 +827,11 @@ function deriveFleetAgents(
       promptPreview,
       resultPreview,
       fullResult: rawFullResult,
+      ...(turnItem?.structuredVerdict === undefined
+        ? {}
+        : { structuredVerdict: turnItem.structuredVerdict }),
       turnItemId: turnItem?.id ?? null,
+      ...(turnItem?.completedAt == null ? {} : { turnItemSettled: true }),
       nativeSessionId,
       startedAtMs,
       updatedAtMs,

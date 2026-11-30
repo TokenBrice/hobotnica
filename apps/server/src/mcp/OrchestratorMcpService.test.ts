@@ -106,6 +106,7 @@ describe("OrchestratorMcpService", () => {
             driver: "codex",
             model: "gpt-5.6-terra",
             result: "terminal result",
+            structuredResult: { status: "accepted", sourceRunId: childRunId, value: null },
             completionDelivery: { state: "pending" },
           },
         ],
@@ -124,6 +125,8 @@ describe("OrchestratorMcpService", () => {
             id: RunId.make("run:mcp-ack-continuation"),
             ordinal: 2,
             status: "failed",
+            outputSchema: { type: "object" },
+            output: { value: { verdict: "block" }, submittedAt: "2026-10-03T10:04:00Z" },
             startedAt: DateTime.makeUnsafe("2026-10-03T10:02:00Z"),
             completedAt: DateTime.makeUnsafe("2026-10-03T10:05:00Z"),
           },
@@ -175,11 +178,13 @@ describe("OrchestratorMcpService", () => {
               const snapshot = hasNestedWork
                 ? {
                     ...parentProjection,
-                    subagents: parentProjection.subagents.map((task) => ({
-                      ...task,
-                      result: null,
-                      status: "running" as const,
-                    })),
+                    subagents: parentProjection.subagents.map(
+                      ({ structuredResult: _, ...task }) => ({
+                        ...task,
+                        result: null,
+                        status: "running" as const,
+                      }),
+                    ),
                   }
                 : parentProjection;
               if (settleAfterTaskRead) {
@@ -244,8 +249,14 @@ describe("OrchestratorMcpService", () => {
         assert.equal(result.latestTerminalRunId, childRunId);
         assert.equal(result.latestTerminalStatus, "completed");
         assert.equal(result.resultContextTransferId, resultTransferId);
+        const settled = yield* service.taskStatus(scope, taskId);
+        assert.deepEqual(settled.structuredResult, {
+          status: "accepted",
+          sourceRunId: childRunId,
+          value: null,
+        });
         const commandIds = yield* Ref.get(acknowledgementCommandIds);
-        assert.equal(commandIds.length, 2);
+        assert.equal(commandIds.length, 3);
         assert.notEqual(commandIds[0], commandIds[1]);
 
         const missing = yield* service

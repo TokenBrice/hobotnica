@@ -1057,7 +1057,29 @@ export function isTerminalDelegatedTaskStatus(
 
 export const MaxAutoContinuations = NonNegativeInt.check(Schema.isLessThanOrEqualTo(2));
 
+export const DelegatedStructuredResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("accepted"),
+    sourceRunId: RunId,
+    value: Schema.Json,
+  }),
+  Schema.Struct({
+    status: Schema.Literals(["missing", "not_requested"]),
+    sourceRunId: Schema.Null,
+  }),
+]);
+export type DelegatedStructuredResult = typeof DelegatedStructuredResult.Type;
+
+export const DelegatedVerdict = Schema.Struct({
+  verdict: Schema.Literals(["approve", "changes", "block", "warning", "neutral"]),
+  summary: Schema.optionalKey(Schema.String),
+  blockersCount: Schema.optionalKey(NonNegativeInt),
+  majorsCount: Schema.optionalKey(NonNegativeInt),
+  minorsCount: Schema.optionalKey(NonNegativeInt),
+});
+
 export const OrchestrationV2Subagent = Schema.Struct({
+  structuredResult: Schema.optionalKey(DelegatedStructuredResult),
   workState: Schema.optionalKey(Schema.Literal("paused")),
   pause: Schema.optionalKey(DelegatedTaskPause),
   remainingAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
@@ -2084,6 +2106,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     prompt: Schema.String,
     progress: Schema.optional(Schema.String),
     result: Schema.NullOr(Schema.String),
+    structuredVerdict: Schema.optionalKey(DelegatedVerdict),
     /** Same as the prompt and result of subagent `subagentId`. */
     promptOmitted: DedupedBodyMarker,
     resultOmitted: DedupedBodyMarker,
@@ -2135,6 +2158,7 @@ export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
 export type OrchestrationV2ProjectedTurnItem = typeof OrchestrationV2ProjectedTurnItem.Type;
 
 export const OrchestrationV2WaveSeat = Schema.Struct({
+  outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   label: Schema.optional(TrimmedNonEmptyString),
   brief: TrimmedNonEmptyString,
@@ -3069,6 +3093,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     prompt: Schema.String,
     progress: Schema.optional(Schema.String),
     result: Schema.NullOr(Schema.String),
+    structuredVerdict: Schema.optionalKey(DelegatedVerdict),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -3982,6 +4007,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
     maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
@@ -4896,6 +4922,7 @@ export const OrchestrationV2GetTurnItemInput = Schema.Struct({
 export type OrchestrationV2GetTurnItemInput = typeof OrchestrationV2GetTurnItemInput.Type;
 
 export const OrchestrationV2GetTurnItemResult = Schema.Struct({
+  structuredResult: Schema.optionalKey(DelegatedStructuredResult),
   item: Schema.NullOr(OrchestrationV2TurnItem),
 });
 export type OrchestrationV2GetTurnItemResult = typeof OrchestrationV2GetTurnItemResult.Type;

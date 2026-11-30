@@ -91,7 +91,7 @@ const ProjectCreateTool = Tool.make("hobotnica_project_create", {
 }).annotate(Tool.Destructive, true);
 const ProjectUpdateTool = Tool.make("hobotnica_project_update", {
   ...shared,
-  description: "Update project settings. Omitted fields stay.",
+  description: "Patch project settings.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
@@ -131,13 +131,13 @@ const ProjectCloneTool = Tool.make("hobotnica_project_clone", {
 const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
   ...shared,
   description:
-    "Launch a top-level thread (CLI/external only; agents use `delegate_task`). `projectId` or `scratch`, task as `message`, modes within yours. Retry with `clientRequestId`. Read/wait via `hobotnica_thread_read`/`hobotnica_thread_wait`; cite `link`.",
+    "Launch a top-level thread (CLI/external only). Use `projectId` or `scratch`. Retry by `clientRequestId`. Cite `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
-        description: "New Scratch folder. Excludes `projectId` and `workspaceStrategy`.",
+        description: "Scratch folder. Exclusive of project/worktree.",
       }),
     ),
     title: TrimmedNonEmptyString,
@@ -148,12 +148,12 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "worktree: new checkout at requested `baseRef`. Otherwise, independent work uses remote/default branch (e.g. origin/main) with `startFromOrigin:true`, or local default without a remote. For unpublished commits or dependent/stacked work use local base with `startFromOrigin:false`. existing_worktree: project `worktreePath`. root (default): project checkout. No uncommitted edits copied.",
+          "worktree: checkout at `baseRef` (default branch if omitted), `startFromOrigin:false` for local/stacked commits. existing_worktree: `worktreePath`. root: project checkout (default).",
       }),
     ),
     message: Schema.optional(
       Schema.String.check(Schema.isMaxLength(120000)).annotate({
-        description: "First prompt. Idle without it or attachments.",
+        description: "First prompt. Idle without input.",
       }),
     ),
     attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),

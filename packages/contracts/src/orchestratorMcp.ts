@@ -2,7 +2,6 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
-import { MaxAutoContinuations, RunLedgerRollup } from "./orchestrationV2.ts";
 import { DelegatedTaskPause } from "./subagentTelemetry.ts";
 import { WaveWakePolicy } from "./settings.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
@@ -39,6 +38,9 @@ import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
+  DelegatedStructuredResult,
+  MaxAutoContinuations,
+  RunLedgerRollup,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
@@ -105,7 +107,7 @@ export type OrchestratorMcpTargetOptions = typeof OrchestratorMcpTargetOptions.T
 export const OrchestratorMcpTarget = Schema.Struct({
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
-      description: "Provider instance id from `orchestrator_capabilities`.",
+      description: "From `orchestrator_capabilities`.",
     }),
   ),
   driverKind: Schema.optional(
@@ -116,20 +118,17 @@ export const OrchestratorMcpTarget = Schema.Struct({
   model: Schema.optional(TrimmedNonEmptyString),
   options: Schema.optional(
     OrchestratorMcpTargetOptions.annotate({
-      description:
-        "Ids vary by provider; see `orchestrator_capabilities`. Given values override inherited. [] or {} clears.",
+      description: "Override options from `orchestrator_capabilities`. [] or {} clears.",
     }),
   ),
   environmentId: Schema.optional(
     EnvironmentId.annotate({
-      description:
-        "Linked environment to run in. Provider and model default to yours; others come from `orchestrator_capabilities` with this `environmentId`.",
+      description: "Linked environment (default: your provider/model).",
     }),
   ),
   projectId: Schema.optional(
     ProjectId.annotate({
-      description:
-        "With `environmentId`: its project to run in. Default: the one with this project's repository.",
+      description: "Linked project. Defaults by repository.",
     }),
   ),
 });
@@ -176,7 +175,14 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+const DelegateOutputSchema = Schema.optionalKey(
+  Schema.Record(Schema.String, Schema.Json).annotate({
+    description: "JSON Schema for the result.",
+  }),
+);
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  outputSchema: DelegateOutputSchema,
   maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
@@ -221,6 +227,7 @@ const WaveTaskTarget = Schema.Struct({
 });
 
 const WaveTask = Schema.Struct({
+  outputSchema: DelegateOutputSchema,
   task: OrchestratorMcpPrompt,
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
@@ -283,6 +290,7 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
 });
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  structuredResult: Schema.optionalKey(DelegatedStructuredResult),
   warnings: Schema.optional(Schema.Array(Schema.String)),
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */

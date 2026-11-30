@@ -160,7 +160,9 @@ it.effect("agent context stays within the committed budget", () =>
     expect(measured.codexAdditionalContextBytes).toBeLessThanOrEqual(
       budget.codexAdditionalContextBytes,
     );
-    expect(measured.mcpToolListJsonBytes).toBeLessThanOrEqual(budget.mcpToolListJsonBytes);
+    expect(measured.mcpToolListJsonBytes, JSON.stringify(measured)).toBeLessThanOrEqual(
+      budget.mcpToolListJsonBytes,
+    );
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 

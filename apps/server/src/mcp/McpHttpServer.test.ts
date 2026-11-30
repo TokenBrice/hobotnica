@@ -216,6 +216,7 @@ it.effect("rejects a metadata-only response when the screenshot is saved", () =>
 const layerRecordingTools = (calls: Array<unknown>) => {
   const RecordingToolkit = Toolkit.make(
     OrchestratorToolkit.tools.delegate_task,
+    OrchestratorToolkit.tools.delegate_wave,
     OrchestratorToolkit.tools.hobotnica_thread_list,
     OrchestratorToolkit.tools.hobotnica_thread_read,
     OrchestratorToolkit.tools.hobotnica_thread_wait,
@@ -236,6 +237,7 @@ const layerRecordingTools = (calls: Array<unknown>) => {
     RecordingToolkit,
     McpToolAccess.toLayer(RecordingToolkit, {
       delegate_task: record,
+      delegate_wave: record,
       hobotnica_thread_list: record,
       hobotnica_thread_read: record,
       hobotnica_thread_wait: record,
@@ -585,6 +587,23 @@ it.effect("decodes null optional arguments the way it decodes omitted ones", () 
     expect(calls[1]).toEqual(calls[0]);
     expect(calls[3]).toEqual(calls[2]);
     expect(calls[4]).toStrictEqual({ projectId: "project-1", projectIcon: null });
+  }).pipe(Effect.provide(layerRecordingTools(calls)));
+});
+
+it.effect("decodes outputSchema in direct and wave delegations", () => {
+  const calls: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const outputSchema = {
+      type: "object",
+      properties: { verdict: { enum: ["approve", "block"] } },
+    };
+    const task = { task: "Review", outputSchema };
+    const wave = { clientRequestId: "review", tasks: [task] };
+    yield* callTool("delegate_task", task);
+    yield* callTool("delegate_wave", wave);
+    const failure = yield* Effect.flip(callTool("delegate_task", { ...task, outputSchema: [] }));
+    expect(failure).toBeInstanceOf(McpSchema.InvalidParams);
+    expect(calls).toEqual([task, wave]);
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
 

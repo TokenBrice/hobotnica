@@ -1206,6 +1206,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 label: "Reviewer",
                 count: 2,
                 briefTemplate: "{{seatLabel}}: {{brief}}",
+                outputSchema: { type: "object" },
               },
             ],
           },
@@ -1407,8 +1408,36 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             ["read the diff", "read the diff"],
           );
           const sharedChild = childId(yield* launch(parent.threadId, shared.waveId, 0));
-          const sharedChildRecord = yield* orchestrator.getThreadRecords(sharedChild, []);
+          const sharedChildRecord = yield* orchestrator.getThreadRecords(sharedChild, ["runs"]);
           assert.equal(sharedChildRecord.thread.title, "read the diff");
+          assert.deepEqual(sharedChildRecord.runs[0]?.outputSchema, { type: "object" });
+          const badSchema = yield* mcp
+            .delegateWave(scope, {
+              clientRequestId: "bad-schema",
+              roster: "review",
+              tasks: [
+                { task: "Inspect" },
+                { task: "Inspect", outputSchema: { description: "a".repeat(32_000) } },
+              ],
+            })
+            .pipe(Effect.flip);
+          assert.equal(badSchema.code, "invalid_request");
+          assert.include(badSchema.message, "Seat 2");
+          assert.include(badSchema.message, "32000");
+          assert.isUndefined(
+            yield* sink.waves!.find(parent.threadId, { clientRequestId: "bad-schema" }),
+          );
+          const overridden = yield* mcp.delegateWave(scope, {
+            clientRequestId: "override-schema",
+            roster: "review",
+            tasks: [{ task: "Inspect", outputSchema: { type: "null" } }, { task: "Inspect" }],
+          });
+          const overrideChild = childId(yield* launch(parent.threadId, overridden.waveId, 0));
+          const { runs: overrideRuns } = yield* orchestrator.getThreadRecords(overrideChild, [
+            "runs",
+          ]);
+          assert.deepEqual(overrideRuns[0]?.outputSchema, { type: "null" });
+
           yield* finish(sharedChild);
           const individualMembers = yield* sink.waves!.members(individual.waveId);
           assert.deepEqual(
@@ -1771,12 +1800,27 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const sink = yield* EventSink.EventSinkV2;
       const parent = yield* seed("descendants");
-      const { wave: outer } = yield* orchestrator.dispatch(
-        request(parent, "outer", "all_settled", 2, 1),
-      );
+      const outerRequest = request(parent, "outer", "all_settled", 2, 1);
+      const outputSchema = { type: ["object", "null"] };
+      const { wave: outer } = yield* orchestrator.dispatch({
+        ...outerRequest,
+        manifest: {
+          ...outerRequest.manifest,
+          seats: outerRequest.manifest.seats.map((seat) => ({ ...seat, outputSchema })),
+        },
+      });
       const child = childId(yield* launch(parent.threadId, outer!.waveId, 0));
       const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
-      const { id: runId, rootNodeId } = runs[0]!;
+      const { id: runId, rootNodeId, delegatedTaskId } = runs[0]!;
+      assert.isDefined(delegatedTaskId);
+      assert.deepEqual(runs[0]?.outputSchema, outputSchema);
+      yield* orchestrator.dispatch({
+        type: "run.output.submit",
+        commandId: CommandId.make("command:outer:initial-output"),
+        threadId: child,
+        runId,
+        value: null,
+      });
       const { wave: inner } = yield* orchestrator.dispatch(
         request(
           {
@@ -1808,6 +1852,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const afterDelivery = yield* orchestrator.getThreadRecords(child, ["runs"]);
       assert.lengthOf(afterDelivery.runs, 2);
       const wake = afterDelivery.runs.at(-1)!;
+      assert.equal(wake.delegatedTaskId, delegatedTaskId);
+      assert.deepEqual(wake.outputSchema, outputSchema);
       assert.isTrue(yield* orchestrator.delegatedTaskResultPending(child));
       yield* sink.write({
         events: [
@@ -1842,14 +1888,39 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           },
         ],
       });
+      const verdict = { verdict: "approve", summary: "Two minor issues", minorsCount: 2 } as const;
+      yield* orchestrator.dispatch({
+        type: "run.output.submit",
+        commandId: CommandId.make("command:outer:wake-output"),
+        threadId: child,
+        runId: wake.id,
+        value: verdict,
+      });
       yield* finish(child);
       assert.isFalse(yield* orchestrator.delegatedTaskResultPending(child));
       assert.deepEqual(
         (yield* sink.waves!.members(outer!.waveId)).map((member) => member.status),
         ["completed", "scheduled"],
       );
-      const { subagents } = yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]);
-      assert.equal(subagents[0]?.result, "The inner wave found two issues.");
+      const before = yield* orchestrator.getThreadRecords(parent.threadId, [
+        "subagents",
+        "turnItems",
+      ]);
+      const accepted = { status: "accepted", sourceRunId: wake.id, value: verdict } as const;
+      assert.equal(before.subagents[0]?.result, "The inner wave found two issues.");
+      assert.deepEqual(before.subagents[0]?.structuredResult, accepted);
+      const item = before.turnItems.find((item) => item.type === "subagent");
+      assert.deepEqual(item?.structuredVerdict, verdict);
+      const secondChild = childId(yield* launch(parent.threadId, outer!.waveId, 1));
+      yield* finish(secondChild);
+      const after = yield* orchestrator.getThreadRecords(parent.threadId, ["runs", "subagents"]);
+      assert.deepEqual(after.subagents[1]?.structuredResult, {
+        status: "missing",
+        sourceRunId: null,
+      });
+      const wakeText = after.runs[0]?.delegatedCompletion?.delivery?.waveNotice?.text ?? "";
+      assert.include(wakeText, JSON.stringify(accepted));
+      assert.include(wakeText, '"structuredResult":{"status":"missing","sourceRunId":null}');
     }),
   );
 
@@ -2047,7 +2118,10 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           parent.threadId,
           parent.runId,
         );
-        assert.include(run?.delegatedCompletion?.delivery?.waveNotice?.text, "Reviewer 2: failed");
+        assert.include(
+          run?.delegatedCompletion?.delivery?.waveNotice?.text,
+          '"label":"Reviewer 2","status":"failed"',
+        );
       }),
   );
 
@@ -2089,7 +2163,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const { runs } = yield* orchestrator.getThreadRecords(parent.threadId, ["runs"]);
       assert.include(
         runs[0]?.delegatedCompletion?.delivery?.waveNotice?.text,
-        "Reviewer 1: failed",
+        '"label":"Reviewer 1","status":"failed"',
       );
       assert.equal((yield* sink.waves!.find(parent.threadId, { waveId }))?.settled_members, 2);
     }).pipe(Effect.provide(Layer.fresh(layerTest))),

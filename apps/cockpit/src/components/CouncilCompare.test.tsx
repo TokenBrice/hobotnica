@@ -52,6 +52,33 @@ function makeSubagent(id: string, result: string | null): WireOrchestrationV2Sub
   };
 }
 
+function makeTurnItem(subagent: WireOrchestrationV2Subagent): WireOrchestrationV2SubagentTurnItem {
+  return {
+    id: "report-item",
+    type: "subagent",
+    threadId: THREAD_ID,
+    runId: subagent.runId,
+    nodeId: subagent.parentNodeId,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "running",
+    title: subagent.title,
+    startedAt: T0,
+    completedAt: null,
+    updatedAt: T0,
+    subagentId: subagent.id,
+    origin: subagent.origin,
+    driver: subagent.driver,
+    providerInstanceId: subagent.providerInstanceId,
+    childThreadId: null,
+    prompt: subagent.prompt,
+    result: "",
+  };
+}
+
 function makeSummary(id: string, resultPreview: string | null): WireOrchestrationV2SubagentSummary {
   return {
     key: id,
@@ -169,30 +196,7 @@ describe("CouncilCompare whole-round digest", () => {
     async (pending) => {
       const id = SEAT_IDS[0];
       const subagent = makeSubagent(id, null);
-      const item: WireOrchestrationV2SubagentTurnItem = {
-        id: "report-item",
-        type: "subagent",
-        threadId: THREAD_ID,
-        runId: subagent.runId,
-        nodeId: subagent.parentNodeId,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: 1,
-        status: "running",
-        title: subagent.title,
-        startedAt: T0,
-        completedAt: null,
-        updatedAt: T0,
-        subagentId: id,
-        origin: subagent.origin,
-        driver: subagent.driver,
-        providerInstanceId: subagent.providerInstanceId,
-        childThreadId: null,
-        prompt: subagent.prompt,
-        result: "",
-      };
+      const item = makeTurnItem(subagent);
       const initial = Promise.withResolvers<{ item: WireOrchestrationV2SubagentTurnItem }>();
       const getTurnItem = vi
         .fn()
@@ -253,6 +257,43 @@ describe("CouncilCompare whole-round digest", () => {
       expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toContain(
         `- **[Major]** ${id} major finding`,
       );
+    },
+  );
+
+  it.each(["inline", "hydrated", "no prose"] as const)(
+    "prefers a %s typed verdict over prose or a pending label",
+    async (scenario) => {
+      const id = SEAT_IDS[0];
+      const subagent = makeSubagent(id, scenario === "no prose" ? null : seatMarkdown(id));
+      const verdict = { verdict: "approve", summary: "Checks passed", minorsCount: 2 } as const;
+      const item = {
+        ...makeTurnItem(subagent),
+        status: "completed" as const,
+        result: subagent.result,
+        ...(scenario === "hydrated" ? {} : { structuredVerdict: verdict }),
+      };
+      const getTurnItem = vi.fn().mockResolvedValue({
+        item: { ...item, structuredVerdict: verdict },
+      });
+      useCockpitStore.setState({
+        getTurnItem,
+        activeThreadId: THREAD_ID,
+        compareOpen: true,
+        compareSeatKeysByThreadId: { [THREAD_ID]: [id] },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: THREAD_ID,
+          projection: { ...makeProjection([subagent]), turnItems: [item] },
+        },
+      });
+      await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+      const badge = container.querySelector(`[data-verdict-seat-key="${id}"]`)?.textContent;
+      expect(badge).toContain("APPROVE");
+      expect(badge).not.toContain("CHANGES REQUESTED");
+      if (scenario === "no prose") expect(container.textContent).toContain("Checks passed");
+      if (scenario === "hydrated") {
+        expect(getTurnItem).toHaveBeenCalledExactlyOnceWith(THREAD_ID, item.id);
+      }
     },
   );
 

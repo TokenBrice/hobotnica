@@ -873,6 +873,11 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
             result,
             status,
             title: "Inspect regression",
+            structuredResult: {
+              status: "accepted",
+              sourceRunId: RunId.make(`run:${id}`),
+              value: result,
+            },
             childThreadId: ThreadId.make(`thread:inline-budget-child:${id}`),
           },
         })),
@@ -895,14 +900,29 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       });
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const message = projection.messages.find((candidate) => candidate.id === messageId)!;
-      assert.equal(message.text.includes(testCase.first), testCase.inlineFirst);
-      assert.equal(message.text.includes(testCase.second), testCase.inlineSecond);
+      const details = message.text
+        .split("\n")
+        .slice(1)
+        .map((line) => JSON.parse(line));
+      for (const [index, [taskId, value, inline]] of (
+        [
+          [firstTaskId, testCase.first, testCase.inlineFirst],
+          [secondTaskId, testCase.second, testCase.inlineSecond],
+        ] as const
+      ).entries()) {
+        const sourceRunId = `run:${taskId}`;
+        assert.equal(details[index]?.taskId, taskId);
+        assert.include(details[index]?.link, `thread:inline-budget-child:${taskId}`);
+        assert.deepEqual(
+          details[index]?.structuredResult,
+          inline
+            ? { status: "accepted", sourceRunId, value }
+            : { status: "accepted", sourceRunId, valueOmitted: true },
+        );
+        assert.equal(details[index]?.summary, value.slice(0, 1500));
+      }
+      assert.isAtMost(Buffer.byteLength(message.text), 16_000);
       const deferredTaskId = testCase.inlineFirst ? secondTaskId : firstTaskId;
-      assert.include(
-        message.text,
-        `Delegated task ${deferredTaskId} (Inspect regression) in child thread thread:inline-budget-child:${deferredTaskId} [${testCase.inlineFirst ? "cancelled" : "failed"}]`,
-      );
-      assert.include(message.text, `Use task_status with taskId ${deferredTaskId}`);
       assert.deepEqual(message.delegatedCompletion?.taskIds, [firstTaskId, secondTaskId]);
       assert.equal(
         projection.subagents.find((candidate) => candidate.id === deferredTaskId)?.result,
@@ -1180,7 +1200,8 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       assert.equal(wake.status, "queued");
       const message = rewritten.messages.find((row) => row.id === delivery.messageId);
       assert.deepEqual(message?.delegatedCompletion?.taskIds, [siblingId]);
-      assert.equal(message?.text, `Delegated task ${siblingId} [completed]:\nchild finished`);
+      assert.include(message?.text, `"taskId":"${siblingId}"`);
+      assert.include(message?.text, `"summary":"child finished"`);
 
       yield* acknowledge(siblingId);
       const cancelled = yield* orchestrator.getThreadProjection(threadId);
@@ -3234,6 +3255,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           });
           yield* orchestrator.recoverDelegatedTasks;
 
+          const outputSchema = { type: "null" };
           const followupMessageId = MessageId.make(`message:followup-command-send-${ending}`);
           yield* orchestrator.dispatch({
             type: "message.dispatch",
@@ -3244,6 +3266,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             senderThreadId: parentThreadId,
             messageId: followupMessageId,
             text: "Start the check in the background, wait on it, and reply when it ends.",
+            outputSchema,
             attachments: [],
             dispatchMode: { type: "queue_after_active" },
           });
@@ -3378,6 +3401,14 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             (run) => run.userMessageId === wakeMessageId,
           )!;
           assert.equal(wakeRun.delegatedTaskId, followupTaskId);
+          assert.deepEqual(wakeRun.outputSchema, outputSchema);
+          yield* orchestrator.dispatch({
+            type: "run.output.submit",
+            commandId: CommandId.make("command:followup-command-wake-output"),
+            threadId: child.childThreadId,
+            runId: wakeRun.id,
+            value: null,
+          });
           yield* eventSink.write({
             commandId: reconcileCommandId(`followup-command-wake-ended-${ending}`),
             events: [
@@ -3439,6 +3470,11 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           const followup = childTasks.find((task) => task.id === followupTaskId);
           assert.equal(followup?.status, "completed");
           assert.equal(followup?.result, "FINAL CHECK-OK");
+          assert.deepEqual(followup?.structuredResult, {
+            status: "accepted",
+            sourceRunId: wakeRun.id,
+            value: null,
+          });
         }),
     );
 
@@ -5592,7 +5628,9 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
       });
       yield* orchestrator.recoverDelegatedTasks;
       const parent = yield* orchestrator.getThreadProjection(threadId);
-      const original = parent.subagents.find((task) => task.id === child.taskId)!;
+      const { structuredResult: _structuredResult, ...original } = parent.subagents.find(
+        (task) => task.id === child.taskId,
+      )!;
       const taskId = NodeId.make("node:held-followup");
       const held = runEvent({
         threadId: child.childThreadId,

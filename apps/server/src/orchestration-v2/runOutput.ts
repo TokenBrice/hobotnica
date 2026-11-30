@@ -1,7 +1,17 @@
-import { parseGoalCommand } from "@hobotnica/contracts";
+import {
+  DelegatedVerdict,
+  type DelegatedStructuredResult,
+  type NodeId,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
+  type ThreadId,
+  parseGoalCommand,
+} from "@hobotnica/contracts";
+import { formatThreadLink } from "@hobotnica/shared/threadLinks";
 import { splitsSurrogatePair } from "@hobotnica/shared/assistantCitations";
 import * as Effect from "effect/Effect";
 import * as JsonSchema from "effect/JsonSchema";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaRepresentation from "effect/SchemaRepresentation";
@@ -99,3 +109,112 @@ export const checkOutput = Effect.fn("runOutput.checkOutput")(function* (
       })
     : Result.succeed(parsed.success);
 });
+
+export const MAX_DELEGATED_RESULT_BYTES = 16_000;
+
+export const delegatedOutputTooLarge = (value: Schema.Json) =>
+  Buffer.byteLength(JSON.stringify(value)) > MAX_DELEGATED_RESULT_BYTES;
+
+export function delegatedStructuredResult(
+  taskId: NodeId,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): DelegatedStructuredResult {
+  let requested = false;
+  let accepted: OrchestrationV2Run | undefined;
+  for (const run of runs) {
+    if (run.delegatedTaskId !== taskId || run.outputSchema === undefined) continue;
+    requested = true;
+    if (
+      run.output !== undefined &&
+      run.status !== "rolled_back" &&
+      (accepted === undefined || run.ordinal > accepted.ordinal) &&
+      !delegatedOutputTooLarge(run.output.value)
+    ) {
+      accepted = run;
+    }
+  }
+  return accepted?.output === undefined
+    ? { status: requested ? "missing" : "not_requested", sourceRunId: null }
+    : { status: "accepted", sourceRunId: accepted.id, value: accepted.output.value };
+}
+
+const decodeVerdict = Schema.decodeUnknownOption(DelegatedVerdict);
+
+export function delegatedVerdict(result: DelegatedStructuredResult) {
+  if (result.status !== "accepted") return {};
+  const verdict = Option.getOrUndefined(decodeVerdict(result.value));
+  if (verdict === undefined) return {};
+  const { summary, ...fields } = verdict;
+  return {
+    structuredVerdict: {
+      ...fields,
+      ...(summary === undefined
+        ? {}
+        : {
+            summary: summary.slice(0, splitsSurrogatePair(summary, 1500) ? 1499 : 1500),
+          }),
+    },
+  };
+}
+
+interface DelegatedWakeResult {
+  readonly taskId: string | null;
+  readonly childThreadId: ThreadId | null;
+  readonly status: string;
+  readonly label?: string;
+  readonly summary?: string | null;
+  readonly structuredResult?: DelegatedStructuredResult;
+  readonly remoteChild?: OrchestrationV2Subagent["remoteChild"];
+}
+
+export function delegatedWakeDetail(
+  heading: string,
+  results: ReadonlyArray<DelegatedWakeResult>,
+): string {
+  const entries = results.map(({ summary, structuredResult, remoteChild, ...result }) => {
+    const ref =
+      remoteChild ??
+      (result.childThreadId === null
+        ? null
+        : { threadId: result.childThreadId, environmentId: null });
+    const structured = structuredResult ?? { status: "not_requested", sourceRunId: null };
+    const base = {
+      ...result,
+      link: ref === null ? null : formatThreadLink(ref, remoteChild?.title),
+      structuredResult:
+        structured.status === "accepted"
+          ? { status: structured.status, sourceRunId: structured.sourceRunId, valueOmitted: true }
+          : structured,
+    };
+    return { base, structured, summary };
+  });
+  const lines = entries.map(({ base }) => JSON.stringify(base));
+  let remaining = MAX_DELEGATED_RESULT_BYTES - Buffer.byteLength([heading, ...lines].join("\n"));
+  const detailLines = entries.map(({ base, structured, summary }, index) => {
+    let detail: Omit<typeof base, "structuredResult"> & {
+      structuredResult: typeof base.structuredResult | DelegatedStructuredResult;
+    } = base;
+    let line = lines[index]!;
+    if (structured.status === "accepted") {
+      const candidate = { ...base, structuredResult: structured };
+      const json = JSON.stringify(candidate);
+      const extra = Buffer.byteLength(json) - Buffer.byteLength(line);
+      if (extra <= remaining) {
+        detail = candidate;
+        line = json;
+        remaining -= extra;
+      }
+    }
+    if (summary != null && summary !== "") {
+      const excerpt = summary.slice(0, splitsSurrogatePair(summary, 1500) ? 1499 : 1500);
+      const json = JSON.stringify({ ...detail, summary: excerpt });
+      const extra = Buffer.byteLength(json) - Buffer.byteLength(line);
+      if (extra <= remaining) {
+        line = json;
+        remaining -= extra;
+      }
+    }
+    return line;
+  });
+  return [heading, ...detailLines].join("\n");
+}

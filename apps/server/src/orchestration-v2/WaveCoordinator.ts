@@ -1,4 +1,3 @@
-import { formatThreadLink } from "@hobotnica/shared/threadLinks";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import {
   CommandId,
@@ -21,6 +20,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
+import { delegatedWakeDetail } from "./runOutput.ts";
 
 type WaveStatus = "running" | "settled";
 type TerminalStatus = Extract<
@@ -164,12 +164,14 @@ export function settledMembers(
   const name = wave.title ?? wave.roster_name ?? wave.wave_id;
   const report = (member: MemberRow) => {
     const task = tasks.find((candidate) => candidate.id === member.task_id);
-    const link =
-      member.thread_id === null
-        ? ""
-        : ` (${formatThreadLink({ environmentId: null, threadId: member.thread_id })})`;
-    const summary = task?.result?.trim();
-    return `${member.label ?? `Seat ${member.seat_index + 1}`}${link}: ${statuses.get(member.seat_index)}${summary ? `\n${summary.slice(0, 1500)}` : ""}`;
+    return {
+      taskId: member.task_id,
+      childThreadId: member.thread_id,
+      label: member.label ?? `Seat ${member.seat_index + 1}`,
+      status: statuses.get(member.seat_index) ?? member.status,
+      summary: task?.result?.trim() ?? null,
+      ...(task?.structuredResult === undefined ? {} : { structuredResult: task.structuredResult }),
+    };
   };
   let settledCount = wave.settled_members;
   let earlyNotified = wave.early_failure_notified !== 0;
@@ -207,7 +209,10 @@ export function settledMembers(
     if (!stopping && (earlyFailureNotified || wave.wake_policy === "each")) {
       notices.push({
         id: `${wave.wave_id}:${seatIndex}`,
-        text: `Wave ${name}${earlyFailureNotified ? " reported its first failure" : " member settled"}:\n${report(member)}`,
+        text: delegatedWakeDetail(
+          `Wave ${name}${earlyFailureNotified ? " reported its first failure" : " member settled"}. Use task_status with taskId for full results.`,
+          [report(member)],
+        ),
       });
     }
     if (settledCount === wave.total_members) {
@@ -215,7 +220,10 @@ export function settledMembers(
       if (!stopping && wave.wake_policy !== "each") {
         notices.push({
           id: `${wave.wave_id}:final`,
-          text: `Wave ${name} settled (${settledCount} members):\n${members.map(report).join("\n\n")}`,
+          text: delegatedWakeDetail(
+            `Wave ${name} settled (${settledCount} members). Use task_status with taskId for full results.`,
+            members.map(report),
+          ),
         });
       }
     }

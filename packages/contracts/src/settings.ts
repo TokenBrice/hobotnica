@@ -1339,6 +1339,7 @@ const UsageHistoryRetentionDays = Schema.Union([
 export const WaveWakePolicy = Schema.Literals(["all_settled", "first_failure_or_all", "each"]);
 
 export const TeamRosterSeat = Schema.Struct({
+  outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   id: TrimmedNonEmptyString,
   label: Schema.optional(TrimmedNonEmptyString),
   count: Schema.optional(PositiveInt),

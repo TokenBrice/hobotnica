@@ -1,3 +1,4 @@
+import type { WireDelegatedVerdict } from "@hobotnica/contracts/cockpitWireTypes";
 import type {
   WireOrchestrationV2SubagentSummary,
   WireSubagentTelemetryEntry,
@@ -336,8 +337,8 @@ export function CouncilCompare({
     readonly openKeys: ReadonlyArray<string>;
     readonly notice: string | null;
   }>({ openKeys: [], notice: null });
-  const [hydratedMarkdownByItemId, setHydratedMarkdownByItemId] = useState<
-    Readonly<Record<string, string>>
+  const [hydratedReports, setHydratedReports] = useState<
+    Readonly<Record<string, { text: string | null; verdict: WireDelegatedVerdict | undefined }>>
   >({});
   const [activeSyncHeadingKey, setActiveSyncHeadingKey] = useState<string | null>(null);
   const [focusedHeadingBySeat, setFocusedHeadingBySeat] = useState<
@@ -402,19 +403,30 @@ export function CouncilCompare({
         const childShell =
           entry.childThreadId !== null ? (shell.threadsById[entry.childThreadId] ?? null) : null;
         const hydrated =
-          entry.turnItemId !== null ? (hydratedMarkdownByItemId[entry.turnItemId] ?? null) : null;
-        const fullReport = hydrated ?? entry.fullResult;
+          entry.turnItemId !== null ? (hydratedReports[entry.turnItemId] ?? null) : null;
+        const typed = entry.structuredVerdict ?? hydrated?.verdict;
+        const fullReport = hydrated?.text || entry.fullResult || typed?.summary || null;
         const markdown = fullReport ?? entry.resultPreview ?? "";
         return {
           entry,
           status: describeAgentStatus(entry, childShell),
           markdown,
           hasFullReport: fullReport !== null && fullReport.trim().length > 0,
-          verdict: parseCouncilVerdict(markdown),
+          verdict:
+            typed === undefined
+              ? parseCouncilVerdict(markdown)
+              : {
+                  label:
+                    typed.verdict === "changes" ? "CHANGES REQUESTED" : typed.verdict.toUpperCase(),
+                  kind: typed.verdict,
+                  blockersCount: typed.blockersCount ?? 0,
+                  majorsCount: typed.majorsCount ?? 0,
+                  minorsCount: typed.minorsCount ?? 0,
+                },
           headings: extractMarkdownHeadings(markdown),
         };
       }),
-    [candidateEntries, hydratedMarkdownByItemId, shell.threadsById],
+    [candidateEntries, hydratedReports, shell.threadsById],
   );
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
@@ -478,7 +490,10 @@ export function CouncilCompare({
     const hydrate = ({ entry, status }: ResolvedCouncilSeat) => {
       const itemId = entry.turnItemId;
       if (
-        entry.fullResult !== null ||
+        (entry.fullResult !== null &&
+          (entry.structuredVerdict !== undefined ||
+            entry.origin !== "app_owned" ||
+            !status.isTerminal)) ||
         itemId === null ||
         inFlightHydrationIdsRef.current.has(itemId) ||
         completedHydrationIdsRef.current.has(itemId) ||
@@ -501,8 +516,10 @@ export function CouncilCompare({
       void getTurnItem(threadId, itemId).then(
         (res) => {
           if (!isCurrent()) return;
-          const resultText = res.item?.type === "subagent" ? res.item.result : null;
-          if (!resultText?.trim()) {
+          const item = res.item?.type === "subagent" ? res.item : null;
+          const resultText = item?.result?.trim() ? item.result : null;
+          const verdict = item?.structuredVerdict;
+          if (resultText === null && verdict === undefined) {
             emptyHydrationIdsRef.current.set(itemId, status.isTerminal);
             if (!status.isTerminal) {
               const terminalSeat = latestSeatsRef.current.find(
@@ -512,8 +529,12 @@ export function CouncilCompare({
             }
             return;
           }
-          completedHydrationIdsRef.current.add(itemId);
-          setHydratedMarkdownByItemId((prev) => ({ ...prev, [itemId]: resultText }));
+          if (verdict !== undefined || status.isTerminal || entry.origin !== "app_owned") {
+            completedHydrationIdsRef.current.add(itemId);
+          } else {
+            emptyHydrationIdsRef.current.set(itemId, false);
+          }
+          setHydratedReports((prev) => ({ ...prev, [itemId]: { text: resultText, verdict } }));
         },
         () => {
           if (isCurrent()) failedHydrationIdsRef.current.add(itemId);

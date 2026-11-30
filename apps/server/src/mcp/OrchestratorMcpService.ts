@@ -138,6 +138,7 @@ import {
   isLiveCallerShell,
   threadNotFound,
 } from "./threadAccess.ts";
+import { outputRequestProblem } from "../orchestration-v2/runOutput.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 
 // Return recoverable handles before common MCP client timeouts expire.
@@ -1979,6 +1980,7 @@ const make = Effect.gen(function* () {
       const response = remoteTaskResult(task, waitTimedOut);
       return { response, acknowledge: acknowledgeTaskResult(scope, task, response.status) };
     }
+    const settledTask = task.result !== null || task.structuredResult !== undefined;
     const childControls = yield* threadManagement
       .getThreadRecords(
         task.childThreadId,
@@ -2012,7 +2014,7 @@ const make = Effect.gen(function* () {
             : "result_available";
     const heldForRestart =
       task.workState !== "paused" &&
-      task.result === null &&
+      !settledTask &&
       taskWorkState === "result_available" &&
       (yield* threadManagement
         .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
@@ -2027,7 +2029,7 @@ const make = Effect.gen(function* () {
           );
     // Only the task's own result looks back for its report, and only among its own runs.
     const reportRuns =
-      task.result === null && taskResultRun !== undefined
+      !settledTask && taskResultRun !== undefined
         ? delegatedTaskReportRuns(childControls, taskResultRun)
         : [];
     const resultRunIds = [
@@ -2048,7 +2050,7 @@ const make = Effect.gen(function* () {
     // The child's end event commits before the parent's pause. Keep waiting for that pause.
     const heldForPause =
       task.workState !== "paused" &&
-      task.result === null &&
+      !settledTask &&
       task.cancelledRunId === undefined &&
       taskWorkState === "result_available" &&
       taskResultRun !== undefined &&
@@ -2066,19 +2068,23 @@ const make = Effect.gen(function* () {
         { ...childProjection, runs: run.id === taskResultRun?.id ? reportRuns : [] },
         run,
       ).text;
+    const waitingForStructuredResult =
+      task.structuredResult === undefined && childRun?.outputSchema !== undefined;
     const workState =
       task.workState === "paused"
         ? "paused"
-        : task.result !== null
+        : settledTask
           ? "result_available"
-          : heldForRestart || heldForPause
+          : heldForRestart ||
+              heldForPause ||
+              (waitingForStructuredResult && taskWorkState === "result_available")
             ? "working"
             : taskWorkState;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
     const status =
       task.workState === "paused"
         ? "paused"
-        : task.result !== null
+        : settledTask
           ? taskStatusForRun(
               task.status === "completed" ||
                 task.status === "failed" ||
@@ -2098,7 +2104,7 @@ const make = Effect.gen(function* () {
     const derivedResult =
       task.workState === "paused"
         ? (task.pause?.partialSummary ?? null)
-        : task.result !== null
+        : settledTask
           ? task.result
           : taskResultRun !== undefined && isTerminalTaskStatus(status)
             ? resultText(taskResultRun)
@@ -2154,6 +2160,14 @@ const make = Effect.gen(function* () {
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
+      ...(waitingForStructuredResult
+        ? {}
+        : {
+            structuredResult: task.structuredResult ?? {
+              status: "not_requested",
+              sourceRunId: null,
+            },
+          }),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
@@ -2342,6 +2356,7 @@ const make = Effect.gen(function* () {
       model: task.model,
       executedModel: task.executedModel ?? null,
       summary: task.result,
+      structuredResult: { status: "not_requested", sourceRunId: null },
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal
@@ -2919,11 +2934,13 @@ const make = Effect.gen(function* () {
                 parent.thread.modelSelection.instanceId,
                 providers,
               );
+              const outputSchema = override?.outputSchema ?? seat.outputSchema;
               const isolation = override?.isolation ?? seat.isolation;
               const runtimeMode = override?.runtimeMode ?? seat.runtimeMode;
               const interactionMode = override?.interactionMode ?? seat.interactionMode;
               return {
                 task: resolvedTask,
+                ...(outputSchema === undefined ? {} : { outputSchema }),
                 ...(title === undefined ? {} : { title }),
                 ...(override?.role === undefined ? {} : { role: override.role }),
                 ...(target === undefined ? {} : { target }),
@@ -2954,6 +2971,11 @@ const make = Effect.gen(function* () {
               "Seat brief must contain 1 to 120,000 characters.",
             );
           }
+          const brief = taskPrompt(task);
+          if (task.outputSchema !== undefined) {
+            const problem = outputRequestProblem(task.outputSchema, { text: brief });
+            if (problem !== null) return yield* failure("invalid_request", problem);
+          }
           const target = yield* resolveTargetRechecking({
             parent,
             target: task.target,
@@ -2983,7 +3005,8 @@ const make = Effect.gen(function* () {
           const workspaceStrategy =
             task.isolation === "worktree" ? yield* worktreeStrategy : undefined;
           return {
-            brief: taskPrompt(task),
+            brief,
+            ...(task.outputSchema === undefined ? {} : { outputSchema: task.outputSchema }),
             ...(input.maxAutoContinuations === undefined
               ? {}
               : { maxAutoContinuations: input.maxAutoContinuations }),
@@ -3109,6 +3132,7 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               task: taskPrompt(input),
+              ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               ...(input.maxAutoContinuations === undefined
                 ? {}
                 : { maxAutoContinuations: input.maxAutoContinuations }),

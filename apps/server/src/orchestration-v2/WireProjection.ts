@@ -246,6 +246,12 @@ export function projectContextHandoffForWire(
   return { ...projected, summaryText: "" };
 }
 
+function omitStructuredResult(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
+  if (subagent.structuredResult === undefined) return subagent;
+  const { structuredResult: _structuredResult, ...rest } = subagent;
+  return rest;
+}
+
 export function projectThreadProjectionForWire(
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadProjection {
@@ -261,6 +267,7 @@ export function projectThreadProjectionForWire(
   return {
     ...projection,
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
+    subagents: projection.subagents.map(omitStructuredResult),
     turnItems: projection.turnItems.map(project),
     visibleTurnItems: projection.visibleTurnItems.map((row) => ({
       ...row,
@@ -272,6 +279,9 @@ export function projectThreadProjectionForWire(
 export function projectDomainEventForWire(
   event: OrchestrationV2DomainEvent,
 ): OrchestrationV2DomainEvent {
+  if (event.type === "subagent.updated" && event.payload.structuredResult !== undefined) {
+    return { ...event, payload: omitStructuredResult(event.payload) };
+  }
   return event.type === "turn-item.updated"
     ? { ...event, payload: projectTurnItemForWire(event.payload) }
     : event.type === "context-handoff.updated"

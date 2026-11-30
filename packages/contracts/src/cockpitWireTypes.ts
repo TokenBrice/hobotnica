@@ -1878,6 +1878,7 @@ export type WireOrchestrationV2SubagentStatus =
   | "interrupted";
 
 export interface WireOrchestrationV2Subagent {
+  readonly structuredResult?: WireDelegatedStructuredResult;
   readonly workState?: "paused";
   readonly pause?: WireDelegatedTaskPause;
   readonly remainingAutoContinuations?: number;
@@ -2789,7 +2790,20 @@ export interface WireOrchestrationV2FeedbackRequestTurnItem extends WireOrchestr
   readonly feedbackStatus: WireAgentFeedbackRequestStatus;
 }
 
+export type WireDelegatedStructuredResult =
+  | { readonly status: "accepted"; readonly sourceRunId: string; readonly value: WireJsonValue }
+  | { readonly status: "missing" | "not_requested"; readonly sourceRunId: null };
+
+export interface WireDelegatedVerdict {
+  readonly verdict: "approve" | "changes" | "block" | "warning" | "neutral";
+  readonly summary?: string;
+  readonly blockersCount?: number;
+  readonly majorsCount?: number;
+  readonly minorsCount?: number;
+}
+
 export interface WireOrchestrationV2SubagentTurnItem extends WireOrchestrationV2TurnItemBase {
+  readonly structuredVerdict?: WireDelegatedVerdict;
   readonly type: "subagent";
   readonly subagentId: string;
   readonly origin: WireOrchestrationV2SubagentOrigin;
@@ -4277,6 +4291,7 @@ export interface WireSecretProviderConfig {
 
 /** Exact JSON wire shape of `ServerSettings` (durations as ms numbers; null `defaultThreadEnvMode` omitted). */
 export interface WireTeamRosterSeat {
+  readonly outputSchema?: WireJsonObject;
   readonly id: string;
   readonly label?: string;
   readonly count?: number;
@@ -4912,6 +4927,7 @@ export interface WireOrchestrationV2GetTurnItemInput {
 }
 
 export interface WireOrchestrationV2GetTurnItemResult {
+  readonly structuredResult?: WireDelegatedStructuredResult;
   readonly item: WireOrchestrationV2TurnItem | null;
 }
 

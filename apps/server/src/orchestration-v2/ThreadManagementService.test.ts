@@ -3,6 +3,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  NodeId,
   type OrchestrationV2Command,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
@@ -15,6 +16,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -579,6 +581,102 @@ it.effect(
         .pipe(Effect.flip);
       expect(again.message).toContain("not asked for a result");
     }),
+);
+
+it.effect("only the active task-owned run takes delegated output and enforces its byte cap", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:task-output");
+    const runId = RunId.make("run:task-output");
+    const laterId = RunId.make("run:later");
+    const delegatedTaskId = NodeId.make("node:task-output");
+    const owned = { id: runId, ordinal: 1, delegatedTaskId, outputSchema: { type: "string" } };
+    const later = { id: laterId, ordinal: 2, status: "running" };
+    let runs = [{ ...owned, status: "completed" }, later] as ReadonlyArray<object>;
+    const submitted: Array<unknown> = [];
+    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(
+        ThreadManagementService.layer.pipe(
+          Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              getThreadRecords: () =>
+                Effect.sync(() => ({ runs }) as unknown as OrchestrationV2ThreadProjection),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  submitted.push(command);
+                  return { sequence: 1 } as never;
+                }),
+            }),
+          ),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(layerReceiptsTest),
+        ),
+      ),
+    );
+    const submit = (key: string, json: string) =>
+      service.submitRunOutput({ threadId, commandId: CommandId.make(key), json });
+    expect((yield* submit("unrelated", '"new turn"').pipe(Effect.flip)).message).toContain(
+      "not asked",
+    );
+    runs = [{ ...owned, status: "running" }];
+    const oversized = JSON.stringify("é".repeat(8_000));
+    expect((yield* submit("oversized", oversized).pipe(Effect.flip)).message).toContain("16000");
+    const fits = "é".repeat(7_999);
+    expect(yield* submit("fits", `  ${JSON.stringify(fits)}  `)).toEqual({ runId });
+    runs = [{ ...later, outputSchema: owned.outputSchema }];
+    expect(yield* submit("plain-large", oversized)).toEqual({ runId: laterId });
+    expect(submitted).toMatchObject([
+      { type: "run.output.submit", runId, value: fits },
+      { type: "run.output.submit", runId: laterId },
+    ]);
+  }),
+);
+
+it.effect("hydrates structured output from the parent task on getTurnItem", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:structured-detail");
+    const itemId = TurnItemId.make("item:structured-detail");
+    const subagentId = NodeId.make("node:structured-detail");
+    const structuredResult = {
+      status: "accepted",
+      sourceRunId: RunId.make("run:structured-detail"),
+      value: null,
+    } as const;
+    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(
+        ThreadManagementService.layer.pipe(
+          Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              getTurnItem: () =>
+                Effect.succeed({
+                  id: itemId,
+                  type: "subagent",
+                  origin: "app_owned",
+                  subagentId,
+                  prompt: "",
+                  result: null,
+                } as never),
+              getThreadRecords: (id, fields, filter) => {
+                expect(id).toBe(threadId);
+                expect(fields).toEqual(["subagents"]);
+                expect(filter?.subagentIds).toEqual([subagentId]);
+                return Effect.succeed({
+                  subagents: [{ id: subagentId, structuredResult }],
+                } as never);
+              },
+            }),
+          ),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(layerReceiptsTest),
+        ),
+      ),
+    );
+    expect(yield* service.getTurnItem({ threadId, itemId })).toMatchObject({
+      item: { id: itemId },
+      structuredResult,
+    });
+  }),
 );
 
 it.effect("waitForThread settles delegated work on a thread rolled back past its only run", () =>

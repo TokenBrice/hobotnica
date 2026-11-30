@@ -1,3 +1,4 @@
+import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpitWireTypes";
 import type {
   WireClaudeVilleFocusStatus,
   WireOrchestrationV2NativeChildStep,
@@ -515,6 +516,7 @@ function LiveChildInspectorBody({
   const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
   const focusInClaudeVille = useCockpitStore((state) => state.focusInClaudeVille);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
+  const getTurnItem = useCockpitStore((state) => state.getTurnItem);
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
 
   const [isHalfTileViewport, setIsHalfTileViewport] = useState(readIsHalfTileViewport);
@@ -605,6 +607,36 @@ function LiveChildInspectorBody({
 
   const matchedEntry =
     currentSiblingIndex >= 0 ? (siblingEntries[currentSiblingIndex] ?? null) : null;
+  const resultItemId = matchedEntry?.origin === "app_owned" ? matchedEntry.turnItemId : null;
+  const resultThreadId = target?.owningThreadId;
+  const resultReady = matchedEntry?.turnItemSettled === true;
+  const [structuredDetail, setStructuredDetail] = useState<{
+    itemId: string;
+    result: WireDelegatedStructuredResult | undefined;
+  }>();
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads the settled JSON when the result tab opens
+  useEffect(() => {
+    if (
+      !resultReady ||
+      activeTab !== "final" ||
+      resultItemId === null ||
+      resultThreadId === undefined ||
+      structuredDetail?.itemId === resultItemId
+    )
+      return;
+    let current = true;
+    void getTurnItem(resultThreadId, resultItemId).then(
+      ({ structuredResult }) => {
+        if (current) setStructuredDetail({ itemId: resultItemId, result: structuredResult });
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [activeTab, getTurnItem, resultItemId, resultReady, resultThreadId, structuredDetail?.itemId]);
+  const structuredResult =
+    structuredDetail?.itemId === resultItemId ? structuredDetail?.result : undefined;
 
   const childProjection = inspectedChild.activeThread.projection;
   const visibleRows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem> =
@@ -1770,13 +1802,25 @@ function LiveChildInspectorBody({
                     </div>
                   )
                 ) : (
-                  <FinalAnswerPane
-                    headingLabel={finalTabLabel}
-                    markdown={latestAppAssistantText}
-                    emptyLabel={isActive ? "No assistant output yet." : "No final answer yet."}
-                    projectRoot={projectRoot}
-                    onOpenImage={handleOpenImage}
-                  />
+                  <>
+                    {structuredResult?.status === "accepted" ? (
+                      <pre
+                        aria-label="Structured result"
+                        className="overflow-auto whitespace-pre-wrap break-words p-3 text-xs"
+                      >
+                        {JSON.stringify(structuredResult.value, null, 2)}
+                      </pre>
+                    ) : null}
+                    {latestAppAssistantText || structuredResult?.status !== "accepted" ? (
+                      <FinalAnswerPane
+                        headingLabel={finalTabLabel}
+                        markdown={latestAppAssistantText}
+                        emptyLabel={isActive ? "No assistant output yet." : "No final answer yet."}
+                        projectRoot={projectRoot}
+                        onOpenImage={handleOpenImage}
+                      />
+                    ) : null}
+                  </>
                 )}
               </>
             ) : (
