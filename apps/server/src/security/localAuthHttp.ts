@@ -296,9 +296,17 @@ export const layer = HttpApiBuilder.group(
               return LoopbackGuard.rejectionResponse(check);
             }
           }
+          yield* appendCredentialResponseHeaders;
           const cookieToken = readSessionCookie(request, sessionCookieName);
           if (cookieToken !== undefined) {
-            yield* localAuth.revokeSessionToken(cookieToken);
+            yield* localAuth.revokeSessionToken(cookieToken).pipe(
+              Effect.tapError(() =>
+                Effect.logWarning("Could not durably revoke the browser session."),
+              ),
+              Effect.catchTags({
+                LocalAuthSessionRevocationError: () => failEnvironmentInternal("internal_error"),
+              }),
+            );
           }
           const clearedCookies = yield* Effect.fromResult(
             Cookies.set(Cookies.empty, sessionCookieName, "", {
@@ -309,7 +317,6 @@ export const layer = HttpApiBuilder.group(
           yield* HttpEffect.appendPreResponseHandler((_request, response) =>
             Effect.succeed(HttpServerResponse.mergeCookies(response, clearedCookies)),
           );
-          yield* appendCredentialResponseHeaders;
           const state = yield* localAuth.getSessionState(request);
           return {
             authenticated: false as const,

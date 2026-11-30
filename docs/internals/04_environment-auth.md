@@ -99,5 +99,7 @@ identity on serve ([`AssetAccess.ts`](../../apps/server/src/assets/AssetAccess.t
 grant access to sibling files, with one exception: the URL of an HTML page opened from a workspace
 also serves the files that page loads (styles, scripts, images, media, fonts, and other pages) from
 the page's own folder and the folders below it, excluding hidden files and symlinks escaping that
-folder. Because `filesystem:read` is checked only at mint time, an issued URL remains valid until it
-expires.
+folder. For each preview request, the server opens the canonical file and keeps its descriptor
+in the request scope through response transmission. HTML transformations, ranged dependency
+reads, and response metadata all use that descriptor. Because `filesystem:read` is checked only
+at mint time, an issued URL remains valid until it expires.

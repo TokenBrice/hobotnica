@@ -15,6 +15,7 @@ import {
 import { defineSecretProviderDriver } from "@hobotnica/secret-provider-core/server/driver";
 import * as SecretResolver from "@hobotnica/secret-provider-core/server/SecretResolver";
 import { defineSecretProvider } from "@hobotnica/secret-provider-core/shared/definition";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -73,12 +74,15 @@ const withService = <A, E>(
     readonly service: SecretRequests.SecretRequests["Service"];
     readonly stored: Map<string, Uint8Array>;
     readonly dispatched: Array<OrchestrationV2ServerCommand>;
+    readonly removed: string[];
   }) => Effect.Effect<A, E>,
   options: {
     readonly threadId?: ThreadId;
     readonly delivery?: "file";
     readonly fields?: ReadonlyArray<{ readonly name: string; readonly label: string }>;
     readonly directory?: string;
+    readonly initialStored?: Map<string, Uint8Array>;
+    readonly failFirstReadOf?: string;
     readonly runStatus?: string;
     readonly removeFails?: boolean;
     readonly closedFirst?: boolean;
@@ -88,7 +92,9 @@ const withService = <A, E>(
   } = {},
 ) =>
   Effect.gen(function* () {
-    const stored = new Map<string, Uint8Array>();
+    const stored = options.initialStored ?? new Map<string, Uint8Array>();
+    const removed: string[] = [];
+    let failFirstReadOf = options.failFirstReadOf;
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
     let secretStatus = "pending";
     let failedRecords = options.failedRecords ?? 0;
@@ -101,7 +107,21 @@ const withService = <A, E>(
         ServerSecretStore.ServerSecretStore,
         ServerSecretStore.ServerSecretStore.of({
           ...(options.directory === undefined ? {} : { directory: options.directory }),
-          get: (name) => Effect.yieldNow.pipe(Effect.as(Option.fromNullishOr(stored.get(name)))),
+          get: (name) =>
+            Effect.yieldNow.pipe(
+              Effect.flatMap(() => {
+                if (name === failFirstReadOf) {
+                  failFirstReadOf = undefined;
+                  return Effect.fail(
+                    new ServerSecretStore.SecretStoreReadError({
+                      resource: name,
+                      cause: new Error("temporarily unavailable"),
+                    }),
+                  );
+                }
+                return Effect.succeed(Option.fromNullishOr(stored.get(name)));
+              }),
+            ),
           set: (name, value) => Effect.sync(() => void stored.set(name, value)),
           create: (name, value) =>
             stored.has(name)
@@ -136,7 +156,10 @@ const withService = <A, E>(
                     cause: new Error("read-only"),
                   }),
                 )
-              : Effect.sync(() => void stored.delete(name)),
+              : Effect.sync(() => {
+                  removed.push(name);
+                  stored.delete(name);
+                }),
         }),
       ),
       Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -182,7 +205,7 @@ const withService = <A, E>(
     );
     return yield* Effect.gen(function* () {
       const service = yield* SecretRequests.SecretRequests;
-      return yield* body({ service, stored, dispatched });
+      return yield* body({ service, stored, dispatched, removed });
     }).pipe(Effect.provide(SecretRequests.layer.pipe(Layer.provide(layerDependencies))));
   });
 
@@ -474,6 +497,40 @@ it.effect("a used value that cannot be deleted is not handed out", () =>
 );
 
 const SECRET_FILE_TTL_MS = 24 * 60 * 60 * 1000;
+
+it.effect("a cleanup read failure preserves the answer and still sweeps expired entries", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-sweep-test-" });
+    const id = "a".repeat(32);
+    const fresh = `secret-request-${id}`;
+    const expired = `secret-request-${"b".repeat(32)}`;
+    const now = yield* Clock.currentTimeMillis;
+    const stored = new Map<string, Uint8Array>();
+    for (const [name, savedAt] of [
+      [fresh, now],
+      [expired, now - SECRET_FILE_TTL_MS - 1],
+    ] as const) {
+      const bytes = new TextEncoder().encode(
+        JSON.stringify({ projectId, value: "answer", savedAt }),
+      );
+      stored.set(name, bytes);
+      yield* fs.writeFile(path.join(directory, `${name}.bin`), bytes);
+    }
+    yield* withService(
+      ({ service, removed }) =>
+        Effect.gen(function* () {
+          assert.deepEqual(removed, [expired]);
+          assert.equal(
+            yield* service.consume({ ref: SecretRef.make(`secret-ref:${id}`), projectId }),
+            "answer",
+          );
+        }),
+      { directory, initialStored: stored, failFirstReadOf: fresh },
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it.effect("a file request moves its value to an owner-only file, once", () =>
   Effect.gen(function* () {

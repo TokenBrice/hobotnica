@@ -9,6 +9,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import { RotatingFileSink, makeAsyncRotatingFileSink } from "./logging.ts";
+import * as HostProcess from "./HostProcess.ts";
+import { symlinksSupported } from "./testing/symlinks.ts";
 
 const tempDirectories: string[] = [];
 
@@ -91,7 +93,7 @@ effectIt.layer(NodeServices.layer)("rotating file sinks", (it) => {
     }),
   );
 
-  it.effect("reports a failed append and recovers its size before the next rotation", () =>
+  it.effect("reports a failed rotation and recovers the active file size", () =>
     Effect.gen(function* () {
       const directory = makeTempDirectory();
       const filePath = NodePath.join(directory, "recovery.log");
@@ -101,20 +103,66 @@ effectIt.layer(NodeServices.layer)("rotating file sinks", (it) => {
       const sink = yield* makeAsyncRotatingFileSink({ filePath, maxBytes: 8, maxFiles: 2 }).pipe(
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
-          writeFile: (path, bytes, options) =>
+          rename: (source, destination) =>
             ++attempts === 1
-              ? fs.writeFile(directory, bytes, options)
-              : fs.writeFile(path, bytes, options),
+              ? fs.rename(source, NodePath.join(directory, "missing", "backup"))
+              : fs.rename(source, destination),
         }),
       );
-      const failed = yield* sink.write("new\n").pipe(Effect.result);
+      NodeFS.writeFileSync(filePath, "x\n");
+      const failed = yield* sink.write("longer\n").pipe(Effect.result);
       expect(failed._tag).toBe("Failure");
-      if (failed._tag === "Failure") expect(failed.failure.operation).toBe("write");
-      yield* sink.write("new\n");
+      if (failed._tag === "Failure") expect(failed.failure.operation).toBe("rotate");
+      yield* sink.write("newer\n");
       yield* sink.write("end\n");
-      expect(NodeFS.readFileSync(`${filePath}.1`, "utf8")).toBe("old\nnew\n");
+      expect(NodeFS.readFileSync(`${filePath}.1`, "utf8")).toBe("x\nnewer\n");
       expect(NodeFS.readFileSync(filePath, "utf8")).toBe("end\n");
     }),
+  );
+
+  it.effect.each(["synchronous", "asynchronous"] as const)(
+    "%s keeps custom logs private across rotation and refuses symlinks",
+    (mode) =>
+      Effect.gen(function* () {
+        const directory = makeTempDirectory();
+        NodeFS.chmodSync(directory, 0o755);
+        const filePath = NodePath.join(directory, "custom.trace.ndjson");
+        const sentinelPath = NodePath.join(directory, "sentinel");
+        const permissions = (file: string) => NodeFS.statSync(file).mode & 0o777;
+        NodeFS.writeFileSync(filePath, "old");
+        NodeFS.chmodSync(filePath, 0o644);
+        NodeFS.writeFileSync(sentinelPath, "sentinel");
+        NodeFS.chmodSync(sentinelPath, 0o644);
+        const options = { filePath, maxBytes: 3, maxFiles: 2, throwOnError: true };
+        const open = () =>
+          mode === "synchronous"
+            ? Effect.sync(() => new RotatingFileSink(options)).pipe(Effect.exit)
+            : makeAsyncRotatingFileSink(options).pipe(Effect.exit);
+        const opened = yield* open();
+        if (opened._tag === "Failure")
+          throw new Error("Expected a log sink", { cause: opened.cause });
+        const sink = opened.value;
+        const write = (contents: string) =>
+          sink instanceof RotatingFileSink
+            ? Effect.sync(() => sink.write(contents))
+            : sink.write(contents);
+        const checkPermissions = (yield* HostProcess.Platform) !== "win32";
+        if (checkPermissions) expect(permissions(filePath)).toBe(0o600);
+        yield* write("new");
+        if (checkPermissions) {
+          expect(permissions(filePath)).toBe(0o600);
+          expect(permissions(`${filePath}.1`)).toBe(0o600);
+        }
+        expect(NodeFS.readFileSync(`${filePath}.1`, "utf8")).toBe("old");
+        if (!symlinksSupported) return;
+        NodeFS.unlinkSync(filePath);
+        NodeFS.symlinkSync(sentinelPath, filePath);
+        expect((yield* Effect.exit(write("abc")))._tag).toBe("Failure");
+        expect((yield* open())._tag).toBe("Failure");
+        expect(NodeFS.lstatSync(filePath).isSymbolicLink()).toBe(true);
+        if (checkPermissions) expect(permissions(sentinelPath)).toBe(0o644);
+        expect(NodeFS.readFileSync(sentinelPath, "utf8")).toBe("sentinel");
+      }),
   );
 });
 

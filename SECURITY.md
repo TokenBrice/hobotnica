@@ -114,6 +114,10 @@ A real security finding crosses one of these boundaries:
 7. **`~/.t3` isolation or zero-phone-home breach.** State, SQLite, or secrets resolving into stock `~/.t3` (or hardlinking to it), or production code making unrequested outbound requests to upstream/external telemetry or manifest hosts.
 8. **Desktop shell boundary escape.** Exposing Tauri JS->Rust IPC to the cockpit origin, navigating the `hobotnica-desktop` webview outside the configured loopback scheme/port allowlist or local fallback pages, bypassing the `http`/`https`/`mailto` external URL scheme allowlist, or writing `desktop-webview` data into stock `~/.t3`.
 
+Logout invalidates the browser session in memory before rewriting the persisted session file.
+If persistence fails, the server returns an error and keeps the cookie so the browser can retry.
+Until the rewrite succeeds, a restart can reload the revoked session from the last saved file.
+
 ## Out of scope / intended behavior
 
 - **Full-access agents and terminals.** An authenticated local session or full-access agent intentionally has the OS user's filesystem and shell capabilities. Prompt injection that stays within the agent's granted runtime mode is a provider/model concern; bypassing Hobotnica's runtime-mode or subagent ceiling is in scope.

@@ -8,6 +8,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { AuthSessionId, EnvironmentHttpApi, EnvironmentId } from "@hobotnica/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -52,8 +53,8 @@ const makeAuthTestLayer = (baseDir: string, fileSystem?: FileSystem.FileSystem) 
   return layerAuth.pipe(Layer.provideMerge(layerSecrets), Layer.provide(layerEnv));
 };
 
-const makeServedHttpLayer = (baseDir: string) => {
-  const layerAuth = makeAuthTestLayer(baseDir);
+const makeServedHttpLayer = (baseDir: string, fileSystem?: FileSystem.FileSystem) => {
+  const layerAuth = makeAuthTestLayer(baseDir, fileSystem);
   const layerRoutes = HttpApiBuilder.layer(LocalAuthTestApi).pipe(
     Layer.provide(LocalAuthHttp.layer),
     Layer.provide(ProjectHttp.layer),
@@ -133,9 +134,9 @@ describe("LocalAuth", () => {
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
   );
 
-  it.effect.each([true, false])(
-    "revokes sessions on disk write failure even when removing the stale file returns %s",
-    (canRemove) =>
+  it.effect(
+    "invalidates before the disk write and retries failed revocations without losing other sessions",
+    () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const baseDir = yield* fs.makeTempDirectoryScoped({
@@ -144,6 +145,8 @@ describe("LocalAuth", () => {
         const sessionsPath = NodePath.join(baseDir, "userdata", "secrets", "sessions.json");
         const ioError = (method: string) =>
           Effect.fail(PlatformError.systemError({ _tag: "Unknown", module: "FileSystem", method }));
+        const writing = yield* Deferred.make<void>();
+        const failRename = yield* Deferred.make<void>();
         let failWrite = false;
         const localAuth = yield* LocalAuth.LocalAuth.pipe(
           Effect.provide(
@@ -151,36 +154,51 @@ describe("LocalAuth", () => {
               ...fs,
               rename: (source, destination) =>
                 failWrite && destination === sessionsPath
-                  ? ioError("rename")
+                  ? Deferred.succeed(writing, undefined).pipe(
+                      Effect.andThen(Deferred.await(failRename)),
+                      Effect.andThen(ioError("rename")),
+                    )
                   : fs.rename(source, destination),
-              remove: (path, options) =>
-                !canRemove && path === sessionsPath ? ioError("remove") : fs.remove(path, options),
             }),
           ),
         );
         const { sessionToken } = yield* localAuth.createSession();
+        const other = yield* localAuth.createSession();
+        const persistedBefore = yield* fs.readFileString(sessionsPath);
         const { sessionCookieName: cookieName } = yield* localAuth.getDescriptor();
-        const request = HttpServerRequest.fromWeb(
-          new Request("http://127.0.0.1/api/auth/session", {
-            headers: { cookie: `${cookieName}=${sessionToken}` },
-          }),
-        );
+        const requestFor = (token: string) =>
+          HttpServerRequest.fromWeb(
+            new Request("http://127.0.0.1/api/auth/session", {
+              headers: { cookie: `${cookieName}=${token}` },
+            }),
+          );
+        const request = requestFor(sessionToken);
+        const otherRequest = requestFor(other.sessionToken);
         const session = yield* localAuth.authenticateHttp(request);
         const watcher = yield* Effect.forkChild(localAuth.awaitSessionInvalidation(session), {
           startImmediately: true,
         });
         failWrite = true;
-        expect(yield* localAuth.revokeSessionToken(sessionToken)).toBe(true);
-        expect((yield* localAuth.getSessionState(request)).authenticated).toBe(false);
+        const revoking = yield* localAuth
+          .revokeSessionToken(sessionToken)
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(writing);
+        const states = yield* Effect.all([
+          localAuth.getSessionState(request),
+          localAuth.getSessionState(otherRequest),
+        ]).pipe(Effect.ensuring(Deferred.succeed(failRename, undefined)));
+        expect(states.map((state) => state.authenticated)).toEqual([false, true]);
         yield* Fiber.join(watcher);
-        expect(yield* fs.exists(sessionsPath)).toBe(!canRemove);
+        expect((yield* Fiber.join(revoking))._tag).toBe("LocalAuthSessionRevocationError");
+        expect(yield* fs.readFileString(sessionsPath)).toBe(persistedBefore);
 
-        if (canRemove) {
-          const reloaded = yield* LocalAuth.LocalAuth.pipe(
-            Effect.provide(makeAuthTestLayer(baseDir)),
-          );
-          expect((yield* reloaded.getSessionState(request)).authenticated).toBe(false);
-        }
+        failWrite = false;
+        expect(yield* localAuth.revokeSessionToken(sessionToken)).toBe(true);
+        const reloaded = yield* LocalAuth.LocalAuth.pipe(
+          Effect.provide(makeAuthTestLayer(baseDir)),
+        );
+        expect((yield* reloaded.getSessionState(request)).authenticated).toBe(false);
+        expect((yield* reloaded.getSessionState(otherRequest)).authenticated).toBe(true);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
   );
 
@@ -252,6 +270,8 @@ describe("LocalAuth", () => {
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-auth-http-" });
+          const sessionsPath = NodePath.join(baseDir, "userdata", "secrets", "sessions.json");
+          let failLogoutWrite = false;
 
           yield* Effect.gen(function* () {
             const server = yield* HttpServer.HttpServer;
@@ -393,9 +413,24 @@ describe("LocalAuth", () => {
             expect(exchangeMinted.status).toBe(200);
 
             // 6. DELETE /api/auth/session revokes the session and expires the cookie.
-            const logout = yield* httpClient.del("/api/auth/session", {
-              headers: { origin, cookie: cookiePair },
-            });
+            const deleteSession = () =>
+              httpClient.del("/api/auth/session", {
+                headers: { origin, cookie: cookiePair },
+              });
+            failLogoutWrite = true;
+            const failedLogout = yield* deleteSession();
+            expect(failedLogout.status).toBe(500);
+            expect(failedLogout.headers["set-cookie"]).toBeUndefined();
+            expect(
+              (yield* httpClient.get("/api/projects", { headers: { cookie: cookiePair } })).status,
+            ).toBe(401);
+            const otherCookie = exchangeMinted.headers["set-cookie"]!.split(";", 1)[0]!;
+            expect(
+              (yield* httpClient.get("/api/projects", { headers: { cookie: otherCookie } })).status,
+            ).toBe(200);
+
+            failLogoutWrite = false;
+            const logout = yield* deleteSession();
             expect(logout.status).toBe(200);
             expect(logout.headers["set-cookie"]).toContain(`${expectedCookieName}=;`);
             expect(logout.headers["set-cookie"]).toMatch(/Max-Age=0/i);
@@ -420,7 +455,23 @@ describe("LocalAuth", () => {
             expect(
               (yield* httpClient.get("/api/projects", { headers: { cookie: ownerCookie } })).status,
             ).toBe(200);
-          }).pipe(Effect.provide(makeServedHttpLayer(baseDir)));
+          }).pipe(
+            Effect.provide(
+              makeServedHttpLayer(baseDir, {
+                ...fs,
+                rename: (source, destination) =>
+                  failLogoutWrite && destination === sessionsPath
+                    ? Effect.fail(
+                        PlatformError.systemError({
+                          _tag: "Unknown",
+                          module: "FileSystem",
+                          method: "rename",
+                        }),
+                      )
+                    : fs.rename(source, destination),
+              }),
+            ),
+          );
         }),
       ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
   );

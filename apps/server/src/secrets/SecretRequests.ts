@@ -407,8 +407,9 @@ const make = Effect.gen(function* () {
     });
     let removed = 0;
     for (const name of names) {
-      const stored = yield* store.get(name).pipe(Effect.orElseSucceed(Option.none));
-      const decoded = Option.flatMap(stored, (bytes) =>
+      const stored = yield* store.get(name).pipe(Effect.result);
+      if (stored._tag === "Failure") continue;
+      const decoded = Option.flatMap(stored.success, (bytes) =>
         decodeStored(new TextDecoder().decode(bytes)),
       );
       if (Option.isSome(decoded) && now - decoded.value.savedAt <= SECRET_REF_TTL_MS) continue;

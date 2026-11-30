@@ -168,13 +168,16 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
   ifRangeHeader?: string,
   method: "GET" | "HEAD" = "GET",
 ) {
+  if (asset.renderIntent === "file-preview" && !asset.file) {
+    return HttpServerResponse.text("Not Found", { status: 404 });
+  }
   const headers = assetResponseHeaders(asset.path, asset);
   if (
     asset.renderIntent === "mcp-app" &&
     !asset.download &&
     headers["Content-Type"] === "text/html; charset=utf-8"
   ) {
-    const bytes = yield* readMcpAppHtml(asset.path);
+    const bytes = yield* readMcpAppHtml(asset.path, asset.file);
     if (bytes === null) {
       return HttpServerResponse.text("MCP app is too large to preview.", { status: 413 });
     }
@@ -196,7 +199,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     !asset.download &&
     headers["Content-Type"] === "text/html; charset=utf-8"
   ) {
-    const bytes = yield* readMcpAppHtml(asset.path);
+    const bytes = yield* readMcpAppHtml(asset.path, asset.file);
     // A page too large to buffer is served as is, without scroll restoration.
     if (bytes !== null) {
       const script = new TextEncoder().encode(FILE_PREVIEW_SCROLL_SCRIPT);
@@ -223,8 +226,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     headers["Accept-Ranges"] = "bytes";
     // If-Range requires a matching validator. A full response is safe when we cannot validate it.
     if (method === "GET" && rangeHeader && ifRangeHeader === undefined) {
-      const fs = yield* FileSystem.FileSystem;
-      const info = mediaInfo ?? (yield* fs.stat(asset.path));
+      const info = mediaInfo ?? (yield* (yield* FileSystem.FileSystem).stat(asset.path));
       const range = assetByteRange(rangeHeader, info.size);
       if (range?._tag === "Unsatisfiable") {
         return HttpServerResponse.empty({

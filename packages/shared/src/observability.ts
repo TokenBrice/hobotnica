@@ -1,5 +1,3 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - flushSync must write before the process exits.
-import * as NodeFS from "node:fs";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -16,7 +14,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Tracer from "effect/Tracer";
 import { OtlpResource, OtlpTracer, OtlpSerialization } from "effect/observability";
 
-import { makeAsyncRotatingFileSink } from "./logging.ts";
+import { makeAsyncRotatingFileSink, writePrivateLogSync } from "./logging.ts";
 
 export const OtlpProtocol = Schema.Literals(["http/json", "http/protobuf"]);
 export type OtlpProtocol = typeof OtlpProtocol.Type;
@@ -561,7 +559,7 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
       buffer = [];
       bufferBytes = 0;
       try {
-        NodeFS.appendFileSync(options.filePath, text);
+        writePrivateLogSync(options.filePath, Buffer.from(text));
       } catch {
         return;
       }

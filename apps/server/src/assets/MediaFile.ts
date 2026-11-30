@@ -3,9 +3,9 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
-import * as NodeStream from "@effect/platform-node/NodeStream";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 class MediaFileOpenError extends Schema.TaggedError<MediaFileOpenError>()("MediaFileOpenError", {
   path: Schema.String,
@@ -35,6 +35,7 @@ class MediaFileStatError extends Schema.TaggedError<MediaFileStatError>()("Media
 }
 
 export interface OpenMediaFile {
+  readonly path: string;
   readonly handle: NodeFSP.FileHandle;
   readonly info: NodeFS.BigIntStats;
 }
@@ -86,7 +87,7 @@ export const openMediaFile = Effect.fn("openMediaFile")(function* (
           const after = await NodeFSP.lstat(filePath, { bigint: true });
           if (!after.isFile() || info.dev !== after.dev || info.ino !== after.ino) return null;
           accepted = true;
-          return { handle, info } satisfies OpenMediaFile;
+          return { path: filePath, handle, info } satisfies OpenMediaFile;
         } finally {
           if (!accepted) await handle.close();
         }
@@ -107,12 +108,27 @@ export const readFileRevision = (filePath: string) =>
     NodeFSP.stat(filePath, { bigint: true }).then(mediaFileRevision, () => null),
   );
 
-export const readMediaFileHeader = (filePath: string, file: OpenMediaFile, byteCount: number) =>
+export const readMediaFileBytes = (
+  filePath: string,
+  file: OpenMediaFile,
+  byteCount: number,
+  start = 0,
+) =>
   Effect.tryPromise({
     try: async () => {
       const buffer = new Uint8Array(byteCount);
-      const { bytesRead } = await file.handle.read(buffer, 0, byteCount, 0);
-      return buffer.subarray(0, bytesRead);
+      let length = 0;
+      while (length < byteCount) {
+        const { bytesRead } = await file.handle.read(
+          buffer,
+          length,
+          byteCount - length,
+          start + length,
+        );
+        if (bytesRead === 0) break;
+        length += bytesRead;
+      }
+      return buffer.subarray(0, length);
     },
     catch: (cause) => new MediaFileReadError({ path: filePath, cause }),
   });
@@ -133,12 +149,18 @@ export const streamMediaFile = (file: OpenMediaFile, offset: bigint, bytesToRead
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) {
     return null;
   }
-  return NodeStream.fromReadable<Uint8Array>({
-    evaluate: () =>
-      file.handle.createReadStream({
-        autoClose: false,
-        start,
-        end,
-      }),
+  // Destroying a Node FileHandle stream can close its descriptor even with autoClose disabled.
+  return Stream.unfold(start, (position) => {
+    if (position > end) return Effect.undefined;
+    return readMediaFileBytes(
+      file.path,
+      file,
+      Math.min(64 * 1024, end - position + 1),
+      position,
+    ).pipe(
+      Effect.map((bytes) =>
+        bytes.byteLength === 0 ? undefined : ([bytes, position + bytes.byteLength] as const),
+      ),
+    );
   });
 };

@@ -22,9 +22,10 @@ import {
   HttpClientRequest,
   HttpClientResponse,
   HttpRouter,
+  HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
-import { openMediaFile } from "./assets/MediaFile.ts";
+import { openMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
 
 import {
   injectMcpAppCsp,
@@ -108,12 +109,22 @@ describe("MCP app asset responses", () => {
       yield* fs.writeFileString(file, "x".repeat(MCP_APP_MAX_HTML_BYTES + 128 * 1024 + 1));
       const response = yield* assetFileResponse({ path: file, renderIntent: "mcp-app" });
       expect(response.status).toBe(413);
+      const pinned = yield* openMediaFile(yield* fs.realPath(file));
+      if (!pinned) throw new Error("Expected an opened HTML file");
+      const fallback = HttpServerResponse.toWeb(
+        yield* assetFileResponse(
+          { path: file, file: pinned, renderIntent: "file-preview" },
+          "bytes=0-1",
+        ),
+      );
+      expect(fallback.status).toBe(206);
+      expect(yield* Effect.promise(() => fallback.text())).toBe("xx");
     }).pipe(Effect.provide(layerFileResponse)),
   );
 });
 
 describe("workspace page preview responses", () => {
-  it.effect("append the scroll script only to inline HTML previews", () =>
+  it.effect("serves pinned HTML and dependency bytes after their paths are replaced", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -123,24 +134,51 @@ describe("workspace page preview responses", () => {
       const html = "<!doctype html><html><body>☃</body></html>";
       yield* fs.writeFileString(page, html);
       yield* fs.writeFileString(style, "body{}");
-      const read = (asset: Parameters<typeof assetFileResponse>[0]) =>
-        assetFileResponse(asset).pipe(
-          Effect.flatMap((response) =>
-            Effect.promise(() => HttpServerResponse.toWeb(response).text()),
+      const htmlFile = yield* openMediaFile(yield* fs.realPath(page));
+      const styleFile = yield* openMediaFile(yield* fs.realPath(style));
+      if (!htmlFile || !styleFile) throw new Error("Expected opened preview files");
+      const replacement = path.join(directory, "replacement");
+      for (const target of [page, style]) {
+        yield* fs.writeFileString(replacement, "replacement");
+        yield* fs.rename(replacement, target);
+      }
+      for (const [renderIntent, expected] of [
+        ["file-preview", html + FILE_PREVIEW_SCROLL_SCRIPT],
+        [
+          "mcp-app",
+          injectMcpAppDocumentBootstrap(
+            injectMcpAppCookieBootstrap(injectMcpAppThemeBootstrap(html)),
           ),
+        ],
+      ] as const) {
+        const response = HttpServerResponse.toWeb(
+          yield* assetFileResponse({ path: page, file: htmlFile, renderIntent }, "bytes=0-1"),
         );
-      const response = HttpServerResponse.toWeb(
-        yield* assetFileResponse({ path: page, renderIntent: "file-preview" }, "bytes=0-1"),
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-length")).toBe(String(Buffer.byteLength(expected)));
+        expect(yield* Effect.promise(() => response.text())).toBe(expected);
+      }
+      const download = HttpServerResponse.toWeb(
+        yield* assetFileResponse({
+          path: page,
+          file: htmlFile,
+          renderIntent: "file-preview",
+          download: true,
+        }),
       );
-      const expected = html + FILE_PREVIEW_SCROLL_SCRIPT;
-      expect(response.status).toBe(200);
-      expect(response.headers.get("content-length")).toBe(
-        String(new TextEncoder().encode(expected).byteLength),
+      expect(yield* Effect.promise(() => download.text())).toBe(html);
+      const ranged = HttpServerResponse.toWeb(
+        yield* assetFileResponse(
+          { path: style, file: styleFile, renderIntent: "file-preview" },
+          "bytes=1-3",
+        ),
       );
-      expect(yield* Effect.promise(() => response.text())).toBe(expected);
-      expect(yield* read({ path: page, renderIntent: "file-preview", download: true })).toBe(html);
-      expect(yield* read({ path: page })).toBe(html);
-      expect(yield* read({ path: style, renderIntent: "file-preview" })).toBe("body{}");
+      expect(ranged.status).toBe(206);
+      expect(ranged.headers.get("content-range")).toBe("bytes 1-3/6");
+      expect(yield* Effect.promise(() => ranged.text())).toBe("ody");
+      expect((yield* assetFileResponse({ path: style, renderIntent: "file-preview" })).status).toBe(
+        404,
+      );
     }).pipe(Effect.provide(layerFileResponse)),
   );
 });
@@ -264,6 +302,24 @@ describe("browser API CORS", () => {
         }),
       );
       expect(disallowed.headers.get("access-control-allow-origin")).toBeNull();
+
+      for (const origin of ["http://127.0.0.1:5733", "https://evil.example"]) {
+        const preflight = await handler(
+          new Request("http://127.0.0.1:13873/api/auth/session", {
+            method: "OPTIONS",
+            headers: { origin, "access-control-request-method": "DELETE" },
+          }),
+        );
+        if (origin === "http://127.0.0.1:5733") {
+          expect(preflight.status).toBe(204);
+          expect(preflight.headers.get("access-control-allow-origin")).toBe(origin);
+          expect(preflight.headers.get("access-control-allow-methods")?.split(/,\s*/)).toContain(
+            "DELETE",
+          );
+        } else {
+          expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
+        }
+      }
     } finally {
       await dispose();
     }
@@ -749,51 +805,91 @@ describe("video asset byte ranges", () => {
     }).pipe(Effect.provide(layerFileResponse)),
   );
 
-  it.effect("closes guarded descriptors after full, HEAD, rejected, and cancelled responses", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-guarded-cleanup-" });
-      const filePath = path.join(directory, "clip.mp4");
-      const bytes = new Uint8Array(1024 * 1024).fill(42);
-      yield* fs.writeFile(filePath, bytes);
-      const canonicalPath = yield* fs.realPath(filePath);
-      for (const mode of ["full", "HEAD", "rejected", "cancelled"] as const) {
-        const file = yield* Effect.scoped(
+  it.effect(
+    "owns preview descriptors through the HTTP response and closes them on every exit",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-guarded-cleanup-" });
+        const filePath = path.join(directory, "clip.css");
+        const oversizedPath = path.join(directory, "oversized.html");
+        const bytes = new Uint8Array(1024 * 1024).fill(42);
+        yield* fs.writeFile(filePath, bytes);
+        yield* fs.writeFile(oversizedPath, new Uint8Array(MCP_APP_MAX_HTML_BYTES + 128 * 1024 + 1));
+        const canonicalPath = yield* fs.realPath(filePath);
+        const canonicalOversized = yield* fs.realPath(oversizedPath);
+        const opened = yield* Queue.unbounded<OpenMediaFile>();
+        const closed = yield* Queue.unbounded<number | undefined>();
+        const route = HttpRouter.add(
+          "GET",
+          "/preview/*",
           Effect.gen(function* () {
-            const file = yield* openMediaFile(canonicalPath);
-            if (!file) throw new Error("Expected an opened media file");
-            const response = HttpServerResponse.toWeb(
-              yield* assetFileResponse(
-                { path: canonicalPath, file, mimeType: "video/mp4" },
-                mode === "rejected" ? `bytes=${bytes.length}-` : "bytes=0-",
-                undefined,
-                mode === "HEAD" ? "HEAD" : "GET",
-              ),
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const oversized = request.url.endsWith("/oversized");
+            const filePath = oversized ? canonicalOversized : canonicalPath;
+            let file: OpenMediaFile | null = null;
+            yield* Effect.addFinalizer(() => Queue.offer(closed, file?.handle.fd));
+            file = yield* openMediaFile(filePath);
+            if (!file) throw new Error("Expected an opened preview file");
+            yield* Queue.offer(opened, file);
+            return yield* assetFileResponse(
+              { path: filePath, file, renderIntent: oversized ? "mcp-app" : "file-preview" },
+              request.headers.range,
+              undefined,
+              request.method === "HEAD" ? "HEAD" : "GET",
             );
-            if (mode === "HEAD") {
-              expect(response.status).toBe(200);
-              expect(response.headers.get("content-length")).toBe(String(bytes.length));
-              expect(response.headers.get("content-range")).toBeNull();
-              expect(yield* Effect.promise(() => response.text())).toBe("");
-            } else if (mode === "rejected") {
-              expect(response.status).toBe(416);
-              expect(yield* Effect.promise(() => response.text())).toBe("");
-            } else if (mode === "cancelled") {
-              const reader = response.body!.getReader();
-              const first = yield* Effect.promise(() => reader.read());
-              expect(first.done).toBe(false);
-              expect(first.value!.byteLength).toBeLessThan(bytes.length);
-              yield* Effect.promise(() => reader.cancel());
-            } else {
-              expect(yield* Effect.promise(() => response.arrayBuffer())).toEqual(bytes.buffer);
-            }
-            return file;
           }),
-        );
-        expect(file.handle.fd).toBe(-1);
-      }
-    }).pipe(Effect.provide(layerFileResponse)),
+        ).pipe(Layer.provideMerge(layerFileResponse));
+        const { handler, dispose } = HttpRouter.toWebHandler(route, { disableLogger: true });
+        yield* Effect.addFinalizer(() => Effect.promise(dispose));
+        for (const mode of ["full", "HEAD", "416", "413", "aborted"] as const) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const signal = yield* Effect.abortSignal;
+              const response = yield* Effect.promise(() =>
+                handler(
+                  new Request(
+                    `http://127.0.0.1/preview/${mode === "413" ? "oversized" : "clip.css"}`,
+                    {
+                      signal,
+                      method: mode === "HEAD" ? "HEAD" : "GET",
+                      headers: mode === "416" ? { range: `bytes=${bytes.length}-` } : {},
+                    },
+                  ),
+                ),
+              );
+              const file = yield* Queue.take(opened);
+              switch (mode) {
+                case "HEAD":
+                  expect(response.status).toBe(200);
+                  expect(response.headers.get("content-length")).toBe(String(bytes.length));
+                  expect(response.headers.get("content-range")).toBeNull();
+                  expect(yield* Effect.promise(() => response.text())).toBe("");
+                  break;
+                case "416":
+                case "413":
+                  expect(response.status).toBe(Number(mode));
+                  yield* Effect.promise(() => response.text());
+                  break;
+                case "aborted": {
+                  const reader = response.body!.getReader();
+                  const first = yield* Effect.promise(() => reader.read());
+                  expect(file.handle.fd).toBeGreaterThanOrEqual(0);
+                  expect(first.done).toBe(false);
+                  expect(first.value!.byteLength).toBeLessThan(bytes.length);
+                  break;
+                }
+                case "full":
+                  expect(file.handle.fd).toBeGreaterThanOrEqual(0);
+                  expect(yield* Effect.promise(() => response.arrayBuffer())).toEqual(bytes.buffer);
+                  break;
+              }
+            }),
+          );
+          expect(yield* Queue.take(closed)).toBe(-1);
+        }
+      }).pipe(Effect.provide(layerFileResponse)),
   );
 
   it.effect("streams exactly the requested bytes and leaves full downloads intact", () =>

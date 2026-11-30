@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -9,17 +10,22 @@ import { assert, it } from "@effect/vitest";
 import { RotatingFileSinkError } from "@hobotnica/shared/logging";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
-import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import {
   makeEventNdjsonLogStore,
   type PendingRecord,
   writeBatchedMessages,
 } from "./EventNdjsonLogger.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFSP>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
 
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeUnknownJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -564,29 +570,27 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
       Effect.gen(function* () {
         const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
         const basePath = NodePath.join(tempDir, "events.log");
-        const fs = yield* FileSystem.FileSystem;
-        const started = yield* Deferred.make<void>();
-        const release = yield* Deferred.make<void>();
-        let writes = 0;
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        let blocked = false;
+        vi.mocked(NodeFSP.open).mockImplementation(async (filePath, flags, mode) => {
+          if (!blocked && typeof flags === "number" && (flags & NodeFS.constants.O_APPEND) !== 0) {
+            blocked = true;
+            started.resolve();
+            await release.promise;
+          }
+          return native.open(filePath, flags, mode);
+        });
         try {
-          const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 0 }).pipe(
-            Effect.provideService(FileSystem.FileSystem, {
-              ...fs,
-              writeFile: (filePath, content, options) =>
-                Effect.gen(function* () {
-                  if (++writes === 1) {
-                    yield* Deferred.succeed(started, undefined);
-                    yield* Deferred.await(release);
-                  }
-                  yield* fs.writeFile(filePath, content, options);
-                }),
-            }),
-          );
+          const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 0 });
           const first = yield* store
             .logger("native")
             .write({ id: "first" }, ThreadId.make("held"))
             .pipe(Effect.forkChild);
-          yield* Deferred.await(started);
+          yield* Effect.promise(() => started.promise);
           const closed = yield* Deferred.make<void>();
           const close = yield* store
             .close()
@@ -596,7 +600,7 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
           const heartbeat = yield* Deferred.make<void>();
           yield* Effect.forkChild(Deferred.succeed(heartbeat, undefined));
           yield* Deferred.await(heartbeat);
-          yield* Deferred.succeed(release, undefined);
+          release.resolve();
           yield* Fiber.join(first);
           yield* Fiber.join(close);
           assert.include(
@@ -604,6 +608,8 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
             '{"id":"first"}',
           );
         } finally {
+          release.resolve();
+          vi.mocked(NodeFSP.open).mockReset();
           NodeFS.rmSync(tempDir, { recursive: true, force: true });
         }
       }),

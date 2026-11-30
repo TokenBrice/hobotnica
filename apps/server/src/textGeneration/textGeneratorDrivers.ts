@@ -1,9 +1,13 @@
 import type { TextGeneratorKind, TextGeneratorModel } from "@hobotnica/contracts";
+import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import {
   FetchHttpClient,
   HttpClient,
+  type HttpClientError,
   HttpClientRequest,
   type HttpClientResponse,
 } from "effect/http";
@@ -22,18 +26,33 @@ export class TextGeneratorRequestError extends Schema.TaggedError<TextGeneratorR
   { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {}
 
+class TextGeneratorResponseTooLargeError extends Schema.TaggedError<TextGeneratorResponseTooLargeError>()(
+  "TextGeneratorResponseTooLargeError",
+  { label: Schema.String, limitBytes: Schema.Number },
+) {
+  get detail(): string {
+    return `${this.label} returned a reply larger than ${this.limitBytes} bytes.`;
+  }
+
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+type TextGeneratorDriverError = TextGeneratorRequestError | TextGeneratorResponseTooLargeError;
+
 export interface TextGeneratorDriver {
   readonly kind: TextGeneratorKind;
   readonly generate: (
     connection: TextGeneratorConnection,
     model: string,
     prompt: string,
-  ) => Effect.Effect<string, TextGeneratorRequestError, HttpClient.HttpClient>;
+  ) => Effect.Effect<string, TextGeneratorDriverError, HttpClient.HttpClient>;
   readonly listModels: (
     connection: TextGeneratorConnection,
   ) => Effect.Effect<
     ReadonlyArray<TextGeneratorModel>,
-    TextGeneratorRequestError,
+    TextGeneratorDriverError,
     HttpClient.HttpClient
   >;
 }
@@ -41,6 +60,8 @@ export interface TextGeneratorDriver {
 const GENERATE_TIMEOUT = "2 minutes";
 const LIST_MODELS_TIMEOUT = "25 seconds";
 const MAX_MODEL_PAGES = 10;
+export const MAX_TEXT_GENERATOR_RESPONSE_BYTES = 8 * 1024 * 1024;
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
 const ApiErrorBody = Schema.Struct({
   error: Schema.Struct({ message: Schema.String }),
@@ -82,7 +103,21 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
         }),
     ),
   );
-  const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined));
+  const body = yield* response.stream.pipe(
+    Stream.limitBytes<HttpClientError.HttpClientError | TextGeneratorResponseTooLargeError, never>(
+      ByteSize.bytes(MAX_TEXT_GENERATOR_RESPONSE_BYTES),
+      () =>
+        Stream.fail(
+          new TextGeneratorResponseTooLargeError({
+            label,
+            limitBytes: MAX_TEXT_GENERATOR_RESPONSE_BYTES,
+          }),
+        ),
+    ),
+    Stream.mkUint8Array,
+    Effect.map((bytes) => Option.getOrUndefined(decodeJson(new TextDecoder().decode(bytes)))),
+    Effect.catchTags({ HttpClientError: () => Effect.undefined }),
+  );
   if (response.status < 200 || response.status >= 300) {
     const message = decodeApiErrorBody(body).pipe((option) =>
       option._tag === "Some" ? option.value.error.message : undefined,
@@ -104,7 +139,7 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
 
 const withTimeout =
   (label: string, duration: typeof GENERATE_TIMEOUT | typeof LIST_MODELS_TIMEOUT) =>
-  <A, R>(effect: Effect.Effect<A, TextGeneratorRequestError, R>) =>
+  <A, R>(effect: Effect.Effect<A, TextGeneratorDriverError, R>) =>
     effect.pipe(
       Effect.timeoutOrElse({
         duration,

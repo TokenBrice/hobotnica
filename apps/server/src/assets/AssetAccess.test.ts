@@ -36,6 +36,7 @@ import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { assetFileResponse } from "../http.ts";
 import { ASSET_ROUTE_PREFIX, issueAssetUrl, readMcpAppHtml, resolveAsset } from "./AssetAccess.ts";
+import { openMediaFile } from "./MediaFile.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
@@ -147,6 +148,9 @@ describe("AssetAccess", () => {
         const bytes = yield* readMcpAppHtml(file);
         expect(bytes?.byteLength).toBe(limit);
         expect(bytes?.every((byte) => byte === 120)).toBe(true);
+        const pinned = yield* openMediaFile(yield* fileSystem.realPath(file));
+        if (!pinned) throw new Error("Expected an opened HTML file");
+        expect(yield* readMcpAppHtml(file, pinned)).toEqual(bytes);
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
 
@@ -188,7 +192,7 @@ describe("AssetAccess", () => {
         const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-mcp-html-" });
         const error = yield* readMcpAppHtml(path.join(directory, "missing.html")).pipe(Effect.flip);
         expect(error._tag).toBe("PlatformError");
-        expect(error.reason._tag).toBe("NotFound");
+        expect(error).toMatchObject({ reason: { _tag: "NotFound" } });
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
   });
@@ -1187,10 +1191,12 @@ describe("AssetAccess", () => {
         for (const { name, target, allowed } of dependencies) {
           const resolved = yield* resolveAsset(token, name);
           if (allowed) {
-            expect(resolved).toEqual({
+            const canonicalTarget = yield* fs.realPath(target);
+            expect(resolved).toMatchObject({
               kind: "file",
-              path: yield* fs.realPath(target),
+              path: canonicalTarget,
               renderIntent: "file-preview",
+              file: { path: canonicalTarget },
             });
           } else {
             expect(resolved).toBeNull();
@@ -1284,14 +1290,16 @@ describe("AssetAccess", () => {
       const separatorIndex = suffix.indexOf("/");
       const token = suffix.slice(0, separatorIndex);
 
-      expect(yield* resolveAsset(token, "report.html")).toEqual({
+      expect(yield* resolveAsset(token, "report.html")).toMatchObject({
         kind: "file",
         path: canonicalHtmlPath,
+        file: { path: canonicalHtmlPath },
         renderIntent: "file-preview",
       });
-      expect(yield* resolveAsset(token, "report.css")).toEqual({
+      expect(yield* resolveAsset(token, "report.css")).toMatchObject({
         kind: "file",
         path: canonicalCssPath,
+        file: { path: canonicalCssPath },
         renderIntent: "file-preview",
       });
       yield* fileSystem.makeDirectory(path.join(root, "clips"));
@@ -1314,11 +1322,14 @@ describe("AssetAccess", () => {
         ]) {
           const url = yield* issueAssetUrl({ resource, workspaceRoot: root });
           const suffix = url.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
-          expect(yield* resolveAsset(suffix.slice(0, suffix.indexOf("/")), fontName)).toEqual({
-            kind: "file",
-            path: canonicalFontPath,
-            renderIntent: "file-preview",
-          });
+          expect(yield* resolveAsset(suffix.slice(0, suffix.indexOf("/")), fontName)).toMatchObject(
+            {
+              kind: "file",
+              path: canonicalFontPath,
+              file: { path: canonicalFontPath },
+              renderIntent: "file-preview",
+            },
+          );
         }
       }
       expect(yield* resolveAsset(token, "../secret.txt")).toBeNull();
@@ -1342,12 +1353,12 @@ describe("AssetAccess", () => {
       });
       const dotSuffix = dotUrl.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
       const dotToken = dotSuffix.slice(0, dotSuffix.indexOf("/"));
-      expect(yield* resolveAsset(dotToken, "report.html")).toEqual({
+      expect(yield* resolveAsset(dotToken, "report.html")).toMatchObject({
         kind: "file",
         path: yield* fileSystem.realPath(dotHtmlPath),
         renderIntent: "file-preview",
       });
-      expect(yield* resolveAsset(dotToken, "report.css")).toEqual({
+      expect(yield* resolveAsset(dotToken, "report.css")).toMatchObject({
         kind: "file",
         path: yield* fileSystem.realPath(dotCssPath),
         renderIntent: "file-preview",

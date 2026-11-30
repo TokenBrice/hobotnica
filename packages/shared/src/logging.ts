@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- No-follow open and descriptor permissions are unavailable on Effect FileSystem.
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
@@ -44,6 +45,88 @@ const isRotatingFileSinkError = Schema.is(RotatingFileSinkError);
 
 const isFileNotFoundError = (cause: unknown): cause is NodeJS.ErrnoException =>
   cause instanceof Error && "code" in cause && cause.code === "ENOENT";
+
+const privateLogMode = 0o600;
+const noFollow = NodeFS.constants.O_NOFOLLOW ?? 0;
+
+const privateLogFlags = (append: boolean, exclusive: boolean) => {
+  const { O_NONBLOCK, O_RDONLY, O_WRONLY, O_APPEND, O_CREAT, O_EXCL } = NodeFS.constants;
+  return (
+    noFollow |
+    O_NONBLOCK |
+    (append ? O_WRONLY | O_APPEND | O_CREAT : O_RDONLY) |
+    (exclusive ? O_EXCL : 0)
+  );
+};
+
+const checkRegularLogFile = (info: NodeFS.BigIntStats) => {
+  if (!info.isFile()) throw new Error("Expected a regular log file.");
+  return info;
+};
+
+const needsPrivateMode = (info: NodeFS.BigIntStats, before?: NodeFS.BigIntStats) => {
+  checkRegularLogFile(info);
+  if (before && (info.ino === 0n || info.ino !== before.ino || info.dev !== before.dev)) {
+    throw new Error("Log file changed before it was opened.");
+  }
+  return (info.mode & 0o7777n) !== BigInt(privateLogMode);
+};
+
+const ignoreMissingLogFile = (cause: unknown) => {
+  if (!isFileNotFoundError(cause)) throw cause;
+  return undefined;
+};
+
+export const writePrivateLogSync = (filePath: string, buffer?: Buffer) => {
+  const append = buffer !== undefined;
+  // Windows lacks O_NOFOLLOW. Check identity before writing, and create missing files exclusively.
+  let before: NodeFS.BigIntStats | undefined;
+  if (noFollow === 0) {
+    try {
+      before = checkRegularLogFile(NodeFS.lstatSync(filePath, { bigint: true }));
+    } catch (cause) {
+      if (!append) throw cause;
+      ignoreMissingLogFile(cause);
+    }
+  }
+  const fd = NodeFS.openSync(
+    filePath,
+    privateLogFlags(append, noFollow === 0 && !before),
+    privateLogMode,
+  );
+  try {
+    const info = NodeFS.fstatSync(fd, { bigint: true });
+    if (needsPrivateMode(info, before)) NodeFS.fchmodSync(fd, privateLogMode);
+    if (append) NodeFS.appendFileSync(fd, buffer);
+    return Number(info.size);
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+};
+
+const writePrivateLog = async (filePath: string, buffer?: Buffer) => {
+  const append = buffer !== undefined;
+  const before =
+    noFollow !== 0
+      ? undefined
+      : await NodeFSP.lstat(filePath, { bigint: true }).then(
+          checkRegularLogFile,
+          append ? ignoreMissingLogFile : undefined,
+        );
+  const file = await NodeFSP.open(
+    filePath,
+    privateLogFlags(append, noFollow === 0 && !before),
+    privateLogMode,
+  );
+  try {
+    const info = await file.stat({ bigint: true });
+    if (needsPrivateMode(info, before)) await file.chmod(privateLogMode);
+    if (append) await file.appendFile(buffer);
+    return Number(info.size);
+  } finally {
+    await file.close();
+  }
+};
 
 export class RotatingFileSink {
   private readonly filePath: string;
@@ -95,7 +178,7 @@ export class RotatingFileSink {
         this.rotate();
       }
 
-      NodeFS.appendFileSync(this.filePath, buffer);
+      writePrivateLogSync(this.filePath, buffer);
       this.currentSize += buffer.length;
     } catch (cause) {
       if (isRotatingFileSinkError(cause)) {
@@ -122,14 +205,10 @@ export class RotatingFileSink {
       for (let index = this.maxFiles - 1; index >= 1; index -= 1) {
         const source = this.withSuffix(index);
         const target = this.withSuffix(index + 1);
-        if (NodeFS.existsSync(source)) {
-          NodeFS.renameSync(source, target);
-        }
+        this.rotateFile(source, target);
       }
 
-      if (NodeFS.existsSync(this.filePath)) {
-        NodeFS.renameSync(this.filePath, this.withSuffix(1));
-      }
+      this.rotateFile(this.filePath, this.withSuffix(1));
 
       this.currentSize = 0;
     } catch (cause) {
@@ -141,6 +220,15 @@ export class RotatingFileSink {
         });
       }
       this.currentSize = this.readCurrentSize();
+    }
+  }
+
+  private rotateFile(source: string, target: string): void {
+    try {
+      writePrivateLogSync(source);
+      NodeFS.renameSync(source, target);
+    } catch (cause) {
+      if (!isFileNotFoundError(cause)) throw cause;
     }
   }
 
@@ -169,7 +257,7 @@ export class RotatingFileSink {
 
   private readCurrentSize(): number {
     try {
-      return NodeFS.statSync(this.filePath).size;
+      return writePrivateLogSync(this.filePath);
     } catch (cause) {
       if (isFileNotFoundError(cause)) {
         return 0;
@@ -221,24 +309,33 @@ export const makeAsyncRotatingFileSink = Effect.fnUntraced(function* (
       yield* fs.remove(path.join(directory, entry), { force: true });
     }
   }).pipe(Effect.mapError(failure("prune")));
-  const readSize = fs.stat(options.filePath).pipe(
-    Effect.map((stat) => Number(stat.size)),
-    Effect.catch((cause) =>
-      cause.reason._tag === "NotFound" ? Effect.succeed(0) : Effect.fail(failure("read")(cause)),
-    ),
-  );
+  const inspect = (filePath: string, operation: "read" | "rotate") =>
+    Effect.tryPromise({
+      try: () => writePrivateLog(filePath).catch(ignoreMissingLogFile),
+      catch: failure(operation),
+    });
+  const readSize = inspect(options.filePath, "read").pipe(Effect.map((size) => size ?? 0));
   let currentSize = yield* readSize;
   const semaphore = yield* Semaphore.make(1);
+  const rotateFile = Effect.fn("RotatingFileSink.rotateFile")(function* (
+    source: string,
+    target: string,
+  ) {
+    if ((yield* inspect(source, "rotate")) !== undefined) {
+      yield* fs.rename(source, target).pipe(Effect.mapError(failure("rotate")));
+    }
+  });
   const rotate = Effect.gen(function* () {
-    yield* fs.remove(`${options.filePath}.${options.maxFiles}`, { force: true });
+    yield* fs
+      .remove(`${options.filePath}.${options.maxFiles}`, { force: true })
+      .pipe(Effect.mapError(failure("rotate")));
     for (let index = options.maxFiles - 1; index >= 1; index--) {
       const source = `${options.filePath}.${index}`;
-      if (yield* fs.exists(source)) yield* fs.rename(source, `${options.filePath}.${index + 1}`);
+      yield* rotateFile(source, `${options.filePath}.${index + 1}`);
     }
-    if (yield* fs.exists(options.filePath))
-      yield* fs.rename(options.filePath, `${options.filePath}.1`);
+    yield* rotateFile(options.filePath, `${options.filePath}.1`);
     currentSize = 0;
-  }).pipe(Effect.mapError(failure("rotate")));
+  });
   const write = (chunk: string | Buffer) =>
     semaphore
       .withPermits(1)(
@@ -246,9 +343,10 @@ export const makeAsyncRotatingFileSink = Effect.fnUntraced(function* (
           const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
           if (buffer.length === 0) return;
           if (currentSize > 0 && currentSize + buffer.length > options.maxBytes) yield* rotate;
-          yield* fs
-            .writeFile(options.filePath, buffer, { flag: "a" })
-            .pipe(Effect.mapError(failure("write")));
+          yield* Effect.tryPromise({
+            try: () => writePrivateLog(options.filePath, buffer),
+            catch: failure("write"),
+          });
           currentSize += buffer.length;
         }).pipe(
           Effect.tapError(() =>

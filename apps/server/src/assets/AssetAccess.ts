@@ -68,7 +68,7 @@ import { extractIcnsPng } from "./icns.ts";
 import {
   mediaFileRevision,
   openMediaFile,
-  readMediaFileHeader,
+  readMediaFileBytes,
   realPathWithoutNativeResolver,
   type OpenMediaFile,
 } from "./MediaFile.ts";
@@ -258,10 +258,17 @@ function decodeRelativePath(value: string): string | null {
   }
 }
 
-export const readMcpAppHtml = Effect.fn("AssetAccess.readMcpAppHtml")(function* (filePath: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
+export const readMcpAppHtml = Effect.fn("AssetAccess.readMcpAppHtml")(function* (
+  filePath: string,
+  file?: OpenMediaFile,
+) {
   // Allow space for stored CSP tags, but bound reads if the attachment grows after minting.
   const limit = MCP_APP_MAX_HTML_BYTES + 128 * 1024;
+  if (file) {
+    const bytes = yield* readMediaFileBytes(filePath, file, limit + 1);
+    return bytes.byteLength > limit ? null : bytes;
+  }
+  const fileSystem = yield* FileSystem.FileSystem;
   const chunks = yield* Stream.runCollect(fileSystem.stream(filePath, { bytesToRead: limit + 1 }));
   const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
   if (size > limit) return null;
@@ -415,7 +422,7 @@ const resolveCanonicalWorkspaceFileForRequest = (input: {
 const HEADER_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
 const readImageDimensionsFromOpenFile = (filePath: string, file: OpenMediaFile) =>
-  readMediaFileHeader(filePath, file, IMAGE_DIMENSIONS_HEADER_BYTES).pipe(
+  readMediaFileBytes(filePath, file, IMAGE_DIMENSIONS_HEADER_BYTES).pipe(
     Effect.map(readImageDimensions),
     Effect.orElseSucceed((): ImageDimensions | null => null),
   );
@@ -1189,7 +1196,22 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     previewBaseRelativePath: claims.baseRelativePath,
     previewEntry: decodedPath === claims.entryFileName,
   });
-  return workspaceFile
-    ? ({ kind: "file", path: workspaceFile, renderIntent: "file-preview" } satisfies ResolvedAsset)
+  if (!workspaceFile) return null;
+  const file = yield* openMediaFile(workspaceFile).pipe(
+    Effect.tapError((cause) =>
+      Effect.logError("Failed to open canonical workspace preview.", {
+        filePath: workspaceFile,
+        cause,
+      }),
+    ),
+    Effect.orElseSucceed(() => null),
+  );
+  return file
+    ? ({
+        kind: "file",
+        path: workspaceFile,
+        file,
+        renderIntent: "file-preview",
+      } satisfies ResolvedAsset)
     : null;
 });

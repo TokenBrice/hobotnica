@@ -1,8 +1,10 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Delays the native descriptor open to simulate slow disk I/O.
+import * as NodeFSP from "node:fs/promises";
+import { vi } from "vite-plus/test";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -29,6 +31,13 @@ import {
   truncateTraceAttributes,
   processServiceInstanceId,
 } from "./observability.ts";
+import * as HostProcess from "./HostProcess.ts";
+import { symlinksSupported } from "./testing/symlinks.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFSP>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
 
 describe("processServiceInstanceId", () => {
   it("stays the same for the process unless the operator set one", () => {
@@ -326,28 +335,26 @@ describe("observability", () => {
             prefix: "t3-trace-backpressure-",
           });
           const tracePath = path.join(directory, "trace.ndjson");
-          const started = yield* Deferred.make<void>();
-          const release = yield* Deferred.make<void>();
+          const started = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
           const closed = yield* Ref.make(false);
           const sink = yield* makeTraceSink({
             filePath: tracePath,
             maxBytes: 5_000_000,
             maxFiles: 2,
             batchWindowMs: 10_000,
-          }).pipe(
-            Effect.provideService(FileSystem.FileSystem, {
-              ...fs,
-              writeFile: (file, data, options) =>
-                Effect.gen(function* () {
-                  yield* Deferred.succeed(started, undefined);
-                  yield* Deferred.await(release);
-                  yield* fs.writeFile(file, data, options);
-                }),
-            }),
+          });
+          const native = yield* Effect.promise(() =>
+            vi.importActual<typeof NodeFSP>("node:fs/promises"),
           );
+          vi.mocked(NodeFSP.open).mockImplementationOnce(async (...args) => {
+            started.resolve();
+            await release.promise;
+            return native.open(...args);
+          });
           sink.push(makeRecord("first"));
           const flushing = yield* Effect.forkChild(sink.flush);
-          yield* Deferred.await(started);
+          yield* Effect.promise(() => started.promise);
           for (let index = 0; index < 2_000; index++) sink.push(makeRecord("small", String(index)));
           for (let index = 0; index < 3; index++)
             sink.push({ ...makeRecord("large"), attributes: { payload: "x".repeat(2_000_000) } });
@@ -355,8 +362,9 @@ describe("observability", () => {
             sink.close().pipe(Effect.tap(() => Ref.set(closed, true))),
           );
           yield* Effect.yieldNow;
-          assert.isFalse(yield* Ref.get(closed));
-          yield* Deferred.succeed(release, undefined);
+          const wasClosed = yield* Ref.get(closed);
+          release.resolve();
+          assert.isFalse(wasClosed);
           yield* Fiber.join(flushing);
           yield* Fiber.join(closing);
           const records = yield* readTraceRecords(tracePath);
@@ -390,6 +398,17 @@ describe("observability", () => {
           records.map((record) => record.name),
           ["before-exit"],
         );
+        if ((yield* HostProcess.Platform) !== "win32") {
+          assert.equal((yield* fileSystem.stat(tracePath)).mode & 0o777, 0o600);
+        }
+        if (symlinksSupported) {
+          const sentinel = path.join(tempDir, "sentinel.ndjson");
+          yield* fileSystem.rename(tracePath, sentinel);
+          yield* fileSystem.symlink(sentinel, tracePath);
+          sink.push(makeRecord("after-swap"));
+          sink.flushSync();
+          assert.deepStrictEqual(yield* readTraceRecords(sentinel), records);
+        }
       }),
     );
 
