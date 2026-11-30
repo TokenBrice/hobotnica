@@ -220,7 +220,10 @@ export class SourceControlProvider extends Context.Service<
       readonly draft?: boolean;
       /** Asked only of a provider with `privateChangeRequestRemote`, which holds the head. */
       readonly private?: boolean;
-    }) => Effect.Effect<void, SourceControlProviderError>;
+    }) => Effect.Effect<
+      Pick<ChangeRequest, "number" | "url" | "headSha"> | void,
+      SourceControlProviderError
+    >;
     readonly getRepositoryCloneUrls: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProviderContext;

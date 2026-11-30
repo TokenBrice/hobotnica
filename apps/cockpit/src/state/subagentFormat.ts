@@ -411,8 +411,11 @@ export function summarizeFleet(
   let failed = 0;
   let stopped = 0;
   let done = 0;
+  let total = 0;
 
   for (const agent of agents) {
+    if (agent.isSynthesis) continue;
+    total++;
     const childShell =
       agent.childThreadId !== null ? (threadsById?.[agent.childThreadId] ?? null) : null;
     const desc = describeAgentStatus(agent, childShell);
@@ -441,7 +444,7 @@ export function summarizeFleet(
             : "muted";
 
   return {
-    total: agents.length,
+    total,
     running,
     needsYou,
     failed,

@@ -42,7 +42,7 @@ import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { ThreadCommandExecutor } from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { sanitizeWorktreeScriptEnv } from "../project/WorktreeSetupRunner.ts";
 import { unavailable } from "../mcp/threadAccess.ts";
-import { withVerificationReservation } from "../workspace/workspaceLease.ts";
+import { withVerificationReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as VerificationGit from "./verificationGit.ts";
 import { VcsDriver } from "./VcsDriver.ts";
 
@@ -324,15 +324,14 @@ const make = Effect.gen(function* () {
           const { definitionHash, approvedAt } = approval;
           const maxConsecutiveFailures =
             approval.maxConsecutiveFailures ?? VerifyGateDefaultMaxConsecutiveFailures;
+          const identity = { threadId, gate, definitionHash, approvedAt };
           const previousFailures = yield* restore(
-            projection
-              .getVerificationFailures({
-                threadId,
-                gate,
-                definitionHash,
-                approvedAt,
-              })
-              .pipe(Effect.mapError(unavailable)),
+            (operator
+              ? projection
+                  .getLatestVerification(identity)
+                  .pipe(Effect.map((receipt) => receipt?.consecutiveFailures ?? 0))
+              : projection.getVerificationFailures(identity)
+            ).pipe(Effect.mapError(unavailable)),
           );
           if (previousFailures >= maxConsecutiveFailures) {
             return yield* new VerifyGateFailure({
@@ -624,7 +623,7 @@ const make = Effect.gen(function* () {
       fs,
       path,
       cwd,
-      run(threadId, gate, check, trigger, true),
+      withWorkspaceLease(cwd, run(threadId, gate, check, trigger, true)),
     );
   });
 
@@ -696,7 +695,9 @@ const make = Effect.gen(function* () {
       });
     if (input.deferred === true) {
       return yield* refuse(
-        "Required verification permits only an immediate, single pull request merge with an atomic head check.",
+        action === "pr_create"
+          ? "The forge-generated revert commit cannot be verified before pull request creation."
+          : "Required verification permits only an immediate, single pull request merge with an atomic head check.",
       );
     }
     if (

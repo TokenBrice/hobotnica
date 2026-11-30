@@ -1,4 +1,4 @@
-import { VerifyGateRequiredError } from "@hobotnica/contracts";
+import { VerifyGateRequiredError, type OrchestratorMcpFailure } from "@hobotnica/contracts";
 import {
   VerificationOracleService,
   type VerifyGateAuthority,
@@ -2169,11 +2169,26 @@ export const make = Effect.gen(function* () {
     readonly repository: string;
     readonly summary: PullRequestSummary | undefined;
   };
+  const verificationActionError = (cause: VerifyGateRequiredError | OrchestratorMcpFailure) =>
+    cause._tag === "VerifyGateRequiredError"
+      ? cause
+      : new PullRequestOperationError({ operation: "runAction", detail: cause.message, cause });
   const runAction = (
     input: PullRequestActionInput,
     authority?: VerifyGateAuthority | null,
   ): Effect.Effect<ActionOutcome, PullRequestActionError> =>
     requireProject(input).pipe(
+      Effect.tap((project) =>
+        input.action !== "revert" || verification === undefined
+          ? Effect.void
+          : verification
+              .requirePolicy({
+                action: "pr_create",
+                projectId: project.project.id,
+                deferred: true,
+              })
+              .pipe(Effect.mapError(verificationActionError), Effect.asVoid),
+      ),
       Effect.flatMap((project): Effect.Effect<ActionOutcome, PullRequestActionError> => {
         if (input.action === "delete-branch" && project.api.capabilities.deleteBranch !== true) {
           return Effect.fail(
@@ -2314,17 +2329,7 @@ export const make = Effect.gen(function* () {
                           }),
                         ),
                     })
-                    .pipe(
-                      Effect.mapError((cause) =>
-                        cause._tag === "VerifyGateRequiredError"
-                          ? cause
-                          : new PullRequestOperationError({
-                              operation: "runAction",
-                              detail: cause.message,
-                              cause,
-                            }),
-                      ),
-                    )
+                    .pipe(Effect.mapError(verificationActionError))
                 : Effect.succeed(null);
             return verified.pipe(
               Effect.flatMap((policy) =>

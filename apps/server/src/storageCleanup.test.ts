@@ -25,6 +25,12 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as VerificationOracle from "./vcs/VerificationOracleService.ts";
+import * as VcsProcess from "./vcs/VcsProcess.ts";
+import * as ProcessRunner from "./processRunner.ts";
+import * as EventSink from "./orchestration-v2/EventSink.ts";
+import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
+import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
 import * as VerificationGit from "./vcs/verificationGit.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
@@ -678,6 +684,96 @@ const runCleanupTest = <A, E>(
     | Scope.Scope
   >,
 ) => effect.pipe(Effect.provide(cleanupTestLayer));
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "waits for an operator verification receipt before removing its checkout",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* pausedMeasurementFixture();
+        const recordWritten = yield* Deferred.make<void>();
+        const finishGate = yield* Deferred.make<void>();
+        const thread = shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          activeRunId: null,
+        });
+        fixture.setThreads([thread]);
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ directory: "/var/tmp" });
+        const definition = { name: "verify", command: "true" };
+        const approval = {
+          ...definition,
+          approvedAt: DateTime.formatIso(at(0)),
+          definitionHash: verifyGateDefinitionHash(definition),
+        };
+        const project = { projectId: thread.projectId, workspaceRoot: fixture.repo };
+        const service = yield* VerificationOracle.VerificationOracleService.pipe(
+          Effect.provide(
+            VerificationOracle.layer.pipe(
+              Layer.provideMerge(
+                Layer.mergeAll(
+                  Settings.layerTest({
+                    projectSettingsOverrides: { [thread.projectId]: { verifyGates: [approval] } },
+                  }),
+                  Layer.mock(ProjectStore.ProjectStoreV2)({
+                    get: () => Effect.succeedSome(project as never),
+                  }),
+                  Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                    getThreadShell: () => Effect.succeed(thread),
+                    getShellSnapshot: () =>
+                      Effect.succeed({
+                        schemaVersion: 2,
+                        snapshotSequence: 0,
+                        threads: [],
+                        archivedThreads: [],
+                      }),
+                    getLatestVerification: () => Effect.succeed(null),
+                    getNextTurnItemOrdinal: () => Effect.succeed(1),
+                  }),
+                  Layer.mock(EventSink.EventSinkV2)({
+                    write: ({ events }) => {
+                      const item = events[0];
+                      return item?.type !== "turn-item.updated" || item.payload.status !== "running"
+                        ? Effect.succeed([])
+                        : Deferred.succeed(recordWritten, undefined).pipe(
+                            Effect.andThen(Deferred.await(finishGate)),
+                            Effect.as([]),
+                          );
+                    },
+                  }),
+                  ThreadCommandExecutor.layer,
+                  ProcessRunner.layer,
+                  GitVcsDriver.layerVcs.pipe(Layer.provide(VcsProcess.layer)),
+                ),
+              ),
+              Layer.provide(ServerConfig.layerTest(fixture.repo, home)),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+        );
+        const gate = yield* service
+          .operatorRun(thread.id, approval.name)
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(recordWritten);
+        const contender = yield* withWorkspaceLease(fixture.worktree, Effect.void).pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        expect(contender.pollUnsafe()).toBeUndefined();
+        const removal = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        yield* Deferred.await(fixture.measuring);
+        yield* Deferred.succeed(fixture.resume, undefined);
+        expect(yield* fs.exists(fixture.worktree)).toBe(true);
+        yield* Deferred.succeed(finishGate, undefined);
+        expect((yield* Fiber.join(gate)).verifiedGreen).toBe(true);
+        yield* Fiber.join(contender);
+        expect((yield* Fiber.join(removal)).entries).toContainEqual(
+          expect.objectContaining({ path: fixture.worktree, outcome: "removed" }),
+        );
+      }),
+    ),
+);
 
 it.live.each(["repository", "uppercase", "bare"] as const)(
   "keeps a worktree holding an ignored nested %s",

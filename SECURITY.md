@@ -226,5 +226,7 @@ session. An operator run reserves the checkout against provider startup and
 checkpoint restoration. A PR action may auto-run an approved gate from MCP
 only with the same live local full-access authority as a direct gate run.
 Protected publishes bind verification to the candidate commit and populated
-submodules. Protected merges require an immediate forge mutation with an
-atomic head comparison.
+submodules. Forge-generated reverts are refused when PR creation requires
+verification. If a branch moves around PR creation, the result preserves the
+created PR identity and reports the head discrepancy or missing confirmation.
+Protected merges require an immediate forge mutation with an atomic head comparison.

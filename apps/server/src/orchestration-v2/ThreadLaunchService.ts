@@ -1590,48 +1590,6 @@ const make = Effect.gen(function* () {
       let modelSelection =
         Option.getOrUndefined(launchReceipt)?.launchSelection ?? input.modelSelection;
       let runtimeMode = input.runtimeMode;
-      if (shouldRoute) {
-        const routingSettings = settings ?? (yield* readSettings);
-        const providers = yield* providerRegistry.getProviders;
-        const source = providers.find(({ instanceId }) => instanceId === modelSelection.instanceId);
-        const effectiveRuntimeMode = providerRuntimeMode(
-          runtimeMode,
-          source?.supportedRuntimeModes,
-        );
-        const cwd =
-          input.workspaceStrategy.type === "existing_worktree"
-            ? input.workspaceStrategy.worktreePath
-            : project.workspaceRoot;
-        const [alternate] = yield* selectQuotaFailoverCandidates({
-          sourceSelection: modelSelection,
-          effectivePolicy: {
-            runtimeMode: effectiveRuntimeMode,
-            interactionMode,
-            cwd,
-            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-          },
-          settings: routingSettings,
-          providers,
-          projectId: input.projectId,
-          purpose: "implicit-launch",
-          now: yield* Clock.currentTimeMillis,
-          runtimeModeAvailable: (instanceId) =>
-            providerRegistry
-              .runtimeModeLimits({ instanceId, scanCwd: cwd })
-              .pipe(
-                Effect.map((limits) => !limits.some(({ mode }) => mode === effectiveRuntimeMode)),
-              ),
-        });
-        if (alternate !== undefined) {
-          modelSelection = alternate.selection;
-          runtimeMode = effectiveRuntimeMode;
-        }
-      }
-      yield* threads.assertProviderInstanceEnabled({
-        projectId: input.projectId,
-        commandId: input.commandId,
-        instanceId: modelSelection.instanceId,
-      });
       return yield* Effect.gen(function* () {
         // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
         const reusableLaunchReceipt =
@@ -1684,6 +1642,53 @@ const make = Effect.gen(function* () {
                 },
               )
             : input.workspaceStrategy;
+        if (shouldRoute && workspaceStrategy.type !== "worktree") {
+          const routingSettings = settings ?? (yield* readSettings);
+          const providers = yield* providerRegistry.getProviders;
+          const source = providers.find(
+            ({ instanceId }) => instanceId === modelSelection.instanceId,
+          );
+          const effectiveRuntimeMode = providerRuntimeMode(
+            runtimeMode,
+            source?.supportedRuntimeModes,
+          );
+          const cwd =
+            workspaceStrategy.type === "existing_worktree"
+              ? workspaceStrategy.worktreePath
+              : project.workspaceRoot;
+          const [alternate] = yield* selectQuotaFailoverCandidates({
+            sourceSelection: modelSelection,
+            effectivePolicy: {
+              runtimeMode: effectiveRuntimeMode,
+              interactionMode,
+              cwd,
+              ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+            },
+            settings: routingSettings,
+            providers,
+            projectId: input.projectId,
+            purpose: "implicit-launch",
+            now: yield* Clock.currentTimeMillis,
+            runtimeModeAvailable: (instanceId) =>
+              providerRegistry
+                .runtimeModeLimits({ instanceId, scanCwd: cwd })
+                .pipe(
+                  Effect.map(
+                    (limits) =>
+                      limits !== null && !limits.some(({ mode }) => mode === effectiveRuntimeMode),
+                  ),
+                ),
+          });
+          if (alternate !== undefined) {
+            modelSelection = alternate.selection;
+            runtimeMode = effectiveRuntimeMode;
+          }
+        }
+        yield* threads.assertProviderInstanceEnabled({
+          projectId: input.projectId,
+          commandId: input.commandId,
+          instanceId: modelSelection.instanceId,
+        });
         const initialBranch = yield* Effect.interruptible(
           launchBranch(workspaceStrategy, project.workspaceRoot),
         );

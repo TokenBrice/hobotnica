@@ -60,7 +60,10 @@ import { isNonRepositoryGitStderr, worktreeOperationMarkers } from "./vcs/GitVcs
 import * as VerificationGit from "./vcs/verificationGit.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
-import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
+import {
+  withCheckpointRestoreReservation,
+  withWorkspaceLease,
+} from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import { isNetworkPath } from "@hobotnica/shared/path";
@@ -342,6 +345,8 @@ const make = Effect.gen(function* () {
   const reconcileBranch = yield* WorktreeBranchSync.makeReconcile;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const withRemovalLease = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
+    withCheckpointRestoreReservation(fs, path, cwd, withWorkspaceLease(cwd, effect));
   const taskFolders = yield* TaskFolders.TaskFolders;
   const orphanSizes = new Map<string, number | null>();
 
@@ -1651,7 +1656,7 @@ const make = Effect.gen(function* () {
           if (blocked !== null) return keep(blocked);
           const inspection = yield* measureWorktreeBounded(worktreePath, "plain-folder");
           if (inspection.reason !== null) return keep(inspection.reason);
-          return yield* withWorkspaceLease(
+          return yield* withRemovalLease(
             worktreePath,
             Effect.gen(function* () {
               // Walked again under the lease: a repository deleted with the folder is gone for good.
@@ -1683,7 +1688,7 @@ const make = Effect.gen(function* () {
           if (!eligible) return keep(notDueReason);
           const blockedTaskFolder = yield* blockedSinceCheck();
           if (blockedTaskFolder !== null) return keep(blockedTaskFolder);
-          return yield* withWorkspaceLease(
+          return yield* withRemovalLease(
             worktreePath,
             Effect.gen(function* () {
               const blockedSinceLease = yield* blockedSinceCheck();
@@ -1912,7 +1917,7 @@ const make = Effect.gen(function* () {
         const inspection = yield* measureWorktree(worktreePath, true);
         if (inspection.reason !== null) return keep(inspection.reason);
         const bytes = inspection.bytes;
-        yield* withWorkspaceLease(
+        yield* withRemovalLease(
           worktreePath,
           Effect.gen(function* () {
             const pathReason = yield* worktreePathReason(worktreePath);

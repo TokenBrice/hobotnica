@@ -47,6 +47,7 @@ import { parseProjectFile } from "@hobotnica/shared/projectFile";
 import { resolveProjectFileBackedSetting } from "@hobotnica/shared/projectSettings";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { pushVerifiedHead } from "./verifiedPush.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { gitConfigEnv, serverGitConfigEnv, unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
@@ -4490,19 +4491,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       });
     }
 
-    const source = options?.expectedHead ?? "HEAD";
-    const pushArgs =
+    const push = (operation: string, remoteName: string, remoteBranch: string) =>
       options?.expectedHead === undefined
-        ? ["push"]
-        : ["push", "--no-follow-tags", "--recurse-submodules=no"];
+        ? executeGitWithStableDiagnostics(
+            operation,
+            cwd,
+            ["push", "--", remoteName, `HEAD:refs/heads/${remoteBranch}`],
+            { timeoutMs: null, pushes: true },
+          )
+        : pushVerifiedHead(execute, cwd, remoteName, remoteBranch, options.expectedHead);
     const requestedRemoteName = options?.remoteName?.trim() || null;
     if (requestedRemoteName) {
       const publishBranch = resolvePublishBranchName(branch, requestedRemoteName);
-      yield* executeGitWithStableDiagnostics(
+      yield* push(
         "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
-        cwd,
-        [...pushArgs, "--", requestedRemoteName, `${source}:refs/heads/${publishBranch}`],
-        { timeoutMs: null, pushes: true },
+        requestedRemoteName,
+        publishBranch,
       );
       return {
         status: "pushed" as const,
@@ -4613,13 +4617,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           });
         }
       }
-      yield* executeGitWithStableDiagnostics(
+      yield* push(
         upstream
           ? "GitVcsDriver.pushCurrentBranch.pushOwnBranch"
           : "GitVcsDriver.pushCurrentBranch.pushWithUpstream",
-        cwd,
-        [...pushArgs, "--", remoteName, `${source}:refs/heads/${publishBranch}`],
-        { timeoutMs: null, pushes: true },
+        remoteName,
+        publishBranch,
       );
       return {
         status: "pushed" as const,
@@ -4630,16 +4633,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
 
     if (destination?.upstream) {
-      yield* executeGitWithStableDiagnostics(
+      yield* push(
         "GitVcsDriver.pushCurrentBranch.pushUpstream",
-        cwd,
-        [
-          ...pushArgs,
-          "--",
-          destination.remoteName,
-          `${source}:refs/heads/${destination.branchName}`,
-        ],
-        { timeoutMs: null, pushes: true },
+        destination.remoteName,
+        destination.branchName,
       );
       return {
         status: "pushed" as const,

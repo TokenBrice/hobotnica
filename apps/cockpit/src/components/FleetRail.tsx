@@ -454,19 +454,21 @@ const FleetAgentRow = memo(function FleetAgentRow({
                     </button>
                   ) : null}
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onTogglePin(agent.key);
-                      setMenuOpen(false);
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
-                  >
-                    <Pin className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                    <span>{isPinned ? "Unpin from compare" : "Pin for compare"}</span>
-                  </button>
+                  {!agent.isSynthesis ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onTogglePin(agent.key);
+                        setMenuOpen(false);
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
+                    >
+                      <Pin className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
+                      <span>{isPinned ? "Unpin from compare" : "Pin for compare"}</span>
+                    </button>
+                  ) : null}
 
                   <button
                     type="button"
@@ -865,13 +867,11 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
           );
         }),
       ),
-    ]
-      .slice(0, 64)
-      .map((id) => [id, shellThreadsById[id]?.updatedAt]),
+    ].map((id) => [id, shellThreadsById[id]?.updatedAt]),
   );
   const [gateHistory, setGateHistory] = useState<Readonly<Record<string, boolean>>>({});
   const connection = useCockpitStore((state) => state.connectionState);
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads persisted receipts for the expanded children through one bounded RPC
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads persisted receipts for the expanded children
   useEffect(() => {
     if (connection !== "connected") return;
     const ids = (
@@ -897,7 +897,9 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
   const validPinnedCount = useMemo(() => {
-    const validKeys = new Set(allAgents.map((agent) => agent.key));
+    const validKeys = new Set(
+      allAgents.filter((agent) => !agent.isSynthesis).map((agent) => agent.key),
+    );
     let count = 0;
     for (const key of pinnedSet) {
       if (validKeys.has(key)) count += 1;
@@ -957,11 +959,16 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     const activeIds = allAgents
       .filter((agent) => agent.waveId === waveId && (agent.isActive || agent.isPaused))
       .map((agent) => agent.subagentId);
-    if (activeIds.length === 0) return;
+    const durable =
+      waves.some((wave) => wave.waveId === waveId && wave.synthesis !== undefined) ||
+      allAgents.some((agent) => agent.waveId === waveId && agent.seatIndex !== undefined);
+    if (activeIds.length === 0 && !durable) return;
 
     setStoppingWaveIds((prev) => ({ ...prev, [waveId]: true }));
     try {
-      const result = await stopSubagentWave(threadId, activeIds);
+      const result = durable
+        ? await stopSubagentWave(threadId, activeIds, waveId)
+        : await stopSubagentWave(threadId, activeIds);
       if (result.failed.length > 0) {
         setWaveFailuresById((prev) => ({
           ...prev,
@@ -984,8 +991,11 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
         ...prev,
         [waveId]: {
           stoppedCount: 0,
-          totalCount: activeIds.length,
-          failed: activeIds.map((subagentId) => ({ subagentId, error: message })),
+          totalCount: Math.max(1, activeIds.length),
+          failed: (activeIds.length === 0 ? [waveId] : activeIds).map((subagentId) => ({
+            subagentId,
+            error: message,
+          })),
         },
       }));
     } finally {
@@ -1218,7 +1228,9 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
               wave.activeCount > 0 ||
               wave.pausedCount > 0 ||
               synthesisAgent?.isActive === true ||
-              synthesisAgent?.isPaused === true;
+              synthesisAgent?.isPaused === true ||
+              wave.synthesis?.status === "waiting" ||
+              wave.synthesis?.status === "scheduled";
 
             return (
               <section
@@ -1392,7 +1404,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                           hasSeparateWorktree={hasSeparateWorktree}
                           collisions={collisionsByAgentKey.get(agent.key) ?? EMPTY_COLLISIONS}
                           isInspected={inspectedKey === agent.key}
-                          isPinned={pinnedSet.has(agent.key)}
+                          isPinned={!agent.isSynthesis && pinnedSet.has(agent.key)}
                           resolvedRunId={resolveSubagentRunId(agent, projectedRunId, shellThread)}
                           pendingRequestId={resolveFirstOperatorPendingRequestId(
                             agent,

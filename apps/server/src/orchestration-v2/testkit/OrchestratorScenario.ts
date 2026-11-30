@@ -177,6 +177,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "prepared-run.fail":
     case "prepared-run.retry":
     case "subagent.stop":
+    case "wave.stop":
     case "run.interrupt":
     case "queued-message.promote-to-steer":
     case "queued-run.start":

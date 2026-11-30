@@ -2274,6 +2274,11 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("wave.stopping"),
+    payload: waveEventPayloads["wave.settled"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("thread.created"),
     payload: OrchestrationV2AppThread,
   }),
@@ -3283,6 +3288,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("wave.stopping"),
+    payload: waveEventPayloads["wave.settled"],
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("thread.created"),
     payload: OrchestrationV2AppThreadJson,
   }),
@@ -3685,6 +3695,13 @@ const PreparedRunRetryCommand = Schema.Struct({
   runId: RunId,
 });
 
+const WaveStopCommand = Schema.Struct({
+  type: Schema.Literal("wave.stop"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  waveId: TrimmedNonEmptyString,
+});
+
 const SubagentStopCommand = Schema.Struct({
   type: Schema.Literal("subagent.stop"),
   commandId: CommandId,
@@ -3823,6 +3840,7 @@ export const PublicOrchestrationV2Command = Schema.Union([
   ThreadInteractionModeSetCommand,
   ThreadVisitCommand,
   SubagentStopCommand,
+  WaveStopCommand,
   QueuedRunStartCommand,
   QueuedRunReorderCommand,
   QueuedRunCancelCommand,
@@ -4028,6 +4046,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   PreparedRunRetryCommand,
   SubagentStopCommand,
+  WaveStopCommand,
   RunInterruptCommand,
   QueuedMessagePromoteToSteerCommand,
   QueueResumeCommand,

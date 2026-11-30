@@ -430,7 +430,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
       snapshot,
       invalidateCaches: Cache.invalidateAll(capabilitiesProbeCache),
       workspaceRescans: Stream.fromQueue(workspaceRescans),
-      // Unreadable settings report no limit; the thread's own notice covers a refused mode.
       runtimeModeLimitsForCwd: (cwd: string) =>
         resolveClaudeModeAvailability({
           settings: effectiveConfig,
@@ -448,7 +447,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
               ? [{ mode: "full-access" as const, reason: "settings" as const }]
               : []),
           ]),
-          Effect.orElseSucceed(() => []),
+          Effect.orElseSucceed(() => null),
           Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
         ),
       snapshotForCwd: (cwd: string) =>

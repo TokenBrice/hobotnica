@@ -28,6 +28,7 @@ import {
   matchDelegationToolToWave,
   selectActiveChildProviderColors,
   selectFleetAgentsForThread,
+  resolveCompareCandidateKeys,
 } from "./fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "./fleetWaveLabel.ts";
 import { applyThreadStreamItem, createInitialActiveThreadState } from "./threadSync.ts";
@@ -1424,7 +1425,14 @@ describe("fleetReducer", () => {
     ]);
 
     // Fleet summary counts.
-    expect(summarizeFleet(agents)).toEqual({
+    const synthesis = { ...agents[0]!, isSynthesis: true as const, key: "synthesis" };
+    expect(
+      resolveCompareCandidateKeys(
+        [...agents, synthesis],
+        ["synthesis", agents[0]!.key, agents[1]!.key],
+      ),
+    ).toEqual([agents[0]!.key, agents[1]!.key]);
+    expect(summarizeFleet([...agents, synthesis])).toEqual({
       total: 8,
       running: 3,
       needsYou: 1,

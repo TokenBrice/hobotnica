@@ -56,6 +56,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import type { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -151,6 +152,7 @@ interface HarnessOptions {
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly getLaunchSettings?: ServerSettings.ServerSettingsService["Service"]["getSettings"];
   readonly providers?: ReadonlyArray<ServerProvider>;
+  readonly runtimeModeLimits?: ProviderRegistry["Service"]["runtimeModeLimits"];
   readonly git?: Partial<GitWorkflow.GitWorkflowService["Service"]>;
   readonly dispatch?: (
     command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
@@ -269,7 +271,7 @@ function makeHarness(options: HarnessOptions = {}) {
       generateBranchName,
     }),
     layerServerSettings,
-    ProviderRegistryMock.layer(options.providers),
+    ProviderRegistryMock.layer(options.providers, options.runtimeModeLimits),
     options.taskFolders ??
       Layer.mock(TaskFolders.TaskFolders)({ plan: () => Effect.succeed(null) }),
     options.managedFolders ??
@@ -2190,9 +2192,13 @@ it.effect("routes web and MCP defaults under the effective policy and pins expli
         },
       }),
     );
+    const probe = vi.fn<ProviderRegistry["Service"]["runtimeModeLimits"]>(({ scanCwd }) =>
+      Effect.succeed(scanCwd === "/repo-worktrees/unknown-policy" ? null : []),
+    );
     const harness = makeHarness({
       adapters: [adapter, claudeAdapter],
       providers: snapshots,
+      runtimeModeLimits: probe,
       serverSettings: { fallbackModelSelection: claudeModelSelection },
     });
     yield* Effect.gen(function* () {
@@ -2217,6 +2223,36 @@ it.effect("routes web and MCP defaults under the effective policy and pins expli
         assert.deepEqual(result.projection.thread.modelSelection, claudeModelSelection);
         assert.equal(result.projection.thread.runtimeMode, "approval-required");
       }
+      probe.mockClear();
+      for (const [label, workspaceStrategy, expectedCwd] of [
+        [
+          "unknown",
+          { type: "existing_worktree", worktreePath: "/repo-worktrees/unknown-policy" },
+          "/repo-worktrees/unknown-policy",
+        ],
+        ["fresh", worktreeStrategy, null],
+      ] as const) {
+        const result = yield* launches.launch({
+          ...web,
+          commandId: CommandId.make(`launch:quota:${label}`),
+          threadId: ThreadId.make(`thread:quota:${label}`),
+          workspaceStrategy,
+        });
+        assert.deepEqual(result.projection.thread.modelSelection, modelSelection);
+        assert.deepEqual(
+          probe.mock.calls,
+          expectedCwd === null
+            ? []
+            : [
+                {
+                  instanceId: modelSelection.instanceId,
+                  scanCwd: expectedCwd,
+                },
+              ].map((input) => [input]),
+        );
+        probe.mockClear();
+      }
+
       const { selectionSource: _defaultSource, ...pinned } = web;
       for (const selectionSource of [undefined, "explicit"] as const) {
         const result = yield* ThreadMessageIntake.launchThread({

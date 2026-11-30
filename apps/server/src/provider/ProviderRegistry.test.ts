@@ -2607,7 +2607,7 @@ it.layer(
         const limitsOf = (id: ProviderInstanceId) =>
           h.registry.runtimeModeLimits({ instanceId: id, scanCwd: "/workspace" });
         assert.deepEqual(yield* limitsOf(h.first.instance.instanceId), []);
-        assert.deepEqual(yield* limitsOf(ProviderInstanceId.make("removed")), []);
+        assert.isNull(yield* limitsOf(ProviderInstanceId.make("removed")));
         yield* Ref.set(h.instances, [
           {
             ...h.first.instance,

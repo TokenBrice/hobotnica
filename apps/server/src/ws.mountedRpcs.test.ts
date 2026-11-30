@@ -176,6 +176,7 @@ const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
   "thread.unsnooze",
   "thread.user-input.dismiss",
   "thread.visit",
+  "wave.stop",
 ] as const;
 
 function makeMockHandle() {

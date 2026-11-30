@@ -427,12 +427,13 @@ export const make = Effect.gen(function* () {
     }),
     runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function (input, options) {
       return ensureGit("GitWorkflowService.runStackedAction", input.cwd).pipe(
-        Effect.flatMap((handle) =>
-          withCheckoutLease(
-            handle.repository.rootPath,
-            gitManager.runStackedAction(input, options),
-          ),
-        ),
+        Effect.flatMap((handle) => {
+          const lease = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+            withCheckoutLease(handle.repository.rootPath, effect);
+          return input.action === "create_pr" || input.action === "commit_push_pr"
+            ? gitManager.runStackedAction(input, { ...options, withCheckoutLease: lease })
+            : lease(gitManager.runStackedAction(input, options));
+        }),
       );
     }),
     resolvePullRequest: routeGitManager(

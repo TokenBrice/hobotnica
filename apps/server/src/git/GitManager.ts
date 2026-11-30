@@ -100,6 +100,7 @@ import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { GitManagerServiceError } from "@hobotnica/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { pushVerifiedHead } from "../vcs/verifiedPush.ts";
 import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
 import * as SourceControlProvider from "@hobotnica/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
@@ -113,6 +114,7 @@ export interface GitActionProgressReporter {
 export interface GitRunStackedActionOptions {
   readonly actionId?: string;
   readonly progressReporter?: GitActionProgressReporter;
+  readonly withCheckoutLease?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }
 
 export interface GitLocalStatusOptions {
@@ -159,6 +161,7 @@ const isPushHooksUnapproved = Schema.is(GitVcsDriver.PushHooksUnapprovedError);
 
 export interface GitCreatePullRequestResult {
   readonly status: "created" | "opened_existing";
+  readonly verificationWarning?: string;
   /** Absent when the host accepted the PR but did not list it back yet. */
   readonly url?: string;
   readonly number?: number;
@@ -621,7 +624,7 @@ function summarizeGitActionResult(
   if (result.pr.status === "created" || result.pr.status === "opened_existing") {
     const prNumber = result.pr.number ? ` #${result.pr.number}` : "";
     const title = `${result.pr.status === "created" ? "Created" : "Opened"} ${terms.shortLabel}${prNumber}`;
-    return withDescription(title, truncateText(result.pr.title));
+    return withDescription(title, result.pr.verificationWarning ?? truncateText(result.pr.title));
   }
 
   if (result.push.status === "pushed") {
@@ -876,6 +879,28 @@ export const make = Effect.gen(function* () {
             gates: verified.gates.map((gate) => ({ gate, status: "stale", reason })),
           }),
         );
+
+  const reconcileCreatedHead = (
+    verified: VerifiedHead,
+    created: Pick<ChangeRequest, "number" | "url" | "headSha"> | void,
+    observed: Pick<ChangeRequest, "number" | "url" | "headSha"> | null,
+  ) => {
+    const matching = created === undefined || observed?.number === created.number ? observed : null;
+    const identity = created ?? matching;
+    const missing = matching?.headSha == null;
+    const moved =
+      verified !== null &&
+      ((created?.headSha != null && created.headSha !== verified.headSha) ||
+        (!missing && matching.headSha !== verified.headSha));
+    return {
+      ...(identity ? { url: identity.url, number: identity.number } : {}),
+      ...(verified !== null && (missing || moved)
+        ? {
+            verificationWarning: `The PR was created. ${moved ? "Its head differs from the verified commit." : "Its head could not be confirmed."} Protected merges check the exact head again.`,
+          }
+        : {}),
+    };
+  };
 
   const requireRemoteHead = Effect.fn("GitManager.requireRemoteHead")(function* (
     cwd: string,
@@ -3006,7 +3031,7 @@ export const make = Effect.gen(function* () {
     yield* requireRemoteHead(cwd, headContext.remoteName, headContext.headBranch, verified).pipe(
       Effect.tapError(() => fileSystem.remove(bodyFile).pipe(Effect.ignore)),
     );
-    yield* provider
+    const creation = yield* provider
       .createChangeRequest({
         cwd,
         baseRefName: baseBranch,
@@ -3036,27 +3061,12 @@ export const make = Effect.gen(function* () {
         }).pipe(Effect.as(null)),
       ),
     );
-    yield* requireHead(
-      verified,
-      created?.headSha,
-      "The created pull request head could not be verified.",
-    );
-    if (!created) {
-      return {
-        status: "created" as const,
-        baseBranch,
-        headBranch: headContext.headBranch,
-        title: generated.title,
-      };
-    }
-
     return {
       status: "created" as const,
-      url: created.url,
-      number: created.number,
-      baseBranch: created.baseRefName,
-      headBranch: created.headRefName,
-      title: created.title,
+      ...reconcileCreatedHead(verified, creation, created),
+      baseBranch: created?.baseRefName ?? baseBranch,
+      headBranch: created?.headRefName ?? headContext.headBranch,
+      title: created?.title ?? generated.title,
     };
   });
 
@@ -3175,35 +3185,27 @@ export const make = Effect.gen(function* () {
           })
         : gitCore.writeConfigValue({ cwd, key: pushRemoteKey, value: previousPushRemote });
     }).pipe(Effect.ignore);
-    yield* gitCore
-      .execute({
-        operation: "GitManager.openPrivatePullRequest.push",
-        cwd,
-        args:
-          verified === null
-            ? ["push", "--", remoteName, `refs/heads/${branch}:refs/heads/${branch}`]
-            : [
-                "push",
-                "--no-follow-tags",
-                "--recurse-submodules=no",
-                "--",
-                remoteName,
-                `${verified.headSha}:refs/heads/${branch}`,
-              ],
-        timeoutMs: null,
-        pushes: true,
-      })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            pushHooksUnapproved(branch, cause) ??
-            fail(`Could not push ${branch} to ${companion.repository}: ${cause.detail}`, cause),
-        ),
-        Effect.tapError((error) =>
-          error._tag === "GitPushHooksUnapprovedError" ? restorePushRemote : Effect.void,
-        ),
-        Effect.tapError(() => invalidateStatus(cwd)),
-      );
+    yield* (
+      verified === null
+        ? gitCore.execute({
+            operation: "GitManager.openPrivatePullRequest.push",
+            cwd,
+            args: ["push", "--", remoteName, `refs/heads/${branch}:refs/heads/${branch}`],
+            timeoutMs: null,
+            pushes: true,
+          })
+        : pushVerifiedHead(gitCore.execute, cwd, remoteName, branch, verified.headSha)
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          pushHooksUnapproved(branch, cause) ??
+          fail(`Could not push ${branch} to ${companion.repository}: ${cause.detail}`, cause),
+      ),
+      Effect.tapError((error) =>
+        error._tag === "GitPushHooksUnapprovedError" ? restorePushRemote : Effect.void,
+      ),
+      Effect.tapError(() => invalidateStatus(cwd)),
+    );
     // The companion branch is the pull request's head, so status finds it through the upstream.
     yield* gitCore
       .setBranchUpstream({ cwd, branch, remoteName, remoteBranch: branch })
@@ -3249,7 +3251,7 @@ export const make = Effect.gen(function* () {
     yield* requireRemoteHead(cwd, remoteName, branch, verified).pipe(
       Effect.tapError(() => fileSystem.remove(bodyFile).pipe(Effect.ignore)),
     );
-    yield* provider
+    const creation = yield* provider
       .createChangeRequest({
         cwd,
         baseRefName: baseBranch,
@@ -3265,14 +3267,9 @@ export const make = Effect.gen(function* () {
       );
     // The PR already exists at this point, so a failed lookup only loses its metadata.
     const created = yield* findOpen.pipe(Effect.orElseSucceed(() => null));
-    yield* requireHead(
-      verified,
-      created?.headSha,
-      "The created pull request head could not be verified.",
-    );
     return {
       status: "created" as const,
-      ...(created ? { url: created.url, number: created.number } : {}),
+      ...reconcileCreatedHead(verified, creation, created),
       baseBranch: created?.baseRefName ?? baseBranch,
       headBranch: created?.headRefName ?? branch,
       title: created?.title ?? input.title,
@@ -4345,10 +4342,9 @@ export const make = Effect.gen(function* () {
       const progress = yield* createProgressEmitter(input, options);
       const currentPhase = yield* Ref.make<Option.Option<GitActionProgressPhase>>(Option.none());
 
-      const runAction = Effect.fn("runStackedAction.runAction")(function* (): Effect.fn.Return<
-        GitRunStackedActionResult,
-        GitManagerServiceError
-      > {
+      const wantsPr = input.action === "create_pr" || input.action === "commit_push_pr";
+      const lease = options?.withCheckoutLease ?? ((effect) => effect);
+      const prepare = Effect.gen(function* () {
         const initialStatus = yield* gitCore.statusDetails(input.cwd);
         const wantsCommit = isCommitAction(input.action);
         const wantsPush =
@@ -4357,7 +4353,6 @@ export const make = Effect.gen(function* () {
           input.action === "commit_push_pr" ||
           (input.action === "create_pr" &&
             (!initialStatus.hasUpstream || (yield* createPrNeedsPush(input.cwd, initialStatus))));
-        const wantsPr = input.action === "create_pr" || input.action === "commit_push_pr";
 
         if (input.featureBranch && !wantsCommit) {
           return yield* new GitManagerError({
@@ -4480,7 +4475,48 @@ export const make = Effect.gen(function* () {
             )
           : { status: "skipped_not_requested" as const };
 
-        const verified = wantsPr ? yield* requireVerification(input) : null;
+        const preparedHead = wantsPr
+          ? (yield* gitCore.resolveCommit({ cwd: input.cwd, revision: "HEAD" })).commitSha
+          : null;
+        return {
+          wantsPush,
+          currentBranch,
+          branchStep,
+          commit,
+          textGenerationSettings,
+          changeRequestTerms,
+          preparedHead,
+        };
+      });
+      const publish = Effect.fn("GitManager.publishStackedAction")(function* (
+        {
+          wantsPush,
+          currentBranch,
+          branchStep,
+          commit,
+          textGenerationSettings,
+          changeRequestTerms,
+          preparedHead,
+        }: Effect.Success<typeof prepare>,
+        verified: VerifiedHead,
+      ) {
+        if (preparedHead !== null) {
+          const live = yield* gitCore.statusDetails(input.cwd);
+          const head = (yield* gitCore.resolveCommit({ cwd: input.cwd, revision: "HEAD" }))
+            .commitSha;
+          yield* requireHead(
+            verified,
+            live.branch === currentBranch && head === preparedHead ? head : null,
+            "The checkout changed while verifying the pull request.",
+          );
+          if (live.branch !== currentBranch || head !== preparedHead) {
+            return yield* new GitManagerError({
+              operation: "runStackedAction",
+              cwd: input.cwd,
+              detail: "The checkout changed while preparing the pull request.",
+            });
+          }
+        }
         const push = wantsPush
           ? yield* progress
               .emit({
@@ -4542,7 +4578,14 @@ export const make = Effect.gen(function* () {
         return result;
       });
 
-      return yield* runAction().pipe(
+      const runAction = wantsPr
+        ? Effect.gen(function* () {
+            const prepared = yield* lease(prepare);
+            const verified = yield* requireVerification(input);
+            return yield* lease(publish(prepared, verified));
+          })
+        : prepare.pipe(Effect.flatMap((prepared) => publish(prepared, null)));
+      return yield* runAction.pipe(
         Effect.ensuring(invalidateStatus(input.cwd)),
         Effect.tapError((error) =>
           Effect.flatMap(Ref.get(currentPhase), (phase) =>

@@ -529,6 +529,7 @@ export interface CockpitStoreState {
   readonly stopSubagentWave: (
     threadId: string,
     subagentIds: ReadonlyArray<string>,
+    waveId?: string,
   ) => Promise<StopWaveResult>;
   readonly focusInClaudeVille: (
     input: WireClaudeVilleFocusInput,
@@ -2816,12 +2817,20 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       runVerifyGate: async (threadId, gate) => {
         await requireConnectedClient().callUnary("threads.runVerifyGate", { threadId, gate });
       },
-      fetchVerifyGateHistory: async (threadIds) =>
-        Object.fromEntries(
-          (
-            await requireConnectedClient().callUnary("threads.verifyGateHistory", { threadIds })
-          ).map(({ threadId, green }) => [threadId, green]),
-        ),
+      fetchVerifyGateHistory: async (threadIds) => {
+        const client = requireConnectedClient();
+        const batches = [];
+        for (let offset = 0; offset < threadIds.length; offset += 64) {
+          batches.push(
+            client.callUnary("threads.verifyGateHistory", {
+              threadIds: threadIds.slice(offset, offset + 64),
+            }),
+          );
+        }
+        return Object.fromEntries(
+          (await Promise.all(batches)).flat().map(({ threadId, green }) => [threadId, green]),
+        );
+      },
       fetchVerifyGateDiff: (input) =>
         requireConnectedClient().callUnary("threads.verifyGateDiff", input),
 
@@ -4226,7 +4235,16 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         }
       },
 
-      stopSubagentWave: async (threadId, subagentIds) => {
+      stopSubagentWave: async (threadId, subagentIds, waveId) => {
+        if (waveId !== undefined) {
+          await get().dispatchCommand({
+            type: "wave.stop",
+            commandId: newClientId("wave-stop"),
+            threadId,
+            waveId,
+          });
+          return { stopped: [], failed: [] };
+        }
         const uniqueIds = Array.from(new Set(subagentIds));
         const settled = await Promise.allSettled(
           uniqueIds.map((subagentId) => get().stopSubagent(threadId, { subagentId })),

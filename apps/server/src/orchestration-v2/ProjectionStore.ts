@@ -1088,6 +1088,7 @@ export function applyToProjection(
     case "wave.synthesis.updated":
     case "wave.member.launched":
     case "wave.member.settled":
+    case "wave.stopping":
     case "wave.settled":
       return projection;
     case "thread.pull-request-link-updated":
@@ -6272,11 +6273,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             AND json_extract(payload_json, '$.verificationApprovalAt') = ${input.approvedAt}
           END`;
 
+    // An abandoned operator run has no provider run to settle its provisional receipt.
     const getVerificationFailures: ProjectionStoreV2Shape["getVerificationFailures"] = (input) =>
       sql<{ readonly count: number }>`
         SELECT json_extract(payload_json, '$.verifyGate.consecutiveFailures') AS count
         ${verificationApprovalItems(input)}
-        ORDER BY ordinal DESC LIMIT 1
+          AND (status <> 'running' OR run_id IS NOT NULL)
+        ORDER BY ordinal DESC, turn_item_id DESC LIMIT 1
       `.pipe(
         Effect.map((rows) => rows[0]?.count ?? 0),
         Effect.mapError(controlReadError(input.threadId)),

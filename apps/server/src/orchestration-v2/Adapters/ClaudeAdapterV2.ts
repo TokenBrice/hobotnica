@@ -2832,6 +2832,7 @@ export const CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS: ReadonlyArray<string>
   claudeHobotnicaMcpTool("hobotnica_thread_list"),
   claudeHobotnicaMcpTool("hobotnica_thread_wait"),
   claudeHobotnicaMcpTool("hobotnica_worktree_status"),
+  claudeHobotnicaMcpTool("hobotnica_verify_gate_list"),
   claudeHobotnicaMcpTool("hobotnica_worktree_list"),
   claudeHobotnicaMcpTool("hobotnica_project_list"),
   claudeHobotnicaMcpTool("hobotnica_project_read"),
@@ -3979,6 +3980,12 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
         }),
       catch: (cause) => queryRunnerError(cause, "resolveSettings"),
     });
+    if (resolved.machinePolicy?.didNotLoad) {
+      return yield* queryRunnerError(
+        new Error("Claude machine policy could not be read."),
+        "resolveSettings",
+      );
+    }
     const launchArgSettings = yield* readClaudeLaunchArgSettings({
       settings: input.settings,
       cwd,

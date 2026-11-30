@@ -142,6 +142,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated-tasks.stop"),
+    waveId: Schema.optional(Schema.String),
     reason: Schema.optional(Schema.String),
   }),
 ]);

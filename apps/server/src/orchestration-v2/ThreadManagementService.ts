@@ -517,6 +517,7 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly reason?: string | undefined;
+    readonly waveId?: string | undefined;
   }) => Effect.Effect<
     void,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -1717,7 +1718,15 @@ const make = Effect.gen(function* () {
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
   )(function* (input) {
-    const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
+    const { subagents: allTasks } = yield* orchestrator.getThreadRecords(input.threadId, [
+      "subagents",
+    ]);
+    const subagents =
+      input.waveId === undefined
+        ? allTasks
+        : allTasks.filter(
+            (task) => task.waveId === input.waveId && isOrchestrationV2WorkActive(task.status),
+          );
     const failures: Array<
       Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
     > = [];

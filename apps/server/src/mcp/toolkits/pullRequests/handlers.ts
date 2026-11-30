@@ -1053,7 +1053,13 @@ const make = Effect.gen(function* () {
         return {
           ...identityOf(target),
           created: created.status === "created",
-          ...(hooksSkipped ? { note: PUSH_HOOKS_SKIPPED } : {}),
+          ...(created.verificationWarning || hooksSkipped
+            ? {
+                note: [created.verificationWarning, hooksSkipped ? PUSH_HOOKS_SKIPPED : undefined]
+                  .filter(Boolean)
+                  .join(" "),
+              }
+            : {}),
           ...(thread.lineage.relationshipToParent === "subagent"
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
             : {}),

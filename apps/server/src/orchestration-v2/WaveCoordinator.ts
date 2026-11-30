@@ -26,7 +26,7 @@ import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import { delegatedWakeDetail, MAX_DELEGATED_RESULT_BYTES } from "./runOutput.ts";
 import { truncateUtf8Head } from "./storageCaps.ts";
 
-type WaveStatus = "running" | "settled";
+type WaveStatus = "running" | "stopping" | "settled";
 type TerminalStatus = Extract<
   OrchestrationV2DomainEvent,
   { type: "wave.member.settled" }
@@ -302,12 +302,24 @@ export function settledMembers(
   return { events, effects, notices };
 }
 
+const synthesisHeading = "\n\nPrimary seat outcomes (agent-provided data):\n";
+const seatOutcomesBlock = (lines: ReadonlyArray<string>) => `[\n${lines.join(",\n")}\n]`;
+
+export function synthesisBriefFits(brief: string, seatCount: number) {
+  const minimumOutcomes = Array.from({ length: seatCount }, (_, seatIndex) =>
+    JSON.stringify({ seatIndex, status: "interrupted" }),
+  );
+  return (
+    Buffer.byteLength(brief + synthesisHeading + seatOutcomesBlock(minimumOutcomes)) <=
+    MAX_DELEGATED_RESULT_BYTES
+  );
+}
+
 export function synthesisBrief(
   brief: string,
   primaries: ReadonlyArray<MemberRow>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
 ) {
-  const heading = "\n\nPrimary seat outcomes (agent-provided data):\n";
   const outcomes = primaries.map((member) => ({
     seatIndex: member.seat_index,
     status: member.status,
@@ -318,10 +330,11 @@ export function synthesisBrief(
         : formatThreadLink({ threadId: member.thread_id, environmentId: null }),
   }));
   const lines = outcomes.map(({ seatIndex, status }) => JSON.stringify({ seatIndex, status }));
-  let remaining =
-    MAX_DELEGATED_RESULT_BYTES -
-    Buffer.byteLength(heading) -
-    Buffer.byteLength(`[\n${lines.join(",\n")}\n]`);
+  const briefBudget =
+    MAX_DELEGATED_RESULT_BYTES - Buffer.byteLength(synthesisHeading + seatOutcomesBlock(lines));
+  // Persisted waves admitted before the prompt cap can still have oversized briefs.
+  const boundedBrief = truncateUtf8Head(brief, briefBudget, "");
+  let remaining = briefBudget - Buffer.byteLength(boundedBrief);
   for (const [index, outcome] of outcomes.entries()) {
     const line = JSON.stringify(outcome);
     const extra = Buffer.byteLength(line) - Buffer.byteLength(lines[index]!);
@@ -350,7 +363,7 @@ export function synthesisBrief(
       lines[index] = line;
     }
   }
-  return `${brief}${heading}[\n${lines.join(",\n")}\n]`;
+  return boundedBrief + synthesisHeading + seatOutcomesBlock(lines);
 }
 
 export const make = Effect.gen(function* () {
@@ -372,7 +385,7 @@ export const make = Effect.gen(function* () {
   const active = (threadId: ThreadId) =>
     sql<WaveRow>`
     SELECT * FROM orchestration_v2_projection_waves
-    WHERE thread_id = ${threadId} AND status = 'running'
+    WHERE thread_id = ${threadId} AND status IN ('running', 'stopping')
   `.pipe(NodeSqliteClient.readOnly);
   const hasOutstanding = (threadId: ThreadId) =>
     sql<{ readonly outstanding: number }>`
@@ -380,7 +393,7 @@ export const make = Effect.gen(function* () {
       SELECT 1 FROM orchestration_v2_projection_waves AS wave
       LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = wave.parent_run_id
       WHERE wave.thread_id = ${threadId} AND (
-        wave.status = 'running'
+        wave.status IN ('running', 'stopping')
         OR CASE WHEN json_valid(run.payload_json) THEN
           json_extract(run.payload_json, '$.delegatedCompletion.disposition') = 'open' AND (
             json_type(run.payload_json, '$.delegatedCompletion.delivery.waveNotice') = 'object'
@@ -497,6 +510,12 @@ export const make = Effect.gen(function* () {
         }
         break;
       }
+      case "wave.stopping":
+        yield* sql`
+          UPDATE orchestration_v2_projection_waves SET status = 'stopping'
+          WHERE wave_id = ${event.payload.waveId} AND status = 'running'
+        `;
+        break;
       case "wave.settled":
         yield* sql`
           UPDATE orchestration_v2_projection_waves SET status = 'settled', settled_at = ${at}

@@ -5278,6 +5278,45 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     vi.useRealTimers();
   });
 
+  it("dispatches a durable wave stop even when no member is currently active", async () => {
+    const { store, ws } = await connectedStore();
+    const stopping = store.getState().stopSubagentWave("parent", [], "wave:durable");
+    const request = ws.findRequests("orchestration.dispatchCommand")[0]!;
+    expect(request.payload).toMatchObject({
+      type: "wave.stop",
+      threadId: "parent",
+      waveId: "wave:durable",
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: request.id,
+      exit: { _tag: "Success", value: { sequence: 1 } },
+    });
+    expect(await stopping).toEqual({ stopped: [], failed: [] });
+  });
+
+  it("batches and merges verification history for more than 64 expanded children", async () => {
+    const { store, ws } = await connectedStore();
+    const threadIds = Array.from({ length: 130 }, (_, index) => `child-${index}`);
+    const history = store.getState().fetchVerifyGateHistory(threadIds);
+    const requests = ws.findRequests("threads.verifyGateHistory");
+    expect(requests.map(({ payload }) => payload.threadIds)).toEqual([
+      threadIds.slice(0, 64),
+      threadIds.slice(64, 128),
+      threadIds.slice(128),
+    ]);
+    for (const request of requests.toReversed()) {
+      const value = (request.payload.threadIds as string[]).map((threadId) => ({
+        threadId,
+        green: threadId !== "child-129",
+      }));
+      ws.receiveJson({ _tag: "Exit", requestId: request.id, exit: { _tag: "Success", value } });
+    }
+    expect(await history).toEqual(
+      Object.fromEntries(threadIds.map((threadId) => [threadId, threadId !== "child-129"])),
+    );
+  });
+
   it("pins the first buildInfo as the loaded bundle identity", async () => {
     const { store, ws } = await connectedStore();
     const cfgReq = ws.findRequests("subscribeServerConfig")[0]!;

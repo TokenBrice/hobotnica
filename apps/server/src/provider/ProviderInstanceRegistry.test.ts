@@ -405,6 +405,27 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("reports an unknown Claude permission policy when settings cannot be read", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const homePath = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(`${homePath}/remote-settings.json`);
+      const instanceId = ProviderInstanceId.make("claude-unreadable-policy");
+      const { registry } = yield* makeProviderInstanceRegistry({
+        drivers: [ClaudeDriver],
+        configMap: {
+          [instanceId]: {
+            driver: ClaudeDriver.driverKind,
+            enabled: true,
+            config: makeClaudeConfig({ binaryPath: "unused-claude", homePath }),
+          },
+        },
+      });
+      const instance = yield* registry.getInstance(instanceId);
+      expect(yield* instance!.runtimeModeLimitsForCwd!(homePath)).toBeNull();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("treats an explicit in-config enabled:false as disabling despite the envelope", () =>
     Effect.gen(function* () {
       const staleId = ProviderInstanceId.make("codex_stale");

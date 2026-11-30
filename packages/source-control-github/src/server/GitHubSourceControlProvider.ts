@@ -453,6 +453,13 @@ function repositoryCloneUrls(
 
 const decodeViewerLogin = decodeJsonResult(Schema.Struct({ login: TrimmedNonEmptyString }));
 
+const decodeCreatedPullRequest = decodeJsonResult(
+  Schema.Struct({
+    number: Schema.Int.check(Schema.isGreaterThan(0)),
+    html_url: TrimmedNonEmptyString,
+    head: Schema.optional(Schema.Struct({ sha: Schema.String })),
+  }),
+);
 const decodeRestPullRequests = decodeJsonResult(Schema.Array(Schema.Unknown));
 const decodeRestPullRequest = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -1147,7 +1154,7 @@ export const make = Effect.gen(function* () {
               failure("The pull request description could not be read.", cause),
             ),
           );
-        yield* rest({
+        const response = yield* rest({
           host: locator.host,
           operation: "createPullRequest",
           method: "POST",
@@ -1163,6 +1170,11 @@ export const make = Effect.gen(function* () {
             ...(input.draft === true ? { draft: true } : {}),
           },
         });
+        const created = decodeCreatedPullRequest(response.body);
+        if (Result.isSuccess(created)) {
+          const { number, html_url: url, head } = created.success;
+          return { number, url, headSha: head?.sha };
+        }
       },
       (effect, input) =>
         effect.pipe(

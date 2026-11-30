@@ -91,6 +91,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { synthesisBriefFits } from "../orchestration-v2/WaveCoordinator.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
@@ -2843,6 +2844,12 @@ const make = Effect.gen(function* () {
         0;
       if (seatCount < 1 || seatCount > 20) {
         return yield* failure("invalid_request", "A wave requires 1 to 20 expanded seats.");
+      }
+      if (input.synthesis !== undefined && !synthesisBriefFits(input.synthesis.task, seatCount)) {
+        return yield* failure(
+          "invalid_request",
+          "The synthesis brief and primary seat outcomes must fit within 16,000 UTF-8 bytes.",
+        );
       }
       const maxParallel = input.maxParallel ?? roster?.maxParallel ?? seatCount;
       if (!Number.isSafeInteger(maxParallel) || maxParallel < 1) {

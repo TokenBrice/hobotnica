@@ -53,12 +53,11 @@ export interface ProviderInstance {
     cwd: string,
   ) => Effect.Effect<ProviderWorkspaceSnapshot, ProviderDriverError>;
   /**
-   * Modes this instance offers that cannot run in `cwd`. Must stay cheap: clients ask whenever a
-   * mode picker opens, so read configuration and never start the provider.
+   * Modes this instance offers that cannot run in `cwd`, or null if its policy is unknown.
    */
   readonly runtimeModeLimitsForCwd?: (
     cwd: string,
-  ) => Effect.Effect<ReadonlyArray<ProviderRuntimeModeLimit>>;
+  ) => Effect.Effect<ReadonlyArray<ProviderRuntimeModeLimit> | null>;
   /**
    * Cwds whose workspace skills or models may have changed. The registry rescans only cwds already
    * requested. The stream must end when the instance is torn down.

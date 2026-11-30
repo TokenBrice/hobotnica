@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TurnItemId,
   type ApprovedVerifyGate,
   type OrchestrationV2AppThread,
   VerifyGateGitOid,
@@ -276,6 +277,14 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
     primary,
     verificationGit,
     service,
+    restart: Oracle.VerificationOracleService.pipe(
+      Effect.provide(
+        Layer.fresh(Oracle.layer).pipe(
+          Layer.provide(Layer.succeedContext(context)),
+          Layer.provide(config),
+        ),
+      ),
+    ),
     list,
     run: (gate: string) => service.run(threadId, gate, check),
   };
@@ -829,4 +838,75 @@ it.effect.skipIf(!posix)(
       yield* Fiber.join(startup);
       assert.include((yield* Fiber.join(attempt)).message, "Wait for provider");
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!posix)("ignores the provisional failure of a crash-abandoned operator gate", () =>
+  Effect.gen(function* () {
+    const gate = approve({ name: "test", command: "true", maxConsecutiveFailures: 1 });
+    const { sink, restart } = yield* setup({ gates: [gate], idle: true });
+    const now = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("abandoned-operator-gate"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("verify-gate:abandoned"),
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "running",
+            title: gate.name,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "dynamic_tool",
+            toolName: "hobotnica_verify_gate",
+            input: { gate: gate.name },
+            verificationApprovalAt: approvedAt,
+            verifyGate: {
+              gate: gate.name,
+              definitionHash: gate.definitionHash,
+              passed: false,
+              verifiedGreen: false,
+              exitCode: null,
+              durationMs: 0,
+              treeOid: null,
+              submoduleOids: {},
+              commitOid: null,
+              headSha: null,
+              scopeId: null,
+              runId: null,
+              trigger: "operator",
+              tailOutput: "",
+              consecutiveFailures: 1,
+              maxConsecutiveFailures: 1,
+            },
+          },
+        },
+      ],
+    });
+    const service = yield* restart;
+    assert.deepInclude((yield* service.status(threadId)).gates[0], {
+      status: "unrun",
+      canRun: true,
+      running: false,
+      consecutiveFailures: 0,
+    });
+    const receipt = yield* service.operatorRun(threadId, gate.name);
+    assert.isTrue(receipt.verifiedGreen);
+    assert.equal(receipt.consecutiveFailures, 0);
+    assert.deepInclude((yield* service.status(threadId)).gates[0], {
+      status: "green",
+      canRun: true,
+      consecutiveFailures: 0,
+    });
+  }).pipe(Effect.provide(layerTest)),
 );

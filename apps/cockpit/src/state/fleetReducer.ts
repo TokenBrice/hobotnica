@@ -1345,7 +1345,7 @@ export function resolveCompareCandidateKeys(
 
   const byKey = new Map<string, FleetAgentEntry>();
   for (const agent of agents) {
-    byKey.set(agent.key, agent);
+    if (!agent.isSynthesis) byKey.set(agent.key, agent);
   }
 
   const validPinnedKeys: string[] = [];

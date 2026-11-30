@@ -3084,6 +3084,10 @@ export type WireOrchestrationV2DomainEvent =
       readonly payload: { readonly waveId: string };
     })
   | (WireOrchestrationV2DomainEventBase & {
+      readonly type: "wave.stopping";
+      readonly payload: { readonly waveId: string };
+    })
+  | (WireOrchestrationV2DomainEventBase & {
       readonly type: "thread.created";
       readonly payload: WireOrchestrationV2AppThread;
     })
@@ -3627,7 +3631,7 @@ export interface WirePreparedRunRetryCommand {
   readonly runId: string;
 }
 
-/** Browser-callable command allowlist (exact 30 discriminants) for `orchestration.dispatchCommand`. */
+/** Browser-callable command allowlist for `orchestration.dispatchCommand`. */
 export type WirePublicOrchestrationV2Command =
   | WireThreadCreateCommand
   | WirePublicMessageDispatchCommand
@@ -3653,6 +3657,12 @@ export type WirePublicOrchestrationV2Command =
   | WireThreadVisitCommand
   | WireDelegatedTaskResumeCommand
   | WireSubagentStopCommand
+  | {
+      readonly type: "wave.stop";
+      readonly commandId: string;
+      readonly threadId: string;
+      readonly waveId: string;
+    }
   | WireQueuedRunStartCommand
   | WireQueuedRunReorderCommand
   | WireQueuedRunCancelCommand

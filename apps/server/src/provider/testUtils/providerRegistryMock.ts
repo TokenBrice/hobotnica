@@ -7,6 +7,8 @@ import { makeManualOnlyProviderMaintenanceCapabilities } from "@hobotnica/provid
 
 const makeProviderRegistryMock = (
   providers: ReadonlyArray<ServerProvider> = [],
+  runtimeModeLimits: ProviderRegistry.ProviderRegistry["Service"]["runtimeModeLimits"] = () =>
+    Effect.succeed([]),
 ): ProviderRegistry.ProviderRegistry["Service"] => ({
   getProviders: Effect.succeed(providers),
   refresh: () => Effect.succeed(providers),
@@ -16,7 +18,7 @@ const makeProviderRegistryMock = (
   applySecretAndRefresh: () => Effect.succeed(providers),
   refreshAfterUpdate: () => Effect.succeed(providers),
   refreshWorkspaceSnapshot: () => Effect.succeed(providers),
-  runtimeModeLimits: () => Effect.succeed([]),
+  runtimeModeLimits,
   invalidateModelCaches: () => Effect.void,
   refreshModelCatalog: Effect.void,
   getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
@@ -26,5 +28,5 @@ const makeProviderRegistryMock = (
   subscribeChanges: Effect.succeed(Stream.empty),
 });
 
-export const layer = (providers: ReadonlyArray<ServerProvider> = []) =>
-  Layer.succeed(ProviderRegistry.ProviderRegistry, makeProviderRegistryMock(providers));
+export const layer = (...args: Parameters<typeof makeProviderRegistryMock>) =>
+  Layer.succeed(ProviderRegistry.ProviderRegistry, makeProviderRegistryMock(...args));

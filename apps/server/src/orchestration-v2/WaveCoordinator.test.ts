@@ -1384,6 +1384,15 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             })
             .pipe(Effect.flip);
           assert.include(wrongTaskLength.message, "requires 2 tasks");
+          const oversized = yield* mcp
+            .delegateWave(scope, {
+              clientRequestId: "oversized-synthesis",
+              tasks: Array.from({ length: 20 }, () => ({ task: "Review" })),
+              synthesis: { task: "会".repeat(5200), startPolicy: "all_settled" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(oversized.code, "invalid_request");
+          assert.include(oversized.message, "16,000 UTF-8 bytes");
           const unavailable = yield* mcp
             .delegateWave(scope, {
               clientRequestId: "unavailable",
@@ -1731,6 +1740,71 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
     }),
   );
 
+  it.effect.each([false, true])(
+    "stops the wave before synthesis launches (already scheduled: %s)",
+    (scheduled) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const parent = yield* seed(`wave-stop-${scheduled}`);
+        const { wave } = yield* orchestrator.dispatch(
+          synthesisRequest(parent, scheduled ? "each" : "all_settled", "all_settled", 1),
+        );
+        const waveId = wave!.waveId;
+        const primary = childId(yield* launch(parent.threadId, waveId, 0));
+        if (scheduled) {
+          yield* finish(primary);
+          const before = yield* orchestrator.getThreadRecords(parent.threadId, ["runs"]);
+          assert.isDefined(
+            before.runs.find(({ id }) => id === parent.runId)?.delegatedCompletion?.delivery
+              ?.waveNotice,
+          );
+        }
+        const stop = CommandId.make(`command:stop-wave:${scheduled}`);
+        yield* orchestrator.dispatch({
+          type: "wave.stop",
+          commandId: stop,
+          threadId: parent.threadId,
+          waveId,
+        });
+        assert.deepEqual(
+          Option.getOrThrow(yield* outbox.get(`effect:${stop}:delegated-tasks.stop`)).request,
+          { type: "delegated-tasks.stop", waveId },
+        );
+        if (!scheduled) yield* finish(primary, "cancelled");
+        assert.isEmpty((yield* launch(parent.threadId, waveId, 1)).storedEvents);
+        const rows = yield* sink.waves!.members(waveId);
+        assert.equal(rows[1]?.status, "skipped");
+        assert.isNull(rows[1]!.task_id);
+        const stopped = yield* sink.waves!.find(parent.threadId, { waveId });
+        assert.equal(stopped?.synthesis_skip_reason, "parent_stopped");
+        assert.equal(stopped?.status, "settled");
+        const run = yield* orchestrator.getThreadRecords(parent.threadId, ["runs"]);
+        const cohort = run.runs.find(({ id }) => id === parent.runId)?.delegatedCompletion;
+        assert.isUndefined(cohort?.delivery?.waveNotice);
+        assert.isEmpty(cohort?.pendingWaveNotices ?? []);
+      }),
+  );
+
+  it.effect("rejects a UTF-8 synthesis brief that leaves no room for primary outcomes", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("oversized-synthesis");
+      const command = synthesisRequest(parent, "all_settled", "all_settled", 20);
+      const error = yield* orchestrator
+        .dispatch({
+          ...command,
+          manifest: {
+            ...command.manifest,
+            synthesis: { ...command.manifest.synthesis, brief: "会".repeat(5200) },
+          },
+        })
+        .pipe(Effect.flip);
+      assert.include(userFacingDispatchErrorMessage(error), "16,000 UTF-8 bytes");
+    }),
+  );
+
   it.effect.each([
     { wakePolicy: "all_settled", startPolicy: "all_succeeded", outcome: "completed" },
     { wakePolicy: "first_failure_or_all", startPolicy: "all_settled", outcome: "failed" },
@@ -1745,7 +1819,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const parent = yield* seed(
         `synthesis-${scenario.wakePolicy}-${scenario.outcome}-${scenario.startPolicy}`,
       );
-      const command = synthesisRequest(parent, scenario.wakePolicy, scenario.startPolicy);
+      const request = synthesisRequest(parent, scenario.wakePolicy, scenario.startPolicy);
+      const command = {
+        ...request,
+        manifest: {
+          ...request.manifest,
+          synthesis: { ...request.manifest.synthesis, brief: "合".repeat(4800) },
+        },
+      };
       const { wave } = yield* orchestrator.dispatch({
         ...command,
         manifest: {
@@ -1824,10 +1905,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         assert.deepEqual(runs[0]?.outputSchema, command.manifest.synthesis.outputSchema);
         const text = messages.find(({ role }) => role === "user")?.text ?? "";
         assert.isTrue(text.startsWith(command.manifest.synthesis.brief));
-        assert.isAtMost(
-          Buffer.byteLength(text.slice(command.manifest.synthesis.brief.length)),
-          16_000,
-        );
+        assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
         const details = JSON.parse(text.slice(text.indexOf("[\n"))) as Array<{
           seatIndex: number;
           status: string;

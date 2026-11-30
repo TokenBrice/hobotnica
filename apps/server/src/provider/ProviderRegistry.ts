@@ -104,13 +104,12 @@ export class ProviderRegistry extends Context.Service<
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /**
-     * Modes the instance offers that cannot run in `scanCwd`. Empty for an unknown instance and
-     * for a provider that reports none.
+     * Modes the instance offers that cannot run in `scanCwd`, or null if its policy is unknown.
      */
     readonly runtimeModeLimits: (input: {
       readonly instanceId: ProviderInstanceId;
       readonly scanCwd: string;
-    }) => Effect.Effect<ReadonlyArray<ProviderRuntimeModeLimit>>;
+    }) => Effect.Effect<ReadonlyArray<ProviderRuntimeModeLimit> | null>;
 
     /**
      * Drop T3-owned model caches before an explicit model refresh. Pass the
@@ -1366,9 +1365,8 @@ export const layer = Layer.effect(
       readonly scanCwd: string;
     }) {
       const instance = yield* instanceRegistry.getInstance(input.instanceId);
-      return instance?.runtimeModeLimitsForCwd === undefined
-        ? []
-        : yield* instance.runtimeModeLimitsForCwd(input.scanCwd);
+      if (instance === undefined) return null;
+      return yield* instance.runtimeModeLimitsForCwd?.(input.scanCwd) ?? Effect.succeed([]);
     });
 
     const invalidateModelCaches = Effect.fn("ProviderRegistry.invalidateModelCaches")(function* (

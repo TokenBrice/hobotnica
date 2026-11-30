@@ -346,6 +346,7 @@ export const GitRunStackedActionResult = Schema.Struct({
   }),
   pr: Schema.Struct({
     status: GitPrStepStatus,
+    verificationWarning: Schema.optional(Schema.String),
     url: Schema.optional(Schema.String),
     number: Schema.optional(PositiveInt),
     baseBranch: Schema.optional(GitRefName),

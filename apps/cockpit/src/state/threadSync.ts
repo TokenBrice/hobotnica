@@ -162,6 +162,7 @@ const KNOWN_DOMAIN_EVENT_TYPES = {
   "wave.member.launched": true,
   "wave.member.settled": true,
   "wave.settled": true,
+  "wave.stopping": true,
   "provider-session.attached": true,
   "provider-session.updated": true,
   "provider-session.detached": true,
