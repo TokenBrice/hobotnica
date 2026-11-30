@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_PERSISTED_UI_PREFS,
   PERSISTENCE_KEYS,
+  prunePersistedDrafts,
   readCockpitUiPrefs,
   readPersistedBoardOperatorNotes,
   readPersistedDrafts,
@@ -12,7 +13,7 @@ import {
   resolveCockpitUiPrefs,
   writeCockpitUiPrefs,
   writePersistedBoardOperatorNotes,
-  writePersistedDrafts,
+  writePersistedDraft,
   writePersistedNavigation,
   writePersistedScrollPositions,
   writePersistedUiPrefs,
@@ -23,6 +24,10 @@ function makeMemoryStorage(): StorageLike & { readonly data: Map<string, string>
   const data = new Map<string, string>();
   return {
     data,
+    get length() {
+      return data.size;
+    },
+    key: (index) => [...data.keys()][index] ?? null,
     getItem: (key) => data.get(key) ?? null,
     setItem: (key, value) => {
       data.set(key, value);
@@ -60,7 +65,7 @@ describe("localPersistence", () => {
         ultrathink: true,
       },
     };
-    expect(writePersistedDrafts(drafts, storage)).toBe(true);
+    expect(writePersistedDraft("thread-1", drafts["thread-1"], storage)).toBe(true);
     expect(readPersistedDrafts(storage)).toEqual(drafts);
 
     const scroll = {
@@ -113,6 +118,10 @@ describe("localPersistence", () => {
     expect(writePersistedNavigation({ activeThreadId: "t-1" }, null)).toBe(false);
 
     const throwingStorage: StorageLike = {
+      length: 1,
+      key: () => {
+        throw new Error("SecurityError");
+      },
       getItem: () => {
         throw new Error("SecurityError");
       },
@@ -124,14 +133,15 @@ describe("localPersistence", () => {
       },
     };
     expect(readPersistedDrafts(throwingStorage)).toEqual({});
-    expect(writePersistedDrafts({ "t-1": { text: "hi", attachments: [] } }, throwingStorage)).toBe(
+    expect(writePersistedDraft("t-1", { text: "hi", attachments: [] }, throwingStorage)).toBe(
       false,
     );
     expect(readPersistedScrollPositions(throwingStorage)).toEqual({});
 
     const corruptStorage = makeMemoryStorage();
     corruptStorage.data.set(PERSISTENCE_KEYS.navigation, "{broken-json");
-    corruptStorage.data.set(PERSISTENCE_KEYS.drafts, JSON.stringify({ bad: { nope: true } }));
+    writePersistedDraft("bad", { text: "draft", attachments: [] }, corruptStorage);
+    corruptStorage.data.set(corruptStorage.key(1)!, '{"nope":true}');
     corruptStorage.data.set(
       PERSISTENCE_KEYS.scrollPositions,
       JSON.stringify({ bad: { scrollTop: -5, followBottom: true } }),
@@ -155,34 +165,94 @@ describe("localPersistence", () => {
 
   it("prunes persisted drafts by updatedAtMs LRU rather than object insertion order", () => {
     const storage = makeMemoryStorage();
-    const drafts: Record<
-      string,
-      {
-        readonly text: string;
-        readonly attachments: ReadonlyArray<never>;
-        readonly updatedAtMs: number;
-      }
-    > = {};
     for (let i = 0; i < 101; i += 1) {
-      drafts[`thread-${i}`] = {
-        text: `draft ${i}`,
-        attachments: [],
-        updatedAtMs: 1_000 + i,
-      };
+      expect(
+        writePersistedDraft(
+          `thread-${i}`,
+          {
+            text: `draft ${i}`,
+            attachments: [],
+            updatedAtMs: 1_000 + i,
+          },
+          storage,
+        ),
+      ).toBe(true);
     }
-    // Re-touch the earliest-inserted key so it is now the most recently updated draft.
-    drafts["thread-0"] = {
-      text: "recently edited oldest key",
-      attachments: [],
-      updatedAtMs: 999_999,
-    };
+    writePersistedDraft(
+      "thread-0",
+      {
+        text: "recently edited oldest key",
+        attachments: [],
+        updatedAtMs: 999_999,
+      },
+      storage,
+    );
 
-    expect(writePersistedDrafts(drafts, storage)).toBe(true);
+    prunePersistedDrafts(storage);
+    expect(storage.length).toBe(100);
     const reloaded = readPersistedDrafts(storage);
     expect(Object.keys(reloaded)).toHaveLength(100);
     expect(reloaded["thread-0"]?.text).toBe("recently edited oldest key");
     expect(reloaded["thread-1"]).toBeUndefined();
     expect(reloaded["thread-100"]?.text).toBe("draft 100");
+  });
+
+  it("migrates a reappearing legacy record without replacing per-key drafts", () => {
+    const storage = makeMemoryStorage();
+    const old = { text: "old tab", attachments: [] };
+    const legacy = JSON.stringify({
+      ...Object.fromEntries(
+        Array.from({ length: 100 }, (_, i) => [
+          `empty-${i}`,
+          {
+            text: "",
+            attachments: [],
+            suppressedRosterIds: [],
+            modelSelection: { instanceId: "codex", model: "model" },
+            ultrathink: false,
+            updatedAtMs: 10 + i,
+          },
+        ]),
+      ),
+      "thread:/with spaces": old,
+      unfinished: { text: "keep", attachments: [], updatedAtMs: 1 },
+    });
+    storage.setItem(PERSISTENCE_KEYS.drafts, legacy);
+    expect(readPersistedDrafts(storage)).toEqual({
+      "thread:/with spaces": old,
+      unfinished: { text: "keep", attachments: [], updatedAtMs: 1 },
+    });
+    expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toBeNull();
+    expect(storage.length).toBe(2);
+
+    writePersistedDraft("thread:/with spaces", { ...old, text: "new tab" }, storage);
+    storage.setItem(PERSISTENCE_KEYS.drafts, legacy);
+    expect(readPersistedDrafts(storage)["thread:/with spaces"]?.text).toBe("new tab");
+    expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toBeNull();
+  });
+
+  it("retains the legacy record until failed migrations can be retried", () => {
+    const storage = makeMemoryStorage();
+    const first = { text: "first", attachments: [] };
+    const second = { text: "second", attachments: [] };
+    const legacy = JSON.stringify({ first, second });
+    storage.setItem(PERSISTENCE_KEYS.drafts, legacy);
+    const limited: StorageLike = {
+      ...storage,
+      length: storage.length,
+      setItem(key, value) {
+        if (value === JSON.stringify(first)) throw new Error("QuotaExceededError");
+        storage.setItem(key, value);
+      },
+    };
+    expect(readPersistedDrafts(limited)).toEqual({ first, second });
+    expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toBe(legacy);
+    expect(storage.length).toBe(2);
+
+    const edited = { ...second, text: "edited" };
+    writePersistedDraft("second", edited, storage);
+    expect(readPersistedDrafts(storage)).toEqual({ first, second: edited });
+    expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toBeNull();
   });
 
   it("persists and resolves v1.2 streamWidth, sidebarCollapsed, settledShelfExpanded, and showClaudeVillePortraits prefs safely", () => {

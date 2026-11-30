@@ -1742,6 +1742,7 @@ export const layerWsRpc = (
                         commandId: input.commandId,
                         projectId: input.projectId,
                         message: "Failed to launch thread",
+                        operation: cause.operation,
                         cause,
                       }),
                     ServerRuntimeStartupError: (cause) =>

@@ -2,11 +2,15 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { installChunkReloadGuard, recordChunkReloadAttempt } from "./chunkReloadGuard.ts";
 import { createCockpitStore } from "./cockpitStore.ts";
-import { PERSISTENCE_KEYS, type StorageLike } from "./localPersistence.ts";
+import { PERSISTENCE_KEYS, readPersistedDrafts, type StorageLike } from "./localPersistence.ts";
 
 function makeMemoryStorage(): StorageLike {
   const data = new Map<string, string>();
   return {
+    get length() {
+      return data.size;
+    },
+    key: (index) => [...data.keys()][index] ?? null,
     getItem: (key) => data.get(key) ?? null,
     setItem: (key, value) => {
       data.set(key, value);
@@ -37,7 +41,7 @@ describe("stale-chunk reload guard", () => {
           { id: "a", label: "Option A", state: "note", note: "tighter spacing" },
         ]);
       store.getState().setBoardOperatorNote("thread-1::att-1", "keep operator note");
-      expect(localStorage.getItem(PERSISTENCE_KEYS.drafts)).toBeNull();
+      expect(readPersistedDrafts(localStorage)).toEqual({});
       expect(localStorage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
 
       const target = new EventTarget();
@@ -51,7 +55,7 @@ describe("stale-chunk reload guard", () => {
 
       const event = dispatchPreloadError(target);
       expect(event.defaultPrevented).toBe(false);
-      expect(localStorage.getItem(PERSISTENCE_KEYS.drafts)).toContain("keep me");
+      expect(Object.values(readPersistedDrafts(localStorage))[0]?.text).toBe("keep me");
       expect(localStorage.getItem(PERSISTENCE_KEYS.boards)).toContain("tighter spacing");
       expect(localStorage.getItem(PERSISTENCE_KEYS.boardNotes)).toContain("keep operator note");
       expect(

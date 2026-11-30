@@ -114,7 +114,7 @@ export interface RpcCallOptions {
   readonly signal?: AbortSignal;
 }
 
-export interface DispatchCommandRetryOptions {
+export interface UnaryRetryOptions {
   readonly maxRetries?: number;
   readonly reconnectTimeoutMs?: number;
   readonly callTimeoutMs?: number;
@@ -679,34 +679,37 @@ export class CockpitRpcClient {
     };
   }
 
-  async dispatchCommandWithRetry(
+  dispatchCommandWithRetry(
     command: WirePublicOrchestrationV2Command,
-    options: DispatchCommandRetryOptions = {},
+    options?: UnaryRetryOptions,
   ): Promise<WireOrchestrationV2DispatchCommandResult> {
+    return this.callUnaryWithRetry("orchestration.dispatchCommand", command, options);
+  }
+
+  async callUnaryWithRetry<Tag extends WireWsUnaryRpcTag>(
+    tag: Tag,
+    payload: WireWsUnaryRpcMap[Tag]["payload"],
+    options: UnaryRetryOptions = {},
+  ): Promise<WireWsUnaryRpcMap[Tag]["response"]> {
     const maxRetries = options.maxRetries ?? 2;
     const reconnectTimeoutMs = options.reconnectTimeoutMs ?? 15_000;
     const callOptions: RpcCallOptions =
       options.callTimeoutMs === undefined ? {} : { timeoutMs: options.callTimeoutMs };
 
-    let attempt = 0;
-    while (true) {
+    for (let attempt = 0; ; attempt += 1) {
+      if (!this.isSocketOpen()) {
+        await this.waitForConnected(reconnectTimeoutMs);
+      }
       try {
-        if (!this.isSocketOpen()) {
-          await this.waitForConnected(reconnectTimeoutMs);
-        }
-        return await this.callUnary("orchestration.dispatchCommand", command, callOptions);
+        return await this.callUnary(tag, payload, callOptions);
       } catch (error) {
-        const isTransientDisconnect =
+        const ambiguousTransportFailure =
           error instanceof CockpitRpcError &&
-          error.kind === "disconnected" &&
+          (error.kind === "disconnected" || error.kind === "timeout") &&
           error.retryable &&
           this.state !== "closed" &&
           this.state !== "unauthenticated";
-        if (!isTransientDisconnect || attempt >= maxRetries) {
-          throw error;
-        }
-        attempt += 1;
-        await this.waitForConnected(reconnectTimeoutMs);
+        if (!ambiguousTransportFailure || attempt >= maxRetries) throw error;
       }
     }
   }

@@ -17,6 +17,10 @@ import {
 function makeMemoryStorage(initial: Record<string, string> = {}): StorageLike {
   const map = new Map<string, string>(Object.entries(initial));
   return {
+    get length() {
+      return map.size;
+    },
+    key: (index) => [...map.keys()][index] ?? null,
     getItem: (key) => map.get(key) ?? null,
     setItem: (key, value) => {
       map.set(key, value);

@@ -187,9 +187,7 @@ describe("Composer matched rosters", () => {
         suppressedRosterIds: ["review-council"],
       }),
     );
-    const cleared = useCockpitStore.getState().draftsByThreadId["thread-1"]!;
-    expect(cleared.text).toBe("");
-    expect(cleared.suppressedRosterIds).toBeUndefined();
+    expect(useCockpitStore.getState().draftsByThreadId["thread-1"]).toBeUndefined();
   });
 
   it("omits suppressedRosterIds when nothing is muted and picks a roster from the @ menu, unmuting it", async () => {

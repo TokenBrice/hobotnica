@@ -525,6 +525,63 @@ describe("rpcClient", () => {
     client.close();
   });
 
+  it.each(["disconnect", "timeout"])(
+    "replays an accepted launch after a lost reply: %s",
+    async (failure) => {
+      const sockets: FakeWebSocket[] = [];
+      const client = new CockpitRpcClient({
+        url: "ws://127.0.0.1:13873/ws",
+        reconnectJitterRatio: 0,
+        webSocketFactory: (url) => {
+          const socket = new FakeWebSocket(url);
+          sockets.push(socket);
+          return socket;
+        },
+      });
+      client.connect();
+      const first = sockets[0]!;
+      first.open();
+      const launch = {
+        commandId: "launch-command",
+        projectId: "project",
+        threadId: "launched-thread",
+        title: "Task",
+        modelSelection: { instanceId: "codex", model: "model" },
+        runtimeMode: "auto",
+        workspaceStrategy: { type: "root" },
+        initialMessage: { messageId: "first-message", text: "Task", attachments: [] },
+      } as const;
+      const result = client.callUnaryWithRetry("orchestration.launchThread", launch, {
+        callTimeoutMs: 100,
+      });
+      const accepted = new Map([[launch.commandId, first.sentFrames[0]?.payload]]);
+      expect(accepted.get(launch.commandId)).toEqual(launch);
+
+      let socket = first;
+      if (failure === "disconnect") {
+        first.dropConnection(1006, "Reply lost");
+        await vi.advanceTimersByTimeAsync(250);
+        socket = sockets[1]!;
+        socket.open();
+        await Promise.resolve();
+      } else {
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      const replay = socket.sentFrames.at(-1)!;
+      expect(replay.tag).toBe("orchestration.launchThread");
+      expect(replay.id).not.toBe(first.sentFrames[0]?.id);
+      expect(replay.payload).toEqual(accepted.get(launch.commandId));
+      socket.receiveJson({
+        _tag: "Exit",
+        requestId: replay.id,
+        exit: { _tag: "Success", value: { threadId: launch.threadId, resumed: true } },
+      });
+      await expect(result).resolves.toMatchObject({ threadId: launch.threadId, resumed: true });
+      expect(accepted.size).toBe(1);
+      client.close();
+    },
+  );
+
   it("retries dispatchCommand with the exact same commandId across transient disconnect/reconnect", async () => {
     const sockets: FakeWebSocket[] = [];
     const client = new CockpitRpcClient({

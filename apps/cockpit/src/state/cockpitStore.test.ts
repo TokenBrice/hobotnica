@@ -17,6 +17,7 @@ import { CockpitRpcClient, type WebSocketLike } from "../wire/rpcClient.ts";
 import { createCockpitStore } from "./cockpitStore.ts";
 import {
   PERSISTENCE_KEYS,
+  readPersistedDrafts,
   readPersistedNavigation,
   writePersistedNavigation,
   type StorageLike,
@@ -82,6 +83,10 @@ class FakeWebSocket implements WebSocketLike {
 function makeMemoryStorage(): StorageLike {
   const data = new Map<string, string>();
   return {
+    get length() {
+      return data.size;
+    },
+    key: (index) => [...data.keys()][index] ?? null,
     getItem: (key) => data.get(key) ?? null,
     setItem: (key, value) => {
       data.set(key, value);
@@ -230,6 +235,88 @@ function makeCmd(
     exitCode: 0,
     ...overrides,
   };
+}
+
+function makeLaunchHarness() {
+  const storage = makeMemoryStorage();
+  const sockets: FakeWebSocket[] = [];
+  const createStore = () =>
+    createCockpitStore({
+      storage,
+      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+      fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
+      setDocumentTitle: vi.fn(),
+      createRpcClient: (options) =>
+        new CockpitRpcClient({
+          ...options,
+          url: "ws://127.0.0.1:13873/ws",
+          reconnectJitterRatio: 0,
+          watchdogTimeoutMs: 120_000,
+          webSocketFactory: () => {
+            const socket = new FakeWebSocket();
+            sockets.push(socket);
+            return socket;
+          },
+        }),
+    });
+  const initialize = async (store: ReturnType<typeof createStore>) => {
+    await store.getState().initialize();
+    const ws = sockets.at(-1)!;
+    ws.open();
+    return ws;
+  };
+  return { createStore, initialize, sockets, storage };
+}
+
+const launchInput = {
+  projectId: "proj-1",
+  title: "Start a task",
+  modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+  runtimeMode: "auto",
+  workspaceStrategy: { type: "root" },
+  initialMessage: { text: "Start a task", attachments: [] },
+} as const;
+
+function syncLaunchShell(ws: FakeWebSocket, threadId?: string) {
+  const request = ws.findRequests("orchestration.subscribeShell").at(-1)!;
+  ws.receiveJson({
+    _tag: "Chunk",
+    requestId: request.id,
+    values: [
+      {
+        kind: "snapshot",
+        snapshot: {
+          schemaVersion: 2,
+          snapshotSequence: 10,
+          projects: [],
+          threads: threadId === undefined ? [] : [makeThreadShell(threadId)],
+          archivedThreads: [],
+        },
+      },
+      { kind: "synchronized" },
+    ],
+  });
+}
+
+function failLaunch(ws: FakeWebSocket, details: object) {
+  const request = ws.findRequests("orchestration.launchThread").at(-1)!;
+  ws.receiveJson({
+    _tag: "Exit",
+    requestId: request.id,
+    exit: {
+      _tag: "Failure",
+      cause: [
+        {
+          _tag: "Fail",
+          error: {
+            _tag: "OrchestrationV2ThreadLaunchError",
+            message: "Failed to launch thread",
+            ...details,
+          },
+        },
+      ],
+    },
+  });
 }
 
 describe("cockpitStore", () => {
@@ -1121,6 +1208,242 @@ describe("cockpitStore", () => {
     expect(titles.at(-1)).toBe("Хоботница");
   });
 
+  it.each(["reconnect", "reload"])("replays a pending launch once after %s", async (recovery) => {
+    const { createStore, initialize, sockets, storage } = makeLaunchHarness();
+    let store = createStore();
+    let ws = await initialize(store);
+    syncLaunchShell(ws);
+
+    const accepted = new Map<string, unknown>();
+    const launch = store.getState().launchThread(launchInput);
+    const rejected = expect(launch).rejects.toMatchObject({ kind: "timeout" });
+    const pending = store.getState().pendingLaunch!;
+    const threadId = pending.input.threadId;
+    const recordRequests = (socket: FakeWebSocket) => {
+      for (const request of socket.findRequests("orchestration.launchThread")) {
+        const id = String(request.payload.commandId);
+        if (!accepted.has(id)) accepted.set(id, request.payload);
+        expect(request.payload).toEqual(accepted.get(id));
+      }
+    };
+    recordRequests(ws);
+    if (recovery === "reconnect") {
+      ws.drop();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await rejected;
+      ws = sockets[1]!;
+      ws.open();
+    } else {
+      await vi.advanceTimersByTimeAsync(90_000);
+      await rejected;
+      recordRequests(ws);
+      expect(ws.findRequests("orchestration.launchThread")).toHaveLength(3);
+      expect(storage.length).toBe(0);
+      store.getState().reset();
+      store = createStore();
+      expect(store.getState().pendingLaunch).toEqual(pending);
+      ws = await initialize(store);
+    }
+    expect(store.getState().pendingLaunch).toEqual(pending);
+    expect(ws.findRequests("orchestration.launchThread")).toHaveLength(0);
+    syncLaunchShell(ws, threadId);
+    syncLaunchShell(ws, threadId);
+    expect(ws.findRequests("orchestration.launchThread")).toHaveLength(1);
+    recordRequests(ws);
+    expect(accepted.size).toBe(1);
+    const replay = ws.findRequests("orchestration.launchThread")[0]!;
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: replay.id,
+      exit: { _tag: "Success", value: { threadId, resumed: true } },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().activeThreadId).toBe(threadId);
+    expect(store.getState().pendingLaunch).toBeNull();
+    expect(createStore().getState().pendingLaunch).toBeNull();
+    store.getState().reset();
+  });
+
+  it.each([{ operation: "provision-worktree" }, { cause: { name: "ThreadLaunchBaseRefError" } }])(
+    "drops launch identity after a definite pre-acceptance failure: %j",
+    async (errorDetails) => {
+      const { createStore, initialize } = makeLaunchHarness();
+      const store = createStore();
+      const ws = await initialize(store);
+      const attempt = store.getState().launchThread(launchInput);
+      const first = store.getState().pendingLaunch!;
+      failLaunch(ws, errorDetails);
+      await expect(attempt).rejects.toMatchObject({ kind: "fail" });
+      expect(store.getState().pendingLaunch).toBeNull();
+
+      const retry = store.getState().launchThread(launchInput);
+      const second = store.getState().pendingLaunch!;
+      expect(second.input.commandId).not.toBe(first.input.commandId);
+      expect(second.input.threadId).not.toBe(first.input.threadId);
+      expect(second.input.initialMessage?.messageId).not.toBe(
+        first.input.initialMessage?.messageId,
+      );
+      failLaunch(ws, errorDetails);
+      await expect(retry).rejects.toMatchObject({ kind: "fail" });
+      store.getState().reset();
+    },
+  );
+
+  it("resubmits the original input for a matching draft after an ambiguous failure", async () => {
+    const { createStore, initialize } = makeLaunchHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    const attempt = store.getState().launchThread({
+      ...launchInput,
+      initialMessage: { ...launchInput.initialMessage, suppressedRosterIds: ["two", "one"] },
+    });
+    const first = ws.findRequests("orchestration.launchThread")[0]!.payload;
+    failLaunch(ws, { operation: "release-run" });
+    await expect(attempt).rejects.toMatchObject({ kind: "fail" });
+    expect(store.getState().pendingLaunch?.input).toEqual(first);
+    const retry = store.getState().launchThread({
+      ...launchInput,
+      initialMessage: { ...launchInput.initialMessage, suppressedRosterIds: ["one", "two"] },
+    });
+    const replay = ws.findRequests("orchestration.launchThread")[1]!;
+    expect(replay.payload).toEqual(first);
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: replay.id,
+      exit: { _tag: "Success", value: { threadId: first.threadId, resumed: true } },
+    });
+    await retry;
+    expect(store.getState().pendingLaunch).toBeNull();
+    store.getState().reset();
+  });
+
+  it.each([true, false])(
+    "reconciles an edited launch with the synchronized shell: existing=%s",
+    async (exists) => {
+      const { createStore, initialize } = makeLaunchHarness();
+      const store = createStore();
+      const ws = await initialize(store);
+      syncLaunchShell(ws);
+      const attempt = store.getState().launchThread(launchInput);
+      const prior = store.getState().pendingLaunch!;
+      failLaunch(ws, { operation: "dispatch-message" });
+      await expect(attempt).rejects.toMatchObject({ kind: "fail" });
+      expect(store.getState().pendingLaunch).toEqual(prior);
+      if (exists) syncLaunchShell(ws, prior.input.threadId);
+
+      const editedInput = {
+        ...launchInput,
+        initialMessage: { ...launchInput.initialMessage, text: "Edited task" },
+      };
+      if (exists) {
+        await expect(store.getState().launchThread(editedInput)).rejects.toThrow(
+          "An earlier launch of this draft already started.",
+        );
+        expect(ws.findRequests("orchestration.launchThread")).toHaveLength(1);
+        expect(store.getState().activeThreadId).toBe(prior.input.threadId);
+        expect(store.getState().lastError).toBe("An earlier launch of this draft already started.");
+        expect(store.getState().pendingLaunch).toBeNull();
+      }
+      const next = store.getState().launchThread(editedInput);
+      const request = ws.findRequests("orchestration.launchThread")[1]!;
+      expect(request.payload.commandId).not.toBe(prior.input.commandId);
+      expect(request.payload.threadId).not.toBe(prior.input.threadId);
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: request.id,
+        exit: { _tag: "Success", value: { threadId: request.payload.threadId, resumed: false } },
+      });
+      await next;
+      expect(store.getState().pendingLaunch).toBeNull();
+      store.getState().reset();
+    },
+  );
+
+  it.each([false, true])(
+    "isolates per-thread draft writes when reversing flush order: %s",
+    (reverse) => {
+      const storage = makeMemoryStorage();
+      const tabA = createCockpitStore({ storage }).getState();
+      const tabB = createCockpitStore({ storage }).getState();
+      tabA.setThreadDraft("x", { text: "first", attachments: [] });
+      tabB.setThreadDraft("y", { text: "second", attachments: [] });
+      const tabs = reverse ? [tabB, tabA] : [tabA, tabB];
+      for (const tab of tabs) tab.flushUnsavedWork();
+      expect(readPersistedDrafts(storage)).toMatchObject({
+        x: { text: "first" },
+        y: { text: "second" },
+      });
+
+      const staleTab = createCockpitStore({ storage }).getState();
+      tabA.clearThreadDraft("x");
+      staleTab.setThreadDraft("y", { text: "edited", attachments: [] });
+      staleTab.flushUnsavedWork();
+      expect(readPersistedDrafts(storage)).toMatchObject({ y: { text: "edited" } });
+      expect(readPersistedDrafts(storage).x).toBeUndefined();
+      for (const tab of [...tabs, staleTab]) tab.reset();
+    },
+  );
+
+  it("keeps persisted drafts on sign-out and drops queued writes", async () => {
+    const storage = makeMemoryStorage();
+    const store = createCockpitStore({
+      storage,
+      signOutSession: async () => ({ authenticated: false, mode: "local" }),
+    });
+    const tab = store.getState();
+    tab.setThreadDraft("x", { text: "persisted", attachments: [] });
+    tab.flushUnsavedWork();
+    tab.setThreadDraft("x", { text: "unflushed", attachments: [] });
+    await tab.signOut();
+    expect(store.getState().draftsByThreadId).toEqual({});
+    tab.clearSubmittedDraft("x", { text: "unflushed", attachmentIds: [] });
+    tab.flushUnsavedWork();
+    expect(readPersistedDrafts(storage).x?.text).toBe("persisted");
+    tab.reset();
+  });
+
+  it("does not let sent drafts evict an unfinished draft", () => {
+    const storage = makeMemoryStorage();
+    const store = createCockpitStore({ storage });
+    const tab = store.getState();
+    const modelSelection = { instanceId: "codex", model: "gpt-6.1-sol" };
+    tab.setThreadDraft("unfinished", { text: "keep", attachments: [], updatedAtMs: 1 });
+    tab.flushUnsavedWork();
+    for (let i = 0; i < 100; i += 1) {
+      const threadId = `sent-${i}`;
+      tab.setThreadDraft(threadId, { text: "send", attachments: [], modelSelection });
+      tab.clearSubmittedDraft(threadId, {
+        text: "send",
+        attachmentIds: [],
+        nextModelSelection: modelSelection,
+      });
+    }
+    expect(Object.keys(store.getState().draftsByThreadId)).toEqual(["unfinished"]);
+    expect(Object.keys(readPersistedDrafts(storage))).toEqual(["unfinished"]);
+    tab.reset();
+  });
+
+  it("continues flushing other dirty keys after a quota failure and retries only the failed key", () => {
+    const storage = makeMemoryStorage();
+    const setItem = storage.setItem.bind(storage);
+    const writes = vi.spyOn(storage, "setItem").mockImplementation((key, value) => {
+      if (value.includes("too large")) throw new DOMException("quota", "QuotaExceededError");
+      setItem(key, value);
+    });
+    const tab = createCockpitStore({ storage }).getState();
+    tab.setThreadDraft("x", { text: "too large", attachments: [] });
+    tab.setThreadDraft("y", { text: "fits", attachments: [] });
+    tab.flushUnsavedWork();
+    expect(readPersistedDrafts(storage).x).toBeUndefined();
+    expect(readPersistedDrafts(storage).y?.text).toBe("fits");
+
+    writes.mockClear().mockImplementation(setItem);
+    tab.flushUnsavedWork();
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(readPersistedDrafts(storage).x?.text).toBe("too large");
+    tab.reset();
+  });
+
   it("dispatches commands idempotently across reconnect, clears submitted draft without clobbering concurrent edits, and wires auxiliary RPC actions", async () => {
     const sockets: FakeWebSocket[] = [];
     const storage = makeMemoryStorage();
@@ -1242,8 +1565,8 @@ describe("cockpitStore", () => {
       text: "Follow-up typed while sending",
       attachmentIds: ["att-new"],
     });
-    expect(store.getState().draftsByThreadId["thread-1"]?.text).toBe("");
-    expect(store.getState().draftsByThreadId["thread-1"]?.attachments).toEqual([]);
+    expect(store.getState().draftsByThreadId["thread-1"]).toBeUndefined();
+    expect(readPersistedDrafts(storage)["thread-1"]).toBeUndefined();
 
     // Auxiliary unary RPC actions dispatch exact RPC tags.
     const forceStopPromise = store.getState().forceStopThread("thread-1");
@@ -4581,10 +4904,10 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     const reloadPage = vi.fn();
     const { store, storage } = await connectedStore(reloadPage);
     store.getState().updateThreadDraft("thread-1", (current) => ({ ...current, text: "unsent" }));
-    expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toBeNull();
+    expect(readPersistedDrafts(storage)).toEqual({});
 
     reloadPage.mockImplementation(() => {
-      expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toContain("unsent");
+      expect(readPersistedDrafts(storage)["thread-1"]?.text).toBe("unsent");
     });
     store.getState().reloadUi();
     expect(reloadPage).toHaveBeenCalledTimes(1);

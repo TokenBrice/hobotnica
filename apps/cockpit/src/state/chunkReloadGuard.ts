@@ -11,7 +11,7 @@ interface ChunkReloadGuardOptions {
 const RELOAD_AT_KEY = "hobotnica:chunk-reload-at";
 const RELOAD_COOLDOWN_MS = 30_000;
 
-export function readSessionStorage(): ReloadStorage | null {
+export function readSessionStorage(): (ReloadStorage & Pick<Storage, "removeItem">) | null {
   try {
     return globalThis.window?.sessionStorage ?? null;
   } catch {

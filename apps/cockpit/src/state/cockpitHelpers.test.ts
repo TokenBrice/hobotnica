@@ -588,6 +588,10 @@ describe("cockpitHelpers", () => {
   it("persists CockpitUiPrefs under hobotnica.cockpit.v1.prefs and degrades safely on storage failure", () => {
     const map = new Map<string, string>();
     const storage: StorageLike = {
+      get length() {
+        return map.size;
+      },
+      key: (index) => [...map.keys()][index] ?? null,
       getItem: (key) => map.get(key) ?? null,
       setItem: (key, value) => {
         map.set(key, value);
@@ -606,6 +610,10 @@ describe("cockpitHelpers", () => {
     expect(readCockpitUiPrefs(storage)).toEqual({ showRawDelegationTools: false });
 
     const throwingStorage: StorageLike = {
+      length: 1,
+      key: () => {
+        throw new Error("SecurityError");
+      },
       getItem: () => {
         throw new Error("SecurityError");
       },

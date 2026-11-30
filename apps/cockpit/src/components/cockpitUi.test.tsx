@@ -1034,7 +1034,7 @@ describe("cockpit core MVP components", () => {
         }),
       }),
     );
-    expect(useCockpitStore.getState().draftsByThreadId["thread-1"]?.ultrathink).toBe(false);
+    expect(useCockpitStore.getState().draftsByThreadId["thread-1"]).toBeUndefined();
 
     // Plain Enter while active run exists routes to queue.
     act(() => {

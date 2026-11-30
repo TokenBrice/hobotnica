@@ -8,11 +8,7 @@ import type {
 import { FolderGit2, GitBranch, PanelLeft, PanelLeftOpen } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
-import {
-  formatRelativeAge,
-  newClientId,
-  selectNextNeedsYouThreadId,
-} from "../state/cockpitHelpers.ts";
+import { formatRelativeAge, selectNextNeedsYouThreadId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { pickDefaultModelSelection } from "../state/modelSelection.ts";
 import {
@@ -265,7 +261,7 @@ export function NewThreadDraft({
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [workspaceFlipUp, setWorkspaceFlipUp] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
-  const [launchingThreadId, setLaunchingThreadId] = useState<string | null>(null);
+  const launchingThreadId = useCockpitStore((state) => state.launchingThreadId);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
   const workspaceTriggerRef = useRef<HTMLButtonElement | null>(null);
   const workspacePopoverRef = useRef<HTMLDivElement | null>(null);
@@ -448,6 +444,9 @@ export function NewThreadDraft({
   };
 
   const handleLaunchSubmit = async (payload: ComposerSubmitPayload) => {
+    if (useCockpitStore.getState().launchingThreadId !== null) {
+      throw new Error("A thread launch is already in progress.");
+    }
     if (settingsLoading) {
       setLaunchError("Loading workspace settings...");
       return;
@@ -488,16 +487,12 @@ export function NewThreadDraft({
       setProjectOverride({ navKey: navSelectionKey, kind: "scratch" });
     }
 
-    const threadId = newClientId("thread");
     const firstLine = payload.text.split("\n")[0]?.trim() ?? "";
     const title = firstLine.slice(0, 72) || "New thread";
 
-    setLaunchingThreadId(threadId);
     try {
       await launchThread({
-        commandId: newClientId("cmd"),
         creationSource: "web",
-        threadId,
         projectId,
         title,
         generateTitle: true,
@@ -506,7 +501,6 @@ export function NewThreadDraft({
         ...(launchInteractionMode === undefined ? {} : { interactionMode: launchInteractionMode }),
         workspaceStrategy,
         initialMessage: {
-          messageId: newClientId("msg"),
           text: payload.text,
           attachments: payload.attachments,
           ...(payload.suppressedRosterIds
@@ -515,7 +509,6 @@ export function NewThreadDraft({
         },
       });
     } catch (error) {
-      setLaunchingThreadId(null);
       setLaunchError(error instanceof Error ? error.message : String(error));
       throw error;
     }
@@ -684,7 +677,10 @@ export function NewThreadDraft({
               projectId={effectiveProjectId}
               hasActiveRun={false}
               canSubmit={
-                effectiveModelSelection !== null && !missingExistingWorktree && !settingsLoading
+                effectiveModelSelection !== null &&
+                !missingExistingWorktree &&
+                !settingsLoading &&
+                launchingThreadId === null
               }
               showPermissionsPill={true}
               compactBottomSpacing

@@ -3,12 +3,20 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createCockpitStore } from "../state/cockpitStore.ts";
-import { PERSISTENCE_KEYS, type StorageLike } from "../state/localPersistence.ts";
+import {
+  PERSISTENCE_KEYS,
+  readPersistedDrafts,
+  type StorageLike,
+} from "../state/localPersistence.ts";
 import { PanelErrorBoundary, PanelErrorReloadContext } from "./PanelErrorBoundary.tsx";
 
 function makeMemoryStorage(): StorageLike {
   const data = new Map<string, string>();
   return {
+    get length() {
+      return data.size;
+    },
+    key: (index) => [...data.keys()][index] ?? null,
     getItem: (key) => data.get(key) ?? null,
     setItem: (key, value) => {
       data.set(key, value);
@@ -76,11 +84,11 @@ describe("PanelErrorBoundary Reload app routing", () => {
     store.getState().updateThreadDraft("thread-1", (draft) => ({ ...draft, text: "keep draft" }));
     store.getState().setBoardOperatorNote("thread-1::att-1", "keep board note");
 
-    expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toBeNull();
+    expect(readPersistedDrafts(storage)).toEqual({});
     expect(storage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
 
     reloadPage.mockImplementation(() => {
-      expect(storage.getItem(PERSISTENCE_KEYS.drafts)).toContain("keep draft");
+      expect(Object.values(readPersistedDrafts(storage))[0]?.text).toBe("keep draft");
       expect(storage.getItem(PERSISTENCE_KEYS.boardNotes)).toContain("keep board note");
     });
 

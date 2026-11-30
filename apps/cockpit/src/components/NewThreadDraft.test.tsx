@@ -1,5 +1,6 @@
 import type {
   WireOrchestrationProjectShell,
+  WireOrchestrationV2ThreadLaunchResult,
   WireOrchestrationV2ThreadShell,
   WireProviderStatus,
   WireServerSettings,
@@ -174,6 +175,48 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
     } finally {
       otherButton.remove();
     }
+  });
+
+  it("blocks a second launch on double-click and while the store is replaying a launch", async () => {
+    const { NewThreadDraft } = await import("./NewThreadDraft.tsx");
+    const launchResult = Promise.withResolvers<WireOrchestrationV2ThreadLaunchResult>();
+    const launchThread = vi.fn(() => {
+      useCockpitStore.setState({ launchingThreadId: "pending-thread" });
+      return launchResult.promise;
+    });
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-a": makeProject("proj-a", "Alpha Repo", "/home/dev/alpha") },
+      },
+      draftsByThreadId: { __draft__: { text: "Build launch recovery", attachments: [] } },
+      providers: [makeClaudeProvider()],
+      settings: { defaultRuntimeMode: "auto" } as unknown as WireServerSettings,
+      launchingThreadId: "replayed-thread",
+      launchThread,
+    });
+    const textareaRef = createRef<HTMLTextAreaElement>();
+    act(() => {
+      root.render(<NewThreadDraft preferredProjectId="proj-a" composerTextareaRef={textareaRef} />);
+    });
+    const send = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Send message (Enter)"]',
+    )!;
+    expect(send.disabled).toBe(true);
+
+    act(() => useCockpitStore.setState({ launchingThreadId: null }));
+    expect(send.disabled).toBe(false);
+    act(() => {
+      send.click();
+      send.click();
+    });
+    expect(launchThread).toHaveBeenCalledTimes(1);
+    expect(send.disabled).toBe(true);
+    await act(async () => {
+      launchResult.reject(new Error("Reply lost"));
+      useCockpitStore.setState({ launchingThreadId: null });
+    });
+    expect(send.disabled).toBe(false);
   });
 
   it("aligns topbar to --topbar-height with collapsed Needs-You badge, avoids duplicate PermissionsPill, shows no-provider settings banner, renders status dots on recent chips, and closes workspace popover on capture-phase Escape", async () => {

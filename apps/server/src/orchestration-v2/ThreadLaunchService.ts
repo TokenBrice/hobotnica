@@ -409,10 +409,14 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const readReceipt = (input: ThreadLaunchInput, commandId: CommandId) =>
+  const readReceipt = (
+    input: ThreadLaunchInput,
+    commandId: CommandId,
+    operation: "read-receipt" | "dispatch-message",
+  ) =>
     receipts
       .getByCommandId(commandId)
-      .pipe(Effect.mapError(mapError(input, "read-receipt", input.threadId)));
+      .pipe(Effect.mapError(mapError(input, operation, input.threadId)));
 
   const validateReusableThread = Effect.fn("ThreadLaunchService.validateReusableThread")(function* (
     input: ThreadLaunchInput,
@@ -1505,7 +1509,7 @@ const make = Effect.gen(function* () {
         )("Reusing an existing thread requires a thread id.");
       }
 
-      const launchReceipt = yield* readReceipt(input, input.commandId);
+      const launchReceipt = yield* readReceipt(input, input.commandId, "read-receipt");
       const interactionMode =
         input.interactionMode ??
         (yield* Effect.gen(function* () {
@@ -1654,9 +1658,9 @@ const make = Effect.gen(function* () {
             .threadId ?? candidateThreadId;
         const committedThread = yield* threads
           .getThreadShell(threadId)
-          .pipe(Effect.mapError(mapError(input, "resolve-project", threadId)));
+          .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
         if (committedThread?.projectId !== input.projectId) {
-          return yield* mapError(input, "resolve-project", threadId)("Project identity changed.");
+          return yield* mapError(input, "update-thread", threadId)("Project identity changed.");
         }
         let runId: RunId | null = null;
         let messageSequence: number | undefined;
@@ -1667,7 +1671,7 @@ const make = Effect.gen(function* () {
           let accepted = claimed;
           if (!claimed.storedEvents.some((stored) => stored.event.type === "run.created")) {
             const messageCommandId = CommandId.make(`${input.commandId}:initial-message`);
-            const messageReceipt = yield* readReceipt(input, messageCommandId);
+            const messageReceipt = yield* readReceipt(input, messageCommandId, "dispatch-message");
             messageWasAlreadyAccepted = Option.isSome(messageReceipt);
             accepted = yield* threads
               .dispatch({

@@ -10,6 +10,8 @@ import type { BoardSelectionItem } from "./htmlRenderBridge.ts";
 import type { ScrollAnchor } from "./useFollowBottom.ts";
 
 export interface StorageLike {
+  readonly length: number;
+  key(index: number): string | null;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -79,6 +81,7 @@ export const PERSISTENCE_KEYS = {
 } as const;
 
 const MAX_PERSISTED_THREADS = 100;
+const DRAFTS_KEY_PREFIX = "hobotnica.cockpit.v2.draft:";
 
 function resolveStorage(override?: StorageLike | null): StorageLike | null {
   if (override !== undefined) return override;
@@ -142,11 +145,9 @@ function pruneDraftsLru(
       }
       return left.index - right.index;
     });
-  const result: Record<string, ComposerDraft> = {};
-  for (const entry of ranked.slice(ranked.length - maxEntries)) {
-    result[entry.threadId] = entry.draft;
-  }
-  return result;
+  return Object.fromEntries(
+    ranked.slice(ranked.length - maxEntries).map(({ threadId, draft }) => [threadId, draft]),
+  );
 }
 
 export function readPersistedNavigation(storage?: StorageLike | null): PersistedNavigationState {
@@ -175,31 +176,110 @@ function isValidDraft(value: unknown): value is ComposerDraft {
   return typeof record.text === "string" && Array.isArray(record.attachments);
 }
 
+function isPersistableDraft(draft: ComposerDraft, legacy = false): boolean {
+  return (
+    draft.text !== "" ||
+    draft.attachments.length > 0 ||
+    (Array.isArray(draft.suppressedRosterIds) && draft.suppressedRosterIds.length > 0) ||
+    // The legacy post-send reset explicitly stamped ultrathink false, even for empty drafts.
+    (draft.modelSelection != null && !(legacy && draft.ultrathink === false)) ||
+    draft.interactionMode !== undefined ||
+    draft.runtimeMode !== undefined ||
+    draft.workspaceMode !== undefined ||
+    Boolean(draft.baseRef) ||
+    draft.ultrathink === true
+  );
+}
+
+function readDraftKeys(storage: StorageLike): Map<string, ComposerDraft | undefined> {
+  const drafts = new Map<string, ComposerDraft | undefined>();
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (!key?.startsWith(DRAFTS_KEY_PREFIX)) continue;
+    const draft = safeReadJson(storage, key);
+    drafts.set(
+      key.slice(DRAFTS_KEY_PREFIX.length),
+      isValidDraft(draft) && isPersistableDraft(draft) ? draft : undefined,
+    );
+  }
+  return drafts;
+}
+
+export function removePersistedDraft(threadId: string, storage?: StorageLike | null): boolean {
+  const resolved = resolveStorage(storage);
+  if (resolved === null) return false;
+  try {
+    resolved.removeItem(DRAFTS_KEY_PREFIX + threadId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function writePersistedDraft(
+  threadId: string,
+  draft: ComposerDraft,
+  storage?: StorageLike | null,
+): boolean {
+  return isPersistableDraft(draft)
+    ? safeWriteJson(resolveStorage(storage), DRAFTS_KEY_PREFIX + threadId, draft)
+    : removePersistedDraft(threadId, storage);
+}
+
+export function prunePersistedDrafts(storage?: StorageLike | null): void {
+  const resolved = resolveStorage(storage);
+  if (resolved === null) return;
+  try {
+    if (resolved.length <= MAX_PERSISTED_THREADS) return;
+    const entries = readDraftKeys(resolved);
+    const drafts = Object.fromEntries(
+      [...entries].filter((entry): entry is [string, ComposerDraft] => entry[1] !== undefined),
+    );
+    const kept = pruneDraftsLru(drafts, MAX_PERSISTED_THREADS);
+    for (const threadId of entries.keys()) {
+      if (!Object.hasOwn(kept, threadId)) removePersistedDraft(threadId, resolved);
+    }
+  } catch {
+    // Drafts are still usable when browser storage becomes unavailable.
+  }
+}
+
 export function readPersistedDrafts(
   storage?: StorageLike | null,
 ): Readonly<Record<string, ComposerDraft>> {
-  const parsed = safeReadJson(resolveStorage(storage), PERSISTENCE_KEYS.drafts);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return {};
-  }
-  const result: Record<string, ComposerDraft> = {};
-  for (const [threadId, candidate] of Object.entries(parsed as Readonly<Record<string, unknown>>)) {
-    if (isValidDraft(candidate)) {
-      result[threadId] = candidate;
+  const resolved = resolveStorage(storage);
+  if (resolved === null) return {};
+  let result: Record<string, ComposerDraft> = {};
+  try {
+    const perKey = readDraftKeys(resolved);
+    const drafts = new Map<string, ComposerDraft>();
+    for (const [threadId, draft] of perKey) {
+      if (draft !== undefined) drafts.set(threadId, draft);
     }
+    const legacy = safeReadJson(resolved, PERSISTENCE_KEYS.drafts);
+    const hasLegacy = typeof legacy === "object" && legacy !== null && !Array.isArray(legacy);
+    if (hasLegacy) {
+      for (const [threadId, draft] of Object.entries(legacy)) {
+        if (!perKey.has(threadId) && isValidDraft(draft) && isPersistableDraft(draft, true)) {
+          drafts.set(threadId, draft);
+        }
+      }
+    }
+    result = pruneDraftsLru(Object.fromEntries(drafts), MAX_PERSISTED_THREADS);
+    if (hasLegacy) {
+      let migrated = true;
+      for (const [threadId, draft] of Object.entries(result)) {
+        if (!perKey.has(threadId) && resolved.getItem(DRAFTS_KEY_PREFIX + threadId) === null) {
+          if (!writePersistedDraft(threadId, draft, resolved)) migrated = false;
+        }
+      }
+      if (migrated) resolved.removeItem(PERSISTENCE_KEYS.drafts);
+    }
+    if (drafts.size > MAX_PERSISTED_THREADS) prunePersistedDrafts(resolved);
+  } catch {
+    // Keep any drafts already read if migration or storage enumeration fails.
   }
   return result;
-}
-
-export function writePersistedDrafts(
-  drafts: Readonly<Record<string, ComposerDraft>>,
-  storage?: StorageLike | null,
-): boolean {
-  return safeWriteJson(
-    resolveStorage(storage),
-    PERSISTENCE_KEYS.drafts,
-    pruneDraftsLru(drafts, MAX_PERSISTED_THREADS),
-  );
 }
 
 function readValidScrollAnchor(value: unknown): ScrollAnchor | null {

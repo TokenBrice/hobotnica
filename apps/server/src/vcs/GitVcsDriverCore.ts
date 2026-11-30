@@ -6010,10 +6010,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         { fallbackErrorDetail },
       );
     if (onCreated) {
+      // A :/ search already resolves to a commit and treats a suffix as part of its pattern.
+      const revision = startPoint.startsWith(":/") ? startPoint : `${startPoint}^{commit}`;
       const commit = (yield* executeGitWithStableDiagnostics(
         operation,
         input.cwd,
-        ["rev-parse", "--verify", `${startPoint}^{commit}`],
+        ["rev-parse", "--verify", revision],
         { fallbackErrorDetail },
       )).stdout.trim();
       // Pin the OID used by the branch command and record ownership before cancellation can land.
