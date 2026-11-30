@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-11-30
+
+### Changed
+
+- **Model-and-effort-only team rosters:** Simplified team roster seats to configure **provider, model, effort/options, and count** only, removing the `Role`, `Isolation`, and `Brief template` fields from the Cockpit `Settings → Teams` editor and `Save as roster` dialog, grouping saved wave seats strictly by `(provider, model, effort)`, and displaying model/provider/effort in the Composer matched-roster popover instead of role names.
+- **Orchestrator-defined seat roles and readable Fleet titles:** Stopped stamping legacy `seat.label` values onto spawned child thread titles in Fleet, exposed seat `options` (without `label`) in `orchestrator_capabilities`, and extended `delegate_wave` to accept per-seat `tasks` alongside `roster` so the orchestrating agent controls each seat's `title`, `role`, `isolation`, and prompt while inheriting provider/model/effort from the roster. Existing `settings.json` and `hobotnica.json` rosters with legacy seat fields continue to decode without errors.
+
 ## [0.2.1] - 2026-11-30
 
 ### Security
