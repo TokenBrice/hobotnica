@@ -937,8 +937,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     const forceStopThread = vi.fn().mockResolvedValue({ stopped: true });
     const inspectSubagent = vi.fn();
     const setFleetRailOpen = vi.fn();
-    const selectThread = vi.fn();
-    const requestFocusNeedsYou = vi.fn();
+    const returnToInterruptedWork = vi.fn();
 
     const needsYouAgent: WireSubagentTelemetryEntry = {
       ...makeTelemetry("child-ny", "sub-ny", threadId, "awaiting_approval"),
@@ -980,8 +979,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       forceStopThread,
       inspectSubagent,
       setFleetRailOpen,
-      selectThread,
-      requestFocusNeedsYou,
+      returnToInterruptedWork,
     });
 
     act(() => {
@@ -1023,7 +1021,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     expect(inspectSubagent).toHaveBeenCalledWith(null);
     expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, true);
 
-    // Collapsed sidebar Needs-You amber badge jumps to next thread needing attention.
+    // The attention badge opens the inbox and leaves the current thread selected.
     const needsYouBadge = container.querySelector<HTMLButtonElement>(
       '[data-collapsed-needs-you-badge="true"]',
     )!;
@@ -1032,8 +1030,28 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     act(() => {
       needsYouBadge.click();
     });
-    expect(selectThread).toHaveBeenCalledWith(otherThreadId);
-    expect(requestFocusNeedsYou).toHaveBeenCalledTimes(1);
+    expect(useCockpitStore.getState().attentionInboxOpen).toBe(true);
+    expect(useCockpitStore.getState().activeThreadId).toBe(threadId);
+
+    act(() =>
+      useCockpitStore.setState({
+        attentionReturnPoint: {
+          threadId: otherThreadId,
+          draftKey: otherThreadId,
+          scroll: null,
+          inspector: null,
+          compare: null,
+          halfTileMode: "orchestrate",
+          fleetOpen: undefined,
+        },
+      }),
+    );
+    const returnPill = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Return to Other thread needing approval"]',
+    )!;
+    expect(returnPill.querySelector("span")?.className).toContain("@[480px]/header:inline");
+    act(() => returnPill.click());
+    expect(returnToInterruptedWork).toHaveBeenCalledOnce();
 
     // Single-click on title button does NOT enter rename mode.
     const titleBtn = container.querySelector<HTMLButtonElement>(

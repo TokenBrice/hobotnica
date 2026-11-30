@@ -43,7 +43,7 @@ import {
   type ForwardedShortcutEvent,
   type LightboxImage,
 } from "../state/cockpitHelpers.ts";
-import { useCockpitStore } from "../state/cockpitStore.ts";
+import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
 import { formatDurationMs, formatElapsedDuration } from "../state/elapsedTimer.ts";
 import {
   buildDelegationWaveLookups,
@@ -1121,6 +1121,10 @@ function persistThreadScrollPosition(threadId: string, position: PersistedScroll
   useCockpitStore.getState().setThreadScrollPosition(threadId, position);
 }
 
+function consumeTimelineRestore(restore: AttentionScrollRestore): void {
+  useCockpitStore.getState().consumeAttentionScrollRestore("timeline", restore);
+}
+
 export const Timeline = memo(function Timeline({
   threadId,
   fleetVisible = false,
@@ -1128,8 +1132,10 @@ export const Timeline = memo(function Timeline({
   onOpenImage,
   onForwardedShortcut,
 }: TimelineProps) {
+  const scrollRestore = useCockpitStore((state) => state.attentionScrollRestores.timeline);
   const projection = useCockpitStore((state) => state.activeThread.projection);
   const hasMoreHistory = useCockpitStore((state) => state.activeThread.hasMoreHistory);
+  const historyCursor = useCockpitStore((state) => state.activeThread.historyCursor);
   const loadingOlderHistory = useCockpitStore((state) => state.activeThread.loadingOlderHistory);
   const loadingDeferredWorkCursors = useCockpitStore(
     (state) => state.activeThread.loadingDeferredWorkCursors,
@@ -1154,6 +1160,11 @@ export const Timeline = memo(function Timeline({
   const lastScrollbarGutterRef = useRef<number | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(LIVE_ROW_LIMIT);
   const [anchorRevealPending, setAnchorRevealPending] = useState(true);
+  const [revealedRestore, setRevealedRestore] = useState<AttentionScrollRestore>();
+  const [attemptedRestorePage, setAttemptedRestorePage] = useState<{
+    readonly restore: AttentionScrollRestore;
+    readonly cursor: string;
+  }>();
   const [pendingReveal, setPendingReveal] = useState<{
     readonly fromKey: string;
     readonly sawLoading: boolean;
@@ -1375,13 +1386,41 @@ export const Timeline = memo(function Timeline({
       ? ""
       : `${visibleRows.length}:${firstRowKey}:${lastRow?.sourceThreadId ?? ""}:${lastRow?.sourceItemId ?? ""}:${lastRow?.item.updatedAt ?? ""}:${lastRowTextLength}:${projection.updatedAt}`;
 
-  // A restored anchor older than the live window must be rendered before useFollowBottom restores it.
-  if (anchorRevealPending && projection !== null) {
+  const pendingRestore = scrollRestore?.key === threadId ? scrollRestore : undefined;
+  const anchorKey = pendingRestore?.position.anchor?.itemKey;
+  const canPageForAnchor =
+    pendingRestore !== undefined &&
+    projection !== null &&
+    anchorKey !== undefined &&
+    historyCursor !== null &&
+    hasMoreHistory &&
+    !displayEntries.some((entry) => entry.key === anchorKey);
+  const shouldPageForAnchor =
+    canPageForAnchor &&
+    (attemptedRestorePage?.restore !== pendingRestore ||
+      attemptedRestorePage.cursor !== historyCursor);
+  const waitingForAnchor = canPageForAnchor && (shouldPageForAnchor || loadingOlderHistory);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- reloads history pages for an interrupted-work anchor once per cursor before falling back to the saved pixel offset
+  useEffect(() => {
+    if (!shouldPageForAnchor || loadingOlderHistory) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- records the external cursor before the fetch so a failed request cannot reissue the same page
+    setAttemptedRestorePage({ restore: pendingRestore, cursor: historyCursor });
+    void loadOlderHistory().catch(() => undefined);
+  }, [historyCursor, loadOlderHistory, loadingOlderHistory, pendingRestore, shouldPageForAnchor]);
+
+  // Render the restored anchor before useFollowBottom positions the viewport.
+  if (
+    projection !== null &&
+    !waitingForAnchor &&
+    (anchorRevealPending || (pendingRestore && revealedRestore !== pendingRestore))
+  ) {
     setAnchorRevealPending(false);
-    const persisted = readThreadScrollPosition(threadId);
-    const anchorKey = persisted?.followBottom === false ? persisted.anchor?.itemKey : undefined;
+    setRevealedRestore(pendingRestore);
+    const persisted = pendingRestore?.position ?? readThreadScrollPosition(threadId);
+    const key = persisted?.followBottom === false ? persisted.anchor?.itemKey : undefined;
     const anchorIndex =
-      anchorKey === undefined ? -1 : displayEntries.findIndex((entry) => entry.key === anchorKey);
+      key === undefined ? -1 : displayEntries.findIndex((entry) => entry.key === key);
     if (anchorIndex >= 0 && anchorIndex < displayEntries.length - visibleLimit) {
       setVisibleLimit(displayEntries.length - anchorIndex);
     }
@@ -1410,9 +1449,12 @@ export const Timeline = memo(function Timeline({
     captureScrollBaseline,
   } = useFollowBottom({
     scopeKey: threadId,
+    attentionScope: `timeline:${threadId}`,
+    scrollRestore: pendingRestore,
+    onScrollRestored: consumeTimelineRestore,
     contentSignature,
     topSignature: `${firstRowKey}:${visibleLimit}`,
-    ready: projection !== null,
+    ready: projection !== null && !waitingForAnchor,
     readPersistedScroll: readThreadScrollPosition,
     onPersistScroll: persistThreadScrollPosition,
     onMeasure: syncScrollbarGutter,

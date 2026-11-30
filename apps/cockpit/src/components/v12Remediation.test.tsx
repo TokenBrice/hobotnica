@@ -342,8 +342,7 @@ describe("v1.2 Council remediation — overlays, shared Fleet visibility, and la
       window.dispatchEvent(
         new KeyboardEvent("keydown", { code: "KeyU", key: "u", altKey: true, cancelable: true }),
       );
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     expect(useCockpitStore.getState().fleetOpenByThreadId[threadId]).toBe(false);

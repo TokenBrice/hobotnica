@@ -58,7 +58,7 @@ import {
   BoardFeedbackRoutingContext,
   buildChildSteerBoardRouting,
 } from "../state/boardFeedbackRouting.ts";
-import { useCockpitStore } from "../state/cockpitStore.ts";
+import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import {
   formatCompactModelEffort,
@@ -94,8 +94,6 @@ export interface LiveChildInspectorProps {
     | undefined;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
 }
-
-type InspectorTab = "all" | "tools" | "final";
 
 type InspectorDisplayEntry =
   | {
@@ -468,6 +466,10 @@ export function LiveChildInspector({
   );
 }
 
+function consumeInspectorRestore(restore: AttentionScrollRestore): void {
+  useCockpitStore.getState().consumeAttentionScrollRestore("inspector", restore);
+}
+
 function LiveChildInspectorBody({
   inspectorRef,
   pendingSiblingFocusRef,
@@ -516,7 +518,9 @@ function LiveChildInspectorBody({
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
 
   const [isHalfTileViewport, setIsHalfTileViewport] = useState(readIsHalfTileViewport);
-  const [activeTab, setActiveTab] = useState<InspectorTab>("all");
+  const activeTab = useCockpitStore((state) => state.inspectorTab);
+  const setActiveTab = useCockpitStore((state) => state.setInspectorTab);
+  const scrollRestore = useCockpitStore((state) => state.attentionScrollRestores.inspector);
   const [mountedAtMs] = useState(() => Date.now());
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [planExpanded, setPlanExpanded] = useState(false);
@@ -630,11 +634,16 @@ function LiveChildInspectorBody({
     releaseFollow,
   } = useFollowBottom({
     scopeKey: `${target?.key ?? "none"}:${activeTab}`,
+    attentionScope: target === null ? "" : `inspector:${target.key}:${activeTab}`,
+    scrollRestore,
+    onScrollRestored: consumeInspectorRestore,
     contentSignature,
     topSignature: firstVisibleRow
       ? `${firstVisibleRow.sourceThreadId}:${firstVisibleRow.sourceItemId}`
       : "",
-    ready: isNativeSnapshotMode ? true : childProjection !== null,
+    ready: isNativeSnapshotMode
+      ? inspectedChild.nativeWork !== null || inspectedChild.nativeError !== null
+      : childProjection !== null,
   });
   const tabIdBase = useId();
   const tabPanelId = `${tabIdBase}-panel`;
@@ -1109,7 +1118,7 @@ function LiveChildInspectorBody({
   };
 
   const finalTabLabel = isActive ? "Latest message" : "Result";
-  const tabs: ReadonlyArray<{ readonly id: InspectorTab; readonly label: string }> = [
+  const tabs: ReadonlyArray<{ readonly id: typeof activeTab; readonly label: string }> = [
     { id: "all", label: "All" },
     { id: "tools", label: "Tools" },
     { id: "final", label: finalTabLabel },

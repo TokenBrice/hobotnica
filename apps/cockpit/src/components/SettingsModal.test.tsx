@@ -361,6 +361,8 @@ describe("SettingsModal", () => {
     expect(container.textContent).toContain("Ctrl+K");
     expect(container.textContent).toContain("Alt+M");
     expect(container.textContent).toContain("Alt+U");
+    expect(container.textContent).toContain("Alt+I");
+    expect(container.textContent).toContain("Alt+R");
     expect(container.textContent).not.toContain("KeyK");
     expect(container.textContent).not.toContain("Digit1");
     expect(container.textContent).not.toContain("event.code");

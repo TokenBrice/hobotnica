@@ -4,6 +4,7 @@ import type {
   WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2SubagentTurnItem,
   WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, Profiler } from "react";
@@ -2675,7 +2676,42 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     }
   });
 
-  it("widens the live window on revisit so a restored anchor older than the last 600 rows can be restored", () => {
+  it("captures current scroll before persistence and restores it once on a same-thread return", () => {
+    const threadId = "thread-attention-scroll";
+    const projection = makeProjection(threadId, [makeUserRow(threadId, "u-1", 0, "Original work")]);
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: { ...createInitialActiveThreadState(), threadId, projection },
+      shell: {
+        ...useCockpitStore.getState().shell,
+        threadsById: { [threadId]: { ...projection.thread } as WireOrchestrationV2ThreadShell },
+      },
+      scrollByThreadId: { [threadId]: { scrollTop: 5, followBottom: false } },
+    });
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+    Object.defineProperty(scroller, "scrollHeight", { value: 2000 });
+    Object.defineProperty(scroller, "clientHeight", { value: 400 });
+    const scroll = (top: number) =>
+      act(() => {
+        scroller.scrollTop = top;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+    scroll(270);
+    expect(useCockpitStore.getState().scrollByThreadId[threadId]?.scrollTop).toBe(5);
+    act(() => useCockpitStore.getState().jumpToAttention(threadId));
+    expect(useCockpitStore.getState().attentionReturnPoint?.scroll?.scrollTop).toBe(270);
+
+    scroll(810);
+    act(() => useCockpitStore.getState().returnToInterruptedWork());
+    expect(scroller.scrollTop).toBe(270);
+    expect(useCockpitStore.getState().attentionScrollRestores.timeline).toBeUndefined();
+    scroll(390);
+    act(() => useCockpitStore.getState().returnToInterruptedWork());
+    expect(scroller.scrollTop).toBe(390);
+  });
+
+  it("widens the live window and reloads paged history for an interrupted-work anchor", () => {
     const threadId = "thread-anchor-window";
     const rows = Array.from({ length: 700 }, (_, index) =>
       makeUserRow(threadId, `u-${index}`, index, `Message ${index}`),
@@ -2726,6 +2762,42 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       Array.from(container.querySelectorAll("button"), (button) => button.textContent),
     ).toContain("Show earlier 50 items");
     expect(scroller.scrollTop).toBe(50);
+
+    const earlier = makeUserRow(threadId, "older", -1, "Earlier page");
+    const loadOlderHistory = vi.fn(async () => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          historyCursor: null,
+          hasMoreHistory: false,
+          projection: makeProjection(threadId, [earlier, ...rows]),
+        },
+      }));
+    });
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        loadOlderHistory,
+        activeThread: {
+          ...state.activeThread,
+          historyCursor: "earlier-page",
+          hasMoreHistory: true,
+        },
+        attentionScrollRestores: {
+          timeline: {
+            key: threadId,
+            position: {
+              scrollTop: 9999,
+              followBottom: false,
+              anchor: { itemKey: `${threadId}:older`, offsetPx: -20 },
+            },
+          },
+        },
+      })),
+    );
+    expect(loadOlderHistory).toHaveBeenCalledOnce();
+    expect(container.querySelector('[data-message-item-id="older"]')).not.toBeNull();
+    expect(scroller.scrollTop).toBe(20);
+    expect(useCockpitStore.getState().attentionScrollRestores.timeline).toBeUndefined();
   });
 
   it("leaves active-run status to the Composer strip, keeps 160px of stream, and renders calm transient states", () => {

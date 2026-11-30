@@ -7,6 +7,7 @@ import type {
   WireProviderStatus,
   WireServerSettings,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -14,7 +15,6 @@ import {
   parseBuiltinSlashCommand,
   parseMarkdownLinkTarget,
   resolveComposerSendIntent,
-  selectNextNeedsYouThreadId,
 } from "./cockpitHelpers.ts";
 import {
   buildSecretRequestAnswerPayload,
@@ -319,6 +319,8 @@ describe("cockpitHelpers", () => {
       { key: "c", code: "KeyC", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
       { key: "p", code: "KeyP", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
       { key: "t", code: "KeyT", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      { key: "i", code: "KeyI", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      { key: "r", code: "KeyR", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
       { key: "u", code: "KeyU", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
       { key: "b", code: "KeyB", altKey: false, ctrlKey: true, metaKey: false, shiftKey: false },
       { key: "b", code: "KeyB", altKey: false, ctrlKey: false, metaKey: true, shiftKey: false },
@@ -341,7 +343,7 @@ describe("cockpitHelpers", () => {
 
     const bootstrapShortcuts = buildCockpitHtmlRenderShortcutsMessage().params.shortcuts;
     expect(bootstrapShortcuts.map((s) => s.key)).toEqual(
-      expect.arrayContaining(["1", "2", "3", "4", "]", "c", "p", "t", "u", "b", "k"]),
+      expect.arrayContaining(["1", "2", "3", "4", "]", "c", "p", "t", "u", "i", "r", "b", "k"]),
     );
     expect(bootstrapShortcuts).toEqual(
       expect.arrayContaining([
@@ -428,40 +430,87 @@ describe("cockpitHelpers", () => {
     expect(deriveSettingsPath("/home/user/.hobotnica/userdata/keybindings.json")).toBe(
       "/home/user/.hobotnica/userdata/settings.json",
     );
+  });
 
+  it("orders inbox actions globally, deduplicates summaries, and appends legacy and capped overflow", () => {
+    const older = "2026-11-27T09:58:00.000Z";
+    const newer = "2026-11-27T10:02:00.000Z";
+    const approval = {
+      kind: "approval" as const,
+      id: "shared-id",
+      summary: "Approve",
+      createdAt: newer,
+    };
+    const question = {
+      kind: "question" as const,
+      id: "first-question",
+      summary: "Choose",
+      createdAt: older,
+    };
+    const childLineage = {
+      parentThreadId: "parent",
+      rootThreadId: "root",
+      relationshipToParent: "subagent" as const,
+    };
+    const child = {
+      ...makeThread("child", 1, newer),
+      lineage: childLineage,
+      pendingOperatorActions: [approval, approval],
+    };
     const shell: ShellState = {
       ...createInitialShellState(),
-      projectsById: {
-        "proj-1": {
-          id: "proj-1",
-          title: "Repo",
-          workspaceRoot: "/repo",
-          defaultModelSelection: null,
-          scripts: [],
-          createdAt: T0,
-          updatedAt: T0,
+      threadsById: {
+        root: { ...makeThread("root", 3, newer), pendingOperatorActions: [approval, question] },
+        parent: makeThread("parent", 0, newer),
+        child,
+        legacy: {
+          ...makeThread("legacy", 2, newer),
+          projectId: "other-project",
+          pendingRuntimeRequest: { id: "legacy-id", kind: "command", createdAt: T0 },
+        },
+        private: {
+          ...makeThread("private", 0, newer),
+          lineage: childLineage,
+          pendingRuntimeRequest: { id: "parent-only", kind: "user_input", createdAt: older },
+        },
+        archived: {
+          ...makeThread("archived", 1, newer),
+          archivedAt: newer,
+          pendingOperatorActions: [question],
+        },
+        deleted: {
+          ...makeThread("deleted", 1, newer),
+          deletedAt: newer,
+          pendingOperatorActions: [question],
         },
       },
-      threadsById: {
-        "t-1": makeThread("t-1", 1, "2026-11-27T10:02:00.000Z"),
-        "t-2": makeThread("t-2", 0, "2026-11-27T10:03:00.000Z"),
-        "t-3": makeThread("t-3", 2, "2026-11-27T10:01:00.000Z"),
-      },
     };
-    expect(selectNextNeedsYouThreadId(shell, null)).toBe("t-1");
-    expect(selectNextNeedsYouThreadId(shell, "t-1")).toBe("t-3");
-    expect(selectNextNeedsYouThreadId(shell, "t-3")).toBe("t-1");
 
-    const orderedShell = {
-      ...shell,
-      threadsById: {
-        ...shell.threadsById,
-        "t-3": { ...shell.threadsById["t-3"]!, activeOrderKey: "0n" },
-      },
-    };
-    expect(selectNextNeedsYouThreadId(orderedShell, null)).toBe("t-3");
-    expect(selectNextNeedsYouThreadId(orderedShell, "t-3")).toBe("t-1");
-    expect(selectNextNeedsYouThreadId(orderedShell, "t-1")).toBe("t-3");
+    const rows = deriveAttentionInbox(shell);
+    expect(rows.map(({ thread, action }) => [thread.id, action?.id])).toEqual([
+      ["root", "first-question"],
+      ["legacy", "legacy-id"],
+      ["child", "shared-id"],
+      ["root", "shared-id"],
+      ["legacy", undefined],
+      ["root", undefined],
+    ]);
+    expect(rows[2]).toMatchObject({
+      destination: "root",
+      focus: { childKey: "child", requestId: "shared-id" },
+    });
+    expect(rows.slice(-2).map(({ label }) => label)).toEqual([
+      "1 more in this thread",
+      "1 more in this thread",
+    ]);
+
+    const withThreads = (threadsById: ShellState["threadsById"]) =>
+      deriveAttentionInbox({ ...shell, threadsById })[0];
+    expect(withThreads({ child, parent: shell.threadsById.parent! })?.destination).toBe("parent");
+    expect(withThreads({ child })).toMatchObject({
+      destination: "child",
+      focus: { childKey: null },
+    });
   });
 
   it("skips disabled providers during default model fallback even when they have cached models", () => {

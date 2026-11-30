@@ -6,6 +6,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
+  Undo2,
   Archive,
   ArchiveRestore,
   Columns2,
@@ -38,11 +39,7 @@ import {
   type ReactNode,
 } from "react";
 
-import {
-  newClientId,
-  resolvePreferredEditor,
-  selectNextNeedsYouThreadId,
-} from "../state/cockpitHelpers.ts";
+import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { resolveCompareCandidateKeys, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
@@ -50,7 +47,6 @@ import { isListedOrchestratorThread, isThreadSettled } from "../state/shellReduc
 import { topOfPinnedOrderKey } from "../state/threadOrder.ts";
 import { selectVisibleStickyTodoPlan } from "../state/threadSync.ts";
 import {
-  RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
   readViewportWidth,
   resolveEffectiveFleetOpen,
@@ -152,10 +148,9 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
   const setHalfTileMode = useCockpitStore((state) => state.setHalfTileMode);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
-  const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
   const openAddProjectModal = useCockpitStore((state) => state.openAddProjectModal);
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
-  const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
+  const hasReturnPoint = useCockpitStore((state) => state.attentionReturnPoint !== null);
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
   const searchThreads = useCockpitStore((state) => state.searchThreads);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
@@ -330,41 +325,58 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       {
         kind: "action",
         id: "action:jump-needs-you",
-        label: "Jump to Next Needs You",
+        label: "Jump to Oldest Needs You",
         keywords: "approval question secret blocked pending",
         shortcut: "Alt+U",
         icon: <AlertTriangle className="h-3.5 w-3.5 text-[var(--status-needs-you)]" />,
         run: () => {
-          const state = useCockpitStore.getState();
-          const nextId = selectNextNeedsYouThreadId(state.shell, state.activeThreadId);
-          if (state.compareOpen) {
-            setCompareOpen(false);
-          }
-          if (state.navOverlayOpen) {
-            setNavOverlayOpen(false);
-          }
-          if (nextId !== null && nextId !== state.activeThreadId) {
-            selectThread(nextId);
-          }
-          const targetThreadId = nextId ?? state.activeThreadId;
-          if (readViewportWidth() <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX) {
-            if (state.halfTileMode === "inspect") {
-              setHalfTileMode("orchestrate");
-            }
-            if (useCockpitStore.getState().inspectedChild.target !== null) {
-              inspectSubagent(null);
-            }
-            if (
-              targetThreadId !== null &&
-              useCockpitStore.getState().fleetOpenByThreadId[targetThreadId] === true
-            ) {
-              setFleetRailOpen(targetThreadId, false);
-            }
-          }
-          requestFocusNeedsYou();
           close();
+          void import("./AttentionInboxModal.tsx")
+            .then(({ jumpToOldestAttention }) => jumpToOldestAttention())
+            .catch(() => useCockpitStore.getState().setLastError("Could not open Needs You."));
         },
       },
+      {
+        kind: "action",
+        id: "action:attention-inbox",
+        label: "Open Attention Inbox",
+        keywords: "approval question secret blocked pending",
+        shortcut: "Alt+I",
+        icon: <AlertTriangle className={ICON_CLASS} />,
+        run: () => {
+          close();
+          useCockpitStore.getState().setAttentionInboxOpen(true);
+        },
+      },
+      {
+        kind: "action",
+        id: "action:attention-return",
+        label: "Return to Interrupted Work",
+        keywords: "attention resume",
+        shortcut: "Alt+R",
+        icon: <Undo2 className={ICON_CLASS} />,
+        disabled: !hasReturnPoint,
+        disabledReason: "No interrupted work",
+        run: () => {
+          close();
+          useCockpitStore.getState().returnToInterruptedWork();
+        },
+      },
+      ...(hasReturnPoint
+        ? [
+            {
+              kind: "action" as const,
+              id: "action:dismiss-attention-return",
+              label: "Dismiss Return Point",
+              keywords: "attention interrupted work",
+              icon: <Undo2 className={ICON_CLASS} />,
+              run: () => {
+                close();
+                useCockpitStore.getState().dismissAttentionReturnPoint();
+              },
+            },
+          ]
+        : []),
       {
         kind: "action",
         id: "action:toggle-tasklist",
@@ -504,13 +516,11 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     openAddProjectModal,
     openSettingsModal,
     refreshProviders,
-    requestFocusNeedsYou,
-    selectThread,
+    hasReturnPoint,
     setCommandPaletteOpen,
     setCompareOpen,
     setFleetRailOpen,
     setHalfTileMode,
-    setNavOverlayOpen,
     subagentTelemetryByKey,
     threadSubagents,
   ]);

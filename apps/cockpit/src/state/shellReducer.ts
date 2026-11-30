@@ -518,6 +518,25 @@ function isRuntimeRequestExcludedByAudience(thread: WireOrchestrationV2ThreadShe
   return false;
 }
 
+export function isLiveShellThread(
+  thread: WireOrchestrationV2ThreadShell | undefined,
+): thread is WireOrchestrationV2ThreadShell {
+  return thread !== undefined && thread.archivedAt === null && thread.deletedAt === null;
+}
+
+export function findChildAttentionOwner(
+  threads: ShellState["threadsById"],
+  thread: WireOrchestrationV2ThreadShell,
+): string | null {
+  if (thread.lineage.relationshipToParent !== "subagent") return null;
+  const root = threads[thread.lineage.rootThreadId];
+  if (root?.id !== thread.id && isLiveShellThread(root)) return root.id;
+  const parentId = thread.lineage.parentThreadId;
+  return parentId !== null && parentId !== thread.id && isLiveShellThread(threads[parentId])
+    ? parentId
+    : null;
+}
+
 export interface ChildPendingRuntimeRequest {
   readonly threadId: string;
   readonly title: string;
@@ -566,7 +585,7 @@ export function indexChildNeedsYouCounts(threadsById: ShellState["threadsById"])
   for (const thread of Object.values(threadsById)) {
     if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
     if (thread.lineage.relationshipToParent !== "subagent") continue;
-    const root = thread.lineage.rootThreadId;
+    const root = findChildAttentionOwner(threadsById, thread);
     if (root === null) continue;
     const count = Array.isArray(thread.pendingOperatorActions)
       ? thread.pendingOperatorActions.length
@@ -585,7 +604,7 @@ export function selectChildPendingOperatorActionsForRoot(
   for (const thread of Object.values(state.threadsById)) {
     if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
     if (thread.lineage.relationshipToParent !== "subagent") continue;
-    if (thread.lineage.rootThreadId !== rootThreadId) continue;
+    if (findChildAttentionOwner(state.threadsById, thread) !== rootThreadId) continue;
 
     if (Array.isArray(thread.pendingOperatorActions)) {
       for (const action of thread.pendingOperatorActions) {
@@ -604,8 +623,8 @@ export function selectChildPendingOperatorActionsForRoot(
       continue;
     }
 
-    if (!isRuntimeRequestExcludedByAudience(thread)) {
-      const req = thread.pendingRuntimeRequest!;
+    const req = thread.pendingRuntimeRequest;
+    if (req !== null && !isRuntimeRequestExcludedByAudience(thread)) {
       results.push({
         threadId: thread.id,
         title: thread.title,

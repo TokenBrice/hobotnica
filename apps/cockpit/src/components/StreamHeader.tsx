@@ -11,6 +11,7 @@ import {
   PanelLeftOpen,
   PanelRight,
   Pencil,
+  Undo2,
 } from "lucide-react";
 import {
   memo,
@@ -29,7 +30,6 @@ import {
   isGitHobotnicaAvailable,
   newClientId,
   resolvePreferredEditor,
-  selectNextNeedsYouThreadId,
 } from "../state/cockpitHelpers.ts";
 import { useShallow } from "zustand/react/shallow";
 
@@ -151,12 +151,18 @@ export const StreamHeader = memo(function StreamHeader({
   const openVisualCompare = useCockpitStore((state) => state.openVisualCompare);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const forceStopThread = useCockpitStore((state) => state.forceStopThread);
-  const selectThread = useCockpitStore((state) => state.selectThread);
   const openInEditor = useCockpitStore((state) => state.openInEditor);
   const setFleetRailOpen = useCockpitStore((state) => state.setFleetRailOpen);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
-  const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
+  const setAttentionInboxOpen = useCockpitStore((state) => state.setAttentionInboxOpen);
+  const returnToInterruptedWork = useCockpitStore((state) => state.returnToInterruptedWork);
+  const returnLabel = useCockpitStore((state) => {
+    const point = state.attentionReturnPoint;
+    if (point === null) return null;
+    if (point.threadId === null) return "Return to draft";
+    return `Return to ${state.shell.threadsById[point.threadId]?.title || "interrupted thread"}`;
+  });
   const listVcsRefs = useCockpitStore((state) => state.listVcsRefs);
 
   const [editingTitle, setEditingTitle] = useState(false);
@@ -260,14 +266,6 @@ export const StreamHeader = memo(function StreamHeader({
       return;
     }
     setFleetRailOpen(activeThreadId, !effectiveFleetVisible);
-  };
-
-  const handleJumpNeedsYou = () => {
-    const nextId = selectNextNeedsYouThreadId(useCockpitStore.getState().shell, activeThreadId);
-    if (nextId !== null && nextId !== activeThreadId) {
-      selectThread(nextId);
-    }
-    requestFocusNeedsYou();
   };
 
   const handleToggleCompare = () => {
@@ -465,9 +463,9 @@ export const StreamHeader = memo(function StreamHeader({
                 {globalNeedsYouCount > 0 ? (
                   <button
                     type="button"
-                    onClick={handleJumpNeedsYou}
+                    onClick={() => setAttentionInboxOpen(true)}
                     data-collapsed-needs-you-badge="true"
-                    aria-label={`Jump to next thread needing attention (${globalNeedsYouCount})`}
+                    aria-label={`Open Attention Inbox (${globalNeedsYouCount})`}
                     className="tabular-nums inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-2 font-mono text-2xs font-medium text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
                   >
                     <span
@@ -582,6 +580,18 @@ export const StreamHeader = memo(function StreamHeader({
                   <PullRequestPill thread={thread} />
                 </Suspense>
               </PanelErrorBoundary>
+            ) : null}
+            {returnLabel !== null ? (
+              <button
+                type="button"
+                onClick={returnToInterruptedWork}
+                aria-label={returnLabel}
+                title={`${returnLabel} (Alt+R)`}
+                className="inline-flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-full px-2 text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <Undo2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="hidden truncate @[480px]/header:inline">{returnLabel}</span>
+              </button>
             ) : null}
           </div>
 

@@ -15,7 +15,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
-import { selectNextNeedsYouThreadId } from "../state/cockpitHelpers.ts";
+import { deriveAttentionInbox } from "../state/attentionInbox.ts";
 import { createCockpitStore, useCockpitStore } from "../state/cockpitStore.ts";
 import {
   groupFleetAgentsByWave,
@@ -750,7 +750,7 @@ describe("Phase 2.2 cockpit guardrails", () => {
       expect(hasPausedDelegatedTask(useCockpitStore.getState(), THREAD_ID)).toBe(true);
     });
 
-    it("counts a server paused_task once across Alt+U, the global badge and the nav row", () => {
+    it("counts a server paused_task once across the inbox, the global badge and the nav row", () => {
       seedPaused({ p1: makePause() });
       const pausedAction = {
         kind: "paused_task" as const,
@@ -782,8 +782,15 @@ describe("Phase 2.2 cockpit guardrails", () => {
           THREAD_ID,
         ),
       ).toBe(true);
-      expect(selectNextNeedsYouThreadId(shell, THREAD_ID)).toBe("other");
-      expect(selectNextNeedsYouThreadId(shell, "other")).toBe(THREAD_ID);
+      expect(
+        deriveAttentionInbox(shell).map(({ destination, focus }) => [
+          destination,
+          focus?.pausedSubagentId,
+        ]),
+      ).toEqual([
+        ["child", "nested"],
+        [THREAD_ID, "p1"],
+      ]);
       expect(selectGlobalNeedsYouCount(shell)).toBe(2);
       const rows = selectFlatNavThreads(shell).active;
       expect(rows.find((row) => row.thread.id === THREAD_ID)?.pendingOperatorActionCount).toBe(1);

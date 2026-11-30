@@ -324,6 +324,35 @@ describe("CommandPalette thread actions and combobox semantics", () => {
     }
   });
 
+  it("opens the inbox and enables Return to Interrupted Work after a jump", () => {
+    const thread = makeThreadShell("thread-1");
+    renderPalette(thread);
+    const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const search = (value: string) => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          value,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+
+    search("attention inbox");
+    act(() => findOption(container, "Open Attention Inbox")!.click());
+    expect(useCockpitStore.getState().attentionInboxOpen).toBe(true);
+
+    search("return to interrupted work");
+    expect(findOption(container, "Return to Interrupted Work")?.getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    act(() => useCockpitStore.getState().jumpToAttention(thread.id));
+    const returnAction = findOption(container, "Return to Interrupted Work")!;
+    expect(returnAction.getAttribute("aria-disabled")).not.toBe("true");
+    act(() => returnAction.click());
+    expect(useCockpitStore.getState().attentionReturnPoint).toBeNull();
+  });
+
   it("disables Toggle Run Control Bar when the active thread has no visible task list", () => {
     const mocks = renderPalette(makeThreadShell("thread-1"));
     const option = findOption(container, "Toggle Run Control Bar")!;

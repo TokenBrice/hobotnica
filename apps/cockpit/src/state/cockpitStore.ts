@@ -24,6 +24,7 @@ import type {
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadLaunchInput,
   WireOrchestrationV2ThreadLaunchResult,
+  WireOrchestrationV2ThreadShell,
   WireProject,
   WireProjectCloneCancelResult,
   WireProjectCloneSnapshot,
@@ -81,6 +82,7 @@ import {
   CockpitRpcError,
   type RpcSubscriptionHandle,
 } from "../wire/rpcClient.ts";
+import { readAttentionScroll } from "./attentionScroll.ts";
 import { readSessionStorage, recordChunkReloadAttempt } from "./chunkReloadGuard.ts";
 import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
 import { newClientId, type HtmlRenderMetadata, type LightboxImage } from "./cockpitHelpers.ts";
@@ -131,6 +133,7 @@ import {
   createInitialServerConfigState,
   type ServerConfigState,
 } from "./serverConfigReducer.ts";
+import { resolveCompareCandidateKeys, selectThreadFleet } from "./fleetReducer.ts";
 import {
   applyOlderSettledThreadsPage,
   applyShellHttpSnapshot,
@@ -138,6 +141,7 @@ import {
   createInitialShellState,
   formatCockpitDocumentTitle,
   indexChildNeedsYouCounts,
+  isLiveShellThread,
   selectGlobalNeedsYouCount,
   selectOlderSettledCursorForScope,
   type ShellState,
@@ -182,12 +186,57 @@ export interface FocusNeedsYouTarget {
   readonly nonce: number;
   readonly childKey: string | null;
   readonly requestId: string | null;
+  readonly pausedSubagentId?: string;
+  readonly sourceAction?: { readonly threadId: string; readonly kind: AttentionActionKind };
 }
 
-export interface FocusNeedsYouInput {
-  readonly childKey?: string | null;
-  readonly requestId?: string | null;
+type AttentionActionKind = NonNullable<
+  WireOrchestrationV2ThreadShell["pendingOperatorActions"]
+>[number]["kind"];
+
+export type FocusNeedsYouInput = Pick<FocusNeedsYouTarget, "sourceAction"> &
+  (
+    | {
+        readonly childKey?: string | null;
+        readonly requestId?: string | null;
+        readonly pausedSubagentId?: never;
+      }
+    | { readonly pausedSubagentId: string; readonly childKey?: never; readonly requestId?: never }
+  );
+
+type InspectorTab = "all" | "tools" | "final";
+
+interface AttentionReturnPoint {
+  readonly threadId: string | null;
+  readonly draftKey: string;
+  readonly scroll: ThreadScrollPosition | null;
+  readonly inspector: {
+    readonly target: InspectedChildTarget;
+    readonly tab: InspectorTab;
+    readonly scroll: ThreadScrollPosition | null;
+  } | null;
+  readonly compare:
+    | { readonly kind: "fleet"; readonly seatKeys: readonly string[] }
+    | { readonly kind: "visual" }
+    | null;
+  readonly halfTileMode: CockpitStoreState["halfTileMode"];
+  readonly fleetOpen: boolean | undefined;
 }
+
+type AttentionPane = "timeline" | "inspector";
+
+// Each restore object is a fresh generation, consumed once by its mounted scroller.
+export interface AttentionScrollRestore {
+  readonly key: string;
+  readonly position: ThreadScrollPosition;
+}
+
+const INITIAL_ATTENTION_STATE = {
+  attentionInboxOpen: false,
+  attentionReturnPoint: null,
+  attentionScrollRestores: {},
+  inspectorTab: "all",
+} as const;
 
 export interface BrowseDirectoriesOptions {
   readonly cwd?: string;
@@ -337,6 +386,12 @@ export interface CockpitStoreState {
   readonly halfTileMode: HalfTileMode;
   readonly navOverlayOpen: boolean;
   readonly commandPaletteOpen: boolean;
+  readonly attentionInboxOpen: boolean;
+  readonly attentionReturnPoint: AttentionReturnPoint | null;
+  readonly attentionScrollRestores: Partial<
+    Record<AttentionPane, AttentionScrollRestore | undefined>
+  >;
+  readonly inspectorTab: InspectorTab;
   readonly selectedProjectFilterId: string | null;
   readonly addProjectModalOpen: boolean;
   readonly settingsModalOpen: boolean;
@@ -442,6 +497,15 @@ export interface CockpitStoreState {
   readonly setSettledShelfExpanded: (expanded: boolean) => void;
   readonly setShowClaudeVillePortraits: (enabled: boolean) => void;
   readonly setInspectorSteerDraft: (childKey: string, text: string) => void;
+  readonly setAttentionInboxOpen: (open: boolean) => void;
+  readonly jumpToAttention: (threadId: string, target?: FocusNeedsYouInput) => void;
+  readonly returnToInterruptedWork: () => void;
+  readonly dismissAttentionReturnPoint: () => void;
+  readonly setInspectorTab: (tab: InspectorTab) => void;
+  readonly consumeAttentionScrollRestore: (
+    pane: AttentionPane,
+    restore: AttentionScrollRestore,
+  ) => void;
   readonly requestFocusNeedsYou: {
     (): void;
     (target?: FocusNeedsYouInput): void;
@@ -1331,6 +1395,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       } else {
         syncServerTheme(null, { storage });
         set({
+          ...INITIAL_ATTENTION_STATE,
           authStatus: "unauthenticated",
           connectionState: "unauthenticated",
           serverTheme: null,
@@ -1356,6 +1421,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             rpcClient = null;
             syncServerTheme(null, { storage });
             set({
+              ...INITIAL_ATTENTION_STATE,
               connectionState: "unauthenticated",
               authStatus: "unauthenticated",
               serverTheme: null,
@@ -2231,6 +2297,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (target === null) {
         set((state) => ({
           inspectedChild: createClearedInspectedChildState(),
+          inspectorTab: "all",
+          attentionScrollRestores: { timeline: state.attentionScrollRestores.timeline },
           highlightedWaveId: null,
           ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
         }));
@@ -2252,6 +2320,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             };
 
       set({
+        ...(get().inspectedChild.target?.subagentId !== target.subagentId
+          ? {
+              inspectorTab: "all" as const,
+              attentionScrollRestores: { timeline: get().attentionScrollRestores.timeline },
+            }
+          : {}),
         inspectedChild: {
           target,
           activeThread: nextActiveThread,
@@ -2433,6 +2507,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           ...(switchingRootThread
             ? {
                 inspectedChild: createClearedInspectedChildState(),
+                inspectorTab: "all",
+                attentionScrollRestores: {},
                 compareOpen: false,
                 compareSeatKeysByThreadId: {},
                 visualCompareOpen: false,
@@ -2654,6 +2730,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         persistedNav.activeThreadId !== null
           ? { [persistedNav.activeThreadId]: new Date().toISOString() }
           : {},
+      ...INITIAL_ATTENTION_STATE,
       focusNeedsYouNonce: 0,
       consumedFocusNeedsYouNonce: 0,
       focusNeedsYouTarget: INITIAL_FOCUS_NEEDS_YOU_TARGET,
@@ -2836,6 +2913,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             providerAuthByInstanceId: {},
             projectClonesById: {},
             lastVisitedAtByThreadId: {},
+            ...INITIAL_ATTENTION_STATE,
             focusNeedsYouNonce: 0,
             consumedFocusNeedsYouNonce: 0,
             focusNeedsYouTarget: INITIAL_FOCUS_NEEDS_YOU_TARGET,
@@ -3748,6 +3826,151 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         });
       },
 
+      setAttentionInboxOpen: (attentionInboxOpen) => set({ attentionInboxOpen }),
+
+      jumpToAttention: (threadId, target) => {
+        const state = get();
+        if (!state.attentionReturnPoint) {
+          const origin = state.activeThreadId;
+          const inspected = state.inspectedChild.target;
+          const tab = state.inspectorTab;
+          let compare: AttentionReturnPoint["compare"] = null;
+          if (origin !== null && state.visualCompareOpen) {
+            compare = { kind: "visual" };
+          } else if (origin !== null && state.compareOpen) {
+            compare = {
+              kind: "fleet",
+              seatKeys:
+                state.compareSeatKeysByThreadId[origin] ??
+                resolveCompareCandidateKeys(
+                  selectThreadFleet(state, origin),
+                  state.pinnedCompareKeysByThreadId[origin] ?? [],
+                ),
+            };
+          }
+          set({
+            attentionReturnPoint: {
+              threadId: origin,
+              draftKey: origin ?? NEW_THREAD_DRAFT_KEY,
+              scroll:
+                origin === null
+                  ? null
+                  : (readAttentionScroll(`timeline:${origin}`) ??
+                    state.attentionScrollRestores.timeline?.position ??
+                    state.scrollByThreadId[origin] ??
+                    null),
+              inspector:
+                inspected === null
+                  ? null
+                  : {
+                      target: inspected,
+                      tab,
+                      scroll:
+                        readAttentionScroll(`inspector:${inspected.key}:${tab}`) ??
+                        state.attentionScrollRestores.inspector?.position ??
+                        null,
+                    },
+              compare,
+              halfTileMode: state.halfTileMode,
+              fleetOpen: origin === null ? undefined : state.fleetOpenByThreadId[origin],
+            },
+          });
+        }
+        if (threadId !== state.activeThreadId) selectThreadInternal(threadId, false);
+        set({ attentionInboxOpen: false, attentionScrollRestores: {} });
+        get().requestFocusNeedsYou(target);
+      },
+
+      returnToInterruptedWork: () => {
+        const state = get();
+        const point = state.attentionReturnPoint;
+        if (point === null) return;
+        const { threadId, inspector, compare } = point;
+        if (threadId !== null && !isLiveShellThread(state.shell.threadsById[threadId])) {
+          set({
+            attentionReturnPoint: null,
+            lastError: "The interrupted thread is no longer available.",
+          });
+          return;
+        }
+        get().clearFocusNeedsYou();
+        if (state.activeThreadId !== threadId) selectThreadInternal(threadId, false);
+        let inspectorTarget: InspectedChildTarget | null = null;
+        if (inspector) {
+          const { owningThreadId, childThreadId, subagentId } = inspector.target;
+          const child = childThreadId === null ? null : state.shell.threadsById[childThreadId];
+          const resolved = resolveFocusTarget(owningThreadId, subagentId, childThreadId);
+          if (child ? isLiveShellThread(child) : resolved.resolved) {
+            inspectorTarget = resolved.resolved ? resolved.target : inspector.target;
+          }
+        }
+        const currentInspector = get().inspectedChild.target;
+        if (
+          inspectorTarget?.key !== currentInspector?.key ||
+          inspectorTarget?.childThreadId !== currentInspector?.childThreadId
+        ) {
+          inspectSubagentInternal(inspectorTarget);
+        }
+        const fleetOpenByThreadId = { ...get().fleetOpenByThreadId };
+        if (threadId !== null) {
+          if (point.fleetOpen === undefined) delete fleetOpenByThreadId[threadId];
+          else fleetOpenByThreadId[threadId] = point.fleetOpen;
+        }
+        const seatKeys =
+          compare?.kind === "fleet" && threadId !== null
+            ? compare.seatKeys.filter((key) =>
+                selectThreadFleet(get(), threadId).some((agent) => agent.key === key),
+              )
+            : [];
+        set({
+          attentionReturnPoint: null,
+          attentionInboxOpen: false,
+          fleetOpenByThreadId,
+          halfTileMode:
+            inspectorTarget === null && point.halfTileMode === "inspect"
+              ? "orchestrate"
+              : point.halfTileMode,
+          inspectorTab: inspectorTarget === null ? "all" : (inspector?.tab ?? "all"),
+          compareOpen: seatKeys.length >= 2,
+          compareSeatKeysByThreadId:
+            seatKeys.length >= 2 && threadId !== null ? { [threadId]: seatKeys } : {},
+          visualCompareOpen:
+            compare?.kind === "visual" &&
+            threadId !== null &&
+            (state.pinnedVisualRefsByThreadId[threadId]?.length ?? 0) > 0,
+          attentionScrollRestores: {
+            ...(point.scroll && { timeline: { key: point.draftKey, position: point.scroll } }),
+            ...(inspectorTarget &&
+              inspector?.scroll && {
+                inspector: {
+                  key: `${inspectorTarget.key}:${inspector.tab}`,
+                  position: inspector.scroll,
+                },
+              }),
+          },
+        });
+      },
+
+      dismissAttentionReturnPoint: () => set({ attentionReturnPoint: null }),
+
+      setInspectorTab: (inspectorTab) =>
+        set((state) =>
+          state.inspectorTab === inspectorTab
+            ? state
+            : {
+                inspectorTab,
+                attentionScrollRestores: { timeline: state.attentionScrollRestores.timeline },
+              },
+        ),
+
+      consumeAttentionScrollRestore: (pane, restore) => {
+        set((state) =>
+          state.attentionScrollRestores[pane] === restore
+            ? { attentionScrollRestores: { ...state.attentionScrollRestores, [pane]: undefined } }
+            : state,
+        );
+      },
+
       requestFocusNeedsYou: (target?: FocusNeedsYouInput) => {
         const childKey =
           typeof target === "object" && target !== null && typeof target.childKey === "string"
@@ -3770,6 +3993,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               nonce: nextNonce,
               childKey,
               requestId,
+              ...(target?.pausedSubagentId && { pausedSubagentId: target.pausedSubagentId }),
+              ...(target?.sourceAction && { sourceAction: target.sourceAction }),
             },
             compareOpen: false,
             compareSeatKeysByThreadId: {},
@@ -4813,6 +5038,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           projectClonesById: {},
           uiPrefs: DEFAULT_PERSISTED_UI_PREFS,
           lastVisitedAtByThreadId: {},
+          ...INITIAL_ATTENTION_STATE,
           focusNeedsYouNonce: 0,
           consumedFocusNeedsYouNonce: 0,
           focusNeedsYouTarget: INITIAL_FOCUS_NEEDS_YOU_TARGET,

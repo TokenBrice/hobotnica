@@ -198,7 +198,7 @@ describe("omitIdleSubagentShells", () => {
       }),
       // Idle, but a woken grandchild walks through it to reach the root's badge.
       row("middle", "root"),
-      row("grandchild", "middle"),
+      row("grandchild", "middle", { pendingOperatorActionCount: 1 }),
     ];
     expect(omitIdleSubagentShells(threads).map((thread) => thread.id)).toEqual([
       "root",
@@ -207,6 +207,7 @@ describe("omitIdleSubagentShells", () => {
       "asking",
       "background",
       "middle",
+      "grandchild",
     ]);
   });
 
@@ -308,14 +309,26 @@ describe("omitOlderSettledShells", () => {
       row("woke", 30, { snoozedUntil: DateTime.makeUnsafe(99 * DAY) }),
       row("running", 30, { activityRunStatus: "running" }),
       row("parent", 30),
-      shellFixture({
-        id: ThreadId.make("child"),
-        projectId: ProjectId.make("project-a"),
+      row("middle", null, {
         lineage: {
           parentThreadId: ThreadId.make("parent"),
           relationshipToParent: "subagent",
           rootThreadId: ThreadId.make("parent"),
         },
+        status: "completed",
+        pendingRuntimeRequest: null,
+      }),
+      shellFixture({
+        id: ThreadId.make("child"),
+        projectId: ProjectId.make("project-a"),
+        lineage: {
+          parentThreadId: ThreadId.make("middle"),
+          relationshipToParent: "subagent",
+          rootThreadId: ThreadId.make("parent"),
+        },
+        status: "completed",
+        pendingRuntimeRequest: null,
+        pendingOperatorActionCount: 1,
         settledOverride: null,
         settledAt: null,
       }),
@@ -329,11 +342,12 @@ describe("omitOlderSettledShells", () => {
         },
       }),
     ];
-    const result = omit(threads);
+    const result = omit(omitIdleSubagentShells(threads));
     expect(result.threads.map((thread) => thread.id).slice(25)).toEqual([
       "snoozed",
       "running",
       "parent",
+      "middle",
       "child",
       "side-chat-parent",
       "side-chat",

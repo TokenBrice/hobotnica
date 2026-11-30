@@ -113,6 +113,68 @@ describe("NeedsYouTray question box", () => {
     vi.restoreAllMocks();
   });
 
+  it("waits for the targeted paused task and focuses its card by subagent ID", () => {
+    const projection = makeQuestionProjection([]);
+    const threadId = projection.thread.id;
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: { ...createInitialActiveThreadState(), threadId, projection },
+    });
+    act(() => root.render(<NeedsYouTray threadId={threadId} />));
+    act(() => useCockpitStore.getState().requestFocusNeedsYou({ pausedSubagentId: "sub-1" }));
+    expect(useCockpitStore.getState().consumedFocusNeedsYouNonce).toBe(0);
+    expect(document.activeElement?.hasAttribute("data-needs-you-card")).toBe(false);
+
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: {
+            ...projection,
+            subagents: [
+              {
+                id: "sub-1",
+                threadId,
+                parentNodeId: "node-1",
+                runId: "run-1",
+                origin: "app_owned",
+                createdBy: "user",
+                driver: "codex",
+                providerInstanceId: "codex",
+                providerThreadId: null,
+                childThreadId: "child",
+                nativeTaskRef: null,
+                prompt: "Check the rollout",
+                title: "Rollout worker",
+                model: "gpt-6.2-sol",
+                status: "waiting",
+                result: null,
+                startedAt: T0,
+                completedAt: null,
+                updatedAt: T0,
+                workState: "paused",
+                pause: {
+                  sourceRunId: "child-run-id",
+                  reason: "turn_limit",
+                  partialSummary: "Rollout checked",
+                  requiredNativeSessionId: "session-1",
+                  canContinueInSession: true,
+                  remainingContinuations: 2,
+                },
+              },
+            ],
+          },
+        },
+      })),
+    );
+    const pausedCard = container
+      .querySelector('[data-paused-task="sub-1"]')
+      ?.closest("[data-needs-you-card]");
+    expect(pausedCard).toBe(document.activeElement);
+    expect(pausedCard?.getAttribute("data-request-id")).toBe("child-run-id");
+    expect(useCockpitStore.getState().consumedFocusNeedsYouNonce).toBe(1);
+  });
+
   it("gives long questions a viewport-adaptive scroll budget and lets the tray shrink before the timeline", () => {
     const longQuestion = Array.from(
       { length: 12 },

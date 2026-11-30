@@ -1960,16 +1960,13 @@ function sortAndCapPendingOperatorActions(
 } {
   if (actions.length === 0) return { count: 0, actions: [] };
   const sorted = actions.toSorted((left, right) => {
-    // Approvals take priority over questions/secrets to align with pendingRuntimeRequest selection.
-    const priorityDiff = Number(left.kind !== "approval") - Number(right.kind !== "approval");
-    if (priorityDiff !== 0) return priorityDiff;
     const leftMs = Date.parse(left.createdAt);
     const rightMs = Date.parse(right.createdAt);
     const timeDiff =
       Number.isFinite(leftMs) && Number.isFinite(rightMs)
         ? leftMs - rightMs
         : left.createdAt.localeCompare(right.createdAt);
-    return timeDiff !== 0 ? timeDiff : left.id.localeCompare(right.id);
+    return timeDiff || left.kind.localeCompare(right.kind) || left.id.localeCompare(right.id);
   });
   return {
     count: sorted.length,

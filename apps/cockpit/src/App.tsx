@@ -105,6 +105,10 @@ const NewThreadDraft = retryableLazy(() =>
 const SettingsModal = retryableLazy(() =>
   import("./components/SettingsModal.tsx").then((mod) => ({ default: mod.SettingsModal })),
 );
+const loadAttentionInbox = () => import("./components/AttentionInboxModal.tsx");
+const AttentionInboxModal = retryableLazy(() =>
+  loadAttentionInbox().then((mod) => ({ default: mod.AttentionInboxModal })),
+);
 const VerifyGateDiffModal = retryableLazy(() =>
   import("./components/VerifyGateDiffModal.tsx").then((mod) => ({
     default: mod.VerifyGateDiffModal,
@@ -127,7 +131,6 @@ import {
   newClientId,
   resolveComposerSendIntent,
   resolvePreferredEditor,
-  selectNextNeedsYouThreadId,
   type ForwardedShortcutEvent,
   type LightboxImage,
 } from "./state/cockpitHelpers.ts";
@@ -253,6 +256,7 @@ function CockpitWorkspace() {
   const streamWidth = useCockpitStore((state) => state.uiPrefs.streamWidth);
   const sidebarCollapsed = useCockpitStore((state) => state.uiPrefs.sidebarCollapsed ?? false);
   const commandPaletteOpen = useCockpitStore((state) => state.commandPaletteOpen);
+  const attentionInboxOpen = useCockpitStore((state) => state.attentionInboxOpen);
   const addProjectModalOpen = useCockpitStore((state) => state.addProjectModalOpen);
   const settingsModalOpen = useCockpitStore((state) => state.settingsModalOpen);
   const settingsModalTab = useCockpitStore((state) => state.settingsModalTab);
@@ -272,6 +276,11 @@ function CockpitWorkspace() {
   const updateThreadDraft = useCockpitStore((state) => state.updateThreadDraft);
   const focusNeedsYouNonce = useCockpitStore((state) => state.focusNeedsYouNonce);
   const consumedFocusNeedsYouNonce = useCockpitStore((state) => state.consumedFocusNeedsYouNonce);
+  const attentionFocusPending = useCockpitStore(
+    (state) =>
+      state.focusNeedsYouTarget.sourceAction !== undefined &&
+      state.focusNeedsYouTarget.nonce > state.consumedFocusNeedsYouNonce,
+  );
   const clearFocusNeedsYou = useCockpitStore((state) => state.clearFocusNeedsYou);
 
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
@@ -350,7 +359,11 @@ function CockpitWorkspace() {
         hasPausedDelegatedTask(state, state.activeThreadId)),
   );
   const hasBlockingModalOpen =
-    settingsModalOpen || addProjectModalOpen || commandPaletteOpen || verifyGateDiffTarget !== null;
+    settingsModalOpen ||
+    addProjectModalOpen ||
+    commandPaletteOpen ||
+    attentionInboxOpen ||
+    verifyGateDiffTarget !== null;
   const hasPendingInUnloadedActiveThread = Boolean(
     activeThreadId &&
     projectedThread?.id !== activeThreadId &&
@@ -391,6 +404,7 @@ function CockpitWorkspace() {
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- expires stale Needs You focus target when no pending requests remain
   useEffect(() => {
     if (
+      !attentionFocusPending &&
       !hasNeedsYou &&
       !hasPendingInUnloadedActiveThread &&
       focusNeedsYouNonce > consumedFocusNeedsYouNonce
@@ -398,6 +412,7 @@ function CockpitWorkspace() {
       clearFocusNeedsYou();
     }
   }, [
+    attentionFocusPending,
     clearFocusNeedsYou,
     consumedFocusNeedsYouNonce,
     focusNeedsYouNonce,
@@ -442,7 +457,8 @@ function CockpitWorkspace() {
       const modalOpen =
         currentState.settingsModalOpen ||
         currentState.addProjectModalOpen ||
-        currentState.commandPaletteOpen;
+        currentState.commandPaletteOpen ||
+        currentState.attentionInboxOpen;
 
       if (
         (shortcut.ctrlKey || shortcut.metaKey) &&
@@ -450,7 +466,11 @@ function CockpitWorkspace() {
         !shortcut.shiftKey &&
         matchesLetterShortcut(shortcut, "k", "KeyK")
       ) {
-        if (currentState.settingsModalOpen || currentState.addProjectModalOpen) {
+        if (
+          currentState.settingsModalOpen ||
+          currentState.addProjectModalOpen ||
+          currentState.attentionInboxOpen
+        ) {
           return false;
         }
         currentState.setCommandPaletteOpen(!currentState.commandPaletteOpen);
@@ -463,7 +483,11 @@ function CockpitWorkspace() {
         !shortcut.shiftKey &&
         matchesLetterShortcut(shortcut, ",", "Comma")
       ) {
-        if (currentState.addProjectModalOpen || currentState.commandPaletteOpen) {
+        if (
+          currentState.addProjectModalOpen ||
+          currentState.commandPaletteOpen ||
+          currentState.attentionInboxOpen
+        ) {
           return false;
         }
         if (currentState.settingsModalOpen) {
@@ -689,41 +713,23 @@ function CockpitWorkspace() {
         }
 
         if (matchesLetterShortcut(shortcut, "u", "KeyU")) {
-          const nextId = selectNextNeedsYouThreadId(
-            currentState.shell,
-            currentState.activeThreadId,
-          );
-          if (currentState.compareOpen) {
-            currentState.setCompareOpen(false);
-          }
-          if (currentState.navOverlayOpen) {
-            currentState.setNavOverlayOpen(false);
-          }
-          if (nextId !== null && nextId !== currentState.activeThreadId) {
-            selectThread(nextId);
-          }
-          const targetThreadId = nextId ?? currentState.activeThreadId;
-          if (viewportWidthNow <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX) {
-            if (currentState.halfTileMode === "inspect") {
-              currentState.setHalfTileMode("orchestrate");
-            }
-            if (useCockpitStore.getState().inspectedChild.target !== null) {
-              currentState.inspectSubagent(null);
-            }
-            if (
-              targetThreadId !== null &&
-              useCockpitStore.getState().fleetOpenByThreadId[targetThreadId] === true
-            ) {
-              currentState.setFleetRailOpen(targetThreadId, false);
-            }
-          }
-          currentState.requestFocusNeedsYou();
+          void loadAttentionInbox()
+            .then(({ jumpToOldestAttention }) => jumpToOldestAttention())
+            .catch((error: unknown) => reportCommandFailure("open Needs You", error));
+          return true;
+        }
+        if (matchesLetterShortcut(shortcut, "i", "KeyI")) {
+          currentState.setAttentionInboxOpen(true);
+          return true;
+        }
+        if (matchesLetterShortcut(shortcut, "r", "KeyR") && currentState.attentionReturnPoint) {
+          currentState.returnToInterruptedWork();
           return true;
         }
       }
       return false;
     },
-    [focusComposerAfterRender, lightbox, openModelPicker, selectThread],
+    [focusComposerAfterRender, lightbox, openModelPicker],
   );
 
   const lightboxOpenRef = useRef(false);
@@ -743,6 +749,10 @@ function CockpitWorkspace() {
         }
         if (lightboxOpenRef.current) {
           setLightbox(null);
+          return true;
+        }
+        if (currentState.attentionInboxOpen) {
+          currentState.setAttentionInboxOpen(false);
           return true;
         }
         if (currentState.verifyGateDiffTarget !== null) {
@@ -1191,7 +1201,7 @@ function CockpitWorkspace() {
                   <StreamColumn
                     threadId={activeThreadId}
                     errorBanner={topBanners}
-                    hasNeedsYou={hasNeedsYou}
+                    hasNeedsYou={hasNeedsYou || attentionFocusPending}
                     fleetVisible={layout.showFleet}
                     pendingComposerFocusRef={pendingComposerFocusRef}
                     header={{
@@ -1499,6 +1509,18 @@ function CockpitWorkspace() {
         >
           <Suspense fallback={null}>
             <VerifyGateDiffModal target={verifyGateDiffTarget} />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : null}
+
+      {attentionInboxOpen ? (
+        <PanelErrorBoundary
+          panelName="Attention Inbox"
+          overlay={true}
+          onDismiss={() => useCockpitStore.getState().setAttentionInboxOpen(false)}
+        >
+          <Suspense fallback={null}>
+            <AttentionInboxModal />
           </Suspense>
         </PanelErrorBoundary>
       ) : null}

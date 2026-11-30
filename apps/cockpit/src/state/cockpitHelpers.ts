@@ -5,7 +5,6 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { resolveProviderVisualMeta, type CanonicalProviderKey } from "./providerOptions.ts";
-import { selectFlatNavThreads, type ShellState } from "./shellReducer.ts";
 
 let fallbackIdCounter = 0;
 
@@ -204,21 +203,6 @@ export function parseMarkdownLinkTarget(
   }
 
   return { kind: "ignore" };
-}
-
-export function selectNextNeedsYouThreadId(
-  shell: ShellState,
-  currentThreadId: string | null,
-): string | null {
-  const { pinned, active, settled } = selectFlatNavThreads(shell);
-  const pendingIds = [...pinned, ...active, ...settled]
-    .filter((summary) => summary.pendingOperatorActionCount > 0)
-    .map((summary) => summary.thread.id);
-  if (pendingIds.length === 0) return null;
-  if (currentThreadId === null) return pendingIds[0] ?? null;
-  const currentIndex = pendingIds.indexOf(currentThreadId);
-  if (currentIndex === -1) return pendingIds[0] ?? null;
-  return pendingIds[(currentIndex + 1) % pendingIds.length] ?? null;
 }
 
 export type BuiltinSlashCommandName =

@@ -420,6 +420,91 @@ describe("App topmost-layer Escape arbiter", () => {
     expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
   });
 
+  it("revalidates an inbox item at click time before interrupting the current thread", async () => {
+    await import("./components/AttentionInboxModal.tsx");
+    const action = {
+      kind: "secret" as const,
+      id: "secret-1",
+      summary: "Registry token",
+      createdAt: T0,
+    };
+    const waitingThread = {
+      ...threadShell,
+      id: "thread-2",
+      title: "Publishing",
+      pendingOperatorActionCount: 1,
+      pendingOperatorActions: [action],
+    };
+    const setPending = (pending: boolean) =>
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: {
+            ...state.shell.threadsById,
+            [waitingThread.id]: {
+              ...waitingThread,
+              pendingOperatorActionCount: Number(pending),
+              pendingOperatorActions: pending ? [action] : [],
+            },
+          },
+        },
+      }));
+
+    await act(async () => {
+      setPending(true);
+      useCockpitStore.getState().setAttentionInboxOpen(true);
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    const actionButton = () =>
+      Array.from(container.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes(action.summary),
+      )!;
+    const staleButton = actionButton();
+    act(() => {
+      setPending(false);
+      staleButton.click();
+    });
+    expect(container.textContent).toContain("This item no longer needs attention.");
+    expect(useCockpitStore.getState().attentionReturnPoint).toBeNull();
+
+    act(() => setPending(true));
+    act(() => actionButton().click());
+    expect(useCockpitStore.getState().activeThreadId).toBe(waitingThread.id);
+    expect(useCockpitStore.getState().focusNeedsYouTarget).toMatchObject({ requestId: action.id });
+    expect(useCockpitStore.getState().attentionReturnPoint?.threadId).toBe(threadShell.id);
+    expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
+  });
+
+  it("closes the Attention Inbox before the verification diff and guards return shortcuts", async () => {
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    const pressAlt = (key: string) =>
+      act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true, cancelable: true }));
+        await vi.dynamicImportSettled();
+      });
+    act(() => {
+      const state = useCockpitStore.getState();
+      state.jumpToAttention(threadShell.id);
+      state.openVerifyGateDiff({ threadId: threadShell.id, gate: "typecheck", treeOid: "oid-1" });
+    });
+    await pressAlt("i");
+    expect(container.querySelector('[role="dialog"][aria-label="Attention Inbox"]')).not.toBeNull();
+    await pressAlt("r");
+    expect(useCockpitStore.getState().attentionReturnPoint).not.toBeNull();
+
+    pressEscape();
+    expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
+    expect(useCockpitStore.getState().verifyGateDiffTarget).not.toBeNull();
+    pressEscape();
+    expect(useCockpitStore.getState().verifyGateDiffTarget).toBeNull();
+    await pressAlt("r");
+    expect(useCockpitStore.getState().attentionReturnPoint).toBeNull();
+  });
+
   it("closes a context menu opened over the image lightbox before the lightbox", async () => {
     await Promise.all([
       import("./components/StreamColumn.tsx"),

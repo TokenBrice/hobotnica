@@ -49,11 +49,7 @@ import {
   useClaudeVillePortraitStatus,
   type ClaudeVillePortraitMood,
 } from "../state/claudevillePortraitCache.ts";
-import {
-  formatRelativeAge,
-  newClientId,
-  selectNextNeedsYouThreadId,
-} from "../state/cockpitHelpers.ts";
+import { formatRelativeAge, newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   closeContextMenu,
@@ -1220,7 +1216,7 @@ export const NavRail = memo(function NavRail({
   const openAddProjectModal = useCockpitStore((state) => state.openAddProjectModal);
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const selectThread = useCockpitStore((state) => state.selectThread);
-  const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
+  const setAttentionInboxOpen = useCockpitStore((state) => state.setAttentionInboxOpen);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const loadOlderSettledThreads = useCockpitStore((state) => state.loadOlderSettledThreads);
   const searchThreads = useCockpitStore((state) => state.searchThreads);
@@ -1424,18 +1420,6 @@ export const NavRail = memo(function NavRail({
 
   const handleOpenAddProject = () => {
     openAddProjectModal();
-    if (isOverlay) onCloseOverlay?.();
-  };
-
-  const handleJumpNeedsYou = () => {
-    const nextId = selectNextNeedsYouThreadId(shell, activeThreadId);
-    if (useCockpitStore.getState().compareOpen) {
-      useCockpitStore.getState().setCompareOpen(false);
-    }
-    if (nextId !== null && nextId !== activeThreadId) {
-      selectThread(nextId);
-    }
-    requestFocusNeedsYou();
     if (isOverlay) onCloseOverlay?.();
   };
 
@@ -2293,8 +2277,11 @@ export const NavRail = memo(function NavRail({
             {globalNeedsYouCount > 0 ? (
               <button
                 type="button"
-                onClick={handleJumpNeedsYou}
-                aria-label={`Needs You (${globalNeedsYouCount})`}
+                onClick={() => {
+                  setAttentionInboxOpen(true);
+                  if (isOverlay) onCloseOverlay?.();
+                }}
+                aria-label={`Open Attention Inbox (${globalNeedsYouCount})`}
                 className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-needs-you)] tabular-nums hover:brightness-110"
               >
                 <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
+import { registerAttentionScroll } from "./attentionScroll.ts";
+import type { AttentionScrollRestore } from "./cockpitStore.ts";
+
 export interface ScrollAnchor {
   readonly itemKey: string;
   readonly offsetPx: number;
@@ -16,6 +19,9 @@ export interface UseFollowBottomOptions {
   readonly contentSignature?: string;
   readonly topSignature?: string;
   readonly ready?: boolean;
+  readonly attentionScope?: string;
+  readonly scrollRestore?: AttentionScrollRestore | undefined;
+  readonly onScrollRestored?: (restore: AttentionScrollRestore) => void;
   readonly followEpsilonPx?: number;
   readonly jumpThresholdPx?: number;
   readonly persistDebounceMs?: number;
@@ -109,6 +115,9 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     contentSignature = "",
     topSignature = "",
     ready = true,
+    attentionScope,
+    scrollRestore,
+    onScrollRestored,
     followEpsilonPx = DEFAULT_FOLLOW_EPSILON_PX,
     jumpThresholdPx = DEFAULT_JUMP_THRESHOLD_PX,
     persistDebounceMs = DEFAULT_PERSIST_DEBOUNCE_MS,
@@ -126,6 +135,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     lastScrollHeight: 0,
   });
   const restoredForScopeRef = useRef<string | null>(null);
+  const appliedScrollRestore = useRef<AttentionScrollRestore | undefined>(undefined);
   const lastContentSignatureRef = useRef("");
   const lastTopSignatureRef = useRef("");
   const heldAnchorRef = useRef<ScrollAnchor | null>(null);
@@ -234,6 +244,24 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     };
   }, [flushPendingScrollPersist, scopeKey]);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers a synchronous DOM scroll read for attention jumps before the debounced persistence runs
+  useLayoutEffect(() => {
+    if (!ready || attentionScope === undefined) return;
+    return registerAttentionScroll(attentionScope, () => {
+      const el = scrollerRef.current;
+      if (el === null) return null;
+      const scrollTop = Math.max(0, Math.round(el.scrollTop));
+      const followBottom =
+        scrollStateRef.current.isFollowingBottom &&
+        el.scrollHeight - el.scrollTop - el.clientHeight <= followEpsilonPx;
+      const anchor =
+        followBottom || contentRef.current === null
+          ? undefined
+          : captureScrollAnchor(el, contentRef.current);
+      return { scrollTop, followBottom, ...(anchor && { anchor }) };
+    });
+  }, [attentionScope, followEpsilonPx, ready]);
+
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores persisted scroll once per scope, then follows bottom, holds a restored item anchor, or compensates rows inserted above the viewport
   useLayoutEffect(() => {
     const el = scrollerRef.current;
@@ -241,12 +269,22 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     onMeasureRef.current?.(el);
     if (!ready) return;
 
-    if (restoredForScopeRef.current !== scopeKey) {
+    const restore =
+      scrollRestore?.key === scopeKey && appliedScrollRestore.current !== scrollRestore
+        ? scrollRestore
+        : undefined;
+    if (restoredForScopeRef.current !== scopeKey || restore !== undefined) {
       restoredForScopeRef.current = scopeKey;
       lastContentSignatureRef.current = contentSignature;
       lastTopSignatureRef.current = topSignature;
       heldAnchorRef.current = null;
-      const persisted = readPersistedScrollRef.current?.(scopeKey) ?? null;
+      if (restore !== undefined) {
+        appliedScrollRestore.current = restore;
+        pendingPersistRef.current = null;
+        onPersistScrollRef.current?.(scopeKey, restore.position);
+        onScrollRestored?.(restore);
+      }
+      const persisted = restore?.position ?? readPersistedScrollRef.current?.(scopeKey) ?? null;
       if (persisted && !persisted.followBottom) {
         heldAnchorRef.current = persisted.anchor ?? null;
         if (!reapplyHeldAnchor(el)) writeScrollTop(el, persisted.scrollTop);
@@ -294,10 +332,12 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
   }, [
     contentSignature,
     jumpThresholdPx,
+    onScrollRestored,
     pinToBottom,
     ready,
     reapplyHeldAnchor,
     scopeKey,
+    scrollRestore,
     syncJumpLatestState,
     syncNewActivityState,
     topSignature,

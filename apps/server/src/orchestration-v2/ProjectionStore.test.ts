@@ -12654,7 +12654,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
   );
 
   it.effect(
-    "aligns pendingRuntimeRequest and pendingOperatorActions to approvals-first oldest-first across >8 pending actions",
+    "caps operator actions oldest-first while keeping the independent primary approval",
     () =>
       Effect.gen(function* () {
         const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -12878,14 +12878,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.equal(shell?.pendingRuntimeRequest?.kind, "file-change");
           assert.equal(shell?.pendingOperatorActionCount, 9);
           assert.equal(shell?.pendingOperatorActions?.length, 8);
-          assert.equal(shell?.pendingOperatorActions?.[0]?.id, "req:newer-appr");
-          assert.equal(shell?.pendingOperatorActions?.[0]?.kind, "approval");
-          assert.equal(shell?.pendingOperatorActions?.[1]?.id, "req:q:1");
-          assert.equal(shell?.pendingOperatorActions?.at(-1)?.id, "req:q:7");
-          assert.isTrue(
-            shell?.pendingOperatorActions?.some(
-              (action) => action.id === shell.pendingRuntimeRequest?.id,
-            ),
+          assert.deepEqual(
+            shell?.pendingOperatorActions?.map(({ id }) => id),
+            Array.from({ length: 8 }, (_, index) => `req:q:${index + 1}`),
           );
         }
       }),

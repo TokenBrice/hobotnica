@@ -454,10 +454,12 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
     // Top chrome Needs You pill visible when > 0.
     const needsYouPill = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Needs You (4)"]',
+      'button[aria-label="Open Attention Inbox (4)"]',
     );
     expect(needsYouPill).not.toBeNull();
     expect(needsYouPill?.className).toContain("bg-[var(--status-needs-you-surface)]");
+    act(() => needsYouPill?.click());
+    expect(useCockpitStore.getState().attentionInboxOpen).toBe(true);
 
     const goalCard = container.querySelector<HTMLElement>('[data-thread-card="t-goal"]')!;
     expect(goalCard.textContent).toContain("Goal");

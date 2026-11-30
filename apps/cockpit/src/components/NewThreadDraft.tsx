@@ -16,7 +16,7 @@ import {
   type RefObject,
 } from "react";
 
-import { formatRelativeAge, selectNextNeedsYouThreadId } from "../state/cockpitHelpers.ts";
+import { formatRelativeAge } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { pickDefaultModelSelection } from "../state/modelSelection.ts";
 import {
@@ -125,7 +125,7 @@ export function NewThreadDraft({
   const openAddProjectModal = useCockpitStore((state) => state.openAddProjectModal);
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const selectThread = useCockpitStore((state) => state.selectThread);
-  const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
+  const setAttentionInboxOpen = useCockpitStore((state) => state.setAttentionInboxOpen);
 
   const globalNeedsYouCount = useMemo(() => selectGlobalNeedsYouCount(shell), [shell]);
 
@@ -551,14 +551,6 @@ export function NewThreadDraft({
     ? shortenHomePath(effectiveProject.workspaceRoot)
     : null;
 
-  const handleJumpNeedsYou = () => {
-    const nextId = selectNextNeedsYouThreadId(shell, null);
-    if (nextId !== null) {
-      selectThread(nextId);
-    }
-    requestFocusNeedsYou();
-  };
-
   const noConfiguredProvider = !settingsLoading && effectiveModelSelection === null;
 
   return (
@@ -580,9 +572,9 @@ export function NewThreadDraft({
           {globalNeedsYouCount > 0 ? (
             <button
               type="button"
-              onClick={handleJumpNeedsYou}
+              onClick={() => setAttentionInboxOpen(true)}
               data-collapsed-needs-you-badge="true"
-              aria-label={`Jump to next thread needing attention (${globalNeedsYouCount})`}
+              aria-label={`Open Attention Inbox (${globalNeedsYouCount})`}
               className="tabular-nums inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-2 font-mono text-2xs font-medium text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
             >
               <span

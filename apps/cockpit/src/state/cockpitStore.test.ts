@@ -3884,6 +3884,57 @@ describe("cockpitStore", () => {
     expect(store.getState().providerAuthByInstanceId).toEqual({});
   });
 
+  it("returns to the original thread across chained jumps and reads its current draft", () => {
+    const store = createCockpitStore({ storage: makeMemoryStorage(), getViewportWidth: () => 900 });
+    const threads = ["original", "review", "secret", "child"].map((id) => makeThreadShell(id));
+    store.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+      },
+      activeThreadId: "original",
+      fleetOpenByThreadId: { original: true },
+    }));
+    const inspector = {
+      key: "child",
+      childThreadId: "child",
+      subagentId: "sub-1",
+      owningThreadId: "original",
+      origin: "app_owned" as const,
+    };
+    store.getState().inspectSubagent(inspector);
+    store.getState().setInspectorTab("tools");
+    store.getState().setHalfTileMode("inspect");
+    store.getState().updateThreadDraft("original", (draft) => ({ ...draft, text: "Before jump" }));
+    store.getState().jumpToAttention("review");
+    const first = store.getState().attentionReturnPoint;
+    store.getState().jumpToAttention("secret");
+    expect(store.getState().attentionReturnPoint).toBe(first);
+
+    store.getState().updateThreadDraft("original", (draft) => ({ ...draft, text: "Latest draft" }));
+    expect(store.getState().globalNeedsYouCount).toBe(0);
+    store.getState().returnToInterruptedWork();
+    const restored = store.getState();
+    expect(restored.activeThreadId).toBe("original");
+    expect(restored.draftsByThreadId[first!.draftKey]?.text).toBe("Latest draft");
+    expect(restored.inspectedChild.target).toEqual(inspector);
+    expect(restored.inspectorTab).toBe("tools");
+    expect(restored.halfTileMode).toBe("inspect");
+    expect(restored.fleetOpenByThreadId.original).toBe(true);
+    expect(restored.attentionReturnPoint).toBeNull();
+
+    store.getState().jumpToAttention("review");
+    store.setState((state) => {
+      const { original: _removed, ...threadsById } = state.shell.threadsById;
+      return { shell: { ...state.shell, threadsById } };
+    });
+    store.getState().returnToInterruptedWork();
+    expect(store.getState().activeThreadId).toBe("review");
+    expect(store.getState().attentionReturnPoint).toBeNull();
+    expect(store.getState().lastError).toContain("no longer available");
+    store.getState().reset();
+  });
+
   it("closes Compare on requestFocusNeedsYou, tracks consumable focus/modelPicker nonces, ref-counts streams, guards stale provider auth replies, serializes concurrent favorites, and guards cancelled draft uploads", async () => {
     const sockets: FakeWebSocket[] = [];
     const store = createCockpitStore({

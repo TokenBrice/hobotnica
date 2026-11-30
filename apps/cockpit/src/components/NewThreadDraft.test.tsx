@@ -222,8 +222,6 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
   it("aligns topbar to --topbar-height with collapsed Needs-You badge, avoids duplicate PermissionsPill, shows no-provider settings banner, renders status dots on recent chips, and closes workspace popover on capture-phase Escape", async () => {
     const { NewThreadDraft } = await import("./NewThreadDraft.tsx");
     const openSettingsModal = vi.fn();
-    const selectThread = vi.fn();
-    const requestFocusNeedsYou = vi.fn();
 
     const recentWorkingThread: WireOrchestrationV2ThreadShell = {
       createdBy: "user",
@@ -270,8 +268,6 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
       providers: [],
       settings: { defaultRuntimeMode: "auto" } as unknown as WireServerSettings,
       openSettingsModal,
-      selectThread,
-      requestFocusNeedsYou,
     });
 
     const textareaRef = createRef<HTMLTextAreaElement>();
@@ -297,8 +293,8 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
     act(() => {
       needsYouBadge!.click();
     });
-    expect(selectThread).toHaveBeenCalledWith("t-working");
-    expect(requestFocusNeedsYou).toHaveBeenCalledTimes(1);
+    expect(useCockpitStore.getState().attentionInboxOpen).toBe(true);
+    expect(useCockpitStore.getState().activeThreadId).toBeNull();
 
     // Exactly ONE PermissionsPill (inside Composer, no duplicate below Composer).
     expect(container.querySelectorAll("[data-runtime-mode]")).toHaveLength(1);

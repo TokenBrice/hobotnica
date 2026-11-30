@@ -44,6 +44,7 @@ import {
   type QuestionDraftAnswer,
 } from "../state/questionDrafts.ts";
 import {
+  isLiveShellThread,
   selectChildPendingOperatorActionsForRoot,
   type ChildPendingOperatorAction,
 } from "../state/shellReducer.ts";
@@ -1248,37 +1249,30 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     [projection],
   );
 
-  const ownActionIds = useMemo(
-    () =>
-      new Set(
-        actions.map((action) => (action.kind === "secret" ? action.turnItemId : action.requestId)),
-      ),
-    [actions],
-  );
-
-  const childPendingActions = useMemo(() => {
-    const parentAudienceIdsByThread = new Map<string, Set<string>>();
+  const parentAudienceIdsByThread = useMemo(() => {
+    const ids = new Map<string, Set<string>>();
     for (const entry of Object.values(subagentTelemetryByKey)) {
       if (!entry.childThreadId) continue;
       for (const pending of entry.pendingActions) {
         if (pending.audience !== "parent") continue;
-        let set = parentAudienceIdsByThread.get(entry.childThreadId);
-        if (!set) {
-          set = new Set<string>();
-          parentAudienceIdsByThread.set(entry.childThreadId, set);
-        }
-        if (pending.requestId) set.add(pending.requestId);
-        if (pending.turnItemId) set.add(pending.turnItemId);
+        const actions = ids.get(entry.childThreadId) ?? new Set<string>();
+        if (pending.requestId) actions.add(pending.requestId);
+        if (pending.turnItemId) actions.add(pending.turnItemId);
+        ids.set(entry.childThreadId, actions);
       }
     }
+    return ids;
+  }, [subagentTelemetryByKey]);
 
-    const raw = selectChildPendingOperatorActionsForRoot(shell, threadId);
-    return raw.filter((child) => {
-      if (child.threadId === threadId || ownActionIds.has(child.id)) return false;
-      const parentOnlyIds = parentAudienceIdsByThread.get(child.threadId);
-      return parentOnlyIds === undefined || !parentOnlyIds.has(child.id);
-    });
-  }, [ownActionIds, shell, subagentTelemetryByKey, threadId]);
+  const childPendingActions = useMemo(
+    () =>
+      selectChildPendingOperatorActionsForRoot(shell, threadId).filter(
+        (child) =>
+          child.threadId !== threadId &&
+          !parentAudienceIdsByThread.get(child.threadId)?.has(child.id),
+      ),
+    [parentAudienceIdsByThread, shell, threadId],
+  );
 
   const childAliasesByThreadId = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -1593,34 +1587,43 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
   const effectiveFocusNonce = Math.max(focusNeedsYouTarget.nonce, focusNeedsYouNonce);
   const collapsed = collapsedState.collapsed && collapsedState.atFocusNonce === effectiveFocusNonce;
 
-  const activeFocusTarget =
-    focusNeedsYouTarget.nonce === effectiveFocusNonce
-      ? focusNeedsYouTarget
-      : { nonce: effectiveFocusNonce, childKey: null, requestId: null };
-  const hasExplicitFocusTarget = Boolean(activeFocusTarget.requestId || activeFocusTarget.childKey);
+  const { requestId, childKey, pausedSubagentId, sourceAction } = focusNeedsYouTarget;
+  const hasExplicitFocusTarget = Boolean(requestId || childKey || pausedSubagentId);
 
-  const focusMatchedCard = useMemo(() => {
-    if (effectiveFocusNonce <= 0) return null;
-    if (activeFocusTarget.requestId !== null) {
-      return (
-        trayCards.find(
-          (card) =>
-            card.requestId === activeFocusTarget.requestId &&
-            (activeFocusTarget.childKey === null || card.childKeys.has(activeFocusTarget.childKey)),
-        ) ?? null
-      );
-    }
-    if (activeFocusTarget.childKey !== null) {
-      return trayCards.find((card) => card.childKeys.has(activeFocusTarget.childKey!)) ?? null;
-    }
-    return trayCards[0] ?? null;
-  }, [activeFocusTarget.childKey, activeFocusTarget.requestId, effectiveFocusNonce, trayCards]);
+  const focusMatchedCard = hasExplicitFocusTarget
+    ? trayCards.find((card) => {
+        if (pausedSubagentId !== undefined)
+          return card.pausedAgent?.subagentId === pausedSubagentId;
+        return (
+          (requestId === null || card.requestId === requestId) &&
+          (childKey === null || card.childKeys.has(childKey)) &&
+          (sourceAction === undefined ||
+            (card.kind === sourceAction.kind &&
+              (card.childThreadId ?? threadId) === sourceAction.threadId))
+        );
+      })
+    : undefined;
 
-  // Jump the stepper synchronously in render when a new focus target arrives so the card is visible before focus runs.
+  const sourceThread = sourceAction && shell.threadsById[sourceAction.threadId];
+  const focusActionId = pausedSubagentId ?? requestId;
+  const focusProvenStale =
+    sourceAction !== undefined &&
+    shell.synchronized &&
+    (!isLiveShellThread(sourceThread) ||
+      parentAudienceIdsByThread.get(sourceAction.threadId)?.has(focusActionId!) ||
+      (sourceThread.pendingOperatorActions
+        ? !sourceThread.pendingOperatorActions.some(
+            (action) => action.kind === sourceAction.kind && action.id === focusActionId,
+          ) &&
+          (sourceThread.pendingOperatorActionCount ?? 0) <=
+            sourceThread.pendingOperatorActions.length
+        : sourceThread.pendingRuntimeRequest?.id !== focusActionId &&
+          (sourceThread.pendingOperatorActionCount ?? 0) === 0));
+
   const preferredCardId =
-    stepperState.atFocusNonce === effectiveFocusNonce
-      ? stepperState.cardId
-      : (focusMatchedCard?.cardId ?? stepperState.cardId);
+    effectiveFocusNonce > consumedFocusNeedsYouNonce && focusMatchedCard
+      ? focusMatchedCard.cardId
+      : stepperState.cardId;
 
   const resolvedIndex = preferredCardId
     ? trayCards.findIndex((card) => card.cardId === preferredCardId)
@@ -1643,37 +1646,27 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- consumes store focusNeedsYou nonce once, focusing matched card container safely without auto-focusing Approve
   useEffect(() => {
-    if (effectiveFocusNonce <= 0 || effectiveFocusNonce <= consumedFocusNeedsYouNonce) return;
-    if (totalActions === 0) return;
-
-    consumeFocusNeedsYou(effectiveFocusNonce);
-
-    const section = trayRef.current;
-    if (section && typeof section.scrollIntoView === "function") {
-      section.scrollIntoView({ block: "nearest" });
-    }
-
-    const targetCardId = hasExplicitFocusTarget
-      ? (focusMatchedCard?.cardId ?? null)
-      : (activeCardId ?? focusMatchedCard?.cardId ?? null);
-
-    const cardElement = targetCardId ? (cardElementsRef.current.get(targetCardId) ?? null) : null;
-
-    if (cardElement) {
-      if (typeof cardElement.scrollIntoView === "function") {
-        cardElement.scrollIntoView({ block: "nearest" });
-      }
-      cardElement.focus();
+    if (effectiveFocusNonce <= consumedFocusNeedsYouNonce) return;
+    if (focusProvenStale) {
+      consumeFocusNeedsYou(effectiveFocusNonce);
       return;
     }
+    if (totalActions === 0 || (hasExplicitFocusTarget && !focusMatchedCard)) return;
 
-    section?.focus();
+    const targetCardId = focusMatchedCard?.cardId ?? activeCardId;
+    const cardElement = targetCardId ? cardElementsRef.current.get(targetCardId) : undefined;
+    if (hasExplicitFocusTarget && !cardElement) return;
+    const target = cardElement ?? trayRef.current;
+    target?.scrollIntoView?.({ block: "nearest" });
+    target?.focus();
+    consumeFocusNeedsYou(effectiveFocusNonce);
   }, [
     activeCardId,
     consumeFocusNeedsYou,
     consumedFocusNeedsYouNonce,
     effectiveFocusNonce,
     focusMatchedCard,
+    focusProvenStale,
     hasExplicitFocusTarget,
     totalActions,
   ]);

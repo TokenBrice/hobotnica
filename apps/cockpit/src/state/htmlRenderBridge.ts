@@ -148,6 +148,8 @@ export function isForwardedCockpitShortcut(ev: ForwardedShortcutEvent): boolean 
       matchesLetterShortcut(ev, "m", "KeyM") ||
       matchesLetterShortcut(ev, "p", "KeyP") ||
       matchesLetterShortcut(ev, "t", "KeyT") ||
+      matchesLetterShortcut(ev, "i", "KeyI") ||
+      matchesLetterShortcut(ev, "r", "KeyR") ||
       matchesLetterShortcut(ev, "u", "KeyU")
     );
   }
@@ -331,6 +333,8 @@ export function buildCockpitHtmlRenderShortcutsMessage() {
         { key: "m", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "p", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "t", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
+        { key: "i", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
+        { key: "r", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "u", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "b", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false },
         { key: "b", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },

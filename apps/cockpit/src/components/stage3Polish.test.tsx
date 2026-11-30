@@ -792,15 +792,10 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
       }),
     };
 
-    const selectThread = vi.fn((nextId: string | null) => {
-      useCockpitStore.setState({ activeThreadId: nextId });
-    });
-
     useCockpitStore.setState({
       authStatus: "authenticated",
       connectionState: "connected",
       initialize,
-      selectThread,
       shell,
       activeThreadId: "thread-1",
       activeThread: {
@@ -927,14 +922,15 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
     expect(useCockpitStore.getState().navOverlayOpen).toBe(true);
     expect(container.querySelector('[data-nav-overlay="true"]')).not.toBeNull();
 
-    // Alt+KeyU jumps to next Needs You thread and bumps focusNeedsYouNonce.
+    // Alt+KeyU jumps to the oldest pending action and bumps focusNeedsYouNonce.
     const prevNonce = useCockpitStore.getState().focusNeedsYouNonce;
-    act(() => {
+    await act(async () => {
       window.dispatchEvent(
         new KeyboardEvent("keydown", { code: "KeyU", key: "u", altKey: true, cancelable: true }),
       );
+      await vi.dynamicImportSettled();
     });
-    expect(selectThread).toHaveBeenCalledWith("thread-2");
+    expect(useCockpitStore.getState().activeThreadId).toBe("thread-2");
     expect(useCockpitStore.getState().focusNeedsYouNonce).toBe(prevNonce + 1);
   });
 
@@ -2101,15 +2097,26 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
       window.dispatchEvent(
         new KeyboardEvent("keydown", { code: "KeyU", key: "u", altKey: true, cancelable: true }),
       );
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
 
     expect(useCockpitStore.getState().compareOpen).toBe(false);
     const tray = container.querySelector('[aria-label="Needs You action tray"]');
     expect(tray).not.toBeNull();
     expect(tray?.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement?.textContent).toContain("Approve");
+    expect(document.activeElement?.hasAttribute("data-needs-you-card")).toBe(true);
+    expect(useCockpitStore.getState().attentionReturnPoint?.compare).toEqual({
+      kind: "fleet",
+      seatKeys: ["child-1", "child-2"],
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "KeyR", key: "r", altKey: true, cancelable: true }),
+      );
+    });
+    expect(useCockpitStore.getState().attentionReturnPoint).toBeNull();
+    expect(useCockpitStore.getState().compareOpen).toBe(true);
   });
 
   it("does not replay an old focusNeedsYou request onto a later-arriving approval after NeedsYouTray unmounts and Composer has focus", async () => {
