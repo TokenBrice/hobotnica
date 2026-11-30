@@ -165,7 +165,6 @@ describe("Linux production cutover packaging", () => {
             "const baseDir = idx >= 0 ? args[idx + 1] : '';",
             `if (args[0] === 'open' && args.includes('--print') && baseDir === ${JSON.stringify(customDataHome)}) {`,
             "  const params = new URLSearchParams({ nonce: 'TESTNONCE' });",
-            "  if (args.includes('--thread')) params.set('thread', args[args.indexOf('--thread') + 1]);",
             "  console.log('http://127.0.0.1:3873/#' + params);",
             "} else {",
             "  process.exit(2);",
@@ -222,7 +221,15 @@ describe("Linux production cutover packaging", () => {
         expect(serviceText).toContain(`Environment="HOBOTNICA_HOME=${customDataHome}"`);
         expect(serviceText).toContain('Environment="PATH=');
         expect(serviceText).not.toContain("TimeoutStartSec=");
-        expect(desktopText).toContain(`Exec="${openBinPath}"`);
+        expect(desktopText).toContain(`Exec="${openBinPath}" --desktop-entry %u\n`);
+        expect(desktopText).toContain("MimeType=x-scheme-handler/hobotnica;");
+        expect(desktopText).toContain("Actions=OpenCockpit;OpenOldestNeedsYou;");
+        expect(desktopText).toContain(
+          `[Desktop Action OpenCockpit]\nName=Open Cockpit\nExec="${openBinPath}"\n`,
+        );
+        expect(desktopText).toContain(
+          `[Desktop Action OpenOldestNeedsYou]\nName=Open oldest Needs You\nExec="${openBinPath}" --needs-you\n`,
+        );
         expect(desktopText).toContain("StartupWMClass=chrome-127.0.0.1__-Hobotnica");
         expect(serviceText).not.toMatch(/@[A-Z_]+@/);
         expect(desktopText).not.toMatch(/@[A-Z_]+@/);
@@ -310,6 +317,32 @@ describe("Linux production cutover packaging", () => {
         );
         expect(clickedArgs).not.toContain("--thread");
         expect(clickedArgs).not.toContain("--needs-you");
+
+        const uriThreadId = `thread:delegated-task:command%3Amcp%3A${"c".repeat(150)}`;
+        const uriLaunch = NodeChildProcess.spawnSync(
+          openBinPath,
+          ["--desktop-entry", `hobotnica://thread/${encodeURIComponent(uriThreadId)}`],
+          {
+            cwd: tempHome,
+            env: {
+              HOME: tempHome,
+              PATH: "/usr/bin:/bin",
+              HOBOTNICA_BROWSER_EXECUTABLE: stubBrowser,
+            },
+            encoding: "utf8",
+          },
+        );
+        expect(uriLaunch.status, uriLaunch.stderr).toBe(0);
+        const chromeApp = NodeFS.readFileSync(browserArgsLog, "utf8")
+          .split("\n")
+          .find((arg) => arg.startsWith("--app="))!;
+        const fragment = new URLSearchParams(
+          new URL(chromeApp.slice("--app=".length)).hash.slice(1),
+        );
+        expect([...fragment]).toEqual([
+          ["nonce", "TESTNONCE"],
+          ["thread", uriThreadId],
+        ]);
 
         // 2. auto + WAYLAND_DISPLAY -> appends native Wayland flags AFTER wrapper flags.
         const launchAutoWayland = NodeChildProcess.spawnSync(openBinPath, ["--extra-flag"], {
@@ -406,6 +439,7 @@ describe("Linux production cutover packaging", () => {
         const stubDesktop = NodePath.join(tempRoot, "stub-hobotnica-desktop");
         const stubBrowser = NodePath.join(tempRoot, "stub-browser.sh");
         const stubPeer = NodePath.join(tempRoot, "stub-focus-peer");
+        const preflightLog = NodePath.join(tempRoot, "preflight.txt");
 
         NodeFS.mkdirSync(tempHome, { recursive: true });
         NodeFS.mkdirSync(customDataHome, { recursive: true });
@@ -413,6 +447,13 @@ describe("Linux production cutover packaging", () => {
         NodeFS.symlinkSync(process.execPath, stubNode);
         NodeFS.writeFileSync(stubBin, "#!/usr/bin/env node\n", "utf8");
         NodeFS.writeFileSync(stubPeer, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        for (const tool of ["ldconfig", "update-desktop-database", "xdg-mime"]) {
+          NodeFS.writeFileSync(
+            NodePath.join(nodeBinDir, tool),
+            `#!/bin/sh\nprintf '%s %s\\n' "${tool}" "$*" >> ${JSON.stringify(preflightLog)}\n`,
+            { mode: 0o755 },
+          );
+        }
         NodeFS.writeFileSync(
           stubDesktop,
           [
@@ -441,6 +482,9 @@ describe("Linux production cutover packaging", () => {
 
         const installed = runScript(INSTALL_SCRIPT, ["--no-enable", "--port", "3915"], installEnv);
         expect(installed.status, installed.stderr).toBe(0);
+        expect(installed.stderr).toContain(
+          "Install libayatana-appindicator or libappindicator-gtk3",
+        );
 
         const desktopEntryPath = NodePath.join(
           tempHome,
@@ -450,6 +494,11 @@ describe("Linux production cutover packaging", () => {
           "hobotnica.desktop",
         );
         const openBinPath = NodePath.join(tempHome, ".local", "bin", "hobotnica-open");
+        expect(NodeFS.readFileSync(preflightLog, "utf8").trim().split("\n")).toEqual([
+          "ldconfig -p",
+          `update-desktop-database ${NodePath.dirname(desktopEntryPath)}`,
+          "xdg-mime default hobotnica.desktop x-scheme-handler/hobotnica",
+        ]);
         const installedDesktopBin = NodePath.join(tempHome, ".local", "bin", "hobotnica-desktop");
 
         expect(NodeFS.existsSync(installedDesktopBin)).toBe(true);
@@ -489,6 +538,43 @@ describe("Linux production cutover packaging", () => {
         expect(launchOut).toContain(`NODE=${NodeFS.realpathSync(stubNode)}`);
         expect(launchOut).toContain(`BIN=${stubBin}`);
         expect(launchOut).toContain("ARGS=--thread delegated:seat%3A1 --flag");
+
+        const threadId = `thread:delegated-task:command%3Amcp%3A${"d".repeat(150)}%3Aseat+🦑`;
+        const desktopEntry = (args: string[]) =>
+          NodeChildProcess.spawnSync(openBinPath, ["--desktop-entry", ...args], {
+            cwd: tempHome,
+            env: { HOME: tempHome, PATH: "/usr/bin:/bin" },
+            encoding: "utf8",
+          });
+        const emptyEntry = desktopEntry([]);
+        expect(emptyEntry.status, emptyEntry.stderr).toBe(0);
+        expect(NodeFS.readFileSync(desktopLog, "utf8")).toContain("ARGS=\n");
+        const deepLink = desktopEntry([`hobotnica://thread/${encodeURIComponent(threadId)}`]);
+        expect(deepLink.status, deepLink.stderr).toBe(0);
+        const launchedThread = NodeFS.readFileSync(desktopLog, "utf8");
+        expect(launchedThread).toContain(`ARGS=--thread ${threadId}\n`);
+        for (const args of [
+          ...[
+            "",
+            "a/b",
+            "a?b",
+            "a#b",
+            "a\n",
+            "a%",
+            "%FF",
+            "%00",
+            "%0A",
+            "%C2%85",
+            "a".repeat(513),
+          ].map((segment) => [`hobotnica://thread/${segment}`]),
+          ["https://example.test/thread/a"],
+          ["hobotnica://thread/a", "--needs-you"],
+        ]) {
+          const malformed = desktopEntry(args);
+          expect(malformed.status, args.join(" ")).toBe(1);
+          expect(malformed.stderr).toContain("invalid Hobotnica thread URI");
+        }
+        expect(NodeFS.readFileSync(desktopLog, "utf8")).toBe(launchedThread);
 
         // Explicit HOBOTNICA_LAUNCHER=chrome bypasses desktop shell and launches browser fallback.
         const chromeLaunch = NodeChildProcess.spawnSync(openBinPath, [], {
@@ -776,6 +862,22 @@ describe("Linux production cutover packaging", () => {
           });
           expect(xdgAttempt.status).not.toBe(0);
           expect(xdgAttempt.stderr).toMatch(new RegExp(`refusing ${envName}`, "i"));
+        }
+
+        const configHome = NodePath.join(tempHome, "config");
+        NodeFS.mkdirSync(configHome);
+        for (const filename of ["mimeapps.list", "mimeapps.list.new"]) {
+          const target = NodePath.join(syntheticT3, filename);
+          const link = NodePath.join(configHome, filename);
+          NodeFS.symlinkSync(target, link);
+          const mimeAttempt = runScript(INSTALL_SCRIPT, ["--no-enable"], {
+            ...sharedEnv,
+            XDG_CONFIG_HOME: configHome,
+          });
+          expect(mimeAttempt.status).toBe(1);
+          expect(mimeAttempt.stderr).toContain("refusing MIME_APPS");
+          expect(NodeFS.existsSync(target)).toBe(false);
+          NodeFS.unlinkSync(link);
         }
 
         const customPortChrome = runScript(INSTALL_SCRIPT, ["--dry-run", "--port", "4873"], {

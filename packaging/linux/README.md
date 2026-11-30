@@ -11,6 +11,10 @@ vp run desktop:build
 
 The first command creates `apps/server/dist/bin.mjs` and bundles the cockpit UI under `apps/server/dist/client/`. The second builds the native Linux/Wayland Tauri v2 shell and the headless `hobotnica-focus-peer` helper under `apps/desktop/target/release/`. The launcher falls back to Chrome `--app` when the shell is unavailable.
 
+For native tray support, install `libayatana-appindicator` or `libappindicator-gtk3`
+on Arch, or `libayatana-appindicator3-1` on Debian. The installer warns if
+`ldconfig` cannot find either runtime library.
+
 ## 2. Preview with `--dry-run`
 
 ```bash
@@ -58,6 +62,19 @@ Launch the Hobotnica cockpit window:
 `hobotnica-open --thread <id>` opens a specific thread. `hobotnica focus <id>`
 (or `hobotnica thread open <id>`) first asks a visible local Cockpit to focus it.
 If no eligible window receives the request, the CLI opens the deep link.
+
+The desktop entry offers **Open Cockpit** and **Open oldest Needs You**.
+Install with `xdg-mime` available to register `hobotnica://thread/<percent-encoded-id>`
+links. Encode the complete ID as one path segment, up to 512 decoded characters.
+These links work with both the native shell and the Chromium fallback.
+
+The tray offers **Show Hobotnica**, **Open oldest Needs You**, and **Quit**.
+With Wayland presence enabled, the tray badge and window title show the Needs You
+state. Closing the native window hides it while the tray is initialized and a
+D-Bus status notifier watcher is present. Closing quits the shell when there is
+no watcher. Re-running `hobotnica-open` always restores a hidden window.
+The shell saves its normal window size and maximized state in the private WebKitGTK
+profile and restores them on the next launch.
 
 ### Wayland / Ozone platform selection for Chrome fallback (`HOBOTNICA_OZONE_PLATFORM`)
 

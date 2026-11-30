@@ -3,10 +3,20 @@ Type=Application
 Version=1.0
 Name=Хоботница (Hobotnica)
 Comment=Minimal multi-provider coding agent cockpit
-Exec="@HOBOTNICA_OPEN_BIN@"
+Exec="@HOBOTNICA_OPEN_BIN@" --desktop-entry %u
 Icon=hobotnica
 Terminal=false
 Categories=Development;IDE;
 Keywords=Agents;Coding;Development;Cockpit;
 StartupNotify=true
 StartupWMClass=@HOBOTNICA_WM_CLASS@
+MimeType=x-scheme-handler/hobotnica;
+Actions=OpenCockpit;OpenOldestNeedsYou;
+
+[Desktop Action OpenCockpit]
+Name=Open Cockpit
+Exec="@HOBOTNICA_OPEN_BIN@"
+
+[Desktop Action OpenOldestNeedsYou]
+Name=Open oldest Needs You
+Exec="@HOBOTNICA_OPEN_BIN@" --needs-you

@@ -432,6 +432,10 @@ reject_t3_path "TARGET_CLI_BIN" "$TARGET_CLI_BIN"
 reject_t3_path "TARGET_OPEN_BIN" "$TARGET_OPEN_BIN"
 reject_t3_path "TARGET_DESKTOP_BIN" "$TARGET_DESKTOP_BIN"
 reject_t3_path "TARGET_FOCUS_PEER_BIN" "$TARGET_FOCUS_PEER_BIN"
+MIME_APPS="${XDG_CONFIG_DIR%/}/mimeapps.list"
+reject_t3_path "MIME_APPS" "$MIME_APPS"
+reject_t3_path "MIME_APPS_TEMP" "$(resolve_canonical_path "$MIME_APPS").new"
+reject_t3_path "MIME_CACHE" "${XDG_DATA_DIR%/}/applications/mimeinfo.cache"
 
 HAS_DESKTOP_BIN=0
 if [[ -f "$HOBOTNICA_DESKTOP_BIN" && -x "$HOBOTNICA_DESKTOP_BIN" ]]; then
@@ -590,6 +594,10 @@ install_atomic "$TARGET_CLI_BIN" 0755 <(printf '%s\n' "$RENDERED_CLI")
 install_atomic "$TARGET_OPEN_BIN" 0755 <(printf '%s\n' "$RENDERED_OPEN")
 
 if ((HAS_DESKTOP_BIN == 1)); then
+  if ! command -v ldconfig >/dev/null 2>&1 ||
+     ! ldconfig -p 2>/dev/null | awk '/lib(ayatana-)?appindicator3\.so\.1[[:space:]]/ { found = 1 } END { exit !found }'; then
+    printf 'Warning: AppIndicator runtime library not found. Install libayatana-appindicator or libappindicator-gtk3 on Arch, or libayatana-appindicator3-1 on Debian, to enable the Hobotnica tray.\n' >&2
+  fi
   if [[ "$(resolve_canonical_path "$HOBOTNICA_DESKTOP_BIN")" != "$(resolve_canonical_path "$TARGET_DESKTOP_BIN")" ]]; then
     install_atomic "$TARGET_DESKTOP_BIN" 0755 "$HOBOTNICA_DESKTOP_BIN"
   fi
@@ -598,6 +606,15 @@ fi
 if [[ -f "$HOBOTNICA_FOCUS_PEER_BIN" && -x "$HOBOTNICA_FOCUS_PEER_BIN" ]] &&
    [[ "$(resolve_canonical_path "$HOBOTNICA_FOCUS_PEER_BIN")" != "$(resolve_canonical_path "$TARGET_FOCUS_PEER_BIN")" ]]; then
   install_atomic "$TARGET_FOCUS_PEER_BIN" 0755 "$HOBOTNICA_FOCUS_PEER_BIN"
+fi
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$(dirname "$TARGET_DESKTOP")" ||
+    printf 'Warning: could not update the desktop application database.\n' >&2
+fi
+if command -v xdg-mime >/dev/null 2>&1; then
+  XDG_CURRENT_DESKTOP=X-Generic DE=generic xdg-mime default hobotnica.desktop x-scheme-handler/hobotnica ||
+    printf 'Warning: could not register the hobotnica:// URI handler.\n' >&2
 fi
 
 printf 'Installed:\n'

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Cockpit attention and delegated work:** A cross-thread Needs You inbox and return point, structured delegated results, and an optional synthesis seat for waves.
+- **Verification and recovery:** Configurable gates with receipt history and required PR checks, per-turn Git checkpoints, coordinated thread rewinds and forks, and workspace restore to the last verified green checkpoint.
+- **Quota-aware routing:** Default launches and wave seats use available quota pools, and limited threads can continue on an eligible provider.
+- **Linux desktop integration:** Verified local thread focus, a native tray with Needs You badges and actions, restored window size and maximization, and `hobotnica://thread/…` links for native and Chromium launches.
+
 ## [0.2.3] - 2026-11-30
 
 ### Fixed

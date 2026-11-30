@@ -1491,6 +1491,7 @@ dependencies = [
  "gtk",
  "hobotnica-focus-peer",
  "libc",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tauri",

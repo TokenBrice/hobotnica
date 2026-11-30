@@ -21,26 +21,6 @@ fi
 HOBOTNICA_NODE_BIN="${HOBOTNICA_NODE_BIN:-$_default_node_bin}"
 HOBOTNICA_BIN="${HOBOTNICA_BIN:-$_default_hobotnica_bin}"
 
-THREAD_ID=""
-NEEDS_YOU=0
-PASSTHROUGH=()
-while (($#)); do
-  case "$1" in
-    --thread)
-      if [[ -z "${2:-}" || "$2" == --* ]]; then
-        printf 'Error: --thread requires a thread ID.\n' >&2
-        exit 1
-      fi
-      THREAD_ID="$2"
-      shift
-      ;;
-    --needs-you) NEEDS_YOU=1 ;;
-    *) PASSTHROUGH+=("$1") ;;
-  esac
-  shift
-done
-set -- "${PASSTHROUGH[@]}"
-
 if [[ "$HOBOTNICA_HOME" == "~" ]]; then
   HOBOTNICA_HOME="$HOME"
 elif [[ "$HOBOTNICA_HOME" == "~/"* ]]; then
@@ -160,9 +140,11 @@ mint_launch_url() {
   resolve_node_and_cli_bins
 
   if [[ -n "$RESOLVED_NODE_BIN" && -x "$RESOLVED_NODE_BIN" && -n "$RESOLVED_CLI_BIN" && -f "$RESOLVED_CLI_BIN" ]]; then
-    minted="$("$RESOLVED_NODE_BIN" "$RESOLVED_CLI_BIN" open --print --base-dir "$HOBOTNICA_HOME" "${THREAD_ARGS[@]}" 2>/dev/null | tail -n 1 || true)"
+    minted="$("$RESOLVED_NODE_BIN" "$RESOLVED_CLI_BIN" open --print --base-dir "$HOBOTNICA_HOME" 2>/dev/null | tail -n 1 || true)"
   elif command -v hobotnica >/dev/null 2>&1; then
-    minted="$(hobotnica open --print --base-dir "$HOBOTNICA_HOME" "${THREAD_ARGS[@]}" 2>/dev/null | tail -n 1 || true)"
+    local -a cli_thread_args=()
+    if [[ -z "$RESOLVED_NODE_BIN" ]]; then cli_thread_args=("${THREAD_ARGS[@]}"); fi
+    minted="$(hobotnica open --print --base-dir "$HOBOTNICA_HOME" "${cli_thread_args[@]}" 2>/dev/null | tail -n 1 || true)"
   fi
 
   if [[ "$minted" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):([0-9]+)([/?#].*)?$ ]]; then
@@ -174,6 +156,55 @@ mint_launch_url() {
     fi
   fi
 }
+
+THREAD_ID=""
+NEEDS_YOU=0
+if [[ "${1:-}" == --desktop-entry || "${1:-}" == hobotnica://* ]]; then
+  if [[ "$1" == --desktop-entry ]]; then shift; fi
+  if (($# > 0)); then
+    resolve_node_and_cli_bins
+    if [[ -z "$RESOLVED_NODE_BIN" ]]; then
+      printf 'Error: Node.js is required to open a Hobotnica URI.\n' >&2
+      exit 1
+    fi
+    if (($# != 1)) || ! THREAD_ID="$("$RESOLVED_NODE_BIN" --input-type=module - "$1" <<'JS'
+const uri = process.argv[2];
+const prefix = "hobotnica://thread/";
+try {
+  if (!uri.startsWith(prefix)) process.exit(1);
+  const segment = uri.slice(prefix.length);
+  if (segment.length > 6144 || /[^A-Za-z0-9._~!$&'()*+,;=:@%\-]/u.test(segment)) process.exit(1);
+  const id = decodeURIComponent(segment);
+  if (!id.trim() || [...id].length > 512 || /\p{Cc}/u.test(id)) process.exit(1);
+  process.stdout.write(id);
+} catch {
+  process.exit(1);
+}
+JS
+)"; then
+      printf 'Error: invalid Hobotnica thread URI.\n' >&2
+      exit 1
+    fi
+    shift
+  fi
+fi
+PASSTHROUGH=()
+while (($#)); do
+  case "$1" in
+    --thread)
+      if [[ -z "${2:-}" || "$2" == --* ]]; then
+        printf 'Error: --thread requires a thread ID.\n' >&2
+        exit 1
+      fi
+      THREAD_ID="$2"
+      shift
+      ;;
+    --needs-you) NEEDS_YOU=1 ;;
+    *) PASSTHROUGH+=("$1") ;;
+  esac
+  shift
+done
+set -- "${PASSTHROUGH[@]}"
 
 ACCOUNT_UID="$(id -u)"
 ACCOUNT_HOME="$(getent passwd "$ACCOUNT_UID" 2>/dev/null | cut -d: -f6)" || ACCOUNT_HOME=""
@@ -208,7 +239,7 @@ function readPrivateJson(path) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o077) !== 0) return null;
+    if (!stat.isFile() || stat.uid !== uid || stat.nlink !== 1 || (stat.mode & 0o7777) !== 0o600) return null;
     const bytes = Buffer.alloc(64 * 1024 + 1);
     const size = readSync(fd, bytes);
     return size < bytes.length ? JSON.parse(bytes.toString("utf8", 0, size)) : null;
@@ -233,7 +264,7 @@ try {
       const status = readPrivateJson(join(directory, `status-${id}.json`));
       const thread = status?.needsYouThreadId;
       if (status?.version === 1 && status.instanceId === id &&
-          typeof thread === "string" && thread.trim() && !thread.startsWith("--") && !/[\u0000-\u001f\u007f]/u.test(thread)) {
+          typeof thread === "string" && thread.trim() && [...thread].length <= 512 && !/\p{Cc}/u.test(thread)) {
         process.stdout.write(thread);
       }
       break;
@@ -314,10 +345,15 @@ fi
 
 LAUNCH_URL="$BASE_URL"
 MINTED_URL="$(mint_launch_url || true)"
-if [[ -n "$MINTED_URL" ]]; then
-  LAUNCH_URL="$MINTED_URL"
-elif [[ -n "$THREAD_ID" && -n "$RESOLVED_NODE_BIN" ]]; then
-  LAUNCH_URL="$BASE_URL#$("$RESOLVED_NODE_BIN" -p 'new URLSearchParams({thread: process.argv[1]}).toString()' -- "$THREAD_ID")"
+if [[ -n "$MINTED_URL" ]]; then LAUNCH_URL="$MINTED_URL"; fi
+if [[ -n "$THREAD_ID" && -n "$RESOLVED_NODE_BIN" ]]; then
+  LAUNCH_URL="$("$RESOLVED_NODE_BIN" -p '
+    const url = new URL(process.argv[1]);
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    fragment.set("thread", process.argv[2]);
+    url.hash = fragment.toString();
+    url.href;
+  ' -- "$LAUNCH_URL" "$THREAD_ID")"
 fi
 
 CHROME_ARGS=(

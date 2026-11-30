@@ -1,4 +1,6 @@
 mod config;
+#[cfg(target_os = "linux")]
+mod linux_shell;
 
 use config::{
     encode_uri_component, is_local_fallback, is_loopback_host, is_same_app_origin, needs_launch,
@@ -241,9 +243,33 @@ struct LaunchRecovery {
 }
 
 fn thread_argument(mut args: impl Iterator<Item = String>) -> Option<String> {
-    args.find(|arg| arg == "--thread")?;
-    args.next()
-        .filter(|arg| !arg.trim().is_empty() && !arg.starts_with("--"))
+    match args
+        .find(|arg| matches!(arg.as_str(), "--thread" | "--desktop-entry"))?
+        .as_str()
+    {
+        "--thread" => args.next().filter(|id| config::valid_thread_id(id)),
+        _ => config::thread_from_uri(&args.next()?),
+    }
+}
+
+fn show_window(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::GtkWindowExt;
+
+        let main_window = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(native) = main_window.gtk_window() {
+                native.present();
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -252,7 +278,7 @@ fn instance_bus_id(config: &DesktopConfig) -> String {
 
     let mut hash = DefaultHasher::new();
     for path in [&config.hobotnica_home, &config.webview_data_dir] {
-        fs::canonicalize(path)
+        config::canonical_with_missing(path, 40)
             .unwrap_or_else(|_| path.clone())
             .hash(&mut hash);
     }
@@ -554,7 +580,7 @@ fn configure_linux_webview(window: &tauri::WebviewWindow, recovery: Arc<LaunchRe
     };
     use gtk::gdk::{keys, ModifierType, ScrollDirection};
     use gtk::glib::{self, subclass::SignalId, translate::IntoGlib, ObjectType, Propagation};
-    use gtk::prelude::{Cast, GtkWindowExt, ObjectExt, WidgetExt};
+    use gtk::prelude::{Cast, ObjectExt, WidgetExt};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::Instant;
@@ -687,12 +713,25 @@ fn configure_linux_webview(window: &tauri::WebviewWindow, recovery: Arc<LaunchRe
             None
         });
 
+        let gtk_window = toggle_window.gtk_window().ok();
+        let native_window = gtk_window.as_ref().map(|window| window.downgrade());
+        let shell = gtk_window
+            .as_ref()
+            .map(|native| linux_shell::Shell::attach(&toggle_window, native));
+        let poll_shell = shell.clone();
+        let poll_native = native_window.clone();
         let poll_window = toggle_window.clone();
         let poll_recovery = Arc::clone(&recovery);
         let weak_webview = webview.downgrade();
         glib::timeout_add_local(Duration::from_secs(2), move || {
             if weak_webview.upgrade().is_none() {
                 return glib::ControlFlow::Break;
+            }
+            if let (Some(shell), Some(native)) = (
+                poll_shell.as_ref(),
+                poll_native.as_ref().and_then(glib::WeakRef::upgrade),
+            ) {
+                shell.poll_presence(&native, &poll_recovery);
             }
             poll_recovery.try_launch(&poll_window, false);
             glib::ControlFlow::Continue
@@ -701,13 +740,12 @@ fn configure_linux_webview(window: &tauri::WebviewWindow, recovery: Arc<LaunchRe
         let crash_fallback = format!("{CRASH_FALLBACK_PREFIX}&target={fallback_target}");
         let crashes = Rc::new(RefCell::new(CrashRecoveryTracker::default()));
         let pending_recovery = Rc::new(RefCell::new(None::<glib::SourceId>));
-        let gtk_window = toggle_window.gtk_window().ok();
-        let native_window = gtk_window.as_ref().map(|window| window.downgrade());
 
         let crash_tracker = crashes.clone();
         let crash_pending = pending_recovery.clone();
         let crash_data_dir = webview_data_dir.clone();
         let crash_window = native_window.clone();
+        let crash_shell = shell.clone();
         webview.connect_web_process_terminated(move |wv, reason| {
             if reason == WebProcessTerminationReason::TerminatedByApi {
                 return;
@@ -718,8 +756,11 @@ fn configure_linux_webview(window: &tauri::WebviewWindow, recovery: Arc<LaunchRe
                 source.remove();
             }
             if action == CrashRecoveryAction::Stop {
-                if let Some(window) = crash_window.as_ref().and_then(glib::WeakRef::upgrade) {
-                    window.set_title("Hobotnica renderer stopped - press F5 to reload");
+                if let (Some(shell), Some(window)) = (
+                    crash_shell.as_ref(),
+                    crash_window.as_ref().and_then(glib::WeakRef::upgrade),
+                ) {
+                    shell.set_renderer_stopped(&window, true);
                 }
                 return;
             }
@@ -782,6 +823,8 @@ fn configure_linux_webview(window: &tauri::WebviewWindow, recovery: Arc<LaunchRe
         });
 
         let navigation_tracker = crashes.clone();
+        let navigation_shell = shell.clone();
+        let navigation_window = toggle_window.clone();
         let on_crash_page = Cell::new(false);
         webview.connect_load_changed(move |wv, event| match event {
             LoadEvent::Committed => {
@@ -791,7 +834,13 @@ fn configure_linux_webview(window: &tauri::WebviewWindow, recovery: Arc<LaunchRe
                         .is_some_and(|uri| uri.starts_with(CRASH_FALLBACK_PREFIX)),
                 );
                 if let Some(window) = native_window.as_ref().and_then(glib::WeakRef::upgrade) {
-                    window.set_title(APP_TITLE);
+                    if let Some(shell) = &navigation_shell {
+                        shell.set_renderer_stopped(&window, false);
+                    }
+                    linux_shell::publish_visibility(
+                        &navigation_window,
+                        linux_shell::native_hidden(&window),
+                    );
                 }
             }
             LoadEvent::Started if on_crash_page.replace(false) => {
@@ -848,7 +897,9 @@ fn configure_linux_webview(window: &tauri::WebviewWindow, recovery: Arc<LaunchRe
                         source.remove();
                     }
                     crashes.borrow_mut().reset();
-                    window.set_title(APP_TITLE);
+                    if let Some(shell) = &shell {
+                        shell.set_renderer_stopped(window, false);
+                    }
                     let current = key_webview
                         .uri()
                         .and_then(|uri| Url::parse(uri.as_str()).ok());
@@ -928,9 +979,7 @@ fn main() {
                 *forwarded_thread.lock().unwrap() = Some(thread);
             }
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
+                show_window(&window);
                 if let Some(recovery) = app.try_state::<Arc<LaunchRecovery>>() {
                     recovery.inner().try_launch(&window, true);
                 }
@@ -965,8 +1014,14 @@ fn main() {
 
             let builder = WebviewWindowBuilder::new(app, "main", initial_url)
                 .title(APP_TITLE)
-                .inner_size(1440.0, 920.0)
-                .min_inner_size(480.0, 420.0)
+                .inner_size(
+                    f64::from(config::DEFAULT_WINDOW_WIDTH),
+                    f64::from(config::DEFAULT_WINDOW_HEIGHT),
+                )
+                .min_inner_size(
+                    f64::from(config::MIN_WINDOW_WIDTH),
+                    f64::from(config::MIN_WINDOW_HEIGHT),
+                )
                 .background_color(desktop_background(&recovery.config.hobotnica_home))
                 .data_directory(recovery.config.webview_data_dir.clone())
                 .initialization_script(INIT_SCRIPT)
@@ -997,8 +1052,13 @@ fn main() {
             };
             #[cfg(target_os = "linux")]
             {
-                let window = builder.build()?;
+                let window = builder.visible(false).build()?;
+                app.manage(linux_shell::Geometry::restore(
+                    &window,
+                    recovery.config.webview_data_dir.clone(),
+                ));
                 configure_linux_webview(&window, Arc::clone(&recovery));
+                window.show()?;
                 recovery.try_launch(&window, false);
             }
             #[cfg(not(target_os = "linux"))]
@@ -1015,8 +1075,12 @@ fn main() {
     #[cfg(target_os = "linux")]
     {
         let exit_replacement = Arc::clone(&replacement);
-        let exit_code = app
-            .run_return(move |app, event| release_before_relaunch(app, event, &exit_replacement));
+        let exit_code = app.run_return(move |app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<linux_shell::Geometry>().flush();
+            }
+            release_before_relaunch(app, event, &exit_replacement);
+        });
         if let Some(mut command) = replacement.lock().unwrap().take() {
             if let Err(err) = command.spawn() {
                 eprintln!("Error: failed to relaunch hobotnica-desktop: {err}");
@@ -1053,6 +1117,53 @@ mod tests {
         assert_eq!(
             warm_target.fragment().unwrap(),
             "thread=delegate%3Aparent%253Achild+%2B+detail"
+        );
+
+        let id = format!("thread:delegated-task:command%3Amcp%3A{}", "d".repeat(150));
+        let uri = format!("hobotnica://thread/{}", encode_uri_component(&id));
+        let parsed = thread_argument(["--desktop-entry".to_string(), uri].into_iter()).unwrap();
+        assert_eq!(parsed, id);
+        assert_eq!(
+            thread_argument(["--thread".to_string(), id.clone()].into_iter()).as_deref(),
+            Some(id.as_str()),
+        );
+        for preserve_nonce in [true, false] {
+            let target = with_thread_fragment(cold.clone(), &parsed, preserve_nonce);
+            let fragment = target.fragment().unwrap();
+            let decoded = url::form_urlencoded::parse(fragment.as_bytes())
+                .find(|(key, _)| key == "thread")
+                .unwrap()
+                .1;
+            assert_eq!(decoded, id);
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_thread_uris_before_decoding_an_id() {
+        for segment in [
+            "", "a/b", "a?b", "a#b", "a b", "a\n", "a%", "%z0", "%FF", "%00", "a%0A", "a%C2%85",
+            "%20",
+        ] {
+            assert_eq!(
+                config::thread_from_uri(&format!("hobotnica://thread/{segment}")),
+                None,
+                "{segment:?}"
+            );
+        }
+        let max_id = "🦑".repeat(512);
+        assert_eq!(
+            config::thread_from_uri(&format!(
+                "hobotnica://thread/{}",
+                encode_uri_component(&max_id)
+            )),
+            Some(max_id),
+        );
+        assert!(
+            config::thread_from_uri(&format!("hobotnica://thread/{}", "a".repeat(513))).is_none()
+        );
+        assert_eq!(
+            config::thread_from_uri("hobotnica://thread/a%2Fb%3Fc%23d%2B"),
+            Some("a/b?c#d+".into())
         );
     }
 
@@ -1154,6 +1265,14 @@ mod tests {
                 installed,
                 instance_bus_id(&DesktopConfig::from_snapshot(&env).unwrap())
             );
+            let profile_link = home.join("profile-link");
+            symlink(&home, &profile_link).unwrap();
+            env.webview_data_dir =
+                Some(profile_link.join("webview").to_string_lossy().into_owned());
+            let config = DesktopConfig::from_snapshot(&env).unwrap();
+            let before_first_run = instance_bus_id(&config);
+            ensure_private_dir(&config.webview_data_dir).unwrap();
+            assert_eq!(before_first_run, instance_bus_id(&config));
             fs::remove_dir_all(home).unwrap();
         }
 
@@ -1189,18 +1308,11 @@ mod tests {
             let stale = "b".repeat(43);
             let env = EnvSnapshot {
                 home: Some(home.as_os_str().to_owned()),
-                hobotnica_home: None,
-                webview_data_dir: None,
                 hobotnica_url: Some(format!(
                     "https://localhost:7443/thread/123?foo=1&token=old#nonce={stale}"
                 )),
-                hobotnica_host: None,
-                hobotnica_port: None,
                 hobotnica_node_bin: Some(reader.to_string_lossy().into_owned()),
-                no_mint: None,
-                devtools: None,
-                allow_non_loopback: None,
-                webview_hw_accel: None,
+                ..EnvSnapshot::default()
             };
             let mut config = DesktopConfig::from_snapshot(&env).unwrap();
             assert!(config.initial_launch_url.is_some());
@@ -1250,7 +1362,6 @@ mod tests {
 
         #[test]
         fn releases_private_bus_name_before_fixed_path_relaunch() {
-            use glib::variant::ToVariant;
             use tauri::test::{mock_builder, mock_context, noop_assets};
 
             const PRIVATE_BUS: &str = "HOBOTNICA_DESKTOP_TEST_PRIVATE_BUS";
@@ -1287,23 +1398,8 @@ mod tests {
                 .build(context)
                 .unwrap();
             let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
-            let has_owner = || {
-                bus.call_sync(
-                    Some("org.freedesktop.DBus"),
-                    "/org/freedesktop/DBus",
-                    "org.freedesktop.DBus",
-                    "NameHasOwner",
-                    Some(&("dev.hobotnica.desktop.SingleInstance",).to_variant()),
-                    None,
-                    gio::DBusCallFlags::NONE,
-                    5_000,
-                    gio::Cancellable::NONE,
-                )
-                .unwrap()
-                .get::<(bool,)>()
-                .unwrap()
-                .0
-            };
+            let has_owner =
+                || linux_shell::name_has_owner(&bus, "dev.hobotnica.desktop.SingleInstance");
 
             assert!(has_owner());
             let home = test_dir();

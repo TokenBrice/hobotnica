@@ -25,6 +25,8 @@ pub const ZOOM_STEPS: &[f64] = &[
 ];
 const ZOOM_EPSILON: f64 = 0.005;
 const ZOOM_STATE_FILE: &str = "zoom.txt";
+#[cfg(target_os = "linux")]
+const WINDOW_STATE_FILE: &str = "window-state.json";
 const SMOOTH_SCROLL_STEP_THRESHOLD: f64 = 0.8;
 const SMOOTH_SCROLL_RESET_GAP: Duration = Duration::from_millis(300);
 
@@ -88,6 +90,14 @@ pub fn load_persisted_zoom(webview_data_dir: &Path) -> f64 {
 }
 
 pub fn save_persisted_zoom(webview_data_dir: &Path, level: f64) {
+    write_profile_file(
+        webview_data_dir,
+        ZOOM_STATE_FILE,
+        format!("{:.2}\n", clamp_zoom_level(level)).as_bytes(),
+    );
+}
+
+fn write_profile_file(directory: &Path, name: &str, bytes: &[u8]) {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -95,24 +105,100 @@ pub fn save_persisted_zoom(webview_data_dir: &Path, level: f64) {
     options.mode(0o600);
     for _ in 0..16 {
         let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let tmp =
-            webview_data_dir.join(format!("{ZOOM_STATE_FILE}.{}.{id}.tmp", std::process::id()));
+        let tmp = directory.join(format!("{name}.{}.{id}.tmp", std::process::id()));
         let mut file = match options.open(&tmp) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(_) => return,
         };
-        let written =
-            writeln!(file, "{:.2}", clamp_zoom_level(level)).and_then(|()| file.sync_all());
+        let written = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         if written
-            .and_then(|()| fs::rename(&tmp, webview_data_dir.join(ZOOM_STATE_FILE)))
+            .and_then(|()| fs::rename(&tmp, directory.join(name)))
             .is_err()
         {
             let _ = fs::remove_file(&tmp);
         }
         return;
     }
+}
+
+pub const MIN_WINDOW_WIDTH: u32 = 480;
+pub const MIN_WINDOW_HEIGHT: u32 = 420;
+pub const DEFAULT_WINDOW_WIDTH: u32 = 1440;
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 920;
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct WindowState {
+    version: u8,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            width: DEFAULT_WINDOW_WIDTH,
+            height: DEFAULT_WINDOW_HEIGHT,
+            maximized: false,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl WindowState {
+    pub fn load(directory: &Path) -> Self {
+        read_regular_file(&directory.join(WINDOW_STATE_FILE), 1024, |info| {
+            is_private_file(info, unsafe { libc::geteuid() })
+        })
+        .and_then(|raw| serde_json::from_slice::<Self>(&raw).ok())
+        .filter(|state| state.version == 1)
+        .unwrap_or_default()
+    }
+
+    pub fn save(self, directory: &Path) {
+        if let Ok(bytes) = serde_json::to_vec(&self) {
+            write_profile_file(directory, WINDOW_STATE_FILE, &bytes);
+        }
+    }
+
+    pub fn clamp_to_monitor(&mut self, width: u32, height: u32) {
+        self.width = self
+            .width
+            .clamp(MIN_WINDOW_WIDTH, width.max(MIN_WINDOW_WIDTH));
+        self.height = self
+            .height
+            .clamp(MIN_WINDOW_HEIGHT, height.max(MIN_WINDOW_HEIGHT));
+    }
+}
+
+pub fn valid_thread_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.chars().count() <= 512 && !id.chars().any(char::is_control)
+}
+
+pub fn thread_from_uri(uri: &str) -> Option<String> {
+    let segment = uri.strip_prefix("hobotnica://thread/")?;
+    if segment.len() > 6144
+        || !segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@%".contains(&byte))
+        || !segment.split('%').skip(1).all(|escape| {
+            escape
+                .as_bytes()
+                .get(..2)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+        })
+    {
+        return None;
+    }
+    let thread = percent_encoding::percent_decode_str(segment)
+        .decode_utf8()
+        .ok()?;
+    valid_thread_id(&thread).then(|| thread.into_owned())
 }
 
 #[derive(Debug, Default)]
@@ -255,6 +341,8 @@ pub struct EnvSnapshot {
     pub devtools: Option<String>,
     pub allow_non_loopback: Option<String>,
     pub webview_hw_accel: Option<String>,
+    #[cfg(target_os = "linux")]
+    pub runtime_dir: Option<PathBuf>,
 }
 
 impl EnvSnapshot {
@@ -271,6 +359,8 @@ impl EnvSnapshot {
             devtools: non_empty_env("HOBOTNICA_DESKTOP_DEVTOOLS"),
             allow_non_loopback: non_empty_env("HOBOTNICA_ALLOW_NON_LOOPBACK"),
             webview_hw_accel: non_empty_env("HOBOTNICA_WEBKIT_HW_ACCEL"),
+            #[cfg(target_os = "linux")]
+            runtime_dir: env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
         }
     }
 }
@@ -307,7 +397,7 @@ pub fn expand_tilde(raw: &str, home_dir: &Path) -> PathBuf {
     }
 }
 
-fn canonical_with_missing(path: &Path, remaining: u8) -> std::io::Result<PathBuf> {
+pub(super) fn canonical_with_missing(path: &Path, remaining: u8) -> std::io::Result<PathBuf> {
     if remaining == 0 {
         return Err(std::io::Error::other("too many symlinks"));
     }
@@ -747,6 +837,50 @@ impl LocalRuntime {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceStatus {
+    version: u8,
+    instance_id: String,
+    pub needs_you_count: u32,
+    pub needs_you_thread_id: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+fn is_private_file(info: &Metadata, uid: u32) -> bool {
+    info.uid() == uid && info.nlink() == 1 && info.mode() & 0o7777 == 0o600
+}
+
+#[cfg(target_os = "linux")]
+fn is_private_directory(path: &Path, uid: u32) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|info| info.is_dir() && info.uid() == uid && info.mode() & 0o7777 == 0o700)
+}
+
+#[cfg(target_os = "linux")]
+fn presence_instance_id(canonical_state_dir: &Path) -> Option<String> {
+    use gtk::glib::{compute_checksum_for_data, ChecksumType};
+
+    let state_dir = canonical_state_dir.to_str()?;
+    let digest = compute_checksum_for_data(ChecksumType::Sha256, state_dir.as_bytes())?;
+    Some(digest[..24].to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn read_presence_status(directory: &Path, instance_id: &str, uid: u32) -> Option<PresenceStatus> {
+    let path = directory.join(format!("status-{instance_id}.json"));
+    let raw = read_regular_file(&path, 64 * 1024, |info| is_private_file(info, uid))?;
+    let mut status: PresenceStatus = serde_json::from_slice(&raw).ok()?;
+    if status.version != 1 || status.instance_id != instance_id {
+        return None;
+    }
+    status.needs_you_thread_id = status
+        .needs_you_thread_id
+        .filter(|id| status.needs_you_count > 0 && valid_thread_id(id));
+    Some(status)
+}
+
+#[cfg(target_os = "linux")]
 fn read_owner_token(path: &Path) -> Option<[u8; 32]> {
     read_regular_file(path, 32, |info| {
         info.uid() == unsafe { libc::geteuid() }
@@ -924,12 +1058,7 @@ require('node:https').get(process.argv[1], { agent: false, rejectUnauthorized: t
     }
 
     #[cfg(target_os = "linux")]
-    fn socket_launch(
-        &self,
-        runtime: &LocalRuntime,
-        supplied: Option<&Url>,
-        read_token: impl FnOnce(&Path) -> Option<[u8; 32]>,
-    ) -> Option<Url> {
+    fn verified_control_stream(&self, runtime: &LocalRuntime) -> Option<UnixStream> {
         let LocalRuntime { state_dir, record } = runtime;
         record.owner_id.as_deref().filter(|id| !id.is_empty())?;
         let socket = record.control_socket_path.as_ref()?;
@@ -954,9 +1083,38 @@ require('node:https').get(process.argv[1], { agent: false, rejectUnauthorized: t
             return None;
         }
         let stream = UnixStream::connect(socket).ok()?;
-        if !hobotnica_focus_peer::matches_socket_peer(&stream, record.pid, uid) {
+        hobotnica_focus_peer::matches_socket_peer(&stream, record.pid, uid).then_some(stream)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn presence_status(&self, env: &EnvSnapshot) -> Option<PresenceStatus> {
+        let runtime_dir = env
+            .runtime_dir
+            .as_deref()
+            .filter(|path| path.is_absolute())?;
+        let directory = runtime_dir.join("hobotnica");
+        let uid = unsafe { libc::geteuid() };
+        if !is_private_directory(runtime_dir, uid) || !is_private_directory(&directory, uid) {
             return None;
         }
+        reject_stock_t3_path("presence directory", &directory, &self.stock_homes).ok()?;
+        let runtime = self.server_runtime()?;
+        let state_dir = fs::canonicalize(&runtime.state_dir).ok()?;
+        let instance_id = presence_instance_id(&state_dir)?;
+        let status = read_presence_status(&directory, &instance_id, uid)?;
+        self.verified_control_stream(&runtime)?;
+        Some(status)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn socket_launch(
+        &self,
+        runtime: &LocalRuntime,
+        supplied: Option<&Url>,
+        read_token: impl FnOnce(&Path) -> Option<[u8; 32]>,
+    ) -> Option<Url> {
+        let stream = self.verified_control_stream(runtime)?;
+        let LocalRuntime { state_dir, record } = runtime;
         // In dev the recorded Vite origin is the browser entry point.
         let advertised = Url::parse(record.dev_url.as_deref().unwrap_or(&record.origin)).ok()?;
         let mut target = url_origin_root(&advertised);
@@ -1082,16 +1240,8 @@ mod tests {
     fn base_env(home: &Path) -> EnvSnapshot {
         EnvSnapshot {
             home: Some(home.as_os_str().to_owned()),
-            hobotnica_home: None,
-            webview_data_dir: None,
-            hobotnica_url: None,
-            hobotnica_host: None,
-            hobotnica_port: None,
-            hobotnica_node_bin: None,
             no_mint: Some("1".to_string()),
-            devtools: None,
-            allow_non_loopback: None,
-            webview_hw_accel: None,
+            ..EnvSnapshot::default()
         }
     }
 
@@ -1463,6 +1613,116 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_reads_the_verified_instances_private_presence_file() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::net::UnixListener;
+
+        assert_eq!(
+            presence_instance_id(Path::new("/home/example/hobotnica/userdata")).as_deref(),
+            Some("c490c8698d7cb7bbda6a7a3e"),
+        );
+        let (home, mut env, config, state) = socket_fixture("presence");
+        let runtime = home.join("runtime");
+        let directory = runtime.join("hobotnica");
+        fs::create_dir_all(&directory).unwrap();
+        for dir in [&runtime, &directory] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        env.runtime_dir = Some(runtime.clone());
+        let socket = state.join("local-control.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        write_runtime(
+            &state,
+            &socket,
+            std::process::id(),
+            13873,
+            Some("http://localhost:5833"),
+        );
+        let id = presence_instance_id(&state).unwrap();
+        let path = directory.join(format!("status-{id}.json"));
+        let status_json = |instance_id: &str| {
+            serde_json::json!({
+                "version": 1, "instanceId": instance_id, "needsYouCount": 2,
+                "needsYouThreadId": "thread:delegated-task:command%3Amcp%3Aabc"
+            })
+            .to_string()
+        };
+        let other = directory.join("other.json");
+        write_profile_file(&directory, "other.json", status_json(&id).as_bytes());
+        symlink(&other, directory.join("status.json")).unwrap();
+        assert!(config.presence_status(&env).is_none());
+        symlink(&other, &path).unwrap();
+        assert!(config.presence_status(&env).is_none());
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&other, &path).unwrap();
+        assert!(config.presence_status(&env).is_none());
+        fs::remove_file(&path).unwrap();
+        let fifo = CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(config.presence_status(&env).is_none());
+        fs::remove_file(&path).unwrap();
+
+        write_profile_file(
+            &directory,
+            path.file_name().unwrap().to_str().unwrap(),
+            status_json("other-instance").as_bytes(),
+        );
+        assert!(config.presence_status(&env).is_none());
+        fs::write(&path, status_json(&id)).unwrap();
+        let uid = unsafe { libc::geteuid() };
+        assert!(read_presence_status(&directory, &id, uid.wrapping_add(1)).is_none());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(config.presence_status(&env).is_none());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(config.presence_status(&env).is_none());
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let status = config.presence_status(&env).unwrap();
+        assert_eq!(status.needs_you_count, 2);
+        assert_eq!(
+            status.needs_you_thread_id.as_deref(),
+            Some("thread:delegated-task:command%3Amcp%3Aabc"),
+        );
+        fs::write(&path, " ".repeat(64 * 1024 + 1)).unwrap();
+        assert!(config.presence_status(&env).is_none());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn persists_window_state_and_clamps_to_logical_monitor_size() {
+        let dir = temp_test_dir("geometry");
+        assert_eq!(WindowState::load(&dir), WindowState::default());
+        let mut state = WindowState {
+            width: 3000,
+            height: 200,
+            maximized: true,
+            ..WindowState::default()
+        };
+        state.clamp_to_monitor(1280, 800);
+        assert_eq!((state.width, state.height), (1280, MIN_WINDOW_HEIGHT));
+        state.save(&dir);
+        assert_eq!(WindowState::load(&dir), state);
+        let path = dir.join(WINDOW_STATE_FILE);
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
+            serde_json::json!({ "version": 1, "width": 1280, "height": 420, "maximized": true }),
+        );
+        fs::write(
+            &path,
+            r#"{"version":2,"width":900,"height":800,"maximized":true}"#,
+        )
+        .unwrap();
+        assert_eq!(WindowState::load(&dir), WindowState::default());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(target_os = "linux")]
