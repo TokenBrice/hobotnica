@@ -391,7 +391,9 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
 
     const configured = Object.hasOwn(settings.quotaFailoverChains, source.instanceId)
       ? settings.quotaFailoverChains[source.instanceId]
-      : undefined;
+      : settings.quotaFailoverChain.length > 0
+        ? settings.quotaFailoverChain
+        : undefined;
     const legacy =
       purpose === "implicit-launch" && configured === undefined
         ? settings.fallbackModelSelection
@@ -439,10 +441,15 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
       for (const instanceId of members) {
         const provider = byInstance.get(instanceId);
         const bucket = buckets.get(instanceId);
+        const sameInstanceOtherModel =
+          provider !== undefined &&
+          instanceId === source.instanceId &&
+          (advertisedModel(provider, model)?.slug ?? model) !== sourceModel &&
+          (provider.usageLimits?.windows.some((window) => window.modelIds !== undefined) ?? false);
         if (
           provider === undefined ||
           bucket === undefined ||
-          seen.has(bucket) ||
+          (seen.has(bucket) && !sameInstanceOtherModel) ||
           (settings.quotaFailoverMode === "same-driver" && provider.driver !== source.driver)
         )
           continue;
@@ -459,15 +466,22 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
           resolved === undefined ||
           input.visitedSelections?.some((previous) =>
             modelSelectionsEqual(previous, resolved.selection),
+          ) ||
+          candidates.some((existing) =>
+            modelSelectionsEqual(existing.selection, resolved.selection),
           )
         )
           continue;
         const { selection, quota } = resolved;
-        if (quota === "exhausted" || (quota === "unknown" && purpose !== "manual")) continue;
+        if (
+          quota === "exhausted" ||
+          (quota === "unknown" && (purpose !== "manual" || sameInstanceOtherModel))
+        )
+          continue;
         if (input.runtimeModeAvailable && !(yield* input.runtimeModeAvailable(instanceId)))
           continue;
         candidates.push({ selection, bucket, sourceBucket, quota });
-        seen.add(bucket);
+        if (!sameInstanceOtherModel) seen.add(bucket);
       }
     }
     return candidates;

@@ -1,8 +1,5 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The broker fixture returns the raw HMAC used by the Rust peer.
-import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- NodeHttpServer accepts the native server factory for this TCP fixture.
 import * as NodeHttp from "node:http";
-import * as NodeNet from "node:net";
 
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -15,7 +12,6 @@ import {
   ThreadId,
   type OrchestrationV2AppThread,
 } from "@hobotnica/contracts";
-import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -38,9 +34,6 @@ import { layerGitHobotnicaDraftRoute } from "../http.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import * as ClaudeVilleBridge from "./ClaudeVilleBridge.ts";
-import * as IntegrationFollow from "./IntegrationFollow.ts";
 import * as CockpitUiCommandHub from "./CockpitUiCommandHub.ts";
 import * as GitHobotnicaDraft from "./GitHobotnicaDraft.ts";
 
@@ -215,155 +208,6 @@ it.live(
         targetThreadId: null,
         candidateThreadIds,
       });
-
-      const stateHome = path.join(base, "xdg-state");
-      const gitState = path.join(stateHome, "githobotnica");
-      const descriptorPath = path.join(gitState, "browser-instance.json");
-      yield* fs.makeDirectory(gitState, { recursive: true, mode: 0o700 });
-      const followed: Array<unknown> = [];
-      const followContext = yield* Layer.build(
-        IntegrationFollow.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              ServerSettings.layerTest({
-                claudeVilleFollowThread: true,
-                gitHobotnicaFollowRepo: true,
-              }),
-              Layer.succeed(ProjectionStore.ProjectionStoreV2, projections),
-              Layer.succeed(ServerConfig.ServerConfig, config),
-              Layer.succeed(
-                ProjectService.ProjectService,
-                Context.get(context, ProjectService.ProjectService),
-              ),
-              Layer.mock(ClaudeVilleBridge.ClaudeVilleBridge)({
-                baseUrl: ClaudeVilleBridge.DEFAULT_CLAUDEVILLE_BASE_URL,
-                tokenPath,
-                instanceId: "test-instance",
-                bootId: "test-boot",
-                mode: "dev",
-                focus: (input) =>
-                  Effect.sync(() => {
-                    followed.push(input);
-                    return { ok: true, status: "focused" as const };
-                  }),
-              }),
-              Layer.succeed(HostProcess.Platform, "linux"),
-            ),
-          ),
-        ),
-      );
-      const follow = Context.get(followContext, IntegrationFollow.IntegrationFollow);
-      const runFollow = (thread: string) =>
-        follow
-          .followThread(ThreadId.make(thread))
-          .pipe(Effect.provideService(HostProcess.Environment, { XDG_STATE_HOME: stateHome }));
-      expect(yield* runFollow("fenced")).toEqual({
-        claudeVille: "rejected",
-        gitHobotnica: "rejected",
-      });
-      expect(yield* runFollow("wanted")).toEqual({
-        claudeVille: "focused",
-        gitHobotnica: "unreachable",
-      });
-      expect(followed).toEqual([{ threadId: "wanted", mode: "follow" }]);
-
-      const messages: Array<string> = [];
-      const challenges: Buffer[] = [];
-      const brokerToken = "1234567890abcdef1234567890abcdef";
-      let proofKey = brokerToken;
-      let ack = "ok\n";
-      const listener = yield* Effect.acquireRelease(
-        Effect.promise(
-          () =>
-            new Promise<NodeNet.Server>((resolve) => {
-              const peer = NodeNet.createServer((socket) => {
-                let challenge = Buffer.alloc(0);
-                let message = "";
-                socket.on("data", (chunk: Buffer) => {
-                  if (challenge.length < 16) {
-                    challenge = Buffer.concat([challenge, chunk]);
-                    if (challenge.length < 16) return;
-                    challenges.push(challenge);
-                    const proof = NodeCrypto.createHmac("sha256", proofKey)
-                      .update("browser-instance-server-v2")
-                      .update(challenge)
-                      .digest();
-                    socket.write(proof.subarray(0, 11));
-                    socket.write(proof.subarray(11));
-                    return;
-                  }
-                  message += chunk.toString();
-                  if (message.endsWith("\n")) {
-                    messages.push(message);
-                    socket.write(ack.slice(0, 1));
-                    socket.end(ack.slice(1));
-                  }
-                });
-              });
-              peer.listen(0, "127.0.0.1", () => resolve(peer));
-            }),
-        ),
-        (peer) => Effect.promise(() => new Promise<void>((resolve) => peer.close(() => resolve()))),
-      );
-      const address = listener.address();
-      if (address === null || typeof address === "string")
-        throw new Error("Missing broker address");
-      const descriptor = {
-        version: 2,
-        port: address.port,
-        token: brokerToken,
-        pid: 123,
-        product: "githobotnica",
-      };
-
-      yield* fs.writeFileString(descriptorPath, JSON.stringify(descriptor));
-      expect((yield* runFollow("wanted")).gitHobotnica).toBe("unreachable");
-      expect(challenges).toHaveLength(0);
-      const capableDescriptor = JSON.stringify({
-        ...descriptor,
-        capabilities: ["handoff_v1", "no_focus"],
-      });
-      const descriptorTarget = path.join(base, "descriptor-target");
-      yield* fs.writeFileString(descriptorTarget, capableDescriptor);
-      yield* fs.remove(descriptorPath);
-      yield* fs.symlink(descriptorTarget, descriptorPath);
-      expect((yield* runFollow("wanted")).gitHobotnica).toBe("unreachable");
-      expect(challenges).toHaveLength(0);
-      yield* fs.remove(descriptorPath);
-      yield* fs.writeFileString(descriptorPath, capableDescriptor, { mode: 0o600 });
-
-      expect(yield* runFollow("wanted")).toEqual({
-        claudeVille: "focused",
-        gitHobotnica: "followed",
-      });
-      expect((yield* runFollow("second")).gitHobotnica).toBe("followed");
-      const requestPrefix = {
-        version: 2,
-        token: brokerToken,
-        product: "githobotnica",
-        path: { encoding: "unix_bytes", value: [...Buffer.from(worktree)] },
-        target: "existing_window",
-      };
-      const requestSuffix = { hobotnica_state_dir: config.stateDir, no_focus: true };
-      expect(messages).toEqual([
-        JSON.stringify({
-          ...requestPrefix,
-          branch: "main",
-          thread_id: "wanted",
-          ...requestSuffix,
-        }) + "\n",
-        JSON.stringify({ ...requestPrefix, thread_id: "second", ...requestSuffix }) + "\n",
-      ]);
-      expect(challenges.map((challenge) => challenge.length)).toEqual([16, 16]);
-
-      proofKey = "wrong-key";
-      expect((yield* runFollow("wanted")).gitHobotnica).toBe("rejected");
-      expect(messages).toHaveLength(2);
-      proofKey = brokerToken;
-      ack = "rejected\n";
-      expect((yield* runFollow("wanted")).gitHobotnica).toBe("rejected");
-      yield* Effect.promise(() => new Promise<void>((resolve) => listener.close(() => resolve())));
-      expect((yield* runFollow("wanted")).gitHobotnica).toBe("unreachable");
 
       yield* fs.chmod(tokenPath, 0o644);
       expect((yield* request(payload)).status).toBe(401);

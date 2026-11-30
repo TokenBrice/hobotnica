@@ -4475,6 +4475,7 @@ export interface WireTeamRoster {
 }
 
 type WireQuotaFailoverMode = "manual" | "same-driver" | "cross-provider";
+type WireQuotaFailoverChain = ReadonlyArray<WireModelSelection>;
 type WireQuotaFailoverChains = Readonly<
   Record<
     string,
@@ -4515,6 +4516,7 @@ export interface WireServerSettings {
   readonly defaultModelSelection: WireModelSelection | null;
   readonly fallbackModelSelection: WireModelSelection | null;
   readonly quotaFailoverMode: WireQuotaFailoverMode;
+  readonly quotaFailoverChain?: WireQuotaFailoverChain;
   readonly quotaFailoverChains: WireQuotaFailoverChains;
   readonly quotaAccountPools: WireQuotaAccountPools;
   readonly defaultRuntimeMode: WireRuntimeMode;
@@ -4530,8 +4532,6 @@ export interface WireServerSettings {
   readonly snoozeLimitedThreads: boolean;
   readonly waylandPresence?: boolean;
   readonly themePreference?: "obsidian" | "caelestia";
-  readonly claudeVilleFollowThread?: boolean;
-  readonly gitHobotnicaFollowRepo?: boolean;
   readonly autoResumeLimitedThreads: boolean;
   readonly snoozePresets: ReadonlyArray<WireSnoozePresetSetting>;
   readonly hiddenThreadTags: ReadonlyArray<string>;
@@ -4646,6 +4646,7 @@ export interface WireClientServerSettingsPatch {
   readonly defaultInteractionMode?: WireProviderInteractionMode;
   readonly fallbackModelSelection?: WireModelSelection | null;
   readonly quotaFailoverMode?: WireQuotaFailoverMode;
+  readonly quotaFailoverChain?: WireQuotaFailoverChain;
   readonly quotaFailoverChains?: WireQuotaFailoverChains;
   readonly quotaAccountPools?: WireQuotaAccountPools;
   readonly projectSettingsOverrides?: Readonly<
@@ -4667,8 +4668,6 @@ export interface WireClientServerSettingsPatch {
   readonly sidebarAutoSettleOnMerge?: boolean;
   readonly waylandPresence?: boolean;
   readonly themePreference?: "obsidian" | "caelestia";
-  readonly claudeVilleFollowThread?: boolean;
-  readonly gitHobotnicaFollowRepo?: boolean;
   readonly autoResumeLimitedThreads?: boolean;
   readonly snoozeLimitedThreads?: boolean;
   readonly snoozePresets?: ReadonlyArray<WireSnoozePresetSetting>;
@@ -5402,11 +5401,6 @@ export interface WireCockpitUiInsertDraftCommand {
 // The pre-Phase 5 Cockpit focus decoder consumes WireCockpitUiCommand directly.
 export type WireCockpitUiCommandEvent = WireCockpitUiCommand | WireCockpitUiInsertDraftCommand;
 
-export interface WireIntegrationsFollowThreadResult {
-  readonly claudeVille: "disabled" | "focused" | "unreachable" | "rejected";
-  readonly gitHobotnica: "disabled" | "followed" | "unreachable" | "rejected";
-}
-
 export interface WireCockpitSubscribeUiCommandsInput {
   readonly windowId?: string;
   readonly visible?: boolean;
@@ -5800,11 +5794,6 @@ export interface WireWsUnaryRpcMap {
   readonly "claudeville.focus": {
     readonly payload: WireClaudeVilleFocusInput;
     readonly response: WireClaudeVilleFocusResult;
-    readonly stream: false;
-  };
-  readonly "integrations.followThread": {
-    readonly payload: { readonly threadId: string };
-    readonly response: WireIntegrationsFollowThreadResult;
     readonly stream: false;
   };
 }

@@ -1391,8 +1391,13 @@ const QuotaFailoverModel = {
   model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
   options: Schema.optionalKey(Schema.Array(ProviderOptionSelection).check(Schema.isMaxLength(32))),
 };
+const QuotaFailoverChainEntry = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  ...QuotaFailoverModel,
+});
+const QuotaFailoverChain = Schema.Array(QuotaFailoverChainEntry).check(Schema.isMaxLength(3));
 const QuotaFailoverCandidate = Schema.Union([
-  Schema.Struct({ instanceId: ProviderInstanceId, ...QuotaFailoverModel }),
+  QuotaFailoverChainEntry,
   Schema.Struct({ poolId: QuotaAccountPoolId, ...QuotaFailoverModel }),
 ]);
 const QuotaFailoverChains = Schema.Record(
@@ -1407,8 +1412,6 @@ const QuotaAccountPools = Schema.Record(
 export const ServerSettings = Schema.Struct({
   waylandPresence: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   themePreference: ThemePreference.pipe(Schema.withDecodingDefault(Effect.succeed("obsidian"))),
-  claudeVilleFollowThread: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  gitHobotnicaFollowRepo: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   teamRosters: Schema.Array(TeamRoster).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1469,6 +1472,7 @@ export const ServerSettings = Schema.Struct({
   quotaFailoverMode: QuotaFailoverMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("manual" as const)),
   ),
+  quotaFailoverChain: QuotaFailoverChain.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   quotaFailoverChains: QuotaFailoverChains.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   quotaAccountPools: QuotaAccountPools.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   defaultRuntimeMode: RuntimeMode.pipe(
@@ -1865,8 +1869,6 @@ const ModelSelectionPatch = Schema.Struct({
 export const ServerSettingsPatch = Schema.Struct({
   waylandPresence: Schema.optionalKey(Schema.Boolean),
   themePreference: Schema.optionalKey(ThemePreference),
-  claudeVilleFollowThread: Schema.optionalKey(Schema.Boolean),
-  gitHobotnicaFollowRepo: Schema.optionalKey(Schema.Boolean),
   teamRosters: Schema.optionalKey(Schema.Array(TeamRoster)),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
@@ -1942,6 +1944,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultInteractionMode: Schema.optionalKey(ProviderInteractionMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   quotaFailoverMode: Schema.optionalKey(QuotaFailoverMode),
+  quotaFailoverChain: Schema.optionalKey(QuotaFailoverChain),
   quotaFailoverChains: Schema.optionalKey(QuotaFailoverChains),
   quotaAccountPools: Schema.optionalKey(QuotaAccountPools),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */

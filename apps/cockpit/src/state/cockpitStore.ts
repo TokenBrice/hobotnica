@@ -789,7 +789,6 @@ function errorMessageOf(error: unknown): string {
 
 const TERMINAL_OUTPUT_TAIL_CHARS = 64 * 1024;
 const DRAFT_PERSIST_DEBOUNCE_MS = 250;
-const FOLLOW_THREAD_DEBOUNCE_MS = 250;
 const HIGHLIGHT_WAVE_AUTO_CLEAR_MS = 2_200;
 const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
   text: "",
@@ -1253,37 +1252,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       const notes = get().boardOperatorNotesByKey;
       if (!dirty && !(forceIfNonEmpty && Object.keys(notes).length > 0)) return;
       writePersistedBoardOperatorNotes(notes, storage);
-    };
-
-    let followThreadTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const clearFollowThreadTimer = () => {
-      if (followThreadTimer !== null) {
-        clearTimeout(followThreadTimer);
-        followThreadTimer = null;
-      }
-    };
-
-    const scheduleFollowThread = (threadId: string | null) => {
-      clearFollowThreadTimer();
-      if (threadId === null) return;
-      const settingsNow = get().settings;
-      if (!settingsNow?.claudeVilleFollowThread && !settingsNow?.gitHobotnicaFollowRepo) {
-        return;
-      }
-      const scheduledEpoch = storeEpoch;
-      followThreadTimer = setTimeout(() => {
-        followThreadTimer = null;
-        if (scheduledEpoch !== storeEpoch) return;
-        const latestSettings = get().settings;
-        if (!latestSettings?.claudeVilleFollowThread && !latestSettings?.gitHobotnicaFollowRepo) {
-          return;
-        }
-        if (get().activeThreadId !== threadId) return;
-        const client = rpcClient;
-        if (client === null || client.connectionState !== "connected") return;
-        void client.callUnary("integrations.followThread", { threadId }).catch(() => undefined);
-      }, FOLLOW_THREAD_DEBOUNCE_MS);
     };
 
     const schedulePersistedDraftsWrite = (threadId: string) => {
@@ -2525,13 +2493,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
     function selectThreadInternal(
       threadId: string | null,
-      suppressFollow: boolean,
       snapshot?: WireOrchestrationV2ThreadBoundedSnapshot,
     ): void {
       const { activeThreadId: previousThreadId, activeThread } = get();
-      if (suppressFollow) {
-        clearFollowThreadTimer();
-      }
       if (
         previousThreadId === threadId &&
         threadStream.active &&
@@ -2598,9 +2562,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         };
       });
       writePersistedNavigation({ activeThreadId: threadId }, storage);
-      if (!suppressFollow && switchingRootThread) {
-        scheduleFollowThread(threadId);
-      }
       if (threadId !== null && rpcClient !== null && rpcClient.connectionState === "connected") {
         subscribeToActiveThread(threadId, snapshot !== undefined);
         const shellThread = get().shell.threadsById[threadId];
@@ -2719,7 +2680,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       ) {
         captureAttentionReturnPoint();
       }
-      selectThreadInternal(destination, true, destination === link.threadId ? snapshot : undefined);
+      selectThreadInternal(destination, destination === link.threadId ? snapshot : undefined);
       set({ attentionInboxOpen: false });
       if (attention) get().requestFocusNeedsYou(attention.focus);
       else focusRootThreadView();
@@ -2746,8 +2707,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         return;
       }
       set({ lastUiCommand: command });
-      // Incoming focus commands must never trigger outbound integrations.followThread echo loops.
-      selectThreadInternal(command.threadId, true);
+      selectThreadInternal(command.threadId);
       const isRootFocus =
         command.childThreadId === null &&
         (command.subagentId === null || command.subagentId === command.threadId);
@@ -3076,7 +3036,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         nativeWorkRequestId += 1;
         pendingFocus = null;
         clearHighlightWaveTimer();
-        clearFollowThreadTimer();
         syncServerTheme(null, { storage });
         threadCursors.clear();
         shellCursor = null;
@@ -3160,7 +3119,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       selectThread: (threadId) => {
-        selectThreadInternal(threadId, false);
+        selectThreadInternal(threadId);
       },
 
       loadOlderHistory: async () => {
@@ -4055,7 +4014,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       jumpToAttention: (threadId, target) => {
         const state = get();
         captureAttentionReturnPoint();
-        if (threadId !== state.activeThreadId) selectThreadInternal(threadId, false);
+        if (threadId !== state.activeThreadId) selectThreadInternal(threadId);
         set({ attentionInboxOpen: false, attentionScrollRestores: {} });
         get().requestFocusNeedsYou(target);
       },
@@ -4073,7 +4032,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           return;
         }
         get().clearFocusNeedsYou();
-        if (state.activeThreadId !== threadId) selectThreadInternal(threadId, false);
+        if (state.activeThreadId !== threadId) selectThreadInternal(threadId);
         let inspectorTarget: InspectedChildTarget | null = null;
         if (inspector) {
           const { owningThreadId, childThreadId, subagentId } = inspector.target;
@@ -5168,7 +5127,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         nativeWorkRequestId += 1;
         pendingFocus = null;
         clearHighlightWaveTimer();
-        clearFollowThreadTimer();
         clearRootThemeTokens();
         threadCursors.clear();
         shellCursor = null;

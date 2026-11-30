@@ -116,7 +116,7 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
   const success = paletteColor("success", "#4cc98f");
   const onSuccess = paletteColor("onSuccess", canvas);
   const onTertiary = paletteColor("onTertiary", canvas);
-  const info = paletteColor("info", "#82bdfa");
+  const info = paletteColor("info", "#9bcaff");
   const onInfo = paletteColor("onInfo", canvas);
   const stop = "#c53036";
   const stopHover = "#d9353b"; // The solid stop badge uses brightness(1.1) on hover.
@@ -127,7 +127,8 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
   const railHover = mix(ink, rail, 0.048);
   const railActive = mix(ink, rail, 0.085);
 
-  const baseSurfaces = [rail, canvas, panel, popover, elevated, kbd, railHover, railActive];
+  const containerSurfaces = [rail, canvas, panel, popover, elevated, railHover, railActive];
+  const baseSurfaces = [...containerSurfaces, kbd];
   const statusTints = [
     [info, 0.13],
     [success, 0.13],
@@ -139,7 +140,7 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
     [tertiary, 0.2],
     [danger, 0.2],
   ] as const;
-  const overlaySurfaces = baseSurfaces.flatMap((surface) => [
+  const overlaySurfaces = containerSurfaces.flatMap((surface) => [
     mix(ink, surface, 0.085),
     mix(success, surface, 0.1),
     mix(danger, surface, 0.1),
@@ -150,7 +151,7 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
       [ink, surface],
       [muted, surface],
     ]),
-    ...baseSurfaces.flatMap((surface) => [
+    ...containerSurfaces.flatMap((surface) => [
       ...[primary, secondary, tertiary, danger, success, info].flatMap((color) => [
         [color, surface],
         [color, mix(ink, surface, 0.085)],

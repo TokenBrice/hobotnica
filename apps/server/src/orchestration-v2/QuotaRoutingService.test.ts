@@ -479,3 +479,29 @@ it.effect(
       );
     }),
 );
+
+it.effect(
+  "uses the global 3-layer failover chain in order when no per-instance override exists",
+  () =>
+    Effect.gen(function* () {
+      const first = { instanceId: personal, model: "model" };
+      const second = { instanceId: claude, model: "model" };
+      const globalSettings: ServerSettings = {
+        ...settings,
+        quotaFailoverMode: "cross-provider",
+        quotaFailoverChain: [sourceSelection, first, second],
+      };
+      const providers = [provider(codex, 100), provider(personal, 10), provider(claude, 20)];
+      assert.deepEqual(
+        (yield* select({ providers, settings: globalSettings })).map(({ selection }) => selection),
+        [first, second],
+      );
+      assert.deepEqual(
+        (yield* select({
+          providers: [provider(codex, 100), provider(personal, 100), provider(claude, 20)],
+          settings: globalSettings,
+        })).map(({ selection }) => selection),
+        [second],
+      );
+    }),
+);

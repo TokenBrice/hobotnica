@@ -186,16 +186,3 @@ GitHobotnica receives the selected worktree and any branch, pull request, or thr
 context. To send a draft back, use the dedicated bearer token the server creates at
 `$HOBOTNICA_STATE_DIR/secrets/githobotnica-bridge-token` (mode `0600`). Keep a
 Cockpit window connected to receive the draft.
-
-**GitHobotnica follow repository** is Linux-only and contacts the already
-running GitHobotnica instance. The broker publishes its port, token, and
-capabilities in `${XDG_STATE_HOME:-$HOME/.local/state}/githobotnica/browser-instance.json`.
-If set, `GITCOMET_BROWSER_INSTANCE_FILE` overrides the path, and
-`GITCOMET_PROFILE_ROOT` sets the state directory to
-`$GITCOMET_PROFILE_ROOT/state/githobotnica`.
-
-Hobotnica requires protocol v2 and the `no_focus` capability. It verifies the
-broker on `127.0.0.1` with an HMAC-SHA256 challenge before sending the checkout,
-optional branch, thread ID, and originating Hobotnica state directory. The request
-uses `no_focus: true` and targets the existing window. An unavailable broker or
-an older version without `no_focus` leaves the desktop as it is.

@@ -125,6 +125,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       });
       assert.deepInclude(fromLegacy, {
         quotaFailoverMode: "manual",
+        quotaFailoverChain: [],
         quotaFailoverChains: {},
         quotaAccountPools: {},
         fallbackModelSelection: fallback,
@@ -166,7 +167,37 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.flip);
       assert.equal(tooLong._tag, "SchemaError");
 
-      const cleared = yield* settings.updateSettings({ quotaFailoverChains: { [codex]: [] } });
+      const globalTooLong = yield* decodeServerSettingsPatch({
+        quotaFailoverChain: [
+          { instanceId: codex, model: "m1" },
+          { instanceId: personal, model: "m2" },
+          { instanceId: claude, model: "m3" },
+          { instanceId: claude, model: "m4" },
+        ],
+      }).pipe(Effect.flip);
+      assert.equal(globalTooLong._tag, "SchemaError");
+
+      const globalChain = [
+        { instanceId: personal, model: "codex-model" },
+        { instanceId: claude, model: "claude-model" },
+      ];
+      const savedGlobal = yield* settings.updateSettings({ quotaFailoverChain: globalChain });
+      assert.deepEqual(savedGlobal.quotaFailoverChain, globalChain);
+      const duplicateGlobal = yield* settings
+        .updateSettings({
+          quotaFailoverChain: [
+            { instanceId: claude, model: "claude-model" },
+            { instanceId: claude, model: "claude-model" },
+          ],
+        })
+        .pipe(Effect.flip);
+      assert.equal(duplicateGlobal.operation, "validate-quota-failover");
+
+      const cleared = yield* settings.updateSettings({
+        quotaFailoverChain: [],
+        quotaFailoverChains: { [codex]: [] },
+      });
+      assert.deepEqual(cleared.quotaFailoverChain, []);
       assert.deepEqual(cleared.quotaFailoverChains[codex], []);
       assert.deepEqual(cleared.fallbackModelSelection, fallback);
     }).pipe(Effect.provide(layerServerSettings())),

@@ -53,6 +53,7 @@ import {
   type CanonicalProviderKey,
 } from "../state/providerOptions.ts";
 import { deriveSettingsPath } from "../state/settingsPath.ts";
+import { reasoningDescriptorFor } from "../state/teamRosters.ts";
 import { readViewportWidth } from "../state/workspaceLayout.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
@@ -979,6 +980,8 @@ interface ProvidersTabProps {
   readonly onActionError: (message: string | null) => void;
 }
 
+const MAX_FAILOVER_CHAIN_LAYERS = 3;
+
 function QuotasAndFailover({
   settings,
   providers,
@@ -994,8 +997,6 @@ function QuotasAndFailover({
     WireWsUnaryRpcMap["orchestration.getQuotaPools"]["response"] | null
   >(null);
   const [poolError, setPoolError] = useState(false);
-  const [chainDraft, setChainDraft] = useState<string | null>(null);
-  const [poolDraft, setPoolDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- refreshes server aggregates when provider quota snapshots change
@@ -1033,24 +1034,24 @@ function QuotasAndFailover({
     }
   };
 
-  const saveRouting = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    try {
-      const patch = {
-        ...(chainDraft === null ? {} : { quotaFailoverChains: JSON.parse(chainDraft) }),
-        ...(poolDraft === null ? {} : { quotaAccountPools: JSON.parse(poolDraft) }),
-      };
-      if (await save(patch)) {
-        setChainDraft(null);
-        setPoolDraft(null);
-      }
-    } catch {
-      onActionError("Enter valid JSON for failover chains and account pools.");
+  const chain = settings.quotaFailoverChain ?? [];
+
+  const updateChainSlot = (index: number, nextEntry: WireModelSelection | null) => {
+    const nextChain = [...chain];
+    if (nextEntry === null) {
+      nextChain.splice(index, 1);
+    } else if (index < nextChain.length) {
+      nextChain[index] = nextEntry;
+    } else {
+      nextChain.push(nextEntry);
     }
+    void save({ quotaFailoverChain: nextChain });
   };
 
   const inputClass =
-    "w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1.5 text-[var(--ink-primary)]";
+    "w-full min-w-0 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1.5 text-xs text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50";
+  const labelTextClass = "text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]";
+
   return (
     <section className="space-y-3">
       <h3 className="font-semibold text-[var(--ink-primary)]">Quotas &amp; Failover</h3>
@@ -1088,46 +1089,156 @@ function QuotasAndFailover({
           <option value="cross-provider">Across eligible providers</option>
         </select>
       </label>
-      <form className="space-y-2" onSubmit={(event) => void saveRouting(event)}>
-        <label className="block space-y-1">
-          <span>Ordered failover chains</span>
-          <textarea
-            className={`${inputClass} overflow-x-hidden font-mono`}
-            rows={4}
-            spellCheck={false}
-            disabled={saving}
-            aria-describedby="quota-chain-hint"
-            value={chainDraft ?? JSON.stringify(settings.quotaFailoverChains, null, 2)}
-            onChange={(event) => setChainDraft(event.currentTarget.value)}
-          />
-        </label>
-        <p className="text-2xs text-[var(--ink-muted)]" id="quota-chain-hint">
-          Map each source instance ID to a JSON array of targets in priority order. Each target
-          takes a model and either an instanceId or a poolId.
-        </p>
-        <label className="block space-y-1">
-          <span>Routable account pools</span>
-          <textarea
-            className={`${inputClass} overflow-x-hidden font-mono`}
-            rows={3}
-            spellCheck={false}
-            disabled={saving}
-            aria-describedby="quota-pool-hint"
-            value={poolDraft ?? JSON.stringify(settings.quotaAccountPools, null, 2)}
-            onChange={(event) => setPoolDraft(event.currentTarget.value)}
-          />
-        </label>
-        <p className="text-2xs text-[var(--ink-muted)]" id="quota-pool-hint">
-          Map each pool ID to a JSON array of provider instance IDs from one driver.
-        </p>
-        <button
-          type="submit"
-          className="cursor-pointer rounded-full bg-[var(--surface-chip)] px-2 py-0.5 font-medium disabled:cursor-not-allowed disabled:opacity-50"
-          disabled={saving || (poolDraft === null && chainDraft === null)}
-        >
-          Save routing
-        </button>
-      </form>
+      <div className="space-y-2">
+        <div className="space-y-0.5">
+          <h4 className="font-medium text-[var(--ink-primary)]">Failover chain</h4>
+          <p className="text-2xs text-[var(--ink-muted)]">
+            When the current model hits a quota limit, try these models in order (up to{" "}
+            {MAX_FAILOVER_CHAIN_LAYERS} layers).
+          </p>
+        </div>
+        <div className="space-y-2">
+          {Array.from({ length: MAX_FAILOVER_CHAIN_LAYERS }, (_, index) => {
+            const entry = chain[index] ?? null;
+            const slotDisabled = saving || index > chain.length;
+            const provider = entry
+              ? (providers.find((candidate) => candidate.instanceId === entry.instanceId) ?? null)
+              : null;
+            const providerMissing = entry !== null && provider === null;
+            const modelMissing =
+              entry !== null &&
+              provider !== null &&
+              !provider.models.some((candidate) => candidate.slug === entry.model);
+            const descriptor =
+              entry !== null ? reasoningDescriptorFor(provider, entry.model) : null;
+            const effort =
+              descriptor && entry
+                ? entry.options?.find((option) => option.id === descriptor.id)?.value
+                : undefined;
+            const effortLabel = descriptor?.label ?? "Effort";
+
+            return (
+              <div
+                key={index}
+                data-failover-layer={index + 1}
+                className="space-y-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3"
+              >
+                <div className="text-2xs font-medium text-[var(--ink-secondary)]">
+                  Fallback {index + 1}
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <label className="flex min-w-0 flex-col gap-1">
+                    <span className={labelTextClass}>Provider</span>
+                    <select
+                      aria-label={`Fallback ${index + 1} provider`}
+                      className={inputClass}
+                      value={entry?.instanceId ?? ""}
+                      disabled={slotDisabled}
+                      onChange={(event) => {
+                        const nextInstanceId = event.currentTarget.value;
+                        if (nextInstanceId === "") {
+                          updateChainSlot(index, null);
+                          return;
+                        }
+                        const nextProvider = providers.find(
+                          (candidate) => candidate.instanceId === nextInstanceId,
+                        );
+                        const defaultModel = nextProvider?.models[0]?.slug;
+                        if (defaultModel === undefined) return;
+                        updateChainSlot(index, {
+                          instanceId: nextInstanceId,
+                          model: defaultModel,
+                        });
+                      }}
+                    >
+                      <option value="">None</option>
+                      {providerMissing && entry !== null ? (
+                        <option value={entry.instanceId}>{entry.instanceId} (unavailable)</option>
+                      ) : null}
+                      {providers.map((candidate) => (
+                        <option
+                          key={candidate.instanceId}
+                          value={candidate.instanceId}
+                          disabled={candidate.models.length === 0}
+                        >
+                          {candidate.displayName ?? candidate.instanceId}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex min-w-0 flex-col gap-1">
+                    <span className={labelTextClass}>Model</span>
+                    <select
+                      aria-label={`Fallback ${index + 1} model`}
+                      className={inputClass}
+                      value={entry?.model ?? ""}
+                      disabled={saving || entry === null}
+                      onChange={(event) => {
+                        if (entry === null) return;
+                        const nextModel = event.currentTarget.value;
+                        if (nextModel === "") return;
+                        updateChainSlot(index, {
+                          instanceId: entry.instanceId,
+                          model: nextModel,
+                        });
+                      }}
+                    >
+                      {entry === null ? <option value="">Select provider</option> : null}
+                      {entry !== null && (providerMissing || modelMissing) ? (
+                        <option value={entry.model}>{entry.model} (unavailable)</option>
+                      ) : null}
+                      {(provider?.models ?? []).map((candidate) => (
+                        <option key={candidate.slug} value={candidate.slug}>
+                          {candidate.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex min-w-0 flex-col gap-1">
+                    <span className={labelTextClass}>{effortLabel}</span>
+                    <select
+                      aria-label={`Fallback ${index + 1} ${effortLabel}`}
+                      className={inputClass}
+                      value={typeof effort === "string" ? effort : ""}
+                      disabled={saving || entry === null || descriptor === null}
+                      onChange={(event) => {
+                        if (entry === null || descriptor === null) return;
+                        const others = (entry.options ?? []).filter(
+                          (option) => option.id !== descriptor.id,
+                        );
+                        const nextOptions =
+                          event.currentTarget.value === ""
+                            ? others
+                            : [...others, { id: descriptor.id, value: event.currentTarget.value }];
+                        updateChainSlot(
+                          index,
+                          nextOptions.length > 0
+                            ? {
+                                instanceId: entry.instanceId,
+                                model: entry.model,
+                                options: nextOptions,
+                              }
+                            : {
+                                instanceId: entry.instanceId,
+                                model: entry.model,
+                              },
+                        );
+                      }}
+                    >
+                      <option value="">Default</option>
+                      {(descriptor?.options ?? []).map((choice) => (
+                        <option key={choice.id} value={choice.id}>
+                          {choice.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
       <div className="space-y-2">
         <h4 className="font-medium text-[var(--ink-primary)]">Reporting accounts</h4>
         {poolError ? <p role="status">Could not load quota reports.</p> : null}
@@ -2433,8 +2544,6 @@ function IntegrationsSection({
   }, []);
 
   const waylandPresence = settings?.waylandPresence === true;
-  const claudeVilleFollowThread = settings?.claudeVilleFollowThread === true;
-  const gitHobotnicaFollowRepo = settings?.gitHobotnicaFollowRepo === true;
 
   const updateIntegrationSetting = async (
     fieldKey: string,
@@ -2558,32 +2667,6 @@ function IntegrationsSection({
           disabled={savingSwitch === "waylandPresence"}
           onToggle={(nextChecked) => {
             void updateIntegrationSetting("waylandPresence", { waylandPresence: nextChecked });
-          }}
-        />
-
-        <SettingsSwitchRow
-          id="settings-claudeville-follow-thread"
-          title="ClaudeVille follow active thread"
-          description="Passively sync ClaudeVille focus when you switch active threads in Cockpit."
-          checked={claudeVilleFollowThread}
-          disabled={savingSwitch === "claudeVilleFollowThread"}
-          onToggle={(nextChecked) => {
-            void updateIntegrationSetting("claudeVilleFollowThread", {
-              claudeVilleFollowThread: nextChecked,
-            });
-          }}
-        />
-
-        <SettingsSwitchRow
-          id="settings-githobotnica-follow-repo"
-          title="GitHobotnica follow active repo"
-          description="Passively follow the active thread worktree and branch in GitHobotnica when you switch threads."
-          checked={gitHobotnicaFollowRepo}
-          disabled={savingSwitch === "gitHobotnicaFollowRepo"}
-          onToggle={(nextChecked) => {
-            void updateIntegrationSetting("gitHobotnicaFollowRepo", {
-              gitHobotnicaFollowRepo: nextChecked,
-            });
           }}
         />
 

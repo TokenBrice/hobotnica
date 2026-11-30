@@ -69,6 +69,46 @@ it("falls back when the input badge text fails AA over its tint", () => {
   });
 });
 
+it("accepts standard Material 3 Caelestia dark schemes without an info role", () => {
+  expect(
+    mapCaelestiaScheme(
+      JSON.stringify({
+        name: "shadotheme",
+        mode: "dark",
+        colours: {
+          surface: "131317",
+          surfaceContainerLowest: "0e0e11",
+          surfaceContainerLow: "1b1b1f",
+          surfaceContainer: "1f1f23",
+          surfaceContainerHigh: "2a292e",
+          surfaceContainerHighest: "353438",
+          onSurface: "e5e1e7",
+          onSurfaceVariant: "c7c5d1",
+          outline: "918f9a",
+          primary: "bfc1ff",
+          onPrimary: "282b60",
+          secondary: "c5c4e0",
+          tertiary: "f4b2e2",
+          onTertiary: "4e1e45",
+          error: "ffb4ab",
+          onError: "690005",
+          success: "B5CCBA",
+          onSuccess: "213528",
+        },
+      }),
+    ),
+  ).toMatchObject({
+    active: "caelestia",
+    schemeName: "shadotheme",
+    tokens: {
+      "--surface-canvas": "#131317",
+      "--surface-kbd": "#353438",
+      "--accent-primary": "#bfc1ff",
+      "--status-working": "#9bcaff",
+    },
+  });
+});
+
 it.effect(
   "reloads replaced schemes and directories, validates files, and persists a private background",
   () =>

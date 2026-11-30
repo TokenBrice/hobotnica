@@ -177,7 +177,10 @@ function quotaFailoverSettingsIssue(settings: ServerSettings): string | undefine
       return `Quota account pool "${poolId}" must contain configured instances of one driver.`;
     }
   }
-  for (const [source, chain] of Object.entries(settings.quotaFailoverChains)) {
+  const validateChain = (
+    label: string,
+    chain: ServerSettings["quotaFailoverChains"][ProviderInstanceId],
+  ): string | undefined => {
     const seen = new Set<string>();
     for (const candidate of chain) {
       const members =
@@ -187,19 +190,26 @@ function quotaFailoverSettingsIssue(settings: ServerSettings): string | undefine
             : undefined
           : [candidate.instanceId];
       if (members === undefined) {
-        return `Quota failover chain "${source}" references an unknown account pool.`;
+        return `Quota failover chain "${label}" references an unknown account pool.`;
       }
       const options = candidate.options ?? [];
       if (new Set(options.map(({ id }) => id)).size !== options.length) {
-        return `Quota failover chain "${source}" has duplicate option IDs.`;
+        return `Quota failover chain "${label}" has duplicate option IDs.`;
       }
       const sortedOptions = options.map(({ id, value }) => [id, value]).toSorted();
       for (const instanceId of members) {
         const key = JSON.stringify([instanceId, candidate.model, sortedOptions]);
-        if (seen.has(key)) return `Quota failover chain "${source}" has duplicate candidates.`;
+        if (seen.has(key)) return `Quota failover chain "${label}" has duplicate candidates.`;
         seen.add(key);
       }
     }
+    return undefined;
+  };
+  const globalChainIssue = validateChain("default", settings.quotaFailoverChain);
+  if (globalChainIssue !== undefined) return globalChainIssue;
+  for (const [source, chain] of Object.entries(settings.quotaFailoverChains)) {
+    const issue = validateChain(source, chain);
+    if (issue !== undefined) return issue;
   }
 }
 

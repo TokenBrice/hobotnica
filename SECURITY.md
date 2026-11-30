@@ -221,23 +221,6 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
   worktree match can yield one thread or a chooser listing all matches. Archived,
   deleted, and fenced threads are excluded. PR comments are always flagged as
   untrusted external draft content for review before submission.
-- **Follow-thread synchronization** is restricted to local owner WebSocket
-  sessions. ClaudeVille requests use its authenticated loopback `/api/focus`
-  with `mode: "follow"`. Incoming follow callbacks dispatch a tagged Cockpit
-  command without invoking the Hyprland focus dispatcher or sending a reciprocal
-  request. Clients must preserve that tag and avoid echoing passive selections.
-  ClaudeVille's separate `/api/ingest/hook` endpoint requires
-  `CLAUDEVILLE_INGEST_TOKEN`. Optional GitHobotnica follow on Linux reads the
-  per-user `githobotnica/browser-instance.json` descriptor. The server opens it
-  with `O_NOFOLLOW`, requires a regular file owned by its uid, and caps it at
-  64 KiB. It requires protocol v2 and the `no_focus` capability, connects only
-  to `127.0.0.1` on the descriptor's port, and verifies the broker using a
-  fresh 16-byte challenge and a 32-byte HMAC-SHA256 proof. The proof uses the
-  descriptor token as its key and covers the ASCII prefix
-  `browser-instance-server-v2` followed by the challenge. Only then does it
-  send the token and a newline-delimited request for the existing window with
-  `no_focus: true` and the originating `hobotnica_state_dir`. The broker
-  acknowledges acceptance with `ok\n`.
 
 ## Verification gates
 

@@ -596,6 +596,9 @@ export function applyServerSettingsPatch(
     ...(patch.fallbackModelSelection !== undefined
       ? { fallbackModelSelection: patch.fallbackModelSelection }
       : {}),
+    ...(patch.quotaFailoverChain !== undefined
+      ? { quotaFailoverChain: patch.quotaFailoverChain }
+      : {}),
     ...(patch.quotaFailoverChains !== undefined
       ? { quotaFailoverChains: patch.quotaFailoverChains }
       : {}),

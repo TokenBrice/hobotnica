@@ -100,7 +100,6 @@ import * as SubagentActivityHub from "./orchestration-v2/SubagentActivityHub.ts"
 import { extractEffortFromModelSelection } from "./orchestration-v2/subagentDiagnostics.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ThemeSyncService from "./bridge/ThemeSyncService.ts";
-import * as IntegrationFollow from "./bridge/IntegrationFollow.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
@@ -1288,9 +1287,6 @@ export const layerWsRpc = (
       const themeSync = Option.getOrUndefined(
         yield* Effect.serviceOption(ThemeSyncService.ThemeSyncService),
       );
-      const integrationFollow = Option.getOrUndefined(
-        yield* Effect.serviceOption(IntegrationFollow.IntegrationFollow),
-      );
       const cockpitUiCommandHub = Option.getOrUndefined(
         yield* Effect.serviceOption(CockpitUiCommandHub.CockpitUiCommandHub),
       );
@@ -1925,14 +1921,6 @@ export const layerWsRpc = (
                 detail: "ClaudeVille bridge is not configured.",
               })
             : claudeVilleBridge.focus(input),
-        [WS_METHODS.integrationsFollowThread]: ({ threadId }) =>
-          !localOwner
-            ? Effect.fail(localOwnerRequired())
-            : (integrationFollow?.followThread(threadId) ??
-              Effect.succeed({
-                claudeVille: "unreachable" as const,
-                gitHobotnica: "unreachable" as const,
-              })),
         [WS_METHODS.cockpitSubscribeUiCommands]: (input) =>
           cockpitUiCommandHub?.subscribe({
             windowId: input.windowId,
@@ -2522,7 +2510,6 @@ export const layer = Layer.unwrap(
     const projectionStoreV2 = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
     const claudeVilleBridge = yield* Effect.serviceOption(ClaudeVilleBridge.ClaudeVilleBridge);
     const themeSync = yield* Effect.serviceOption(ThemeSyncService.ThemeSyncService);
-    const integrationFollow = yield* Effect.serviceOption(IntegrationFollow.IntegrationFollow);
     const cockpitUiCommandHub = yield* Effect.serviceOption(
       CockpitUiCommandHub.CockpitUiCommandHub,
     );
@@ -2546,9 +2533,6 @@ export const layer = Layer.unwrap(
         : Layer.empty,
       Option.isSome(themeSync)
         ? Layer.succeed(ThemeSyncService.ThemeSyncService, themeSync.value)
-        : Layer.empty,
-      Option.isSome(integrationFollow)
-        ? Layer.succeed(IntegrationFollow.IntegrationFollow, integrationFollow.value)
         : Layer.empty,
       Option.isSome(claudeVilleBridge)
         ? Layer.succeed(ClaudeVilleBridge.ClaudeVilleBridge, claudeVilleBridge.value)

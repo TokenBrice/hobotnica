@@ -6669,8 +6669,6 @@
         "settings": {
           "waylandPresence": false,
           "themePreference": "obsidian",
-          "claudeVilleFollowThread": false,
-          "gitHobotnicaFollowRepo": false,
           "teamRosters": [
             {
               "id": "schema-review",
@@ -6726,6 +6724,7 @@
           "defaultModelSelection": null,
           "fallbackModelSelection": null,
           "quotaFailoverMode": "manual",
+          "quotaFailoverChain": [],
           "quotaFailoverChains": {},
           "quotaAccountPools": {},
           "defaultRuntimeMode": "full-access",
@@ -6905,8 +6904,6 @@
         "settings": {
           "waylandPresence": false,
           "themePreference": "obsidian",
-          "claudeVilleFollowThread": false,
-          "gitHobotnicaFollowRepo": false,
           "teamRosters": [],
           "favorites": null,
           "providerModelPreferences": null,
@@ -6942,6 +6939,7 @@
           "defaultModelSelection": null,
           "fallbackModelSelection": null,
           "quotaFailoverMode": "manual",
+          "quotaFailoverChain": [],
           "quotaFailoverChains": {},
           "quotaAccountPools": {},
           "defaultRuntimeMode": "full-access",

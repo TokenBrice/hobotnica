@@ -129,7 +129,6 @@ import * as LocalAuth from "./security/LocalAuth.ts";
 import * as LocalAuthHttp from "./security/localAuthHttp.ts";
 import * as LoopbackGuard from "./security/LoopbackGuard.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
-import * as IntegrationFollow from "./bridge/IntegrationFollow.ts";
 import * as ThemeSyncService from "./bridge/ThemeSyncService.ts";
 import * as WaylandPresenceService from "./bridge/WaylandPresenceService.ts";
 import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
@@ -568,10 +567,6 @@ const layerRuntimeDependencies = Layer.mergeAll(
   ThemeSyncService.layer,
   WaylandPresenceService.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink)),
-  ),
-  IntegrationFollow.layer.pipe(
-    Layer.provide(RuntimeLayer.layerProjectService),
-    Layer.provide(ProjectionStoreV2.layer),
   ),
   GitHobotnicaDraft.layer.pipe(
     Layer.provide(RuntimeLayer.layerProjectService),

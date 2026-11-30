@@ -5462,113 +5462,51 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     expect(reloadPage).toHaveBeenCalledTimes(1);
   });
 
-  it("debounces outbound integrations.followThread by 250 ms on operator thread switch and suppresses echo on incoming focus commands", async () => {
-    vi.useFakeTimers();
-    try {
-      const { store, ws } = await connectedStore();
-      const cfgReq = ws.findRequests("subscribeServerConfig")[0]!;
-      const uiCmdReq = ws.findRequests("cockpit.subscribeUiCommands")[0]!;
+  it("handles incoming focus and insertDraft UI commands without clobbering existing drafts", async () => {
+    const { store, ws } = await connectedStore();
+    const uiCmdReq = ws.findRequests("cockpit.subscribeUiCommands")[0]!;
 
-      // Settings with follow disabled -> selecting threads does not call integrations.followThread.
-      ws.receiveJson({
-        _tag: "Chunk",
-        requestId: cfgReq.id,
-        values: [
-          {
-            version: 1,
-            type: "snapshot",
-            config: makeConfig({
-              settings: {
-                ...makeConfig().settings,
-                claudeVilleFollowThread: false,
-                gitHobotnicaFollowRepo: false,
-              },
-            }),
-          },
-        ],
-      });
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: uiCmdReq.id,
+      values: [
+        {
+          type: "focus",
+          mode: "follow",
+          threadId: "thread-remote",
+          subagentId: null,
+          childThreadId: null,
+          issuedAtMs: 500,
+        },
+      ],
+    });
+    expect(store.getState().activeThreadId).toBe("thread-remote");
 
-      store.getState().selectThread("thread-a");
-      vi.advanceTimersByTime(300);
-      expect(ws.findRequests("integrations.followThread")).toHaveLength(0);
+    // Incoming insertDraft stores handoff without switching threads or touching draftsByThreadId.
+    store.getState().setThreadDraft("thread-remote", { text: "keep me", attachments: [] });
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: uiCmdReq.id,
+      values: [
+        {
+          type: "insertDraft",
+          source: "githobotnica",
+          targetThreadId: "thread-other",
+          candidateThreadIds: [],
+          kind: "diff_hunk",
+          title: "Patch hunk",
+          content: "+hello",
+          untrustedExternal: false,
+          receivedAt: "2026-11-29T10:00:00.000Z",
+        },
+      ],
+    });
+    expect(store.getState().activeThreadId).toBe("thread-remote");
+    expect(store.getState().draftsByThreadId["thread-remote"]?.text).toBe("keep me");
+    expect(store.getState().pendingGitHobotnicaDrafts).toHaveLength(1);
+    expect(store.getState().pendingGitHobotnicaDrafts[0]?.targetThreadId).toBe("thread-other");
 
-      // Enable claudeVilleFollowThread -> rapid switches A -> B -> C coalesce into a single 250 ms call for C.
-      ws.receiveJson({
-        _tag: "Chunk",
-        requestId: cfgReq.id,
-        values: [
-          {
-            version: 1,
-            type: "settingsUpdated",
-            payload: {
-              settings: {
-                ...makeConfig().settings,
-                claudeVilleFollowThread: true,
-                gitHobotnicaFollowRepo: false,
-              },
-            },
-          },
-        ],
-      });
-
-      store.getState().selectThread("thread-b");
-      vi.advanceTimersByTime(100);
-      store.getState().selectThread("thread-c");
-      vi.advanceTimersByTime(249);
-      expect(ws.findRequests("integrations.followThread")).toHaveLength(0);
-
-      vi.advanceTimersByTime(1);
-      const followCalls = ws.findRequests("integrations.followThread");
-      expect(followCalls).toHaveLength(1);
-      expect(followCalls[0]!.payload).toEqual({ threadId: "thread-c" });
-
-      // Incoming focus with mode: "follow" switches activeThreadId WITHOUT triggering outbound echo.
-      ws.receiveJson({
-        _tag: "Chunk",
-        requestId: uiCmdReq.id,
-        values: [
-          {
-            type: "focus",
-            mode: "follow",
-            threadId: "thread-remote",
-            subagentId: null,
-            childThreadId: null,
-            issuedAtMs: 500,
-          },
-        ],
-      });
-      expect(store.getState().activeThreadId).toBe("thread-remote");
-      vi.advanceTimersByTime(500);
-      expect(ws.findRequests("integrations.followThread")).toHaveLength(1);
-
-      // Incoming insertDraft stores handoff without switching threads or touching draftsByThreadId.
-      store.getState().setThreadDraft("thread-remote", { text: "keep me", attachments: [] });
-      ws.receiveJson({
-        _tag: "Chunk",
-        requestId: uiCmdReq.id,
-        values: [
-          {
-            type: "insertDraft",
-            source: "githobotnica",
-            targetThreadId: "thread-other",
-            candidateThreadIds: [],
-            kind: "diff_hunk",
-            title: "Patch hunk",
-            content: "+hello",
-            untrustedExternal: false,
-            receivedAt: "2026-11-29T10:00:00.000Z",
-          },
-        ],
-      });
-      expect(store.getState().activeThreadId).toBe("thread-remote");
-      expect(store.getState().draftsByThreadId["thread-remote"]?.text).toBe("keep me");
-      expect(store.getState().pendingGitHobotnicaDrafts).toHaveLength(1);
-      expect(store.getState().pendingGitHobotnicaDrafts[0]?.targetThreadId).toBe("thread-other");
-
-      store.getState().reset();
-    } finally {
-      vi.useRealTimers();
-    }
+    store.getState().reset();
   });
 
   it("preserves active Caelestia root tokens and cache across transient WS disconnects, and clears them on explicit Obsidian, sign-out, or auth reset", async () => {

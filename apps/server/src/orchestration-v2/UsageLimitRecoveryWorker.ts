@@ -159,7 +159,8 @@ const makeSweep = Effect.gen(function* () {
     const preferences = yield* settings.getSettings;
     const autoSwitch =
       preferences.quotaFailoverMode !== "manual" &&
-      Object.keys(preferences.quotaFailoverChains).length > 0;
+      (Object.keys(preferences.quotaFailoverChains).length > 0 ||
+        preferences.quotaFailoverChain.length > 0);
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
       autoResume: preferences.autoResumeLimitedThreads,

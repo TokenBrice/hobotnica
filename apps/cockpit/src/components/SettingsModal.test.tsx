@@ -81,6 +81,7 @@ function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSe
     defaultModelSelection: { instanceId: "codex", model: "gpt-5.4" },
     fallbackModelSelection: null,
     quotaFailoverMode: "manual",
+    quotaFailoverChain: [],
     quotaFailoverChains: {},
     quotaAccountPools: {},
     defaultRuntimeMode: "auto",
@@ -294,8 +295,43 @@ describe("SettingsModal", () => {
     vi.restoreAllMocks();
   });
 
-  it("edits quota preferences and keeps reporting accounts separate from routable pools", async () => {
-    const settings = makeSettings({ quotaAccountPools: { existing: ["codex"] } });
+  it("edits quota preferences and 3-layer failover chain dropdowns without raw JSON", async () => {
+    const codex = makeProvider({
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+      models: [
+        {
+          slug: "gpt-5.4",
+          name: "GPT-5.4",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoning_effort",
+                label: "Reasoning effort",
+                role: "reasoning",
+                type: "select",
+                options: [
+                  { id: "medium", label: "Medium" },
+                  { id: "high", label: "High" },
+                ],
+              },
+            ],
+          },
+        },
+        { slug: "gpt-5.3-codex", name: "GPT-5.3 Codex", isCustom: false, capabilities: {} },
+      ],
+    });
+    const claude = makeProvider({
+      instanceId: "claudeAgent",
+      driver: "claudeAgent",
+      displayName: "Claude",
+      models: [
+        { slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", isCustom: false, capabilities: {} },
+      ],
+    });
+    let currentSettings = makeSettings();
     const getQuotaPools = vi.fn().mockResolvedValue([
       {
         driver: "codex",
@@ -303,22 +339,44 @@ describe("SettingsModal", () => {
         windows: [{ id: "weekly", label: "Weekly", remainingPercent: 62, nextResetAt: null }],
       },
     ]);
-    const updateSettings = vi.fn().mockResolvedValue(settings);
-    useCockpitStore.setState({ settings, getQuotaPools, updateSettings });
+    const updateSettings = vi.fn(
+      async ({
+        patch,
+      }: Parameters<ReturnType<typeof useCockpitStore.getState>["updateSettings"]>[0]) => {
+        currentSettings = { ...currentSettings, ...patch } as WireServerSettings;
+        useCockpitStore.setState({ settings: currentSettings });
+        return currentSettings;
+      },
+    );
+    useCockpitStore.setState({
+      providers: [codex, claude],
+      settings: currentSettings,
+      getQuotaPools,
+      updateSettings,
+    });
     await act(async () => {
       root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
     });
     expect(container.textContent).toContain("Quotas & Failover");
+    expect(container.textContent).toContain("Failover chain");
     expect(container.textContent).toContain("Reporting accounts");
     expect(container.textContent).toContain("Usage report only");
     expect(container.querySelector('[aria-label="Weekly: 62% remaining"]')).not.toBeNull();
-    const chains = container.querySelector<HTMLTextAreaElement>(
-      '[aria-describedby="quota-chain-hint"]',
+    expect(container.querySelectorAll("textarea")).toHaveLength(0);
+
+    const provider1 = container.querySelector<HTMLSelectElement>(
+      '[aria-label="Fallback 1 provider"]',
     )!;
-    const pools = container.querySelector<HTMLTextAreaElement>(
-      '[aria-describedby="quota-pool-hint"]',
+    const provider2 = container.querySelector<HTMLSelectElement>(
+      '[aria-label="Fallback 2 provider"]',
     )!;
-    expect(JSON.parse(pools.value)).toEqual({ existing: ["codex"] });
+    const provider3 = container.querySelector<HTMLSelectElement>(
+      '[aria-label="Fallback 3 provider"]',
+    )!;
+    expect(provider1.disabled).toBe(false);
+    expect(provider2.disabled).toBe(true);
+    expect(provider3.disabled).toBe(true);
+
     await act(async () => {
       container.querySelector<HTMLButtonElement>("#quota-auto-resume")!.click();
     });
@@ -329,27 +387,48 @@ describe("SettingsModal", () => {
       (select) => select.selectedOptions[0]?.textContent === "Manual only",
     )!;
     await act(async () => {
-      setSelectValue(mode, "same-driver");
+      setSelectValue(mode, "cross-provider");
     });
-    const nextPools = { backup: ["codex", "codex-personal"] };
-    const nextChains = {
-      codex: [
-        { poolId: "backup", model: "gpt-5.4" },
-        { instanceId: "codex-personal", model: "gpt-5.5" },
-      ],
-    };
-    act(() => {
-      setInputValue(chains, JSON.stringify(nextChains));
-      setInputValue(pools, JSON.stringify(nextPools));
+
+    await act(async () => {
+      setSelectValue(provider1, "codex");
+    });
+    expect(provider2.disabled).toBe(false);
+    const effort1 = container.querySelector<HTMLSelectElement>(
+      '[aria-label="Fallback 1 Reasoning effort"]',
+    )!;
+    await act(async () => {
+      setSelectValue(effort1, "high");
     });
     await act(async () => {
-      findButtonByText(container, "Save routing")!.click();
+      setSelectValue(provider2, "claudeAgent");
     });
+    expect(provider3.disabled).toBe(false);
+
     expect(updateSettings.mock.calls.map(([input]) => input.patch)).toEqual([
       { autoResumeLimitedThreads: true },
       { snoozeLimitedThreads: true },
-      { quotaFailoverMode: "same-driver" },
-      { quotaFailoverChains: nextChains, quotaAccountPools: nextPools },
+      { quotaFailoverMode: "cross-provider" },
+      { quotaFailoverChain: [{ instanceId: "codex", model: "gpt-5.4" }] },
+      {
+        quotaFailoverChain: [
+          {
+            instanceId: "codex",
+            model: "gpt-5.4",
+            options: [{ id: "reasoning_effort", value: "high" }],
+          },
+        ],
+      },
+      {
+        quotaFailoverChain: [
+          {
+            instanceId: "codex",
+            model: "gpt-5.4",
+            options: [{ id: "reasoning_effort", value: "high" }],
+          },
+          { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+        ],
+      },
     ]);
   });
 
@@ -2384,8 +2463,6 @@ describe("SettingsModal", () => {
     const settings = makeSettings({
       themePreference: "obsidian",
       waylandPresence: false,
-      claudeVilleFollowThread: false,
-      gitHobotnicaFollowRepo: false,
     });
     const config = makeServerConfig(settings, [], {
       availableEditors: ["githobotnica", "vscode", "file-manager"],
@@ -2440,30 +2517,14 @@ describe("SettingsModal", () => {
     );
 
     const waylandSwitch = container.querySelector<HTMLButtonElement>("#settings-wayland-presence")!;
-    const cvFollowSwitch = container.querySelector<HTMLButtonElement>(
-      "#settings-claudeville-follow-thread",
-    )!;
-    const gitFollowSwitch = container.querySelector<HTMLButtonElement>(
-      "#settings-githobotnica-follow-repo",
-    )!;
     expect(waylandSwitch.getAttribute("aria-checked")).toBe("false");
-    expect(cvFollowSwitch.getAttribute("aria-checked")).toBe("false");
-    expect(gitFollowSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(container.querySelector("#settings-claudeville-follow-thread")).toBeNull();
+    expect(container.querySelector("#settings-githobotnica-follow-repo")).toBeNull();
 
     await act(async () => {
       waylandSwitch.click();
     });
     expect(updateSettings).toHaveBeenLastCalledWith({ patch: { waylandPresence: true } });
-
-    await act(async () => {
-      cvFollowSwitch.click();
-    });
-    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { claudeVilleFollowThread: true } });
-
-    await act(async () => {
-      gitFollowSwitch.click();
-    });
-    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { gitHobotnicaFollowRepo: true } });
 
     // Opening settings.json must pick vscode, never repo-only githobotnica.
     const openJsonBtn = findButtonByText(container, "Open settings.json in editor")!;

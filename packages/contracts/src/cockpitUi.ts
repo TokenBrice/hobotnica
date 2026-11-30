@@ -71,13 +71,6 @@ export const CockpitUiInsertDraftCommand = Schema.Struct({
 export const CockpitUiCommand = Schema.Union([CockpitUiFocusCommand, CockpitUiInsertDraftCommand]);
 export type CockpitUiCommand = typeof CockpitUiCommand.Type;
 
-export const IntegrationsFollowThreadInput = Schema.Struct({ threadId: ThreadId });
-
-export const IntegrationsFollowThreadResult = Schema.Struct({
-  claudeVille: Schema.Literals(["disabled", "focused", "unreachable", "rejected"]),
-  gitHobotnica: Schema.Literals(["disabled", "followed", "unreachable", "rejected"]),
-});
-
 export const CockpitSubscribeUiCommandsInput = Schema.Struct({
   windowId: Schema.optionalKey(TrimmedNonEmptyString),
   visible: Schema.optionalKey(Schema.Boolean),

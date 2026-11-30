@@ -2680,7 +2680,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
           if (
             settings.quotaFailoverMode !== "manual" &&
-            (settings.quotaFailoverChains[limited.providerInstanceId]?.length ?? 0) > 0
+            ((settings.quotaFailoverChains[limited.providerInstanceId]?.length ?? 0) > 0 ||
+              settings.quotaFailoverChain.length > 0)
           )
             return;
         }

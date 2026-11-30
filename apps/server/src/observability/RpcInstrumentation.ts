@@ -29,7 +29,6 @@ export const RPC_AGGREGATES = {
   [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.subscribeSubagentTelemetry]: "orchestrationV2",
   [WS_METHODS.claudevilleFocus]: "bridge",
-  [WS_METHODS.integrationsFollowThread]: "bridge",
   [WS_METHODS.cockpitSubscribeUiCommands]: "cockpit",
   [WS_METHODS.cockpitMarkWindowPresence]: "cockpit",
   [WS_METHODS.projectsMutate]: "orchestration",
