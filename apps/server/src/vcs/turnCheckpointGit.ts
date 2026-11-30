@@ -1,0 +1,370 @@
+import * as NodeBuffer from "node:buffer";
+import {
+  TURN_DIFF_FILE_LIMIT,
+  TURN_DIFF_PATCH_BYTES,
+  VerifyGateGitOid,
+  VcsCheckpointStorageError,
+} from "@hobotnica/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+
+import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
+import { makeManagedGit } from "./managedGit.ts";
+import type { VcsDriver, VcsTurnCheckpointOps, VcsTurnRepository } from "./VcsDriver.ts";
+
+const isOid = Schema.is(VerifyGateGitOid);
+const indexBytes = 16 * 1024 * 1024;
+const operation = "turnCheckpointGit";
+const isTurnSlot = (ref: string) =>
+  /^refs\/hobotnica\/checkpoints\/t-[\da-f]+\/r-[\da-f]+\/repository-\d+\/(?:before|after)$/.test(
+    ref,
+  );
+const diffArgs = [
+  "diff-tree",
+  "-r",
+  "--no-commit-id",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--no-renames",
+  "--ignore-submodules=none",
+  "--submodule=short",
+  "--no-color",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+];
+
+export const make = Effect.fn("turnCheckpointGit.make")(function* (
+  execute: VcsDriver["Service"]["execute"],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const {
+    run,
+    hostEnv,
+    config: readConfig,
+    disableFilters,
+  } = yield* makeManagedGit(execute, operation);
+  const cache = CheckpointCaptureIndex.make(
+    ({ cwd, args, operation: _, ...options }) => run(cwd, args, options),
+    fs,
+    path,
+  );
+  const read = (cwd: string, args: ReadonlyArray<string>, options?: Parameters<typeof run>[2]) =>
+    run(cwd, args, { outputMode: "error", ...options }).pipe(Effect.map((result) => result.stdout));
+  const unavailable = (cwd: string, cause: unknown) =>
+    new VcsCheckpointStorageError({ operation, cwd, stage: "isolate", cause });
+  const oid = (cwd: string, raw: string) => {
+    const value = raw.trim();
+    return isOid(value) ? Effect.succeed(value) : Effect.fail(unavailable(cwd, "Invalid tree OID"));
+  };
+
+  const repository: VcsTurnCheckpointOps["repository"] = Effect.fn("turnCheckpointGit.repository")(
+    function* (cwd) {
+      const probe = yield* run(cwd, ["rev-parse", "--show-toplevel"], {
+        allowNonZeroExit: true,
+        env: { LC_ALL: "C" },
+      });
+      if (probe.exitCode !== 0) {
+        if (probe.stderr.startsWith("fatal: not a git repository")) return null;
+        return yield* unavailable(cwd, "Could not resolve checkout");
+      }
+      const root = yield* fs.realPath(probe.stdout.replace(/\n$/, ""));
+      const relative = path.relative(root, yield* fs.realPath(cwd));
+      if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        return yield* unavailable(cwd, "Git worktree is redirected");
+      }
+      const resolve = (arg: string) =>
+        read(root, ["rev-parse", "--path-format=absolute", arg]).pipe(
+          Effect.flatMap((result) => fs.realPath(result.replace(/\n$/, ""))),
+        );
+      const [gitDir, commonDir] = yield* Effect.all([
+        resolve("--git-dir"),
+        resolve("--git-common-dir"),
+      ]);
+      return { cwd: root, gitDir, commonDir };
+    },
+    (effect, cwd) => effect.pipe(Effect.mapError((cause) => unavailable(cwd, cause))),
+  );
+
+  const requireRepository = Effect.fn("turnCheckpointGit.requireRepository")(function* (
+    recorded: VcsTurnRepository,
+  ) {
+    const current = yield* repository(recorded.cwd);
+    if (
+      current?.cwd !== recorded.cwd ||
+      current.gitDir !== recorded.gitDir ||
+      current.commonDir !== recorded.commonDir
+    ) {
+      return yield* unavailable(recorded.cwd, "Checkout identity changed");
+    }
+  });
+
+  const submodules: VcsTurnCheckpointOps["submodules"] = Effect.fn("turnCheckpointGit.submodules")(
+    function* (cwd) {
+      const options = { maxOutputBytes: indexBytes };
+      const tracked = yield* read(cwd, ["ls-files", "--stage", "-z"], options);
+      const head = yield* run(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], {
+        allowNonZeroExit: true,
+      });
+      const committed =
+        head.exitCode === 0
+          ? yield* read(cwd, ["ls-tree", "-rz", yield* oid(cwd, head.stdout)], options)
+          : "";
+      const entries = new Set(
+        (tracked + committed)
+          .split("\0")
+          .flatMap((entry) =>
+            entry.startsWith("160000 ") && entry.includes("\t")
+              ? [entry.slice(entry.indexOf("\t") + 1)]
+              : [],
+          ),
+      );
+      const populated: string[] = [];
+      for (const entry of entries) {
+        const child = path.join(cwd, entry);
+        if (path.relative(cwd, child) !== entry || entry.split("/").includes("..")) {
+          return yield* unavailable(cwd, "Invalid submodule path");
+        }
+        if (!(yield* fs.exists(path.join(child, ".git")))) continue;
+        if ((yield* fs.realPath(child)) !== child) {
+          return yield* unavailable(cwd, "Submodule path is redirected");
+        }
+        populated.push(child);
+      }
+      return populated;
+    },
+    (effect, cwd) => effect.pipe(Effect.mapError((cause) => unavailable(cwd, cause))),
+  );
+
+  const capture: VcsTurnCheckpointOps["capture"] = Effect.fn("turnCheckpointGit.capture")(
+    function* ({ repository: checkout, ref, cacheRef, excludePaths }) {
+      const { cwd, gitDir, commonDir } = checkout;
+      if (!isTurnSlot(ref)) return yield* unavailable(cwd, "Invalid turn checkpoint ref");
+      yield* requireRepository(checkout);
+      const scratch = yield* fs.makeTempDirectoryScoped({
+        directory: gitDir,
+        prefix: "hobotnica-turn-",
+      });
+      const indexFile = path.join(scratch, "index");
+      const env = { GIT_INDEX_FILE: indexFile };
+      const readHead = (args: ReadonlyArray<string>) =>
+        run(cwd, args, { allowNonZeroExit: true }).pipe(
+          Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() : null)),
+        );
+      const headRef = yield* readHead(["symbolic-ref", "--quiet", "HEAD"]);
+      const headValue = yield* readHead(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+      const headOid = headValue === null ? null : yield* oid(cwd, headValue);
+      if (
+        headOid === null &&
+        (headRef === null ||
+          (yield* readHead(["rev-parse", "--verify", "--quiet", "HEAD"])) !== null)
+      ) {
+        return yield* unavailable(cwd, "Missing HEAD");
+      }
+
+      const config = yield* readConfig(cwd, [
+        "--get-regexp",
+        "^core\\.(sparsecheckout|autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|checkstat|trustctime|ignorestat|attributesfile|checkroundtripencoding)$",
+      ]);
+      const indexConfig = [
+        "-c",
+        "core.splitIndex=false",
+        "-c",
+        "core.safecrlf=false",
+        "-c",
+        "core.fsync=loose-object,reference",
+        ...(yield* disableFilters(cwd)),
+      ];
+      const index = path.join(gitDir, "index");
+      if (yield* fs.exists(index)) yield* fs.copyFile(index, indexFile);
+      const writeTree = () =>
+        read(cwd, [...indexConfig, "write-tree"], { env }).pipe(
+          Effect.flatMap((raw) => oid(cwd, raw)),
+        );
+      const indexTreeOid = yield* writeTree();
+      yield* fs.remove(indexFile, { force: true });
+
+      // A fresh index avoids trusting file stats recorded with the repository's clean filters.
+      const excludes = excludePaths.map((file) => `:(top,literal,exclude)${file}`);
+      const stage = Effect.gen(function* () {
+        yield* run(cwd, [...indexConfig, "add", "-A", "--", ".", ...excludes], { env });
+        if (excludePaths.length === 0) return;
+        const tracked = yield* read(
+          cwd,
+          ["--literal-pathspecs", ...indexConfig, "ls-files", "-z", "--", ...excludePaths],
+          { env, maxOutputBytes: indexBytes },
+        );
+        if (tracked !== "") {
+          yield* run(cwd, [...indexConfig, "update-index", "--force-remove", "-z", "--stdin"], {
+            env,
+            stdin: tracked,
+          });
+        }
+      });
+      const sparseConfig = CheckpointCaptureIndex.lastConfigValue(config, "core.sparsecheckout");
+      const sparse = sparseConfig !== undefined && CheckpointCaptureIndex.gitBool(sparseConfig);
+      const skipped = sparse
+        ? (yield* read(cwd, ["ls-files", "-t", "-z"], { maxOutputBytes: indexBytes }))
+            .split("\0")
+            .flatMap((entry) => (entry.startsWith("S ") ? [entry.slice(2)] : []))
+        : [];
+      const location = cache.locate({ gitCommonDir: commonDir, checkpointRef: cacheRef, cwd });
+      const fingerprint = yield* cache
+        .fingerprint({
+          cwd,
+          config,
+          gitCommonDir: commonDir,
+          topLevel: cwd,
+          prefix: "",
+          hostEnv,
+        })
+        .pipe(Effect.map((value) => JSON.stringify([value, excludePaths])));
+      const previousTree = !sparse
+        ? yield* cache.claim({
+            location,
+            fingerprint,
+            topLevel: cwd,
+            prefix: "",
+            excludePaths,
+            head: indexTreeOid,
+            indexFile,
+            env,
+            indexConfig,
+          })
+        : undefined;
+      const rebuild = Effect.gen(function* () {
+        yield* fs.remove(indexFile, { force: true });
+        yield* run(cwd, [...indexConfig, "read-tree", indexTreeOid], { env });
+        if (skipped.length > 0) {
+          yield* run(cwd, [...indexConfig, "update-index", "--skip-worktree", "-z", "--stdin"], {
+            env,
+            stdin: skipped.join("\0") + "\0",
+          });
+        }
+        yield* stage;
+        return yield* writeTree();
+      });
+      let worktreeTreeOid =
+        previousTree === undefined
+          ? yield* rebuild
+          : yield* stage.pipe(
+              Effect.andThen(writeTree()),
+              Effect.catch(() => rebuild),
+            );
+      if (
+        previousTree !== undefined &&
+        (yield* cache.attributesChanged({
+          cwd,
+          previousTree,
+          tree: worktreeTreeOid,
+          env,
+        }))
+      ) {
+        worktreeTreeOid = yield* rebuild;
+      }
+      if (
+        (yield* readHead(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])) !== headOid ||
+        (yield* readHead(["symbolic-ref", "--quiet", "HEAD"])) !== headRef
+      ) {
+        return yield* unavailable(cwd, "HEAD moved during capture");
+      }
+      yield* run(
+        cwd,
+        ["-c", "core.fsync=loose-object,reference", "update-ref", "--no-deref", "--stdin"],
+        {
+          stdin:
+            `create ${ref}/index ${indexTreeOid}\ncreate ${ref}/worktree ${worktreeTreeOid}\n` +
+            (headOid === null ? "" : `create ${ref}/head ${headOid}\n`),
+        },
+      );
+      if (!sparse) {
+        yield* cache
+          .save({ location, indexFile, tree: worktreeTreeOid, fingerprint })
+          .pipe(Effect.ignore);
+      }
+      return { indexTreeOid, worktreeTreeOid, headOid, headRef };
+    },
+    (effect, { repository }) =>
+      effect.pipe(
+        Effect.scoped,
+        Effect.mapError((cause) => unavailable(repository.cwd, cause)),
+      ),
+  );
+
+  const runRecorded = Effect.fn("turnCheckpointGit.runRecorded")(function* (
+    checkout: VcsTurnRepository,
+    args: ReadonlyArray<string>,
+    options?: Parameters<typeof run>[2],
+  ) {
+    const cwd = checkout.commonDir;
+    const real = yield* fs.realPath(cwd).pipe(Effect.mapError((cause) => unavailable(cwd, cause)));
+    if (real !== cwd) return yield* unavailable(cwd, "Git object store is redirected");
+    return yield* run(cwd, [`--git-dir=${cwd}`, ...args], options);
+  });
+
+  const removeUnsealed: VcsTurnCheckpointOps["removeUnsealed"] = Effect.fn(
+    "turnCheckpointGit.removeUnsealed",
+  )(function* (checkout, ref) {
+    if (!isTurnSlot(ref)) return yield* unavailable(checkout.cwd, "Invalid turn checkpoint ref");
+    yield* runRecorded(checkout, ["update-ref", "--no-deref", "--stdin"], {
+      stdin: ["index", "worktree", "head"].map((slot) => `delete ${ref}/${slot}\n`).join(""),
+    });
+  });
+
+  const files: VcsTurnCheckpointOps["files"] = Effect.fn("turnCheckpointGit.files")(function* ({
+    repository: checkout,
+    before,
+    after,
+  }) {
+    const result = yield* runRecorded(
+      checkout,
+      [...diffArgs, "--name-only", "-z", before, after, "--"],
+      {
+        maxOutputBytes: TURN_DIFF_PATCH_BYTES,
+        outputMode: "truncate",
+        appendTruncationMarker: false,
+      },
+    );
+    const paths = result.stdout.split("\0").slice(0, -1);
+    const selected = paths.filter(
+      (file) => file.length <= 4096 && (!result.stdoutInvalidUtf8 || !file.includes("�")),
+    );
+    return {
+      files: selected.slice(0, TURN_DIFF_FILE_LIMIT),
+      truncated:
+        result.stdoutTruncated ||
+        selected.length !== paths.length ||
+        selected.length > TURN_DIFF_FILE_LIMIT,
+    };
+  });
+
+  const patch: VcsTurnCheckpointOps["patch"] = Effect.fn("turnCheckpointGit.patch")(function* ({
+    repository: checkout,
+    before,
+    after,
+    filePath,
+  }) {
+    const result = yield* runRecorded(
+      checkout,
+      ["--literal-pathspecs", ...diffArgs, "--patch", before, after, "--", filePath],
+      {
+        maxOutputBytes: TURN_DIFF_PATCH_BYTES,
+        outputMode: "truncate",
+        appendTruncationMarker: false,
+      },
+    );
+    const patch = result.stdout
+      .replace(/^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?(?:\n|$)/gm, "")
+      .replace(/^([+-]Subproject commit) [0-9a-f]+$/gm, "$1");
+    const bytes = NodeBuffer.Buffer.from(patch);
+    if (bytes.length <= TURN_DIFF_PATCH_BYTES) return { patch, truncated: result.stdoutTruncated };
+    return {
+      patch: new TextDecoder().decode(bytes.subarray(0, TURN_DIFF_PATCH_BYTES), { stream: true }),
+      truncated: true,
+    };
+  });
+
+  return { repository, submodules, capture, removeUnsealed, files, patch };
+});

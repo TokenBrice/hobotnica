@@ -1020,6 +1020,17 @@ function upsertProviderTurn(
   });
 }
 
+const recordedCheckpointOperation = (thread: OrchestrationV2AppThread) =>
+  thread.checkpointOperation === undefined
+    ? {}
+    : { checkpointOperation: thread.checkpointOperation };
+
+// Historical rollback events stamped completedAt before the rollback timestamp had its own field.
+const normalizeLegacyRollback = (run: OrchestrationV2Run): OrchestrationV2Run =>
+  run.status === "rolled_back" && run.rolledBackAt === undefined && run.completedAt !== null
+    ? { ...run, rolledBackAt: run.completedAt }
+    : run;
+
 function preserveRunRecordedFields(
   current: OrchestrationV2Run | undefined,
   next: OrchestrationV2Run,
@@ -1027,6 +1038,8 @@ function preserveRunRecordedFields(
   if (current === undefined) return next;
   return {
     ...next,
+    ...(current.checkpoint === undefined ? {} : { checkpoint: current.checkpoint }),
+    ...(current.rolledBackAt === undefined ? {} : { rolledBackAt: current.rolledBackAt }),
     ...(next.delegatedCompletion === undefined && current.delegatedCompletion !== undefined
       ? { delegatedCompletion: current.delegatedCompletion }
       : {}),
@@ -1097,6 +1110,18 @@ export function applyToProjection(
     case "wave.stopping":
     case "wave.settled":
       return projection;
+    case "thread.checkpoint-operation.updated":
+      return {
+        ...projection,
+        thread: { ...projection.thread, ...event.payload },
+      };
+    case "run.checkpoint.updated":
+      return {
+        ...projection,
+        runs: projection.runs.map((run) =>
+          run.id === event.payload.runId ? { ...run, checkpoint: event.payload.checkpoint } : run,
+        ),
+      };
     case "thread.pull-request-link-updated":
       return {
         ...projection,
@@ -1120,7 +1145,7 @@ export function applyToProjection(
     case "thread.guest-share-updated":
       return {
         ...base,
-        thread: event.payload,
+        thread: { ...event.payload, ...recordedCheckpointOperation(projection.thread) },
       };
     // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
@@ -1129,14 +1154,14 @@ export function applyToProjection(
     case "thread.issue-synced":
       return {
         ...base,
-        thread: event.payload,
+        thread: { ...event.payload, ...recordedCheckpointOperation(projection.thread) },
         updatedAt: event.payload.updatedAt,
       };
     case "thread.visited":
     case "thread.marked-unread":
       return {
         ...projection,
-        thread: event.payload,
+        thread: { ...event.payload, ...recordedCheckpointOperation(projection.thread) },
       };
     case "thread.visit-recorded":
       return {
@@ -1151,7 +1176,7 @@ export function applyToProjection(
           base.runs,
           preserveRunRecordedFields(
             base.runs.find((run) => run.id === event.payload.id),
-            event.payload,
+            normalizeLegacyRollback(event.payload),
           ),
         ),
       });
@@ -1428,6 +1453,12 @@ const encodeThreadPayload = Schema.encodeEffect(
 );
 const encodeThreadUpdatedAt = Schema.encodeEffect(
   OrchestrationV2AppThreadJsonSchema.fields.updatedAt,
+);
+const encodeCheckpointOperation = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema.fields.checkpointOperation),
+);
+const encodeCheckpointSummary = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2RunJsonSchema.fields.checkpoint),
 );
 const encodeRunPayload = Schema.encodeEffect(Schema.fromJsonString(OrchestrationV2RunJsonSchema));
 const encodeRestartCancelledBackgroundWork = Schema.encodeEffect(
@@ -1758,9 +1789,8 @@ function createInheritedTurnItemVisibility(
   });
 }
 
-// Rollback stamps completedAt; a fork made after the rewind never received that run.
-function runRolledBackAt(run: Pick<OrchestrationV2Run, "status" | "completedAt">) {
-  return run.status === "rolled_back" ? run.completedAt : null;
+function runRolledBackAt(run: Pick<OrchestrationV2Run, "status" | "rolledBackAt">) {
+  return run.status === "rolled_back" ? (run.rolledBackAt ?? null) : null;
 }
 
 function isRolledBackBeforeFork(
@@ -2255,6 +2285,7 @@ export function threadShellFromProjection(
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
     limitRecovery: projection.thread.limitRecovery ?? null,
+    ...recordedCheckpointOperation(projection.thread),
     deletedAt: projection.thread.deletedAt,
   };
 }
@@ -2568,6 +2599,7 @@ function shellFromState(input: {
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
+    ...recordedCheckpointOperation(input.state.thread),
     deletedAt: input.state.thread.deletedAt,
   };
 }
@@ -2690,13 +2722,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       END
     `;
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
-    const keepRecordedRunOutput = (payload: Statement.Fragment) => sql`
+    const keepRecordedRunFieldAlways = (payload: Statement.Fragment, path: string) => sql`
       CASE
-        WHEN json_type(orchestration_v2_projection_runs.payload_json, '$.output') IS NOT NULL
+        WHEN json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
         THEN json_set(
           ${payload},
-          '$.output',
-          json_extract(orchestration_v2_projection_runs.payload_json, '$.output')
+          ${path},
+          orchestration_v2_projection_runs.payload_json -> ${path}
         )
         ELSE ${payload}
       END
@@ -2766,6 +2798,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             yield* writeThreadTouches(sql, new Map([[rewrittenThreadId, deferredUpdatedAt]]));
           }
           switch (event.type) {
+            case "thread.checkpoint-operation.updated": {
+              const operation = yield* encodeCheckpointOperation(event.payload.checkpointOperation);
+              yield* sql`
+                UPDATE orchestration_v2_projection_threads
+                SET payload_json = json_set(payload_json, '$.checkpointOperation',
+                  json(${operation}))
+                WHERE thread_id = ${event.threadId}
+              `;
+              break;
+            }
+            case "run.checkpoint.updated": {
+              const checkpoint = yield* encodeCheckpointSummary(event.payload.checkpoint);
+              yield* sql`
+                UPDATE orchestration_v2_projection_runs
+                SET payload_json = json_set(payload_json, '$.checkpoint',
+                  json(${checkpoint}))
+                WHERE thread_id = ${event.threadId} AND run_id = ${event.payload.runId}
+              `;
+              break;
+            }
             case "thread.pull-request-link-updated": {
               const thread = yield* getThread(event.threadId);
               yield* apply({
@@ -2852,7 +2904,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = excluded.payload_json
+                payload_json = CASE
+                  WHEN json_type(orchestration_v2_projection_threads.payload_json, '$.checkpointOperation') IS NULL
+                  THEN excluded.payload_json
+                  ELSE json_set(excluded.payload_json, '$.checkpointOperation',
+                    orchestration_v2_projection_threads.payload_json -> '$.checkpointOperation')
+                END
             `;
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
@@ -2876,7 +2933,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             }
             case "run.created":
             case "run.updated": {
-              const payloadJson = yield* encodeRunPayload(event.payload);
+              const payloadJson = yield* encodeRunPayload(normalizeLegacyRollback(event.payload));
               const payload = parseEncodedPayload(payloadJson);
               yield* sql`
               INSERT INTO orchestration_v2_projection_runs (
@@ -2889,6 +2946,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 status,
                 requested_at,
                 completed_at,
+                rolled_back_at,
                 payload_json
               )
               VALUES (
@@ -2901,6 +2959,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ${event.payload.status},
                 ${stringField(payload, "requestedAt")},
                 ${nullableStringField(payload, "completedAt")},
+                ${nullableStringField(payload, "rolledBackAt")},
                 ${payloadJson}
               )
               ON CONFLICT(run_id)
@@ -2913,14 +2972,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 status = excluded.status,
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
-                payload_json = ${keepRecordedRunOutput(
-                  keepRecordedRunField(
-                    keepRecordedRunField(
-                      keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                      "$.restartCancelledBackgroundWork",
+                rolled_back_at = coalesce(orchestration_v2_projection_runs.rolled_back_at, excluded.rolled_back_at),
+                payload_json = ${keepRecordedRunFieldAlways(
+                  keepRecordedRunFieldAlways(
+                    keepRecordedRunFieldAlways(
+                      keepRecordedRunField(
+                        keepRecordedRunField(
+                          keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                          "$.restartCancelledBackgroundWork",
+                        ),
+                        "$.explicitQueue",
+                      ),
+                      "$.output",
                     ),
-                    "$.explicitQueue",
+                    "$.checkpoint",
                   ),
+                  "$.rolledBackAt",
                 )}
             `;
               break;
@@ -3642,6 +3709,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             event.type !== "thread.pull-request-synced" &&
             event.type !== "thread.issue-synced" &&
             event.type !== "thread.pull-request-link-updated" &&
+            event.type !== "thread.checkpoint-operation.updated" &&
+            event.type !== "run.checkpoint.updated" &&
             event.type !== "thread.runtime-mode-updated" &&
             event.type !== "thread.interaction-mode-updated" &&
             event.type !== "thread.model-selection-updated" &&
@@ -6864,7 +6933,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   OR json_extract(payload_json, '$.drainHeld') IS 1))
             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId}
-                AND status IN ('preparing', 'starting', 'running', 'waiting'))`;
+                AND (status IN ('preparing', 'starting', 'running', 'waiting')
+                  OR (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.checkpoint.state') END) = 'pending'))`;
             return rows.length > 0;
           }),
         )
@@ -7816,7 +7886,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE run_id = ${displayJsonField("fork.payload_json", "$.forkedFrom.runId")}
               )
               AND NOT COALESCE(
-                run.status = 'rolled_back' AND julianday(run.completed_at) < julianday(fork.created_at), 0
+                run.status = 'rolled_back' AND julianday(run.rolled_back_at) < julianday(fork.created_at), 0
               )
           )) AS run_ids
           FROM orchestration_v2_projection_threads AS fork WHERE fork.thread_id = ${threadId}
@@ -9736,12 +9806,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       threadIds === undefined
         ? sql<ShellRunRow>`
             SELECT thread_id, run_id, ordinal,
-              CASE WHEN status = 'rolled_back' THEN completed_at END AS rolled_back_at
+              CASE WHEN status = 'rolled_back' THEN rolled_back_at END AS rolled_back_at
             FROM orchestration_v2_projection_runs
           `
         : sql<ShellRunRow>`
             SELECT thread_id, run_id, ordinal,
-              CASE WHEN status = 'rolled_back' THEN completed_at END AS rolled_back_at
+              CASE WHEN status = 'rolled_back' THEN rolled_back_at END AS rolled_back_at
             FROM orchestration_v2_projection_runs
             WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
           `;

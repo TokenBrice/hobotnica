@@ -46,6 +46,7 @@ export const RPC_AGGREGATES = {
   [WS_METHODS.serverRefreshProviders]: "server",
   [WS_METHODS.serverUpdateSettings]: "server",
   [WS_METHODS.subscribeServerConfig]: "server",
+  [WS_METHODS.threadsTurnDiff]: "vcs",
   [WS_METHODS.threadsVerifyGateDiff]: "vcs",
   [WS_METHODS.threadsRunVerifyGate]: "vcs",
   [WS_METHODS.threadsVerifyGateHistory]: "vcs",

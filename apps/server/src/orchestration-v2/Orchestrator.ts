@@ -89,6 +89,7 @@ import {
   TrimmedNonEmptyString,
   managedRuntimeModeCeilingMessage,
 } from "@hobotnica/contracts";
+import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as KeyedLock from "@hobotnica/shared/KeyedLock";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import { expandAssistantCitationsForProvider } from "@hobotnica/shared/assistantCitations";
@@ -1720,6 +1721,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const checkpoints = Option.getOrUndefined(
+    yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
+  );
   const messageIntake = yield* KeyedLock.make<ThreadId>();
   // Read once: the policy is fixed for the server's life, and dispatch takes it as an input.
   const { managedPolicy } = serverSettings;
@@ -8375,8 +8379,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* effectOutbox.hasUnsettledSteer(command.threadId).pipe(mapDispatchError(command)))
         ? (latestRun ?? projection.runs.find((run) => run.status === "queued"))
         : undefined;
+    const checkpointBarrier = projection.runs.find((run) => run.checkpoint?.state === "pending");
     const queueBehindRun =
       activeRun ??
+      checkpointBarrier ??
       worktreeMissingRun ??
       steerFollowUpAnchorRun ??
       pendingQueuedRun ??
@@ -14582,6 +14588,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     const scopeId = rootNode.checkpointScopeId;
     if (scopeId !== null) {
+      const checkpoint = yield* (
+        checkpoints?.pending({ threadId: run.threadId, runId: run.id }) ?? Effect.undefined
+      );
+      if (checkpoint !== undefined) {
+        yield* emitEvent({
+          ...base,
+          type: "run.checkpoint.updated",
+          payload: { runId: run.id, checkpoint },
+        });
+      }
       yield* Ref.update(input.effects, (effects) => [
         ...effects,
         {

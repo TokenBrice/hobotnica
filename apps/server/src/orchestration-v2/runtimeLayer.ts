@@ -39,6 +39,7 @@ import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
@@ -86,6 +87,17 @@ const layerStores = Layer.mergeAll(
 // The server provides this same layer to thread subscriptions; memoized, they share one registry.
 export const layerEventSink = EventSink.layerFromStores.pipe(
   Layer.provide(Layer.merge(layerStores, ThreadViewers.layer)),
+);
+const layerTurnCheckpointServiceProvided = TurnCheckpointService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerEventSink,
+      IdAllocator.layer,
+      ProjectStore.layer,
+      TaskFolderStore.layer,
+      GitVcsDriver.layerVcs,
+    ),
+  ),
 );
 const layerProjectionMaintenanceProvided = ProjectionMaintenance.layer.pipe(
   Layer.provide(layerStores),
@@ -332,6 +344,7 @@ export const layerProduction = Layer.mergeAll(
   layerProviderContinuationWorkerProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
+  Layer.provideMerge(layerTurnCheckpointServiceProvided),
   Layer.provide(ResourceCleanupService.layer),
   Layer.provide(
     ThreadSettlementService.layerCleanup.pipe(

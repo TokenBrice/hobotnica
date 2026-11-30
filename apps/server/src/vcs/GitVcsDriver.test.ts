@@ -3350,3 +3350,186 @@ it.effect("git metrics count fsync fallback and transient retry subprocesses sep
     Effect.provideService(Metric.MetricRegistry, new Map()),
   ),
 );
+
+it.effect(
+  "captures immutable turn index and worktree trees without filters and bounds literal diffs",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-turn-git-" });
+      const { execute, turnCheckpoints } = yield* GitVcsDriver.makeVcsDriverShape();
+      const git = (args: ReadonlyArray<string>) =>
+        execute({ cwd, args, operation: "test.turnCheckpoint" }).pipe(
+          Effect.map((output) => output.stdout),
+        );
+      const write = (file: string, text: string) => fs.writeFileString(path.join(cwd, file), text);
+      yield* git(["init", "-b", "turn"]);
+      yield* write(".gitignore", "*.ignored\n");
+      yield* write("file", "staged\n");
+      yield* git(["add", "--", "file"]);
+      yield* write("file", "unstaged\n");
+      yield* write(".gitattributes", "filtered filter=turn diff=turn\n");
+      yield* git(["config", "diff.turn.command", "touch ran-diff"]);
+      yield* git(["config", "diff.turn.textconv", "touch ran-diff"]);
+      yield* write(".git/hooks/reference-transaction", "#!/bin/sh\ntouch ran-hook\n");
+      yield* fs.chmod(path.join(cwd, ".git/hooks/reference-transaction"), 0o700);
+      yield* git(["config", "filter.turn.clean", "touch ran-filter; cat"]);
+      yield* git(["config", "filter.turn.required", "true"]);
+      yield* write("filtered", "original\n");
+      yield* write("local.ignored", "ignored\n");
+      yield* fs.makeDirectory(path.join(cwd, "nested"));
+      yield* git(["-C", "nested", "init"]);
+      yield* write("nested/private", "nested\n");
+
+      const repository = (yield* turnCheckpoints.repository(cwd))!;
+      const config = {
+        repository,
+        cacheRef: "refs/hobotnica/turn-index/test/repository-1",
+        excludePaths: ["nested"],
+      };
+      const ref = "refs/hobotnica/checkpoints/t-61/r-62/repository-1/before";
+      const before = yield* turnCheckpoints.capture({ ...config, ref });
+      assert.equal(before.headOid, null);
+      assert.equal(before.headRef, "refs/heads/turn");
+      assert.equal(yield* git(["show", `${before.indexTreeOid}:file`]), "staged\n");
+      assert.equal(yield* git(["show", `${before.worktreeTreeOid}:file`]), "unstaged\n");
+      assert.equal(yield* git(["show", `${before.worktreeTreeOid}:filtered`]), "original\n");
+      assert.notInclude(
+        yield* git(["ls-tree", "-r", "--name-only", before.worktreeTreeOid]),
+        "nested",
+      );
+      assert.notInclude(
+        yield* git(["ls-tree", "-r", "--name-only", before.worktreeTreeOid]),
+        ".ignored",
+      );
+
+      yield* write("filtered", "x".repeat(300 * 1024) + "\n");
+      yield* write(":(glob)file", "literal path\n");
+      assert.isTrue(yield* turnCheckpoints.capture({ ...config, ref }).pipe(Effect.isFailure));
+      assert.equal((yield* git(["rev-parse", `${ref}/worktree`])).trim(), before.worktreeTreeOid);
+      const after = yield* turnCheckpoints.capture({
+        ...config,
+        ref: ref.replace("/before", "/after"),
+      });
+      assert.isFalse(yield* fs.exists(path.join(cwd, "ran-filter")));
+      assert.equal(yield* git(["show", ":file"]), "staged\n");
+
+      const alias = ref.replace("/r-62/", "/r-65/");
+      yield* git([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "symbolic-ref",
+        `${alias}/worktree`,
+        `${ref}/worktree`,
+      ]);
+      assert.isTrue(
+        yield* turnCheckpoints.capture({ ...config, ref: alias }).pipe(Effect.isFailure),
+      );
+      yield* turnCheckpoints.removeUnsealed(repository, alias);
+      assert.equal((yield* git(["rev-parse", `${ref}/worktree`])).trim(), before.worktreeTreeOid);
+
+      const trees = { repository, before: before.worktreeTreeOid, after: after.worktreeTreeOid };
+      assert.deepEqual(yield* turnCheckpoints.files(trees), {
+        files: [":(glob)file", "filtered"],
+        truncated: false,
+      });
+      const literal = yield* turnCheckpoints.patch({ ...trees, filePath: ":(glob)file" });
+      assert.include(literal.patch, "+literal path");
+      assert.notMatch(literal.patch, /^index /m);
+      const patch = yield* turnCheckpoints.patch({ ...trees, filePath: "filtered" });
+      assert.isTrue(patch.truncated);
+      assert.isAtMost(Buffer.byteLength(patch.patch), 256 * 1024);
+      assert.isFalse(yield* fs.exists(path.join(cwd, "ran-diff")));
+      assert.isFalse(yield* fs.exists(path.join(cwd, "ran-hook")));
+
+      yield* fs.writeFile(path.join(cwd, "filtered"), new Uint8Array(110 * 1024).fill(0xff));
+      const invalid = yield* turnCheckpoints.capture({
+        ...config,
+        ref: ref.replace("/r-62/", "/r-63/"),
+      });
+      const invalidPatch = yield* turnCheckpoints.patch({
+        ...trees,
+        after: invalid.worktreeTreeOid,
+        filePath: "filtered",
+      });
+      assert.isTrue(invalidPatch.truncated);
+      assert.isAtMost(Buffer.byteLength(invalidPatch.patch), 256 * 1024);
+
+      yield* fs.makeDirectory(path.join(cwd, "many"));
+      yield* Effect.forEach(
+        Array.from({ length: 1025 }, (_, index) => index),
+        (index) => write(`many/${index}`, ""),
+        { concurrency: 16, discard: true },
+      );
+      const many = yield* turnCheckpoints.capture({
+        ...config,
+        ref: ref.replace("/r-62/", "/r-64/"),
+      });
+      const listing = yield* turnCheckpoints.files({ ...trees, after: many.worktreeTreeOid });
+      assert.lengthOf(listing.files, 1024);
+      assert.isTrue(listing.truncated);
+    }).pipe(Effect.provide(layerGitContract)),
+);
+
+it.effect("finds populated submodules as separate repositories", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const base = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-turn-submodule-" });
+    const cwd = path.join(base, "root");
+    const source = path.join(base, "source");
+    yield* runGit(base, ["init", source]);
+    yield* runGit(source, [
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "user.name=Test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Initial",
+    ]);
+    yield* runGit(base, ["init", cwd]);
+    yield* runGit(cwd, [
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      source,
+      "modules/child",
+    ]);
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const root = (yield* driver.turnCheckpoints.repository(cwd))!;
+    const [module] = yield* driver.turnCheckpoints.submodules(root.cwd);
+    assert.equal(module, path.join(root.cwd, "modules/child"));
+    const child = (yield* driver.turnCheckpoints.repository(module!))!;
+    assert.notEqual(child.gitDir, root.gitDir);
+    yield* fs.writeFileString(path.join(child.cwd, "edited"), "submodule change\n");
+    const snapshots = yield* Effect.all([
+      driver.turnCheckpoints.capture({
+        repository: root,
+        cacheRef: "refs/hobotnica/turn-index/test/repository-1",
+        ref: "refs/hobotnica/checkpoints/t-61/r-62/repository-1/before",
+        excludePaths: ["modules/child"],
+      }),
+      driver.turnCheckpoints.capture({
+        repository: child,
+        cacheRef: "refs/hobotnica/turn-index/test/repository-2",
+        ref: "refs/hobotnica/checkpoints/t-61/r-62/repository-2/before",
+        excludePaths: [],
+      }),
+    ]);
+    const lsTree = (repo: string, oid: string) =>
+      driver
+        .execute({
+          cwd: repo,
+          args: ["ls-tree", "-r", "--name-only", oid],
+          operation: "test.turnCheckpoint",
+        })
+        .pipe(Effect.map((result) => result.stdout.split("\n")));
+    assert.include(yield* lsTree(root.cwd, snapshots[0].indexTreeOid), "modules/child");
+    assert.notInclude(yield* lsTree(root.cwd, snapshots[0].worktreeTreeOid), "modules/child");
+    assert.include(yield* lsTree(child.cwd, snapshots[1].worktreeTreeOid), "edited");
+  }).pipe(Effect.provide(layerGitContract)),
+);

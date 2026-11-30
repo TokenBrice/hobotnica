@@ -23,6 +23,8 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
+import * as TurnCheckpointService from "./orchestration-v2/TurnCheckpointService.ts";
+import { TurnDiffError } from "@hobotnica/contracts";
 import { VerificationOracleService } from "./vcs/VerificationOracleService.ts";
 import * as DrainService from "./orchestration-v2/DrainService.ts";
 import * as Stream from "effect/Stream";
@@ -1494,6 +1496,9 @@ export const layerWsRpc = (
 
       const localOwner =
         currentSession.subject === "local-owner" || currentSession.subject === "local-browser";
+      const turnCheckpoints = Option.getOrUndefined(
+        yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
+      );
       const verification = Option.getOrUndefined(
         yield* Effect.serviceOption(VerificationOracleService),
       );
@@ -1538,6 +1543,11 @@ export const layerWsRpc = (
             : verification === undefined
               ? Effect.fail(new VerifyGateError({ code: "workspace_unavailable" }))
               : verification.status(input.threadId),
+        [WS_METHODS.threadsTurnDiff]: (input) =>
+          !localOwner
+            ? Effect.fail(new TurnDiffError({ code: "owner_required" }))
+            : (turnCheckpoints?.diff(input) ??
+              Effect.fail(new TurnDiffError({ code: "diff_unavailable" }))),
         [WS_METHODS.threadsVerifyGateDiff]: (input) =>
           !localOwner
             ? Effect.fail(new VerifyGateError({ code: "owner_required" }))

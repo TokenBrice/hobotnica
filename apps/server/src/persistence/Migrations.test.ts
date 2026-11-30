@@ -65,6 +65,31 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("upgrades a migration 007 database with a nullable rollback timestamp", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 7 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, completed_at, payload_json)
+        VALUES ('historical', 'thread', 1, 'codex', 'codex', 'completed', '2026-01-01', '2026-01-02', '{}'),
+          ('rewound', 'thread', 2, 'codex', 'codex', 'rolled_back', '2026-01-01', '2026-01-03T00:00:00.000Z', '{}')
+      `;
+      assert.deepEqual(yield* runMigrations(), [[8, "TurnCheckpoints"]]);
+      assert.deepEqual(
+        yield* sql`
+        SELECT rolled_back_at, json_extract(payload_json, '$.rolledBackAt') AS payload
+        FROM orchestration_v2_projection_runs ORDER BY ordinal
+      `,
+        [
+          { rolled_back_at: null, payload: null },
+          { rolled_back_at: "2026-01-03T00:00:00.000Z", payload: "2026-01-03T00:00:00.000Z" },
+        ],
+      );
+      assert.deepEqual(yield* sql`SELECT * FROM orchestration_v2_turn_checkpoints`, []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("adds a single inactive drain row to a migration 005 database", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -103,7 +128,10 @@ describe("runMigrations", () => {
           wave_id, seat_index, seat_id, parent_thread_id, resolved_target_json, status
         ) VALUES ('legacy-wave', 0, 'legacy-wave:0', 'parent', '{}', 'scheduled')
       `;
-      assert.deepEqual(yield* runMigrations(), [[7, "WaveSynthesis"]]);
+      assert.deepEqual(yield* runMigrations(), [
+        [7, "WaveSynthesis"],
+        [8, "TurnCheckpoints"],
+      ]);
       assert.deepEqual(
         yield* sql`
         SELECT wave.status, wave.synthesis_start_policy, wave.synthesis_skip_reason, member.status AS member_status
@@ -146,6 +174,7 @@ describe("runMigrations", () => {
         [5, "RunLedger"],
         [6, "DrainState"],
         [7, "WaveSynthesis"],
+        [8, "TurnCheckpoints"],
       ]);
       assert.deepEqual(
         yield* sql`

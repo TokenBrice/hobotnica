@@ -31,6 +31,8 @@ import type {
   WireProjectCloneStartInput,
   WireServerBuildInfo,
   WireServerDrainState,
+  WireTurnDiffInput,
+  WireTurnDiffResult,
   WireVerifyGateDiffInput,
   WireVerifyGateDiffResult,
   WireVerifyGateStatusResult,
@@ -424,6 +426,7 @@ export interface CockpitStoreState {
   /** First buildInfo seen by this page load; a later mismatch means the loaded bundle is stale. */
   readonly bundleBuildInfo: WireServerBuildInfo | null;
   readonly chunkReloadRequired: ChunkReloadState | null;
+  readonly turnDiffTarget: Pick<WireTurnDiffInput, "threadId" | "runId"> | null;
   readonly verifyGateDiffTarget: VerifyGateDiffTarget | null;
 
   readonly initialize: () => Promise<WireLocalAuthSessionState>;
@@ -449,6 +452,8 @@ export interface CockpitStoreState {
   readonly fetchVerifyGateHistory: (
     threadIds: ReadonlyArray<string>,
   ) => Promise<Readonly<Record<string, boolean>>>;
+  readonly fetchTurnDiff: (input: WireTurnDiffInput) => Promise<WireTurnDiffResult>;
+  readonly openTurnDiff: (target: Pick<WireTurnDiffInput, "threadId" | "runId"> | null) => void;
   readonly fetchVerifyGateDiff: (
     input: WireVerifyGateDiffInput,
   ) => Promise<WireVerifyGateDiffResult>;
@@ -2789,6 +2794,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       lastError: null,
       bundleBuildInfo: null,
       chunkReloadRequired: null,
+      turnDiffTarget: null,
       verifyGateDiffTarget: null,
 
       flushUnsavedWork: () => {
@@ -2846,6 +2852,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           (await Promise.all(batches)).flat().map(({ threadId, green }) => [threadId, green]),
         );
       },
+      fetchTurnDiff: (input) => requireConnectedClient().callUnary("threads.turnDiff", input),
+      openTurnDiff: (turnDiffTarget) => set({ turnDiffTarget }),
       fetchVerifyGateDiff: (input) =>
         requireConnectedClient().callUnary("threads.verifyGateDiff", input),
 
@@ -5133,6 +5141,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           pendingUploadsByDraftKey: {},
           scrollByThreadId: {},
           lastError: null,
+          turnDiffTarget: null,
           verifyGateDiffTarget: null,
         });
       },

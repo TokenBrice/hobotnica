@@ -34,6 +34,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -56,6 +57,7 @@ import {
   makeProviderFailureTurnItem,
 } from "@hobotnica/provider-core/server/failure";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
+import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { isActiveRun } from "./CommandPolicy.ts";
@@ -648,6 +650,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   >;
   readonly relatedThreadIds?: ReadonlyArray<ThreadId>;
   readonly relatedProviderThreadIds?: ReadonlyArray<ProviderThreadId>;
+  readonly captureTurnBaseline?: Effect.Effect<void>;
   readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly loadRun?: () => Effect.Effect<OrchestrationV2Run | undefined, ProjectionStoreV2Error>;
@@ -704,6 +707,9 @@ export const layer: Layer.Layer<
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const previewAgentActivity = yield* PreviewAgentActivity.PreviewAgentActivity;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const checkpoints = Option.getOrUndefined(
+      yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
+    );
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
 
@@ -850,6 +856,10 @@ export const layer: Layer.Layer<
         const nodeEventId = yield* allocateEventId();
         const providerThreadEventId = yield* allocateEventId();
         const runFinalizeCommandId = CommandId.make(`command:effect:run.finalize:${input.run.id}`);
+        const pendingCheckpoint = yield* (
+          checkpoints?.pending({ threadId: input.run.threadId, runId: input.run.id }) ??
+          Effect.undefined
+        );
         const finalization = {
           effects:
             input.terminal.status === "completed" ||
@@ -871,6 +881,18 @@ export const layer: Layer.Layer<
               : [],
           events: [
             ...cascadedSubagentEvents,
+            ...(pendingCheckpoint === undefined
+              ? []
+              : [
+                  {
+                    id: yield* allocateEventId(),
+                    type: "run.checkpoint.updated" as const,
+                    threadId: input.run.threadId,
+                    runId: input.run.id,
+                    occurredAt: completedAt,
+                    payload: { runId: input.run.id, checkpoint: pendingCheckpoint },
+                  },
+                ]),
             ...(yield* interruptLostToolCalls({
               run: input.run,
               toolCalls: input.lostToolCalls ?? [],
@@ -1076,6 +1098,22 @@ export const layer: Layer.Layer<
         ),
       ]),
       startRootRun: Effect.fn("RunExecutionService.startRootRun")(function* (input) {
+        if (input.adoptedProviderTurn !== undefined) {
+          yield* (
+            checkpoints?.before({
+              threadId: input.run.threadId,
+              runId: input.run.id,
+              scopeId: input.checkpointScope.id,
+              cwd: input.checkpointScope.cwd,
+              projectId: input.appThread.projectId,
+              adopted: true,
+            }) ?? Effect.void
+          );
+          yield* (
+            checkpoints?.providerRequested({ threadId: input.run.threadId, runId: input.run.id }) ??
+            Effect.void
+          );
+        }
         const worker = getWorkerSession(input.session);
         const finishWorkerRun =
           worker === undefined || input.loadRun === undefined
@@ -2313,7 +2351,7 @@ export const layer: Layer.Layer<
           input.message.attachments.length === 0 &&
           input.message.text.trim().toLowerCase() === "/compact";
         const { message: _message, ...resumeInput } = turnInput;
-        const startTurn =
+        const startTurn = Effect.suspend(() =>
           input.resume === true
             ? (input.session.resumeTurn?.({ ...resumeInput, messageId: input.message.messageId }) ??
               Effect.fail(
@@ -2342,8 +2380,26 @@ export const layer: Layer.Layer<
                     }),
                   }),
                 ))
-              : input.session.startTurn(turnInput);
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
+              : input.session.startTurn(turnInput),
+        );
+        yield* Effect.andThen(
+          shouldStart,
+          input.captureTurnBaseline === undefined
+            ? startTurn
+            : input.captureTurnBaseline.pipe(
+                Effect.flatMap(() => input.shouldStartProviderTurn?.() ?? Effect.succeed(true)),
+                Effect.flatMap((owned) =>
+                  owned
+                    ? (
+                        checkpoints?.providerRequested({
+                          threadId: input.run.threadId,
+                          runId: input.run.id,
+                        }) ?? Effect.void
+                      ).pipe(Effect.andThen(startTurn))
+                    : Fiber.interrupt(providerEventFiber),
+                ),
+              ),
+        ).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>

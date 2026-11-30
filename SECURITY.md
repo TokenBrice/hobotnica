@@ -83,6 +83,11 @@ Local owner sessions can inspect a bounded diff from a verified green tree recor
 using `threads.verifyGateDiff`. The diff uses private Git scratch storage, leaves the original
 worktree and index alone, and disables external diff drivers and filters.
 
+Local owner WebSocket sessions can read recorded turn diffs through `threads.turnDiff`. The server
+resolves file selections against the recorded tree comparison and sends a bounded patch and
+repository-relative paths. Automatic turn checkpoint capture disables Git hooks, filters, and
+transport protocols. Checkpoint inventory and Git object identifiers stay on the server.
+
 ## Codex provider worker pilot safeguards
 
 The Linux pilot is off by default. An exact `codex` entry in

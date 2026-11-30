@@ -1514,6 +1514,86 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(container.textContent).not.toContain("exit 0");
   });
 
+  it("puts an inherited tool-only checkpoint after the collapsed work log", () => {
+    const threadId = "fork";
+    const sourceThreadId = "source";
+    const rows = [1, 2].map((ordinal): WireOrchestrationV2ProjectedTurnItem => ({
+      position: ordinal,
+      visibility: "inherited",
+      sourceThreadId,
+      sourceItemId: `tool-${ordinal}`,
+      item: {
+        id: `tool-${ordinal}`,
+        type: "command_execution",
+        threadId: sourceThreadId,
+        runId: "run-1",
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: "git status",
+        input: "git status",
+        exitCode: 0,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+      },
+    }));
+    const projection = makeProjection(threadId, rows);
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: {
+          ...projection,
+          runs: [
+            {
+              id: "run-1",
+              threadId: sourceThreadId,
+              ordinal: 1,
+              status: "completed",
+              providerInstanceId: "claudeAgent",
+              modelSelection: projection.thread.modelSelection,
+              providerThreadId: null,
+              rootNodeId: null,
+              activeAttemptId: null,
+              userMessageId: "message",
+              requestedAt: T0,
+              startedAt: T0,
+              completedAt: T0,
+              contextHandoffId: null,
+              checkpoint: {
+                state: "partial",
+                repositoryCount: 2,
+                changedRepositoryCount: 1,
+                sharedCheckoutOverlap: true,
+              },
+            },
+          ],
+        },
+      },
+    });
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+    const group = container.querySelector('[data-work-log-group="true"]')!;
+    const checkpoint = container.querySelector('[data-scroll-anchor="checkpoint:source:run-1"]')!;
+    expect(
+      group.compareDocumentPosition(checkpoint) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(checkpoint.textContent).toContain("Partial turn diff");
+    expect(checkpoint.textContent).toContain("Shared checkout");
+    act(() => checkpoint.querySelector("button")!.click());
+    expect(useCockpitStore.getState().turnDiffTarget).toEqual({
+      threadId: sourceThreadId,
+      runId: "run-1",
+    });
+  });
+
   it("presents Hobotnica MCP tools with clean human labels and strips hobotnica/hobotnica-direct prefixes", () => {
     const threadId = "thread-mcp-labels";
     const makeMcpRow = (

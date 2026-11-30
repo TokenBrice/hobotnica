@@ -960,6 +960,12 @@ type RawDisplayEntry =
 type TimelineDisplayEntry =
   | RawDisplayEntry
   | {
+      readonly kind: "checkpoint";
+      readonly key: string;
+      readonly row: WireOrchestrationV2ProjectedTurnItem;
+      readonly run: WireOrchestrationV2Run;
+    }
+  | {
       readonly kind: "tool_group";
       readonly key: string;
       readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
@@ -981,6 +987,8 @@ function sameDisplayEntry(previous: TimelineDisplayEntry, next: TimelineDisplayE
         previous.isNarration === next.isNarration &&
         previous.planDeltaLabel === next.planDeltaLabel
       );
+    case "checkpoint":
+      return next.kind === "checkpoint" && previous.run === next.run && previous.row === next.row;
     case "tool_group":
       return (
         next.kind === "tool_group" &&
@@ -1347,8 +1355,12 @@ export const Timeline = memo(function Timeline({
       });
     }
 
-    if (showRawDelegationTools) {
-      return rawEntries;
+    const lastByRun = new Map<string, RawDisplayEntry>();
+    for (const entry of rawEntries) {
+      const runId = entry.row.item.runId;
+      if (runId !== null && runsById.get(runId)?.checkpoint !== undefined) {
+        lastByRun.set(runId, entry);
+      }
     }
 
     const grouped: TimelineDisplayEntry[] = [];
@@ -1390,12 +1402,34 @@ export const Timeline = memo(function Timeline({
     };
 
     for (const entry of rawEntries) {
-      if (entry.kind === "row" && isGroupableCompletedToolRow(entry.row)) {
+      const firstTool = toolRun[0]?.row;
+      if (
+        !showRawDelegationTools &&
+        entry.kind === "row" &&
+        isGroupableCompletedToolRow(entry.row)
+      ) {
+        if (
+          firstTool !== undefined &&
+          (firstTool.item.runId !== entry.row.item.runId ||
+            firstTool.sourceThreadId !== entry.row.sourceThreadId)
+        )
+          flushToolRun();
         toolRun.push(entry);
-        continue;
+      } else {
+        flushToolRun();
+        grouped.push(entry);
       }
-      flushToolRun();
-      grouped.push(entry);
+      const runId = entry.row.item.runId;
+      if (runId !== null && lastByRun.get(runId) === entry) {
+        flushToolRun();
+        const run = runsById.get(runId)!;
+        grouped.push({
+          kind: "checkpoint",
+          key: `checkpoint:${run.threadId}:${runId}`,
+          row: entry.row,
+          run,
+        });
+      }
     }
     flushToolRun();
 
@@ -1405,6 +1439,7 @@ export const Timeline = memo(function Timeline({
     fleetWaves,
     narrationKeys,
     planDeltaByKey,
+    runsById,
     showRawDelegationTools,
     threadId,
     toolGroups,
@@ -1567,6 +1602,41 @@ export const Timeline = memo(function Timeline({
                 />
               );
             })}
+          </div>
+        );
+      }
+
+      if (entry.kind === "checkpoint") {
+        const { run } = entry;
+        const checkpoint = run.checkpoint!;
+        const label =
+          checkpoint.state === "pending"
+            ? "Capturing turn changes"
+            : checkpoint.state === "unavailable"
+              ? "Turn diff unavailable"
+              : checkpoint.state === "partial"
+                ? "Partial turn diff"
+                : checkpoint.changedRepositoryCount === 0
+                  ? "No turn changes"
+                  : "View turn diff";
+        const canOpen =
+          checkpoint.state === "partial" ||
+          (checkpoint.state === "ready" && checkpoint.changedRepositoryCount > 0);
+        return (
+          <div data-scroll-anchor={entry.key} className={spacingClass}>
+            <button
+              type="button"
+              disabled={!canOpen}
+              onClick={() =>
+                useCockpitStore.getState().openTurnDiff({ threadId: run.threadId, runId: run.id })
+              }
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--surface-hover)] px-2 py-0.5 text-2xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            >
+              <FileDiff className="h-3 w-3" />
+              {label}
+              {checkpoint.sharedCheckoutOverlap ? " · Shared checkout" : ""}
+              {checkpoint.postRestart ? " · After restart" : ""}
+            </button>
           </div>
         );
       }

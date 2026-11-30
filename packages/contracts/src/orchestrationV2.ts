@@ -500,7 +500,39 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
   completedAt: Schema.DateTimeUtc,
 });
 
+export const TurnCheckpointSummary = Schema.Struct({
+  state: Schema.Literals(["pending", "ready", "partial", "unavailable"]),
+  repositoryCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  changedRepositoryCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  sharedCheckoutOverlap: Schema.optional(Schema.Boolean),
+  postRestart: Schema.optional(Schema.Boolean),
+  reasonCode: Schema.optional(
+    Schema.Literals([
+      "no_repository",
+      "capture_failed",
+      "deadline",
+      "baseline_lost",
+      "finalization_failed",
+    ]),
+  ),
+});
+export type TurnCheckpointSummary = typeof TurnCheckpointSummary.Type;
+
+const CheckpointOperation = Schema.Struct({
+  requestId: Schema.String,
+  kind: Schema.Literals(["rollback", "restore"]),
+  phase: Schema.Literals(["pending", "running", "completed", "failed"]),
+  targetId: Schema.String,
+  failureCode: Schema.optional(Schema.Literals(["unavailable", "conflict", "failed"])),
+});
+
+const RunCheckpointUpdated = Schema.Struct({ runId: RunId, checkpoint: TurnCheckpointSummary });
+const ThreadCheckpointOperationUpdated = Schema.Struct({
+  checkpointOperation: Schema.NullOr(CheckpointOperation),
+});
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  checkpointOperation: Schema.optional(Schema.NullOr(CheckpointOperation)),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -837,6 +869,8 @@ const QuotaRecoveryChain = Schema.Struct({
 });
 
 export const OrchestrationV2Run = Schema.Struct({
+  checkpoint: Schema.optional(TurnCheckpointSummary),
+  rolledBackAt: Schema.optional(Schema.DateTimeUtc),
   id: RunId,
   threadId: ThreadId,
   ordinal: PositiveInt,
@@ -2353,6 +2387,16 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("run.checkpoint.updated"),
+    payload: RunCheckpointUpdated,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("thread.checkpoint-operation.updated"),
+    payload: ThreadCheckpointOperationUpdated,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("run.background-work-cancelled"),
     payload: OrchestrationV2RunBackgroundWorkCancelled,
   }),
@@ -2539,6 +2583,7 @@ export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
+  checkpointOperation: OrchestrationV2AppThread.fields.checkpointOperation,
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -2831,6 +2876,7 @@ export const OrchestrationV2ThreadVisitJson = Schema.Struct({
 
 export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => ({
   ...fields,
+  rolledBackAt: Schema.optional(Schema.DateTimeUtcFromString),
   requestedAt: Schema.DateTimeUtcFromString,
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -3364,6 +3410,16 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
     ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("run.updated"),
     payload: OrchestrationV2RunJson,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("run.checkpoint.updated"),
+    payload: RunCheckpointUpdated,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("thread.checkpoint-operation.updated"),
+    payload: ThreadCheckpointOperationUpdated,
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,

@@ -12,7 +12,7 @@ import {
   AttachmentUploadSigningKeyError,
 } from "./assets.ts";
 import { EnvironmentAuthorizationError } from "./auth.ts";
-import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonNegativeInt, RunId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   ClaudeVilleFocusInput,
   ClaudeVilleFocusResult,
@@ -123,6 +123,7 @@ export const WS_METHODS = {
   threadsVerifyGateHistory: "threads.verifyGateHistory",
   threadsRunVerifyGate: "threads.runVerifyGate",
   threadsVerifyGateStatus: "threads.verifyGateStatus",
+  threadsTurnDiff: "threads.turnDiff",
   threadsVerifyGateDiff: "threads.verifyGateDiff",
   projectsMutate: "projects.mutate",
   projectsEnsureScratch: "projects.ensureScratch",
@@ -571,6 +572,45 @@ const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
 });
 
+export const TurnDiffInput = Schema.Struct({
+  threadId: ThreadId,
+  runId: RunId,
+  repositoryId: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
+  filePath: Schema.optional(Schema.String.check(Schema.isMaxLength(4096))),
+});
+export type TurnDiffInput = typeof TurnDiffInput.Type;
+
+export class TurnDiffError extends Schema.TaggedError<TurnDiffError>()("TurnDiffError", {
+  code: Schema.Literals([
+    "owner_required",
+    "not_recorded",
+    "invalid_selection",
+    "diff_unavailable",
+  ]),
+}) {}
+
+export const TURN_DIFF_PATCH_BYTES = 256 * 1024;
+export const TURN_DIFF_FILE_LIMIT = 1024;
+const TurnDiffResult = Schema.Struct({
+  repositories: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      state: Schema.Literals(["changed", "unchanged", "unavailable"]),
+    }),
+  ),
+  files: Schema.Array(Schema.String).check(Schema.isMaxLength(TURN_DIFF_FILE_LIMIT)),
+  patch: Schema.String.check(Schema.isMaxLength(TURN_DIFF_PATCH_BYTES)),
+  truncated: Schema.Boolean,
+});
+export type TurnDiffResult = typeof TurnDiffResult.Type;
+
+const WsThreadsTurnDiffRpc = Rpc.make(WS_METHODS.threadsTurnDiff, {
+  payload: TurnDiffInput,
+  success: TurnDiffResult,
+  error: TurnDiffError,
+});
+
 const WsThreadsVerifyGateDiffRpc = Rpc.make(WS_METHODS.threadsVerifyGateDiff, {
   payload: VerifyGateDiffInput,
   success: VerifyGateDiffResult,
@@ -599,6 +639,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsRunVerifyGateRpc,
   WsThreadsVerifyGateStatusRpc,
   WsThreadsVerifyGateDiffRpc,
+  WsThreadsTurnDiffRpc,
   WsServerRefreshProvidersRpc,
   WsServerUpdateSettingsRpc,
   WsSubscribeServerConfigRpc,

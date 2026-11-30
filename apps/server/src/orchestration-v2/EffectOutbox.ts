@@ -440,6 +440,20 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         )
       )`;
     };
+    const pendingCheckpoint = sql`
+      EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs AS run
+        WHERE run.thread_id = candidate.thread_id
+          AND (CASE WHEN json_valid(run.payload_json) THEN json_extract(run.payload_json, '$.checkpoint.state') END) = 'pending'
+      )
+    `;
+    const waitsForCheckpoint = sql`
+      candidate.effect_type IN (
+        'provider-turn.start', 'provider-turn.restart', 'provider-turn.steer',
+        'provider-runtime.continue', 'run.workspace.prepare', 'wave.member.prepare'
+      )
+      AND ${pendingCheckpoint}
+    `;
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       availableBefore?: string,
@@ -454,6 +468,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         }
         AND candidate.status = 'pending'
         AND ${drainEligible("candidate")}
+        AND NOT (${waitsForCheckpoint})
         AND NOT EXISTS (
           SELECT 1
           FROM orchestration_v2_effect_outbox AS active
@@ -464,6 +479,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 active.status = 'pending'
                 AND active.rowid < candidate.rowid
                 AND ${drainEligible("active")}
+                AND NOT (candidate.effect_type = 'run.finalize' AND ${pendingCheckpoint})
                 AND ${
                   excludeRestartContinuations
                     ? sql`active.effect_type != 'provider-runtime.continue'`

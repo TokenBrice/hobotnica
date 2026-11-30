@@ -85,6 +85,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
+import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -475,6 +476,7 @@ it.each([
 });
 
 function makeLocalCommandHarness(input: {
+  readonly beforeCheckpoint?: TurnCheckpointService.TurnCheckpointService["Service"]["before"];
   readonly text: string;
   readonly teamRosters?: NonNullable<Parameters<typeof ServerSettings.layerTest>[0]>["teamRosters"];
   readonly manualContinuation?: boolean;
@@ -1438,6 +1440,12 @@ function makeLocalCommandHarness(input: {
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({
           startRootRun,
         }),
+        input.beforeCheckpoint === undefined
+          ? Layer.empty
+          : Layer.mock(TurnCheckpointService.TurnCheckpointService)({
+              before: input.beforeCheckpoint,
+              providerRequested: () => Effect.void,
+            }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({
           resolve: resolveRuntimePolicy,
         }),
@@ -2367,6 +2375,29 @@ it("finds abandoned turns in a long history reading each record a bounded number
   const records = runs.length + attempts.length + providerTurns.length;
   expect(reads).toBeLessThanOrEqual(4 * records);
 });
+
+effectIt.effect("captures the persisted workspace before delivering a prepared turn", () =>
+  Effect.gen(function* () {
+    const capturing = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const harness = makeLocalCommandHarness({
+      text: "Inspect the workspace",
+      sideChat: { contextRun: "current" },
+      beforeCheckpoint: (input) =>
+        Effect.gen(function* () {
+          expect(input.cwd).toBe("/tmp/native-account-command");
+          yield* Deferred.succeed(capturing, undefined);
+          yield* Deferred.await(release);
+        }),
+    });
+    const fiber = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(capturing);
+    expect(harness.startTurn).not.toHaveBeenCalled();
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(fiber);
+    expect(harness.startTurn).toHaveBeenCalledOnce();
+  }),
+);
 
 effectIt.effect("sends new steering text when restarting a manual continuation", () =>
   Effect.gen(function* () {

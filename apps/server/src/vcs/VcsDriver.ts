@@ -8,6 +8,7 @@ import type {
   VcsListWorkspaceFilesResult,
   VcsRepositoryIdentity,
 } from "@hobotnica/contracts";
+import type { TurnDiffResult } from "@hobotnica/contracts";
 import { CheckpointRef } from "@hobotnica/contracts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -119,6 +120,46 @@ export interface VcsCheckpointOps {
   ) => Effect.Effect<void, VcsError>;
 }
 
+export interface VcsTurnTreeSnapshot {
+  readonly indexTreeOid: string;
+  readonly worktreeTreeOid: string;
+  readonly headOid: string | null;
+  readonly headRef: string | null;
+}
+
+export interface VcsTurnRepository {
+  readonly cwd: string;
+  readonly gitDir: string;
+  readonly commonDir: string;
+}
+
+export interface VcsTurnCheckpointOps {
+  readonly repository: (cwd: string) => Effect.Effect<VcsTurnRepository | null, VcsError>;
+  readonly submodules: (cwd: string) => Effect.Effect<ReadonlyArray<string>, VcsError>;
+  readonly capture: (input: {
+    readonly repository: VcsTurnRepository;
+    readonly ref: string;
+    readonly cacheRef: string;
+    readonly excludePaths: ReadonlyArray<string>;
+  }) => Effect.Effect<VcsTurnTreeSnapshot, VcsError>;
+  readonly removeUnsealed: (
+    repository: VcsTurnRepository,
+    ref: string,
+  ) => Effect.Effect<void, VcsError>;
+  readonly files: (
+    input: VcsTurnDiffTrees,
+  ) => Effect.Effect<Pick<TurnDiffResult, "files" | "truncated">, VcsError>;
+  readonly patch: (
+    input: VcsTurnDiffTrees & { readonly filePath: string },
+  ) => Effect.Effect<Pick<TurnDiffResult, "patch" | "truncated">, VcsError>;
+}
+
+interface VcsTurnDiffTrees {
+  readonly repository: VcsTurnRepository;
+  readonly before: string;
+  readonly after: string;
+}
+
 export class VcsDriver extends Context.Service<
   VcsDriver,
   {
@@ -126,6 +167,7 @@ export class VcsDriver extends Context.Service<
       input: Omit<VcsProcess.VcsProcessInput, "command">,
     ) => Effect.Effect<VcsProcess.VcsProcessOutput, VcsError>;
     readonly checkpoints: VcsCheckpointOps;
+    readonly turnCheckpoints: VcsTurnCheckpointOps;
     readonly detectRepository: (
       cwd: string,
     ) => Effect.Effect<VcsRepositoryIdentity | null, VcsError>;

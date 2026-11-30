@@ -867,6 +867,24 @@ export interface WireVerifyGateStatusResult {
   }>;
 }
 
+export interface WireTurnDiffInput {
+  readonly threadId: string;
+  readonly runId: string;
+  readonly repositoryId?: string;
+  readonly filePath?: string;
+}
+
+export interface WireTurnDiffResult {
+  readonly repositories: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly state: "changed" | "unchanged" | "unavailable";
+  }>;
+  readonly files: ReadonlyArray<string>;
+  readonly patch: string;
+  readonly truncated: boolean;
+}
+
 export interface WireVerifyGateDiffInput {
   readonly threadId: string;
   readonly treeOid: string;
@@ -1469,7 +1487,16 @@ export interface WireOrchestrationV2ProviderGoal {
   readonly lastCheck?: string;
 }
 
+interface WireCheckpointOperation {
+  readonly requestId: string;
+  readonly kind: "rollback" | "restore";
+  readonly phase: "pending" | "running" | "completed" | "failed";
+  readonly targetId: string;
+  readonly failureCode?: "unavailable" | "conflict" | "failed";
+}
+
 export interface WireOrchestrationV2ThreadShell {
+  readonly checkpointOperation?: WireCheckpointOperation | null;
   readonly createdBy: WireOrchestrationV2Actor;
   readonly creationSource: WireOrchestrationV2CreationSource;
   readonly id: string;
@@ -1611,6 +1638,7 @@ export type WireOrchestrationV2ShellStreamItem =
     };
 
 export interface WireOrchestrationV2AppThread {
+  readonly checkpointOperation?: WireCheckpointOperation | null;
   readonly createdBy: WireOrchestrationV2Actor;
   readonly creationSource: WireOrchestrationV2CreationSource;
   readonly id: string;
@@ -1730,7 +1758,23 @@ export interface WireOrchestrationV2RunOutputSubmitted {
   readonly output: WireOrchestrationV2RunOutput;
 }
 
+interface WireTurnCheckpointSummary {
+  readonly state: "pending" | "ready" | "partial" | "unavailable";
+  readonly repositoryCount: number;
+  readonly changedRepositoryCount: number;
+  readonly sharedCheckoutOverlap?: boolean;
+  readonly postRestart?: boolean;
+  readonly reasonCode?:
+    | "no_repository"
+    | "capture_failed"
+    | "deadline"
+    | "baseline_lost"
+    | "finalization_failed";
+}
+
 export interface WireOrchestrationV2Run {
+  readonly checkpoint?: WireTurnCheckpointSummary;
+  readonly rolledBackAt?: string;
   readonly id: string;
   readonly threadId: string;
   readonly ordinal: number;
@@ -3125,6 +3169,14 @@ export type WireOrchestrationV2DomainEvent =
   | (WireOrchestrationV2DomainEventBase & {
       readonly type: "run.updated";
       readonly payload: WireOrchestrationV2Run;
+    })
+  | (WireOrchestrationV2DomainEventBase & {
+      readonly type: "run.checkpoint.updated";
+      readonly payload: { readonly runId: string; readonly checkpoint: WireTurnCheckpointSummary };
+    })
+  | (WireOrchestrationV2DomainEventBase & {
+      readonly type: "thread.checkpoint-operation.updated";
+      readonly payload: { readonly checkpointOperation: WireCheckpointOperation | null };
     })
   | (WireOrchestrationV2DomainEventBase & {
       readonly type: "run.background-work-cancelled";
@@ -5479,6 +5531,11 @@ export interface WireWsUnaryRpcMap {
   readonly "threads.verifyGateStatus": {
     readonly payload: { readonly threadId: string };
     readonly response: WireVerifyGateStatusResult;
+    readonly stream: false;
+  };
+  readonly "threads.turnDiff": {
+    readonly payload: WireTurnDiffInput;
+    readonly response: WireTurnDiffResult;
     readonly stream: false;
   };
   readonly "threads.verifyGateDiff": {

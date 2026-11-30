@@ -22,6 +22,7 @@ import {
   orchestrationEffectClaimsTotal,
   orchestrationEffectQueueWait,
 } from "../observability/Metrics.ts";
+import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import { isActiveRun } from "./CommandPolicy.ts";
@@ -141,6 +142,9 @@ export const layerExecutor: Layer.Layer<
 > = Layer.effect(
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
+    const checkpoints = Option.getOrUndefined(
+      yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
+    );
     const runFinalization = yield* RunFinalizationService.RunFinalizationService;
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -194,6 +198,21 @@ export const layerExecutor: Layer.Layer<
       );
     return OrchestrationEffectExecutorV2.of({
       onExhausted: Effect.fn("OrchestrationEffectExecutorV2.onExhausted")(function* (effect) {
+        if (effect.request.type === "run.finalize") {
+          yield* (
+            checkpoints?.giveUp({ threadId: effect.threadId, runId: effect.request.runId }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            ) ?? Effect.void
+          );
+          return;
+        }
         if (effect.request.type !== "wave.member.launch") return;
         const { waveId, seatIndex } = effect.request;
         yield* threads
@@ -820,9 +839,19 @@ export const layerExecutor: Layer.Layer<
         }
       }),
       onSettled: Effect.fn("OrchestrationEffectExecutorV2.onSettled")(
-        function* (effect, _outcome, context) {
-          if (effect.request.type !== "provider-turn.steer") return;
+        function* (effect, outcome, context) {
+          const request = effect.request;
+          if (
+            request.type !== "provider-turn.steer" &&
+            !(request.type === "run.finalize" && outcome === "failed")
+          )
+            return;
           yield* Effect.gen(function* () {
+            if (request.type === "run.finalize") {
+              return yield* threads.recoverDelegatedTask(effect.threadId, {
+                completedRunId: request.runId,
+              });
+            }
             const { runs } = yield* projectionStore.getThreadRecords(effect.threadId, ["runs"]);
             if (runs.some(isActiveRun)) return;
             const latestRun = latestExecutedRun(runs);
@@ -831,14 +860,14 @@ export const layerExecutor: Layer.Layer<
             yield* threads.recoverDelegatedTask(effect.threadId, { completedRunId: latestRun.id });
           }).pipe(
             Effect.catch((error) =>
-              Effect.logWarning("Failed to recheck queue after steer settlement", {
+              Effect.logWarning("Failed to recheck queue after effect settlement", {
                 effectId: effect.id,
                 threadId: effect.threadId,
                 error,
               }),
             ),
             Effect.catchDefect((defect) =>
-              Effect.logWarning("Failed to recheck queue after steer settlement", {
+              Effect.logWarning("Failed to recheck queue after effect settlement", {
                 effectId: effect.id,
                 threadId: effect.threadId,
                 defect,

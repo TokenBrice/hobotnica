@@ -29,6 +29,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessions from "./ProviderSessionManager.ts";
 import * as ProviderTurnControl from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
+import * as TurnCheckpoint from "./TurnCheckpointService.ts";
 import * as RunFinalization from "./RunFinalizationService.ts";
 import * as RuntimeRequests from "./RuntimeRequestService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -66,6 +67,7 @@ const startEffect = {
 const makeWorker = (
   calls: string[],
   loadScopes: Effect.Effect<void, ProjectionStore.ProjectionStoreV2Error>,
+  exhaust = false,
 ) => {
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
     getThreadRecords: () =>
@@ -110,7 +112,12 @@ const makeWorker = (
         Layer.mock(RuntimeRequests.RuntimeRequestServiceV2)({}),
         Layer.mock(ThreadTitles.ThreadTitleRegenerationService)({}),
         Layer.mock(ThreadManagement.ThreadManagementService)({
-          recoverDelegatedTask: () => Effect.void,
+          recoverDelegatedTask: () =>
+            exhaust
+              ? Effect.sync(() => {
+                  calls.push("offer");
+                })
+              : Effect.void,
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
         Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
@@ -121,8 +128,25 @@ const makeWorker = (
       ),
     ),
   );
+  const executorLayer = exhaust
+    ? executor.pipe(
+        Layer.provide(
+          Layer.mock(TurnCheckpoint.TurnCheckpointService)({
+            after: () => Effect.void,
+            giveUp: () =>
+              Effect.sync(() => {
+                calls.push("unavailable");
+              }),
+          }),
+        ),
+      )
+    : executor;
   const outbox = EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory));
-  return Layer.fresh(EffectWorker.layer.pipe(Layer.provideMerge(Layer.merge(executor, outbox))));
+  return Layer.fresh(
+    EffectWorker.layerWithOptions(exhaust ? { maxAttempts: 1 } : {}).pipe(
+      Layer.provideMerge(Layer.merge(executorLayer, outbox)),
+    ),
+  );
 };
 
 it.effect.each([
@@ -180,3 +204,24 @@ it.effect("keeps a next turn started during finalization behind that finalizatio
     }).pipe(Effect.provide(makeWorker(calls, loadScopes)));
   });
 });
+
+it.effect(
+  "marks the checkpoint unavailable and re-offers work on finalizer retry exhaustion",
+  () => {
+    const calls: string[] = [];
+    const failure = Effect.fail(
+      new ProjectionStore.ProjectionStoreReadError({
+        threadId,
+        cause: "projection storage unavailable",
+      }),
+    );
+    return Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* outbox.enqueue([finalizeEffect, startEffect]);
+      assert.equal(yield* worker.drain(2), 2);
+      assert.deepEqual(calls, ["finalize", "unavailable", "offer", "start"]);
+      assert.equal(Option.getOrThrow(yield* outbox.get(finalizeEffect.id)).status, "failed");
+    }).pipe(Effect.provide(makeWorker(calls, failure, true)));
+  },
+);

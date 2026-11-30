@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  CheckpointScopeId,
   CommandId,
   ProviderSessionId,
   ProviderThreadId,
@@ -173,6 +174,46 @@ it.effect("claims an answer past held starts and preserves their order when drai
     assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, "start-1");
     assert.isTrue(yield* outbox.succeed({ effectId: "start-1", workerId }));
     assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, "start-2");
+  }).pipe(
+    Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+  ),
+);
+
+it.effect("claims the checkpoint finalizer once ahead of a waiting continuation", () =>
+  Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:checkpoint");
+    const runId = RunId.make("run:checkpoint");
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+      VALUES (${runId}, ${threadId}, 1, 'codex', 'codex', 'completed', '2026-01-01',
+        '{"checkpoint":{"state":"pending"}}')
+    `;
+    yield* outbox.enqueue([
+      {
+        id: "continue",
+        commandId: CommandId.make("command:continue"),
+        threadId,
+        request: { type: "provider-runtime.continue", sourceRunId: runId },
+      },
+      {
+        id: `effect:run.finalize:${runId}`,
+        commandId: CommandId.make("command:finalize"),
+        threadId,
+        request: { type: "run.finalize", runId, scopeId: CheckpointScopeId.make("scope") },
+      },
+    ]);
+    const finalizer = Option.getOrThrow(yield* outbox.claimNext({ workerId: "first" }));
+    assert.equal(finalizer.request.type, "run.finalize");
+    assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "other" })));
+    yield* outbox.succeed({ effectId: finalizer.id, workerId: "first" });
+    assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "other" })));
+    yield* sql`UPDATE orchestration_v2_projection_runs
+      SET payload_json = json_set(payload_json, '$.checkpoint.state', 'unavailable')
+      WHERE run_id = ${runId}`;
+    assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId: "other" })).id, "continue");
   }).pipe(
     Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
   ),

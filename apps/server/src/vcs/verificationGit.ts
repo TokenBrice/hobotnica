@@ -12,7 +12,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { makeManagedGit } from "./managedGit.ts";
 
 import { splitNullSeparatedGitStdoutPaths } from "./GitVcsDriverCore.ts";
 import type { VcsDriver } from "./VcsDriver.ts";
@@ -56,29 +56,7 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
   const digest = yield* Digest.Digest;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const hostEnv = yield* HostProcess.Environment;
-  const env = {
-    ...Object.fromEntries(
-      Object.keys(hostEnv)
-        .filter((key) => /^GIT_/i.test(key))
-        .map((key) => [key, undefined]),
-    ),
-    GIT_NO_REPLACE_OBJECTS: "1",
-    GIT_NO_LAZY_FETCH: "1",
-    GIT_OPTIONAL_LOCKS: "0",
-  };
-  const run = (
-    cwd: string,
-    args: ReadonlyArray<string>,
-    options: Omit<Parameters<typeof git.execute>[0], "operation" | "cwd" | "args"> = {},
-  ) =>
-    git.execute({
-      ...options,
-      operation: "verificationGit",
-      cwd,
-      args: ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args],
-      env: { ...env, ...options.env },
-    });
+  const { run, disableFilters } = yield* makeManagedGit(git.execute, "verificationGit", true);
   const read = (cwd: string, args: ReadonlyArray<string>, options?: Parameters<typeof run>[2]) =>
     run(cwd, args, options).pipe(
       Effect.flatMap((result) =>
@@ -109,20 +87,6 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
     ])).replace(/\n$/, "");
     if (!path.isAbsolute(objects) || objects.includes("\n")) return yield* unavailable;
     return objects;
-  });
-
-  const disableFilters = Effect.fn("verificationGit.disableFilters")(function* (cwd: string) {
-    const filters = yield* read(
-      cwd,
-      ["config", "--null", "--name-only", "--get-regexp", "^filter\\."],
-      {
-        allowNonZeroExit: true,
-      },
-    );
-    return filters
-      .split("\0")
-      .filter(Boolean)
-      .flatMap((key) => ["-c", key + "="]);
   });
 
   const scratchIndex = Effect.fn("verificationGit.scratchIndex")(function* (

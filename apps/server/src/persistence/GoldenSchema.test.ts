@@ -276,6 +276,24 @@ function makeLifecycleAdapter(input: {
 }
 
 describe("GoldenSchema", () => {
+  it.effect("allows only one blocking checkpoint operation per thread", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const operation = (requestId: string, threadId: string, phase: string) => sql`
+        INSERT INTO orchestration_v2_checkpoint_operations
+          (request_id, thread_id, kind, phase, journal_json)
+        VALUES (${requestId}, ${threadId}, 'rollback', ${phase}, '{}')
+      `;
+      yield* operation("first", "thread", "running");
+      assert.isTrue(yield* operation("second", "thread", "pending").pipe(Effect.isFailure));
+      yield* operation("another", "other-thread", "pending");
+      yield* operation("failed", "thread", "failed");
+      yield* sql`UPDATE orchestration_v2_checkpoint_operations SET phase = 'completed'
+        WHERE request_id = 'first'`;
+      yield* operation("second", "thread", "pending");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
   it.effect(
     "executes every real production INDEXED BY query against a fresh golden-schema database",
     () => {
@@ -509,17 +527,18 @@ describe("GoldenSchema", () => {
             requestedAt: nowIso,
             startedAt: status === "queued" ? null : nowIso,
             completedAt: status === "queued" ? null : nowIso,
+            ...(status === "rolled_back" ? { rolledBackAt: nowIso } : {}),
             contextHandoffId: null,
           });
 
         yield* sql`
           INSERT INTO orchestration_v2_projection_runs (
-            run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json
+            run_id, thread_id, ordinal, provider, status, requested_at, completed_at, rolled_back_at, payload_json
           ) VALUES
-            (${runCompletedId}, ${threadId}, 1, 'codex', 'completed', ${nowIso}, ${nowIso}, ${makeRunPayload(runCompletedId, 1, "completed")}),
-            (${runRolledBackId}, ${threadId}, 2, 'codex', 'rolled_back', ${nowIso}, ${nowIso}, ${makeRunPayload(runRolledBackId, 2, "rolled_back")}),
-            (${runQueuedId}, ${threadId}, 3, 'codex', 'queued', ${nowIso}, NULL, ${makeRunPayload(runQueuedId, 3, "queued")}),
-            (${runNotifId}, ${threadId}, 4, 'codex', 'completed', ${nowIso}, ${nowIso}, ${makeRunPayload(runNotifId, 4, "completed")})
+            (${runCompletedId}, ${threadId}, 1, 'codex', 'completed', ${nowIso}, ${nowIso}, NULL, ${makeRunPayload(runCompletedId, 1, "completed")}),
+            (${runRolledBackId}, ${threadId}, 2, 'codex', 'rolled_back', ${nowIso}, ${nowIso}, ${nowIso}, ${makeRunPayload(runRolledBackId, 2, "rolled_back")}),
+            (${runQueuedId}, ${threadId}, 3, 'codex', 'queued', ${nowIso}, NULL, NULL, ${makeRunPayload(runQueuedId, 3, "queued")}),
+            (${runNotifId}, ${threadId}, 4, 'codex', 'completed', ${nowIso}, ${nowIso}, NULL, ${makeRunPayload(runNotifId, 4, "completed")})
         `;
 
         const baseItem = (

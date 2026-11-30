@@ -21,6 +21,8 @@ import Migration0005 from "./Migrations/005_RunLedger.ts";
 import Migration0006 from "./Migrations/006_DrainState.ts";
 import Migration0007 from "./Migrations/007_WaveSynthesis.ts";
 
+import Migration0008 from "./Migrations/008_TurnCheckpoints.ts";
+
 const migrationEntries = [
   [1, "HobotnicaInitial", Migration0001],
   [2, "ActiveShellIndexDelegatedAndWorkflowStep", Migration0002],
@@ -29,6 +31,7 @@ const migrationEntries = [
   [5, "RunLedger", Migration0005],
   [6, "DrainState", Migration0006],
   [7, "WaveSynthesis", Migration0007],
+  [8, "TurnCheckpoints", Migration0008],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

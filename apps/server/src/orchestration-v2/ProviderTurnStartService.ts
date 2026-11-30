@@ -83,6 +83,7 @@ import {
   knownProviderFailureMessage,
   makeProviderFailure,
 } from "@hobotnica/provider-core/server/failure";
+import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { effectiveQuotaPolicy } from "./QuotaRoutingService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
@@ -368,6 +369,9 @@ export const layer: Layer.Layer<
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const checkpoints = Option.getOrUndefined(
+      yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
+    );
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
@@ -2350,6 +2354,13 @@ export const layer: Layer.Layer<
       let promptDroppedOnTerminal = false;
       const inlineDeliveryLock = yield* Semaphore.make(1);
       const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
+      const captureTurnBaseline = checkpoints?.before({
+        threadId: run.threadId,
+        runId: run.id,
+        scopeId: checkpointScope.id,
+        cwd: checkpointScope.cwd,
+        projectId: projection.thread.projectId,
+      });
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
           const delivery = yield* deliverContextHandoffs({
@@ -2370,6 +2381,10 @@ export const layer: Layer.Layer<
             persist: persistHandoff,
           });
           if (!(yield* isCurrentAttemptInStatus("running"))) return;
+          if (captureTurnBaseline !== undefined) {
+            yield* captureTurnBaseline;
+            if (!(yield* isCurrentAttemptInStatus("running"))) return;
+          }
           const start = compact ? session.compactThread! : session.startTurn;
           // Like history, the side chat context waits for a turn that sends a prompt.
           const sideChatContext =
@@ -2407,6 +2422,9 @@ export const layer: Layer.Layer<
           const prompt = slashCommand ? userText : withInlineContext(context, requestText);
           const inlineContextLength = prompt.length - requestText.length;
           const text = prompt + rosterHint;
+          yield* (
+            checkpoints?.providerRequested({ threadId: run.threadId, runId: run.id }) ?? Effect.void
+          );
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
@@ -2496,6 +2514,9 @@ export const layer: Layer.Layer<
         appThread: projection.thread,
         providerSessionId,
         session: deliverySession,
+        ...(captureTurnBaseline === undefined || carriesPendingContext
+          ? {}
+          : { captureTurnBaseline }),
         run: runningRun,
         rootNode: runningRootNode,
         checkpointScope,

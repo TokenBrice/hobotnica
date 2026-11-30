@@ -389,6 +389,15 @@ export function applyOrchestrationV2ProjectionEvent(
         },
       };
     }
+    case "thread.checkpoint-operation.updated":
+      return { ...projection, thread: { ...projection.thread, ...event.payload } };
+    case "run.checkpoint.updated":
+      return {
+        ...projection,
+        runs: projection.runs.map((run) =>
+          run.id === event.payload.runId ? { ...run, checkpoint: event.payload.checkpoint } : run,
+        ),
+      };
     case "thread.pull-request-link-updated":
       return {
         ...base,
@@ -413,12 +422,24 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.model-selection-updated":
     case "thread.provider-switched":
     case "thread.guest-share-updated":
-      return { ...base, thread: event.payload };
+      return {
+        ...base,
+        thread:
+          projection.thread.checkpointOperation === undefined
+            ? event.payload
+            : { ...event.payload, checkpointOperation: projection.thread.checkpointOperation },
+      };
     // Visited tracking and tags are not activity: skip the updatedAt bump.
     case "thread.visited":
     case "thread.tags-updated":
     case "thread.marked-unread":
-      return { ...projection, thread: event.payload };
+      return {
+        ...projection,
+        thread:
+          projection.thread.checkpointOperation === undefined
+            ? event.payload
+            : { ...event.payload, checkpointOperation: projection.thread.checkpointOperation },
+      };
     case "thread.visit-recorded":
       return {
         ...projection,
@@ -429,10 +450,12 @@ export function applyOrchestrationV2ProjectionEvent(
       // Lifecycle updates carry the run as it was when the turn started. What the run returned
       // is written by its own event, and an update without it must not take it away.
       const known = base.runs.find((run) => run.id === event.payload.id);
-      const run =
-        event.payload.output === undefined && known?.output !== undefined
-          ? { ...event.payload, output: known.output }
-          : event.payload;
+      const run = {
+        ...event.payload,
+        ...(known?.output === undefined ? {} : { output: known.output }),
+        ...(known?.checkpoint === undefined ? {} : { checkpoint: known.checkpoint }),
+        ...(known?.rolledBackAt === undefined ? {} : { rolledBackAt: known.rolledBackAt }),
+      };
       const next = { ...base, runs: upsertEntity(base.runs, run) };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";
