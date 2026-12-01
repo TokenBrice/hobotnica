@@ -80,7 +80,10 @@ export const layer = Layer.effectDiscard(
         const attempt = current.get(key) ?? 0;
         const updated = new Map(current);
         updated.set(key, attempt + 1);
-        return [Math.min(100 * 2 ** Math.min(attempt, 6), 5_000), updated] as const;
+        return [
+          { attempt: attempt + 1, millis: Math.min(100 * 2 ** Math.min(attempt, 12), 300_000) },
+          updated,
+        ] as const;
       });
 
     // Cancelling or stopping a queued continuation ends it unstarted; only the request can release the adapter's wake latch.
@@ -306,9 +309,19 @@ export const layer = Layer.effectDiscard(
               if (request.delegatedCompletion !== undefined) {
                 const completion = request.delegatedCompletion;
                 const retryKey = delegatedCompletionRetryKey(request, completion);
-                const retryDelay = yield* nextRetryDelay(retryKey);
+                const retry = yield* nextRetryDelay(retryKey);
+                if (retry.attempt === 10) {
+                  yield* Effect.logWarning(
+                    "Delegated completion could not reach the parent after 10 attempts. Retrying.",
+                    {
+                      threadId: request.threadId,
+                      providerThreadId: request.providerThreadId,
+                      messageId: completion.messageId,
+                    },
+                  );
+                }
                 yield* Effect.gen(function* () {
-                  yield* Effect.sleep(`${retryDelay} millis`);
+                  yield* Effect.sleep(`${retry.millis} millis`);
                   const projection = yield* threads.getThreadRecords(
                     request.threadId,
                     ["messages", "runs", "providerTurns"],

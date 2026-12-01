@@ -876,6 +876,96 @@ it.effect("a pasted secret keeps its exact bytes from the tool input to the file
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("settlement finds the first file when writing a later field failed", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-partial-settle-test-" });
+    const filesDir = path.join(directory, "files");
+    const delivered = yield* withService(
+      ({ service, stored }) =>
+        Effect.gen(function* () {
+          yield* service.answer({
+            threadId,
+            turnItemId,
+            answer: {
+              type: "save",
+              values: { first: "one", second: "two" },
+            },
+          });
+          const [first, second] = [...stored.keys()]
+            .filter((name) => /^secret-request-[0-9a-f]{32}$/.test(name))
+            .map((name) => name.slice("secret-request-".length));
+          yield* fs.makeDirectory(path.join(filesDir, `${second}.partial`, "block"), {
+            recursive: true,
+          });
+          assert.equal(
+            (yield* service.saveToFile({ threadId, turnItemId }).pipe(Effect.flip)).reason,
+            "store_failed",
+          );
+          const file = path.join(filesDir, first!);
+          assert.equal(yield* fs.readFileString(file), "one");
+          return file;
+        }),
+      {
+        delivery: "file",
+        directory,
+        fields: [
+          { name: "first", label: "First" },
+          { name: "second", label: "Second" },
+        ],
+      },
+    );
+    yield* withService(({ service }) => service.removeOwnedFiles(threadId, Effect.succeed(true)), {
+      directory,
+    });
+    assert.isFalse(yield* fs.exists(delivered));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("settlement removes durably owned files and leaves other owners and symlinks alone", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-settle-test-" });
+    const otherThreadId = ThreadId.make("other-thread");
+    const { file, symlink, other } = yield* withService(
+      ({ service }) =>
+        Effect.gen(function* () {
+          const paste = (owner: ThreadId, requestKey: string) =>
+            service.savePasted({
+              threadId: owner,
+              requestNamespace: "session",
+              requestKey,
+              value: "private",
+            });
+          const file = yield* paste(threadId, "handoff");
+          const symlink = yield* paste(threadId, "replaced");
+          const other = yield* paste(otherThreadId, "handoff");
+          return { file, symlink, other };
+        }),
+      { directory },
+    );
+    yield* fs.remove(symlink);
+    yield* fs.symlink(other, symlink);
+    yield* withService(
+      ({ service }) =>
+        Effect.gen(function* () {
+          assert.equal(yield* fs.readFileString(file), "private");
+          yield* service.removeOwnedFiles(threadId, Effect.succeed(false));
+          assert.isTrue(yield* fs.exists(file));
+          yield* service.removeOwnedFiles(threadId, Effect.succeed(true));
+          assert.isFalse(yield* fs.exists(file));
+          assert.equal((yield* fs.lstat(symlink)).type, "SymbolicLink");
+          assert.equal(yield* fs.readFileString(other), "private");
+          assert.equal(path.dirname(other), path.join(directory, "files"));
+          yield* service.removeOwnedFiles(threadId, Effect.succeed(true));
+        }),
+      { directory, runStatus: "completed" },
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("a pasted secret is refused without a secrets directory", () =>
   withService(({ service }) =>
     Effect.gen(function* () {

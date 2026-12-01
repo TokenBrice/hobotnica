@@ -371,6 +371,7 @@ export const layerProduction = Layer.mergeAll(
           ProjectionStore.layer,
           ProjectStore.layer,
           EffectOutbox.layer,
+          layerSecretRequestsProvided,
         ),
       ),
     ),

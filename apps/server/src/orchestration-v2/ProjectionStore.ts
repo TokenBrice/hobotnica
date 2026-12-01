@@ -210,6 +210,7 @@ export type ProjectionStoreV2Error = typeof ProjectionStoreV2Error.Type;
 
 export type ProjectionRecoveryKind =
   | "queued-runs"
+  | "queued-pause-wakes"
   | "runtime"
   | "restart-continuations"
   | "subagent-results"
@@ -5470,6 +5471,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                       AND active.status IN ('preparing', 'starting', 'running', 'waiting')
                   )
               `;
+            case "queued-pause-wakes":
+              return sql`
+                SELECT thread_id FROM orchestration_v2_projection_runs
+                WHERE status = 'queued'
+                  AND CASE WHEN json_valid(payload_json)
+                    THEN json_extract(payload_json, '$.userMessageId') GLOB 'message:delegated-task-pause:*'
+                    ELSE 0 END
+              `;
             case "unread-steers":
               return sql`
                 SELECT item.thread_id FROM orchestration_v2_projection_turn_items AS item
@@ -5496,6 +5505,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND json_extract(child.payload_json, '$.forkedFrom.type') = 'node'
                   ELSE 0 END
                   AND (EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_subagents AS task
+                    WHERE task.child_thread_id = child.thread_id AND task.origin = 'app_owned'
+                      AND task.status = 'paused'
+                  ) OR EXISTS (
                     SELECT 1 FROM orchestration_v2_projection_runs AS requested
                     JOIN orchestration_v2_projection_subagents AS task
                       ON task.subagent_id = json_extract(requested.payload_json, '$.delegatedTaskId')

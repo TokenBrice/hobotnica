@@ -61,6 +61,7 @@ import * as VerificationGit from "./vcs/verificationGit.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import {
+  canonicalWorkspacePath,
   taskFolderWorkspaceRoots,
   withWorkspaceCleanupReservation,
   withWorkspaceLease,
@@ -350,7 +351,12 @@ const make = Effect.gen(function* () {
     cwd: string,
     effect: Effect.Effect<A, E, R>,
     roots: string | ReadonlyArray<string> = cwd,
-  ) => withWorkspaceCleanupReservation(fs, path, roots, withWorkspaceLease(cwd, effect));
+  ) =>
+    canonicalWorkspacePath(fs, path, path.resolve(cwd)).pipe(
+      Effect.flatMap((directory) =>
+        withWorkspaceCleanupReservation(fs, path, roots, withWorkspaceLease(directory, effect)),
+      ),
+    );
   const taskFolders = yield* TaskFolders.TaskFolders;
   const orphanSizes = new Map<string, number | null>();
 

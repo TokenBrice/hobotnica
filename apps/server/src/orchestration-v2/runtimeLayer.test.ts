@@ -1488,6 +1488,45 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                   resolvedAt: null,
                 },
               },
+              {
+                id: EventId.make(`${childThreadId}:question-item-event`),
+                type: "turn-item.updated",
+                threadId: childThreadId,
+                runId: childRun.id,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`${childThreadId}:question-item`),
+                  type: "user_input_request",
+                  threadId: childThreadId,
+                  runId: childRun.id,
+                  nodeId: childRun.rootNodeId!,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status: "waiting",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  requestId,
+                  questions: [
+                    {
+                      id: "color",
+                      header: "Color",
+                      question: "Which color?",
+                      options: [{ label: "Blue", description: "Use the existing palette." }],
+                    },
+                    ...Array.from({ length: 12 }, (_, index) => ({
+                      id: `extra-${index}`,
+                      header: "Extra",
+                      question: "🎉".repeat(800),
+                      options: [],
+                    })),
+                  ],
+                },
+              },
             ],
           }),
         };
@@ -1532,6 +1571,17 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* Fiber.join(busyLock);
 
       assert.deepEqual(order, ["idle coordinator woken", "busy coordinator's lock released"]);
+      const idleParent = yield* orchestrator.getThreadProjection(
+        ThreadId.make("runtime-question-wake-idle"),
+      );
+      const text = idleParent.messages.find((message) => message.id === idle.wakeMessageId)!.text;
+      const inline = text.slice(
+        text.indexOf('{"questions":'),
+        text.indexOf(" Read the full request"),
+      );
+      assert.include(inline, '"prompt":"Which color?"');
+      assert.include(inline, '"label":"Blue"');
+      assert.isAtMost(new TextEncoder().encode(inline).byteLength, 4096);
     }),
   );
 

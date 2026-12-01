@@ -1992,6 +1992,7 @@ export interface WireOrchestrationV2Subagent {
   readonly pause?: WireDelegatedTaskPause;
   readonly remainingAutoContinuations?: number;
   readonly autoResumePending?: boolean;
+  readonly observedPauseRunId?: string;
   readonly cappedOutputDigest?: string;
   readonly id: string;
   readonly threadId: string;

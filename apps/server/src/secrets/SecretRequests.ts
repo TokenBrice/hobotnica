@@ -36,6 +36,7 @@ const storeName = (ref: SecretRef) => `secret-request-${ref.slice(SECRET_REF_PRE
 const REF_PATTERN = /^secret-ref:[0-9a-f]{32}$/;
 const SECRET_REF_TTL_MS = 24 * 60 * 60 * 1000;
 const STORE_NAME_PATTERN = /^(secret-request-[0-9a-f]{32})\.bin$/;
+const FILE_OWNER_PATTERN = /^owner-[0-9a-f]{32}-([0-9a-f]{32})$/;
 const FILE_NAME_PATTERN = /^[0-9a-f]{32}(\.partial)?$/;
 
 const StoredSecret = Schema.fromJsonString(
@@ -72,6 +73,10 @@ function answerValues(
 export class SecretRequests extends Context.Service<
   SecretRequests,
   {
+    readonly removeOwnedFiles: (
+      threadId: ThreadId,
+      isStillSettled: Effect.Effect<boolean, SecretRequestError>,
+    ) => Effect.Effect<void, SecretRequestError>;
     readonly answer: (input: SecretRequestAnswerInput) => Effect.Effect<void, SecretRequestError>;
     readonly savedRef: (input: {
       readonly threadId: ThreadId;
@@ -316,6 +321,93 @@ const make = Effect.gen(function* () {
     return value;
   });
 
+  const lstatIfPresent = (file: string) =>
+    fileSystem
+      .lstat(file)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+
+  const directoryIsConfined = Effect.fnUntraced(function* (dir: string) {
+    if ((yield* lstatIfPresent(dir))?.type !== "Directory" || store.directory === undefined)
+      return false;
+    return (
+      (yield* fileSystem.realPath(dir)) ===
+      path.join(yield* fileSystem.realPath(store.directory), "files")
+    );
+  });
+
+  const ownerPrefix = (threadId: ThreadId) =>
+    refFor(threadId, "file-ownership").pipe(
+      Effect.map((ref) => `owner-${ref.slice(SECRET_REF_PREFIX.length)}-`),
+    );
+
+  const recordFileOwner = Effect.fnUntraced(
+    function* (threadId: ThreadId, dir: string, name: string) {
+      yield* fileSystem.makeDirectory(dir, { recursive: true, mode: 0o700 });
+      if (!(yield* directoryIsConfined(dir))) {
+        return yield* new SecretRequestError({ reason: "store_failed" });
+      }
+      const marker = path.join(dir, (yield* ownerPrefix(threadId)) + name);
+      yield* fileSystem
+        .writeFile(marker, new Uint8Array(), { flag: "wx", mode: 0o600 })
+        .pipe(
+          Effect.catchReason("PlatformError", "AlreadyExists", () =>
+            lstatIfPresent(marker).pipe(
+              Effect.flatMap((info) =>
+                info?.type === "File"
+                  ? Effect.void
+                  : new SecretRequestError({ reason: "store_failed" }),
+              ),
+            ),
+          ),
+        );
+    },
+    Effect.mapError((cause) => new SecretRequestError({ reason: "store_failed", cause })),
+  );
+
+  const removeOwnedFiles: SecretRequests["Service"]["removeOwnedFiles"] = Effect.fn(
+    "SecretRequests.removeOwnedFiles",
+  )(
+    function* (threadId, isStillSettled) {
+      if (
+        filesDir === undefined ||
+        !(yield* directoryIsConfined(filesDir)) ||
+        !(yield* isStillSettled)
+      )
+        return;
+      const prefix = yield* ownerPrefix(threadId);
+      for (const marker of yield* fileSystem.readDirectory(filesDir)) {
+        const name = FILE_OWNER_PATTERN.exec(marker)?.[1];
+        if (name === undefined || !marker.startsWith(prefix)) continue;
+        const markerPath = path.join(filesDir, marker);
+        if ((yield* lstatIfPresent(markerPath))?.type !== "File") continue;
+        for (const candidate of [name, `${name}.partial`]) {
+          if (!FILE_NAME_PATTERN.test(candidate)) continue;
+          const file = path.join(filesDir, candidate);
+          if ((yield* lstatIfPresent(file))?.type === "File") yield* fileSystem.remove(file);
+        }
+        yield* fileSystem.remove(markerPath);
+      }
+    },
+    (effect) =>
+      effect.pipe(
+        consumeLock.withPermits(1),
+        Effect.mapError((cause) => new SecretRequestError({ reason: "store_failed", cause })),
+      ),
+  );
+
+  const requireFileOwnerActive = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const { thread } = yield* threadManagement
+      .getThreadRecords(threadId, [])
+      .pipe(Effect.mapError((cause) => new SecretRequestError({ reason: "load_failed", cause })));
+    if (
+      thread.archivedAt != null ||
+      thread.deletedAt != null ||
+      thread.settledOverride === "settled"
+    ) {
+      return yield* new SecretRequestError({ reason: "store_failed" });
+    }
+  });
+
   const writeSecretFile = (dir: string, file: string, value: string) => {
     const partial = `${file}.partial`;
     return fileSystem.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
@@ -363,7 +455,13 @@ const make = Effect.gen(function* () {
           removed ? Effect.succeed(file) : new SecretRequestError({ reason: "consume_failed" }),
         ),
       );
-      if (yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false))) {
+      yield* recordFileOwner(input.threadId, filesDir, path.basename(file));
+      const existing = yield* lstatIfPresent(file).pipe(
+        Effect.mapError((cause) => new SecretRequestError({ reason: "store_failed", cause })),
+      );
+      if (existing !== undefined && existing.type !== "File")
+        return yield* new SecretRequestError({ reason: "store_failed" });
+      if (existing !== undefined) {
         return yield* removeStored;
       }
       // The stored value goes only after the file is complete, so a failed write can retry.
@@ -373,6 +471,7 @@ const make = Effect.gen(function* () {
     });
     const { fields } = item;
     return yield* Effect.gen(function* () {
+      yield* requireFileOwnerActive(input.threadId);
       if (fields === undefined) return { file: yield* deliver(undefined) };
       const files: Record<string, string> = {};
       for (const field of fields) files[field.name] = yield* deliver(field.name);
@@ -392,7 +491,14 @@ const make = Effect.gen(function* () {
     // A retry with the same clientRequestId gets the file the first call wrote, unchanged, so a
     // command already holding that path never reads another value.
     return yield* Effect.gen(function* () {
-      if (yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false))) return file;
+      yield* requireFileOwnerActive(input.threadId);
+      yield* recordFileOwner(input.threadId, filesDir, path.basename(file));
+      const existing = yield* lstatIfPresent(file).pipe(
+        Effect.mapError((cause) => new SecretRequestError({ reason: "store_failed", cause })),
+      );
+      if (existing !== undefined && existing.type !== "File")
+        return yield* new SecretRequestError({ reason: "store_failed" });
+      if (existing !== undefined) return file;
       yield* writeSecretFile(filesDir, file, input.value);
       return file;
     }).pipe(consumeLock.withPermits(1));
@@ -421,23 +527,37 @@ const make = Effect.gen(function* () {
     Effect.withSpan("SecretRequests.sweepExpired"),
   );
   const sweepExpiredFiles = Effect.gen(function* () {
-    if (filesDir === undefined || !(yield* fileSystem.exists(filesDir))) return;
+    if (filesDir === undefined || !(yield* directoryIsConfined(filesDir))) return;
     const now = yield* Clock.currentTimeMillis;
     let removed = 0;
-    for (const name of yield* fileSystem.readDirectory(filesDir)) {
+    const names = yield* fileSystem.readDirectory(filesDir);
+    for (const name of names) {
       if (!FILE_NAME_PATTERN.test(name)) continue;
       const file = path.join(filesDir, name);
-      const { mtime } = yield* fileSystem.stat(file);
+      const info = yield* lstatIfPresent(file);
+      if (info?.type !== "File") continue;
+      const { mtime } = info;
       if (Option.exists(mtime, (time) => now - time.getTime() <= SECRET_REF_TTL_MS)) continue;
       yield* fileSystem.remove(file);
       removed += 1;
+    }
+    for (const name of names) {
+      const owned = FILE_OWNER_PATTERN.exec(name)?.[1];
+      if (owned === undefined) continue;
+      const marker = path.join(filesDir, name);
+      if (
+        (yield* lstatIfPresent(marker))?.type === "File" &&
+        (yield* lstatIfPresent(path.join(filesDir, owned))) === undefined &&
+        (yield* lstatIfPresent(path.join(filesDir, `${owned}.partial`))) === undefined
+      )
+        yield* fileSystem.remove(marker);
     }
     yield* Effect.annotateCurrentSpan({ "secret_request.expired_files_removed": removed });
   }).pipe(
     Effect.catchCause((cause) => Effect.logWarning("Could not sweep expired secret files", cause)),
     Effect.withSpan("SecretRequests.sweepExpiredFiles"),
   );
-  const sweep = Effect.andThen(sweepExpired, sweepExpiredFiles);
+  const sweep = Effect.andThen(sweepExpired, sweepExpiredFiles).pipe(consumeLock.withPermits(1));
   yield* sweep;
   yield* sweep.pipe(
     Effect.delay("1 hour"),
@@ -445,7 +565,7 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
-  return SecretRequests.of({ answer, savedRef, consume, saveToFile, savePasted });
+  return SecretRequests.of({ removeOwnedFiles, answer, savedRef, consume, saveToFile, savePasted });
 });
 
 export const layer = Layer.effect(SecretRequests, make);

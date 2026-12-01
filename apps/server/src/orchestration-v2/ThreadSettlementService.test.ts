@@ -56,6 +56,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
@@ -810,6 +811,9 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       mergedAt: NOW,
     }),
     layerCleanup: ThreadSettlementService.layerCleanup.pipe(
+      Layer.provide(
+        Layer.mock(SecretRequests.SecretRequests)({ removeOwnedFiles: () => Effect.void }),
+      ),
       Layer.provide(layerDependencies),
       Layer.provideMerge(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
     ),
@@ -1012,6 +1016,7 @@ it.effect(
             ProjectionStore.layer,
             ProjectStore.layer,
             ServerSettings.layerTest(),
+            Layer.mock(SecretRequests.SecretRequests)({ removeOwnedFiles: () => Effect.void }),
             scripts,
           ).pipe(Layer.provide(database)),
         ),

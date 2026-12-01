@@ -256,6 +256,52 @@ describe("ProviderContinuationService", () => {
   });
 
   it.effect(
+    "retries a delegated completion up to the five-minute interval and still delivers it",
+    () =>
+      Effect.gen(function* () {
+        const dispatched = yield* Queue.unbounded<unknown>();
+        const attempts = yield* Queue.unbounded<number>();
+        let failures = 0;
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          yield* requests.offer({
+            ...request(),
+            delivery: "message_text",
+            delegatedCompletion: { parentRunId, generation: 1, messageId: delegatedMessageId },
+          });
+          let expected = yield* Queue.take(attempts);
+          for (const delay of [
+            100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, 51200, 102400, 204800, 300000,
+            300000,
+          ]) {
+            yield* TestClock.adjust(`${delay - 1} millis`);
+            assert.isTrue(Option.isNone(yield* Queue.poll(attempts)));
+            yield* TestClock.adjust("1 millis");
+            expected += delay;
+            assert.equal(yield* Queue.take(attempts), expected);
+          }
+          assert.deepInclude(yield* Queue.take(dispatched), { messageId: delegatedMessageId });
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              dispatched,
+              getThreadRecords: () => Effect.succeed(delegatedProjection()),
+              beforeDispatch: () =>
+                Clock.currentTimeMillis.pipe(
+                  Effect.flatMap((now) => Queue.offer(attempts, now)),
+                  Effect.andThen(
+                    Effect.suspend(() =>
+                      failures++ < 14 ? Effect.die("temporary dispatch error") : Effect.void,
+                    ),
+                  ),
+                ),
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
     "a project-disabled instance refuses a delegated-completion wake exactly once, disposes it, and never retries",
     () => {
       return Effect.gen(function* () {

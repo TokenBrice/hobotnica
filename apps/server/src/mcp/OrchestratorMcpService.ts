@@ -1947,7 +1947,11 @@ const make = Effect.gen(function* () {
     }
     if (task.childThreadId === null) {
       const response = remoteTaskResult(task, waitTimedOut);
-      return { response, acknowledge: acknowledgeTaskResult(scope, task, response.status) };
+      return {
+        result: response,
+        canWake: true,
+        acknowledge: acknowledgeTaskResult(scope, task, response.status),
+      };
     }
     const settledTask = task.result !== null || task.structuredResult !== undefined;
     const childControls = yield* threadManagement
@@ -2160,12 +2164,9 @@ const make = Effect.gen(function* () {
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
-    const response: OrchestratorMcpDelegateTaskResult =
-      endsTaskWait(result) || task.completionDelivery?.state === "disposed"
-        ? result
-        : { ...result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
     return {
-      response,
+      result,
+      canWake: task.completionDelivery?.state !== "disposed",
       acknowledge: acknowledgeTaskResult(scope, task, status),
     };
   });
@@ -2217,6 +2218,17 @@ const make = Effect.gen(function* () {
             );
         });
 
+  const taskResponse = (
+    prepared: Effect.Success<ReturnType<typeof prepareTaskRead>>,
+    wakes: boolean,
+  ): OrchestratorMcpDelegateTaskResult =>
+    wakes &&
+    prepared.canWake &&
+    !endsTaskWait(prepared.result) &&
+    prepared.result.childThreadId !== null
+      ? { ...prepared.result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT }
+      : prepared.result;
+
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
@@ -2226,7 +2238,7 @@ const make = Effect.gen(function* () {
   ) {
     const prepared = yield* prepareTaskRead(scope, taskId, waitTimedOut);
     if (acknowledgeTerminal) yield* prepared.acknowledge(acknowledgementOperation);
-    return prepared.response;
+    return taskResponse(prepared, true);
   });
 
   /**
@@ -2245,37 +2257,65 @@ const make = Effect.gen(function* () {
       MAX_WAIT_TIMEOUT_MS,
       Math.max(1, requestedTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
     );
-    const upgradeWake = threadManagement
-      .dispatch({
-        type: "delegated_task.wake-policy",
-        commandId: stableCommandId({
-          scope,
-          requestKey: wakePolicyRequestKey,
-          operation: "delegate-task-wake-policy",
-        }),
-        parentThreadId: scope.thread.threadId,
-        taskId,
-        completionWake: "always",
-      })
-      .pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
-            taskId,
-            outcome:
-              error._tag === "OrchestratorCommandPreviouslyRejectedError"
-                ? "previously_rejected"
-                : "dispatch_failed",
-            error,
+    const upgradeWake = (observedPauseRunId?: RunId, releasePauseObservation = false) =>
+      threadManagement
+        .dispatch({
+          type: "delegated_task.wake-policy",
+          commandId: stableCommandId({
+            scope,
+            requestKey:
+              observedPauseRunId === undefined
+                ? wakePolicyRequestKey
+                : `${wakePolicyRequestKey}:${observedPauseRunId}`,
+            operation: releasePauseObservation
+              ? "release-task-pause-observation"
+              : "delegate-task-wake-policy",
           }),
-        ),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
-            taskId,
-            outcome: "defect",
-            cause,
-          }),
-        ),
-      );
+          parentThreadId: scope.thread.threadId,
+          taskId,
+          completionWake: "always",
+          ...(observedPauseRunId === undefined ? {} : { observedPauseRunId }),
+          ...(releasePauseObservation ? { releasePauseObservation } : {}),
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.catch((error) =>
+            Effect.gen(function* () {
+              if (error._tag === "OrchestratorCommandPreviouslyRejectedError") {
+                const [task] = yield* loadTasks(scope.thread.threadId, [taskId]).pipe(
+                  Effect.orElseSucceed(() => []),
+                );
+                if (
+                  task?.id === taskId &&
+                  task.origin === "app_owned" &&
+                  task.threadId === scope.thread.threadId &&
+                  (task.childThreadId !== null || task.remoteChild !== undefined) &&
+                  task.completionWake === "always" &&
+                  (observedPauseRunId === undefined ||
+                    (task.observedPauseRunId === observedPauseRunId) !== releasePauseObservation)
+                )
+                  return true;
+              }
+              yield* Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
+                taskId,
+                outcome:
+                  error._tag === "OrchestratorCommandPreviouslyRejectedError"
+                    ? "previously_rejected"
+                    : "dispatch_failed",
+                error,
+              });
+              return false;
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
+              taskId,
+              outcome: "defect",
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+    let observedPauseRunId: RunId | undefined;
     return yield* Effect.gen(function* () {
       const waited = yield* restore(waitForTask(scope, taskId, timeoutMs));
       const prepared = Option.isSome(waited)
@@ -2284,10 +2324,14 @@ const make = Effect.gen(function* () {
       // Check cancellation after the wait and before committing delivery outside its timeout.
       yield* restore(Effect.void);
       yield* prepared.acknowledge(undefined, restore);
-      return prepared.response;
+      if (isTerminalTaskStatus(prepared.result.status)) return prepared.result;
+      observedPauseRunId = Option.isSome(waited) ? prepared.result.pause?.sourceRunId : undefined;
+      const wakes = yield* upgradeWake(observedPauseRunId);
+      yield* restore(Effect.void);
+      return taskResponse(prepared, wakes);
     }).pipe(
-      Effect.onExit((exit) =>
-        Exit.isSuccess(exit) && isTerminalTaskStatus(exit.value.status) ? Effect.void : upgradeWake,
+      Effect.onError(() =>
+        Effect.asVoid(upgradeWake(observedPauseRunId, observedPauseRunId !== undefined)),
       ),
     );
   });
@@ -2352,12 +2396,12 @@ const make = Effect.gen(function* () {
         .getThreadEventSequence(scope.thread.threadId)
         .pipe(Effect.mapError(streamError));
       const initial = yield* prepareTaskRead(scope, taskId);
-      if (endsTaskWait(initial.response)) {
+      if (endsTaskWait(initial.result)) {
         return Option.some(initial);
       }
       // One stream per event type, so transcript events never fill a buffer.
       // A remote task has no child here; its completion lands on the parent.
-      const childThreadId = initial.response.childThreadId;
+      const childThreadId = initial.result.childThreadId;
       const wakeEvents =
         childThreadId === null
           ? TASK_WAKE_EVENTS.filter(({ thread }) => thread === "parent")
@@ -2386,7 +2430,7 @@ const make = Effect.gen(function* () {
       ).pipe(
         Stream.mapError(streamError),
         Stream.mapEffect(() => prepareTaskRead(scope, taskId)),
-        Stream.filter(({ response }) => endsTaskWait(response)),
+        Stream.filter(({ result }) => endsTaskWait(result)),
         Stream.runHead,
       );
     },
@@ -2472,7 +2516,7 @@ const make = Effect.gen(function* () {
           '`fields` values are saved as files. Leave out `value` and `delivery: "secretRef"`.',
         );
       }
-      const delivery = input.fields === undefined ? input.delivery : "file";
+      const delivery = input.delivery ?? "file";
       // A secret the user already pasted needs no card: it goes straight to a file.
       if (input.value !== undefined) {
         if (input.delivery === "secretRef") {

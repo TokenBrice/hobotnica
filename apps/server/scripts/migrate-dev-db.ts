@@ -252,6 +252,7 @@ const checkpointDatabase = Effect.fn("checkpointDevDb")(
 // fails typecheck when a kind is added and not listed here.
 const RECOVERY_KIND_SET = {
   "queued-runs": true,
+  "queued-pause-wakes": true,
   runtime: true,
   "restart-continuations": true,
   "subagent-results": true,

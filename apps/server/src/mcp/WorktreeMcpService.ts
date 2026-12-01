@@ -2,6 +2,7 @@ import {
   CommandId,
   type GitCommandError,
   type TaskFolderError,
+  type TaskFolder,
   MessageId,
   type ProjectId,
   WorktreeMcpFailure,
@@ -13,11 +14,13 @@ import {
   type VcsListRefsInput,
   type VcsListRefsResult,
 } from "@hobotnica/contracts";
+import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -28,6 +31,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
@@ -76,6 +80,7 @@ const make = Effect.gen(function* () {
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const git = yield* GitVcsDriver.GitVcsDriver;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const setupScriptRunner = yield* WorktreeSetupRunner.WorktreeSetupRunner;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
@@ -277,6 +282,7 @@ const make = Effect.gen(function* () {
                 readonly path: string;
                 readonly refName: string;
                 readonly taskFolder: {
+                  readonly folder: TaskFolder;
                   readonly root: string;
                   readonly createdBranchIn: ReadonlyMap<string, string>;
                 } | null;
@@ -312,6 +318,7 @@ const make = Effect.gen(function* () {
                           path: created.taskFolder.projectPath,
                           refName: created.branch,
                           taskFolder: {
+                            folder: created.taskFolder,
                             root: created.taskFolder.root,
                             createdBranchIn: created.createdBranchIn,
                           },
@@ -326,7 +333,7 @@ const make = Effect.gen(function* () {
           Effect.catchCause((cause: Cause.Cause<unknown>) => {
             if (Cause.hasInterruptsOnly(cause))
               return Effect.failCause(cause as Cause.Cause<never>);
-            const detail = errorMessage(Cause.squash(cause));
+            const detail = redactProviderFailureText(errorMessage(Cause.squash(cause)));
             return Effect.logWarning(logMessage, {
               threadId: scope.thread.threadId,
               worktreePath,
@@ -383,12 +390,114 @@ const make = Effect.gen(function* () {
           TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
             "agent-below-full-access";
         const runSetup = setupRequested && !setupWaitsForFullAccess;
+        const cancelSetupRunner = Effect.suspend(() =>
+          setupScriptRunner.cancel(scope.thread.threadId),
+        );
         const cancelSetup = runSetup
-          ? Effect.suspend(() => setupScriptRunner.cancel(scope.thread.threadId)).pipe(
-              Effect.ignoreCause({ log: true }),
-            )
+          ? cancelSetupRunner.pipe(Effect.ignoreCause({ log: true }))
           : Effect.void;
-        const cancelAndRemove = cancelSetup.pipe(Effect.andThen(removeCreatedWorktree));
+        const branchRef = `refs/heads/${worktree.refName}`;
+        const checkouts =
+          createdTaskFolder === null
+            ? [{ repositoryPath: projectCwd, worktreePath }]
+            : [
+                ...createdTaskFolder.folder.repositories,
+                ...(createdTaskFolder.folder.projectIsWorktree
+                  ? [{ repositoryPath: projectCwd, worktreePath }]
+                  : []),
+              ];
+        const resolveBranch = (cwd: string) => git.resolveCommit({ cwd, revision: branchRef });
+        const startingTips = runSetup
+          ? yield* Effect.forEach(checkouts, (checkout) =>
+              resolveBranch(checkout.repositoryPath).pipe(
+                Effect.map(({ commitSha }) => ({ ...checkout, commitSha })),
+              ),
+            ).pipe(Effect.result)
+          : undefined;
+
+        const rollBackSetup = Effect.gen(function* () {
+          yield* cancelSetupRunner;
+          if (startingTips === undefined)
+            return yield* failure("operation_failed", "No starting branch tips were recorded.");
+          const tips = yield* Effect.fromResult(startingTips);
+          const inspect = Effect.fnUntraced(function* (cwd: string) {
+            const original = tips.find((checkout) => checkout.worktreePath === cwd);
+            if (original === undefined) return "No starting branch tip was recorded.";
+            const branch = yield* resolveBranch(original.repositoryPath);
+            const head = yield* git.resolveCommit({ cwd, revision: "HEAD" });
+            if (branch.commitSha !== original.commitSha || head.commitSha !== original.commitSha)
+              return "The setup script moved the branch or checkout tip.";
+            const status = yield* git.execute({
+              operation: "WorktreeMcpService.setupRollback.status",
+              cwd,
+              args: ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+            });
+            return status.stdout.length > 0 || status.stdoutTruncated
+              ? "The checkout has working tree changes."
+              : null;
+          });
+          for (const tip of tips) {
+            const keep = yield* inspect(tip.worktreePath);
+            if (keep !== null) return yield* failure("operation_failed", keep);
+          }
+          if (createdTaskFolder !== null) {
+            const removed = yield* taskFolders.remove({
+              root: createdTaskFolder.root,
+              force: false,
+              forget: true,
+              projectCommands: "request-not-permitted",
+              deleteBranch: worktree.refName,
+              deleteBranchIn: createdTaskFolder.createdBranchIn,
+              inspect: ({ worktreePath }) =>
+                inspect(worktreePath).pipe(
+                  Effect.map((keep) => ({ keep, force: false })),
+                  Effect.catch((error) =>
+                    Effect.succeed({ keep: errorMessage(error), force: false }),
+                  ),
+                ),
+            });
+            if (removed.kept.length > 0) {
+              return yield* failure(
+                "operation_failed",
+                removed.kept.map(({ path, reason }) => `${path}: ${reason}`).join("\n"),
+              );
+            }
+            for (const cwd of createdTaskFolder.createdBranchIn.keys()) {
+              if ((yield* git.listLocalBranchNames(cwd)).includes(worktree.refName))
+                return yield* failure("operation_failed", `The branch remains in ${cwd}.`);
+            }
+            return;
+          }
+          const initial = tips[0];
+          if (initial === undefined)
+            return yield* failure("operation_failed", "No starting branch tip was recorded.");
+          yield* gitWorkflow.removeWorktree({ cwd: projectCwd, path: worktreePath, force: false });
+          const attached = yield* git.execute({
+            operation: "WorktreeMcpService.setupRollback.listWorktrees",
+            cwd: projectCwd,
+            args: ["worktree", "list", "--porcelain", "-z"],
+          });
+          if (
+            attached.stdoutTruncated ||
+            attached.stdout.split("\0").includes(`branch ${branchRef}`)
+          )
+            return yield* failure(
+              "operation_failed",
+              "The branch is still checked out or could not be verified.",
+            );
+          yield* git.execute({
+            operation: "WorktreeMcpService.setupRollback.deleteBranch",
+            cwd: projectCwd,
+            args: ["update-ref", "--no-deref", "-d", branchRef, initial.commitSha],
+          });
+          yield* git.invalidateRefs(projectCwd);
+        });
+        const cancelAndRemove = runSetup
+          ? rollBackSetup.pipe(Effect.ignoreCause({ log: true }))
+          : removeCreatedWorktree;
+        let outputTail = "";
+        const encoder = new TextEncoder();
+        const decoder = new TextDecoder();
         if (runSetup) {
           setupScript = yield* setupScriptRunner
             .runForThread({
@@ -401,7 +510,18 @@ const make = Effect.gen(function* () {
                 workspaceRoot: project.workspaceRoot,
                 scripts: project.scripts,
               },
-              observeCompletion: {},
+              observeCompletion: {
+                onOutputLine: (line) =>
+                  Effect.sync(() => {
+                    const cleaned = redactProviderFailureText(line);
+                    const bytes = encoder.encode(
+                      outputTail === "" ? cleaned : `${outputTail}\n${cleaned}`,
+                    );
+                    let start = Math.max(0, bytes.length - 4096);
+                    while ((bytes[start]! & 0xc0) === 0x80) start++;
+                    outputTail = decoder.decode(bytes.subarray(start));
+                  }),
+              },
             })
             .pipe(
               Effect.flatMap(
@@ -416,7 +536,6 @@ const make = Effect.gen(function* () {
                         ),
                       );
                       if (Option.isNone(completed)) {
-                        yield* cancelSetup;
                         return {
                           status: "failed",
                           detail: `The blocking setup script timed out after ${BLOCKING_SETUP_TIMEOUT}.`,
@@ -441,13 +560,21 @@ const make = Effect.gen(function* () {
                   },
                 ),
               ),
-              Effect.onError(() => cancelSetup),
               reportFailed("worktree handoff setup script failed"),
-              Effect.onInterrupt(() => removeCreatedWorktree),
+              Effect.onInterrupt(() => cancelAndRemove),
             );
         }
-        const continuationPrompt =
-          setupScript.status === "failed" ? undefined : input.continuationPrompt;
+        if (setupScript.status === "failed") {
+          const rollback = yield* rollBackSetup.pipe(Effect.exit);
+          const remaining = Exit.isFailure(rollback)
+            ? ` Rollback incomplete for worktreePath '${worktreePath}' and branch '${worktree.refName}': ${redactProviderFailureText(errorMessage(Cause.squash(rollback.cause)))}`
+            : "";
+          return yield* failure(
+            "operation_failed",
+            `${setupScript.detail}${remaining}${outputTail === "" ? "" : `\nSetup output tail:\n${outputTail}`}`,
+          );
+        }
+        const continuationPrompt = input.continuationPrompt;
 
         const recheckAndBind = Effect.gen(function* () {
           if (runSetup) yield* recheckAttachment().pipe(Effect.onError(() => cancelAndRemove));
@@ -514,9 +641,7 @@ const make = Effect.gen(function* () {
           note: `${
             continuation.status === "scheduled"
               ? "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn inside the worktree with the conversation preserved. The worktree is not removed automatically when the thread is deleted."
-              : setupScript.status === "failed"
-                ? "Handoff recorded. The project setup failed. Resolve the setup failure before resuming the thread in the worktree."
-                : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues inside the worktree when the thread receives its next message. Pass continuationPrompt to resume automatically. The worktree is not removed automatically when the thread is deleted."
+              : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues inside the worktree when the thread receives its next message. Pass continuationPrompt to resume automatically. The worktree is not removed automatically when the thread is deleted."
           }${
             setupWaitsForFullAccess
               ? " Project setup scripts do not run for a handoff from a thread below Full access."
@@ -596,6 +721,7 @@ export const layer: Layer.Layer<
   | ThreadManagementService.ThreadManagementService
   | ProjectService.ProjectService
   | ServerSettings.ServerSettingsService
+  | GitVcsDriver.GitVcsDriver
   | GitWorkflowService.GitWorkflowService
   | WorktreeSetupRunner.WorktreeSetupRunner
   | VcsStatusBroadcaster.VcsStatusBroadcaster

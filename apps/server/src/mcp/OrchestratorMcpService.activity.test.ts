@@ -1480,6 +1480,7 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
     readonly turnItemId?: TurnItemId;
     readonly nodeId?: NodeId;
     readonly secretStatus?: string;
+    readonly delivery?: string;
   }> = [];
   let steered = false;
   const projection = () => {
@@ -1555,6 +1556,7 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
     const records = dispatched.filter((command) => command.type === "secret_request.record");
     expect(records.map((command) => command.secretStatus)).toEqual(["pending", "cancelled"]);
     expect(records.every((command) => command.nodeId === originalRoot)).toBe(true);
+    expect(records.map((command) => command.delivery)).toEqual(["file", "file"]);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 

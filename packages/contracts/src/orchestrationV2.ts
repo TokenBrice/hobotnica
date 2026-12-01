@@ -1154,6 +1154,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   pause: Schema.optionalKey(DelegatedTaskPause),
   remainingAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   autoResumePending: Schema.optionalKey(Schema.Boolean),
+  observedPauseRunId: Schema.optionalKey(RunId),
   cappedOutputDigest: Schema.optionalKey(Schema.String),
   id: NodeId,
   threadId: ThreadId,
@@ -4210,6 +4211,8 @@ export const OrchestrationV2Command = Schema.Union([
     parentThreadId: ThreadId,
     taskId: NodeId,
     completionWake: Schema.Literals(["always", "settled_only"]),
+    observedPauseRunId: Schema.optionalKey(RunId),
+    releasePauseObservation: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.completion-delivery.acknowledge"),

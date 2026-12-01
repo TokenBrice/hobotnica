@@ -55,7 +55,7 @@ import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
-import { withWorkspaceLease } from "./workspaceLease.ts";
+import { canonicalWorkspacePath, withWorkspaceLease } from "./workspaceLease.ts";
 
 // Each worktree is a checkout: enough at once to finish four repositories together, few enough
 // to leave Git's server-wide process slots to running threads.
@@ -1084,7 +1084,9 @@ const make = Effect.gen(function* () {
   });
   // The same lease storage cleanup and file rewind take: the thread's worktree path.
   const locked = <A, E>(taskFolder: Pick<TaskFolder, "projectPath">, effect: Effect.Effect<A, E>) =>
-    withWorkspaceLease(path.resolve(taskFolder.projectPath), effect);
+    canonicalWorkspacePath(fileSystem, path, path.resolve(taskFolder.projectPath)).pipe(
+      Effect.flatMap((cwd) => withWorkspaceLease(cwd, effect)),
+    );
 
   const createOwnedWorktree = Effect.fnUntraced(function* (
     input: VcsCreateWorktreeInput & { readonly path: string; readonly newRefName: string },

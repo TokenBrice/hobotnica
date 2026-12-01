@@ -1437,9 +1437,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       const isQuestion = request.kind === "user_input";
       const kind = isQuestion ? ("question" as const) : ("approval" as const);
       const audience =
-        isQuestion && entry.origin !== "root" && entry.seatIndex === undefined
-          ? ("parent" as const)
-          : ("operator" as const);
+        isQuestion && entry.origin !== "root" ? ("parent" as const) : ("operator" as const);
       const hint = requestSummaryHints.get(request.id);
       const fallbackSummary = isQuestion
         ? "Question awaiting response"

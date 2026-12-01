@@ -43,6 +43,7 @@ import {
 } from "./Adapters/ClaudeAdapterV2.ts";
 import { TaskFolderStore } from "../workspace/TaskFolderStore.ts";
 import {
+  canonicalWorkspacePath,
   taskFolderWorkspaceRoots,
   withTurnStartReservation,
   withWorkspaceLease,
@@ -2630,7 +2631,14 @@ export const layer: Layer.Layer<
                 roots,
                 thread.worktreePath === null
                   ? startSettled
-                  : withWorkspaceLease(path.resolve(thread.worktreePath), startSettled),
+                  : withWorkspaceLease(
+                      yield* canonicalWorkspacePath(
+                        fileSystem,
+                        path,
+                        path.resolve(thread.worktreePath),
+                      ),
+                      startSettled,
+                    ),
               );
           if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
             yield* providerTurn.worktreeSetup;

@@ -963,6 +963,53 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }),
   );
 
+  it.effect.each(["observed", "unobserved"] as const)(
+    "reconciles a blocking wait's %s pause before returning the wake policy",
+    (observed) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = yield* seed(`blocking-pause-${observed}`);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make(`command:blocking-pause-${observed}`),
+          createdBy: "agent",
+          creationSource: "mcp",
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          modelSelection,
+          task: "Pause before reporting",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          completionWake: "settled_only",
+        });
+        const { subagents } = yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]);
+        const child = subagents[0]!.childThreadId!;
+        const source = yield* capRun(child, "Waiting on a decision");
+        const task = (yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]))
+          .subagents[0]!;
+        assert.equal(task.pause?.sourceRunId, source.id);
+        const pauseMessages = orchestrator
+          .getThreadRecords(parent.threadId, ["messages"])
+          .pipe(
+            Effect.map(({ messages }) =>
+              messages.filter((message) => message.id.startsWith("message:delegated-task-pause:")),
+            ),
+          );
+        assert.isEmpty(yield* pauseMessages);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.wake-policy",
+          commandId: CommandId.make(`command:blocking-pause-${observed}:upgrade`),
+          parentThreadId: parent.threadId,
+          taskId: task.id,
+          completionWake: "always",
+          ...(observed === "observed" ? { observedPauseRunId: source.id } : {}),
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.lengthOf(yield* pauseMessages, observed === "observed" ? 0 : 1);
+      }),
+  );
+
   it.effect(
     "keeps a capped seat outstanding, makes resume idempotent, and permits a retry after startup failure",
     () =>
@@ -1001,7 +1048,28 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         });
         assert.isUndefined(paused.pause?.turnLimit);
         assert.equal((yield* sink.waves!.find(parent.threadId, { waveId }))?.settled_members, 0);
+        yield* orchestrator.recoverDelegatedTask(child);
         const snapshot = yield* orchestrator.getThreadSnapshot(parent.threadId);
+        const pauseWakes = snapshot.projection.messages.filter((message) =>
+          message.id.startsWith("message:delegated-task-pause:"),
+        );
+        assert.lengthOf(pauseWakes, 1);
+        assert.include(
+          pauseWakes[0]!.text,
+          JSON.stringify({
+            taskId: paused.id,
+            childThreadId: child,
+            sourceRunId: source.id,
+            reason: "turn_limit",
+            partialSummary: "Partial report",
+            canContinueInSession: true,
+            remainingContinuations: paused.pause!.remainingContinuations,
+          }),
+        );
+        const pauseRun = snapshot.projection.runs.find(
+          (run) => run.userMessageId === pauseWakes[0]!.id,
+        )!;
+        assert.equal(pauseRun.status, "queued");
         assert.equal(snapshot.projection.waveRunLedgers?.[waveId]?.pausedCount, 1);
         assert.equal(
           ProjectionStore.threadShellFromProjection(snapshot.projection).pendingOperatorActionCount,
@@ -1048,6 +1116,33 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         const repeated = yield* orchestrator.dispatch(command);
         assert.isTrue(repeated.replayed);
         assert.equal(resumed.sequence, repeated.sequence);
+        assert.equal(
+          (yield* orchestrator.getThreadRecords(parent.threadId, ["runs"])).runs.find(
+            (run) => run.id === pauseRun.id,
+          )?.status,
+          "cancelled",
+        );
+        // A crash between the resume and queued wake cancellation leaves the old queue row.
+        yield* sink.write({
+          commandId: CommandId.make("command:runtime-reconcile:test:queued-pause-wake"),
+          events: [
+            {
+              id: EventId.make("event:manual-turn-cap:old-pause-wake"),
+              type: "run.updated",
+              threadId: parent.threadId,
+              runId: pauseRun.id,
+              occurredAt: yield* DateTime.now,
+              payload: pauseRun,
+            },
+          ],
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.equal(
+          (yield* orchestrator.getThreadRecords(parent.threadId, ["runs"])).runs.find(
+            (run) => run.id === pauseRun.id,
+          )?.status,
+          "cancelled",
+        );
         const [first, successor] = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs;
         assert.equal(first?.id, source.id);
         assert.equal(successor?.requiredNativeSessionId, "capped-native-session");
@@ -1227,6 +1322,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         assert.equal(task.workState, "paused");
         assert.equal(task.remainingAutoContinuations, 2);
         assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+        yield* orchestrator.recoverDelegatedTask(child);
+        const pauses = (yield* orchestrator.getThreadRecords(parent.threadId, [
+          "messages",
+        ])).messages.filter((message) => message.id.startsWith("message:delegated-task-pause:"));
+        assert.lengthOf(pauses, 1);
+        assert.include(pauses[0]!.text, "Same partial report");
+        assert.equal((yield* getTask).pause?.sourceRunId, first.id);
         yield* orchestrator.dispatch({
           ...narrowed,
           threadId: child,
@@ -2745,7 +2847,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
     }),
   );
 
-  it.effect("surfaces a live wave question for the operator while the member is unfinished", () =>
+  it.effect("surfaces a live wave question for the parent while the member is unfinished", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const hub = yield* SubagentActivityHub.SubagentActivityHub;
@@ -2782,7 +2884,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const [entry] = yield* hub.getSnapshot({ parentThreadId: parent.threadId });
       assert.deepEqual(
         entry?.pendingActions.map((action) => [action.requestId, action.audience]),
-        [[id, "operator"]],
+        [[id, "parent"]],
       );
       assert.equal(
         (yield* sink.waves!.find(parent.threadId, { waveId: wave!.waveId }))?.settled_members,

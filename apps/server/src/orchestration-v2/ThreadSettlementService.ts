@@ -8,6 +8,7 @@ import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import { visibleThreadPullRequests } from "@hobotnica/shared/threadPullRequests";
 import {
   CommandId,
+  SecretRequestError,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   type ThreadId,
@@ -46,6 +47,7 @@ import {
   threadPullRequestKeyOf,
 } from "../sourceControl/threadPullRequests.ts";
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -895,6 +897,7 @@ export class ThreadSettlementCleanup extends Context.Service<
       readonly workerId: string;
     }) => Effect.Effect<
       void,
+      | SecretRequestError
       | ProjectionStore.ProjectionStoreV2Error
       | ProjectStore.ProjectStoreV2Error
       | ServerSettingsError
@@ -914,6 +917,7 @@ export const layerCleanup = Layer.effect(
     const fileSystem = yield* FileSystem.FileSystem;
     const scripts = yield* WorktreeSetupRunner.WorktreeSetupRunner;
     const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const secrets = yield* SecretRequests.SecretRequests;
 
     const findSettledThread = (threadId: ThreadId, settledAtMs: number) =>
       projections.getThread(threadId).pipe(
@@ -936,6 +940,13 @@ export const layerCleanup = Layer.effect(
       }) {
         const settled = yield* findSettledThread(threadId, settledAtMs);
         if (settled === null) return;
+        yield* secrets.removeOwnedFiles(
+          threadId,
+          findSettledThread(threadId, settledAtMs).pipe(
+            Effect.map((thread) => thread !== null),
+            Effect.mapError((cause) => new SecretRequestError({ reason: "load_failed", cause })),
+          ),
+        );
         if (Object.hasOwn(scripts, "stopOnSettle") && scripts.stopOnSettle !== undefined) {
           yield* scripts.stopOnSettle(threadId);
         }

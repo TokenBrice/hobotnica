@@ -4,6 +4,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
+  type OrchestrationV2UserInputQuestion,
   type RuntimeRequestId,
   type ThreadId,
 } from "@hobotnica/contracts";
@@ -28,6 +29,38 @@ export class DelegatedTaskQuestionReactor extends Context.Service<
   }
 >()("hobotnica/orchestration-v2/DelegatedTaskQuestionReactor") {}
 
+function inlineQuestions(input: ReadonlyArray<OrchestrationV2UserInputQuestion>) {
+  const encoder = new TextEncoder();
+  const questions: Array<{
+    prompt: string;
+    options: Array<{ label: string; description: string }>;
+  }> = [];
+  const serialize = () => JSON.stringify({ questions });
+  const fits = () => encoder.encode(serialize()).byteLength <= 4096;
+  for (const question of input) {
+    const entry: (typeof questions)[number] = {
+      prompt: question.question.slice(0, 448),
+      options: [],
+    };
+    questions.push(entry);
+    if (!fits()) {
+      questions.pop();
+      break;
+    }
+    for (const option of question.options) {
+      entry.options.push({
+        label: option.label.slice(0, 96),
+        description: option.description.slice(0, 128),
+      });
+      if (!fits()) {
+        entry.options.pop();
+        break;
+      }
+    }
+  }
+  return serialize();
+}
+
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -43,12 +76,20 @@ const make = Effect.gen(function* () {
       request.responseCapability.type === "message"
         ? `Delegated task ${task.id} asked a question and is still working.`
         : `Delegated task ${task.id} is blocked on a question and cannot continue until it is answered.`;
+    const { turnItems } = yield* projections.getThreadRecords(task.childThreadId, ["turnItems"], {
+      turnItemTypes: ["user_input_request"],
+      turnItemNodeIds: [request.nodeId],
+    });
+    const item = turnItems.find(
+      (item) => item.type === "user_input_request" && item.requestId === request.id,
+    );
+    const questions = inlineQuestions(item?.type === "user_input_request" ? item.questions : []);
     yield* engine.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:delegated-task-question:${key}`),
       threadId: task.threadId,
       messageId: MessageId.make(`message:delegated-task-question:${key}`),
-      text: `${situation} Read it with hobotnica_pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`,
+      text: `${situation} ${questions} Read the full request with hobotnica_pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`,
       notification: {
         source: { kind: "delegated_task", taskIds: [task.id], childThreadId: task.childThreadId },
         outcome: "updated",

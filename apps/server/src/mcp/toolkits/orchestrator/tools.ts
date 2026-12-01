@@ -167,12 +167,12 @@ const BackgroundWaitTool = Tool.make("hobotnica_background_wait", {
 
 const RequestSecretTool = Tool.make("request_secret", {
   description:
-    'Open a private card now, even if asked how. One value per single-line input. Returns one-use `secretRef` or `delivery:"file"` for command-only reads (e.g. `adb pair <ip:port> "$(cat <file>)"`). Sign-in: `url`. Pasted secret for child/script: `value`. Never reuse old thread secrets.',
+    'Open a private card now, even if asked how. One value per single-line input. Returns a file for command-only reads (e.g. `adb pair <ip:port> "$(cat <file>)"`). Sign-in: `url`. Pasted secret for child/script: `value`. Never reuse old thread secrets.',
   parameters: OrchestratorMcpRequestSecretInput.mapFields((fields) => ({
     ...fields,
     url: fields.url.annotate({ description: "Sign-in/setup page, shown as a button." }),
     delivery: fields.delivery.annotate({
-      description: "secretRef (default) for tools; file for commands.",
+      description: "file (default) for commands; secretRef for tools.",
     }),
     fields: fields.fields.annotate({
       description:

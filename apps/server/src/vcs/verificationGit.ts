@@ -16,7 +16,7 @@ import { makeManagedGit } from "./managedGit.ts";
 
 import { splitNullSeparatedGitStdoutPaths } from "./GitVcsDriverCore.ts";
 import type { VcsDriver } from "./VcsDriver.ts";
-import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { canonicalWorkspacePath, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 export class VerificationGitError extends Schema.TaggedError<VerificationGitError>()(
   "VerificationGitError",
@@ -273,9 +273,13 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
     directories: ReadonlyArray<string>,
     effect: Effect.Effect<A, E, R>,
   ) =>
-    [...new Set(directories)]
-      .sort()
-      .reduceRight((work, directory) => withWorkspaceLease(directory, work), effect);
+    Effect.forEach(directories, (directory) => canonicalWorkspacePath(fs, path, directory)).pipe(
+      Effect.flatMap((canonical) =>
+        [...new Set(canonical)]
+          .sort()
+          .reduceRight((work, directory) => withWorkspaceLease(directory, work), effect),
+      ),
+    );
 
   const pin = Effect.fn("verificationGit.pin")(function* <A, E, R>(
     cwd: string,
@@ -469,7 +473,7 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
     const initial = yield* findOrphanCandidates(directory, now);
     if (initial.length === 0) return [];
     return yield* withWorkspaceLease(
-      directory,
+      yield* canonicalWorkspacePath(fs, path, directory),
       Effect.gen(function* () {
         const protectedOids = yield* retain;
         if (protectedOids === null) return [];

@@ -1666,6 +1666,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     "child question",
     "child approval",
     "parent commit after a child turn cap",
+    "interrupted pause delivery",
     "Node fetch's 300 s idle timeout",
   ] as const)("a task wait still returns on %s", (wake) =>
     Effect.gen(function* () {
@@ -1673,10 +1674,15 @@ describe("OrchestratorMcpService provider resolution", () => {
       const subscribed = yield* Deferred.make<void>();
       const closingWait = yield* Deferred.make<void>();
       const releaseWait = yield* Deferred.make<void>();
+      const pauseUpgrade = yield* Deferred.make<void>();
+      const releaseUpgrade = yield* Deferred.make<void>();
       let acknowledgements = 0;
+      const upgrades: Array<RunId | undefined> = [];
       let holdAcknowledgement = wake === "interrupted completion delivery";
       const parentCompletion = wake === "parent completion" || holdAcknowledgement;
-      const turnCap = wake === "parent commit after a child turn cap";
+      const interruptedPause = wake === "interrupted pause delivery";
+      const turnCap = wake === "parent commit after a child turn cap" || interruptedPause;
+      const releasedPauses: RunId[] = [];
       const nestedId = NodeId.make("node:mcp-wait-nested");
       const childRunId = RunId.make("run:mcp-wait-child");
       const childRootId = NodeId.make("node:mcp-wait-child-root");
@@ -1792,9 +1798,20 @@ describe("OrchestratorMcpService provider resolution", () => {
                 )
               : Stream.never,
           dispatch: (command) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
               if (command.type === "delegated_task.completion-delivery.acknowledge")
                 acknowledgements++;
+              if (command.type === "delegated_task.wake-policy") {
+                if (command.releasePauseObservation && command.observedPauseRunId !== undefined) {
+                  releasedPauses.push(command.observedPauseRunId);
+                } else {
+                  upgrades.push(command.observedPauseRunId);
+                  if (interruptedPause) {
+                    yield* Deferred.succeed(pauseUpgrade, undefined);
+                    yield* Deferred.await(releaseUpgrade);
+                  }
+                }
+              }
               return {
                 sequence: 1,
                 storedEvents: [{ event: { type: "subagent.updated", payload: task() } }],
@@ -1829,10 +1846,19 @@ describe("OrchestratorMcpService provider resolution", () => {
             sequence: 1,
             event: { type: "delegated_task.paused", threadId: parentThreadId, payload: task() },
           } as unknown as OrchestrationV2StoredEvent);
+          if (interruptedPause) {
+            yield* Deferred.await(pauseUpgrade);
+            yield* Effect.sync(() => waiting.interruptUnsafe());
+            yield* Deferred.succeed(releaseUpgrade, undefined);
+            assert.isTrue(Exit.isFailure(yield* Fiber.await(waiting)));
+            assert.deepEqual(releasedPauses, [childRunId]);
+            return;
+          }
           const result = yield* Fiber.join(waiting);
           assert.equal(result.status, "paused");
           assert.equal(result.summary, "Partial report");
           assert.isNull(result.latestTerminalRunId);
+          assert.deepEqual(upgrades, [childRunId]);
           assert.equal(acknowledgements, 0);
           return;
         }
@@ -1852,6 +1878,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           if (Option.isSome(result)) {
             assert.equal(result.value.taskId, taskId);
             assert.isTrue(result.value.waitTimedOut);
+            assert.deepEqual(upgrades, [undefined]);
           }
           return;
         }
@@ -1884,6 +1911,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           yield* Fiber.join(stopped);
           assert.equal(beforeReturn, 0);
           assert.equal(acknowledgements, 0);
+          assert.deepEqual(upgrades, [undefined]);
           holdAcknowledgement = false;
           const result = yield* service.taskStatus(scope, taskId);
           assert.equal(result.summary, "done");
@@ -1894,9 +1922,11 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.isFalse(result.waitTimedOut);
         if (terminal) {
           assert.equal(result.status, "completed");
+          assert.deepEqual(upgrades, []);
           if (wake === "parent completion") assert.equal(result.summary, "done");
         } else {
           assert.equal(result.status, "running");
+          assert.deepEqual(upgrades, [undefined]);
           if (wake === "child question") assert.isTrue(result.hasPendingQuestion);
           else {
             assert.deepEqual(result.pendingApproval, {
@@ -1914,12 +1944,20 @@ describe("OrchestratorMcpService provider resolution", () => {
     { name: "default", timeoutMs: undefined, budgetMs: 30_000 },
     { name: "capped", timeoutMs: 3_600_000, budgetMs: 45_000 },
     { name: "shorter requested", timeoutMs: 500, budgetMs: 500 },
+    { name: "previously upgraded", timeoutMs: 500, budgetMs: 500, rejectedWake: "upgraded" },
+    {
+      name: "previously rejected missing task",
+      timeoutMs: 500,
+      budgetMs: 500,
+      rejectedWake: "missing",
+    },
   ])("returns task and thread handles at the $name wait budget", (scenario) =>
     Effect.gen(function* () {
       const subscribed = yield* Deferred.make<void>();
       const returned = yield* Deferred.make<void>();
       const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const threadWaitBudgets = yield* Ref.make<ReadonlyArray<number | undefined>>([]);
+      let checkedRejectedWake = false;
       const task = {
         id: taskId,
         threadId: parentThreadId,
@@ -1941,8 +1979,16 @@ describe("OrchestratorMcpService provider resolution", () => {
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
           getThreadRecords: (threadId) =>
-            Effect.succeed(
-              threadId === parentThreadId ? parentProjection([task]) : childProjection,
+            Effect.sync(() =>
+              threadId === parentThreadId
+                ? parentProjection(
+                    checkedRejectedWake
+                      ? scenario.rejectedWake === "upgraded"
+                        ? [{ ...task, completionWake: "always" }]
+                        : []
+                      : [task],
+                  )
+                : childProjection,
             ),
           getThreadEventSequence: () => Effect.succeed(0),
           delegatedTaskResultPending: () => Effect.succeed(false),
@@ -1957,10 +2003,25 @@ describe("OrchestratorMcpService provider resolution", () => {
             ),
           dispatch: (command) =>
             Ref.update(dispatched, (commands) => [...commands, command]).pipe(
-              Effect.as({
-                sequence: 1,
-                storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
-              } as never),
+              Effect.andThen(
+                Effect.gen(function* () {
+                  if (
+                    command.type === "delegated_task.wake-policy" &&
+                    scenario.rejectedWake !== undefined
+                  ) {
+                    checkedRejectedWake = true;
+                    return yield* new Orchestrator.OrchestratorCommandPreviouslyRejectedError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      detail: "Previously rejected.",
+                    });
+                  }
+                  return {
+                    sequence: 1,
+                    storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                  } as never;
+                }),
+              ),
             ),
         }),
         ServerSettings.layerTest(),
@@ -1990,6 +2051,10 @@ describe("OrchestratorMcpService provider resolution", () => {
         yield* TestClock.adjust(Duration.millis(1));
         const result = yield* Fiber.join(waiting);
         assert.include(result, { taskId, childThreadId, status: "running", waitTimedOut: true });
+        assert.equal(
+          result.next,
+          scenario.rejectedWake === "missing" ? undefined : ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+        );
         assert.include((yield* Ref.get(dispatched)).at(-1), {
           type: "delegated_task.wake-policy",
           completionWake: "always",

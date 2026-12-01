@@ -18,6 +18,7 @@ import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import {
+  canonicalWorkspacePath,
   taskFolderWorkspaceRoots,
   withWorkspaceCleanupReservation,
   withWorkspaceLease,
@@ -281,7 +282,10 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
       fileSystem,
       path,
       roots,
-      withWorkspaceLease(path.resolve(worktreePath), recreate),
+      withWorkspaceLease(
+        yield* canonicalWorkspacePath(fileSystem, path, path.resolve(worktreePath)),
+        recreate,
+      ),
     );
   });
 });

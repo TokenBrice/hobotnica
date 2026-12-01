@@ -94,6 +94,7 @@ const project: Project = {
 } as Project;
 
 interface HarnessOptions {
+  readonly checkoutGit?: Partial<GitVcsDriver.GitVcsDriver["Service"]>;
   readonly git?: Partial<GitWorkflowService.GitWorkflowService["Service"]>;
   readonly thread?: ThreadFixture | null;
   readonly threadReadError?: "projection" | "dispatch";
@@ -104,6 +105,7 @@ interface HarnessOptions {
   readonly projectNewWorktreesStartFromOrigin?: boolean;
   readonly setupScript?: "started" | "no-script" | "fails" | "dies";
   readonly setupAsync?: boolean;
+  readonly setupOutput?: string;
   readonly setupStarted?: Effect.Effect<void>;
   readonly cancelSetup?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["cancel"];
   readonly setupCompletion?: Effect.Effect<WorktreeSetupRunner.WorktreeSetupCompletion>;
@@ -264,39 +266,48 @@ const makeHarness = (options: HarnessOptions = {}) => {
   );
   const refreshStatus = vi.fn((_: string) => Effect.die("refreshStatus stub"));
   const cancelSetup = vi.fn(options.cancelSetup ?? (() => Effect.void));
-  const runForThread = vi.fn((input: { readonly worktreePath: string }) => {
-    switch (options.setupScript ?? "started") {
-      case "no-script":
-        return Effect.succeed({ status: "no-script" } as const);
-      case "dies":
-        return Effect.die(new Error("setup runner defect"));
-      case "fails":
-        return Effect.fail(
-          new WorktreeSetupRunner.WorktreeSetupProjectNotFoundError({
-            threadId,
-            worktreePath: input.worktreePath,
-          }),
-        );
-      default:
-        return (options.setupStarted ?? Effect.void).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              setupHasStarted = true;
+  const runForThread = vi.fn(
+    (input: Parameters<WorktreeSetupRunner.WorktreeSetupRunner["Service"]["runForThread"]>[0]) => {
+      switch (options.setupScript ?? "started") {
+        case "no-script":
+          return Effect.succeed({ status: "no-script" } as const);
+        case "dies":
+          return Effect.die(new Error("setup runner defect"));
+        case "fails":
+          return Effect.fail(
+            new WorktreeSetupRunner.WorktreeSetupProjectNotFoundError({
+              threadId,
+              worktreePath: input.worktreePath,
             }),
-          ),
-          Effect.as({
-            status: "started",
-            async: options.setupAsync ?? false,
-            scriptId: "setup",
-            scriptName: "Setup",
-            scriptCommand: "vp install",
-            terminalId: "setup-terminal",
-            cwd: input.worktreePath,
-            completion: options.setupCompletion ?? Effect.succeed({ exitCode: 0, durationMs: 0 }),
-          } as const),
-        );
-    }
-  });
+          );
+        default:
+          return (options.setupStarted ?? Effect.void).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                setupHasStarted = true;
+              }),
+            ),
+            Effect.as({
+              status: "started",
+              async: options.setupAsync ?? false,
+              scriptId: "setup",
+              scriptName: "Setup",
+              scriptCommand: "vp install",
+              terminalId: "setup-terminal",
+              cwd: input.worktreePath,
+              completion: (options.setupOutput === undefined
+                ? Effect.void
+                : (input.observeCompletion?.onOutputLine?.(options.setupOutput) ?? Effect.void)
+              ).pipe(
+                Effect.andThen(
+                  options.setupCompletion ?? Effect.succeed({ exitCode: 0, durationMs: 0 }),
+                ),
+              ),
+            } as const),
+          );
+      }
+    },
+  );
 
   const layer = WorktreeMcpService.layer.pipe(
     Layer.provide(
@@ -319,6 +330,12 @@ const makeHarness = (options: HarnessOptions = {}) => {
                   },
                 },
               }),
+        }),
+        Layer.mock(GitVcsDriver.GitVcsDriver)({
+          resolveCommit: () => Effect.succeed({ commitSha: "initial" }),
+          execute: () => Effect.succeed({ stdout: "", stdoutTruncated: false } as never),
+          invalidateRefs: () => Effect.void,
+          ...options.checkoutGit,
         }),
         Layer.mock(GitWorkflowService.GitWorkflowService)({
           listRefs,
@@ -570,7 +587,7 @@ describe("t3_worktree_handoff", () => {
       expect(harness.removeWorktree).toHaveBeenCalledWith({
         cwd: workspaceRoot,
         path: "/worktrees/project/feature/dispatch-defect",
-        force: true,
+        force: false,
       });
     });
   });
@@ -701,18 +718,20 @@ describe("t3_worktree_handoff", () => {
         ).toBe("awaiting setup");
         expect(harness.dispatch).not.toHaveBeenCalled();
         yield* Deferred.succeed(finish, undefined);
-        const result = yield* Fiber.join(fiber);
-        const command = harness.dispatch.mock.calls[0]?.[0];
+        const result = yield* Fiber.await(fiber);
         if (exitCode === 0) {
-          expect(command).toMatchObject({ continuation: { text: "Keep going." } });
-          expect(result.continuation.status).toBe("scheduled");
+          expect(harness.dispatch.mock.calls[0]?.[0]).toMatchObject({
+            continuation: { text: "Keep going." },
+          });
+          expect(result).toMatchObject({
+            _tag: "Success",
+            value: { continuation: { status: "scheduled" } },
+          });
         } else {
-          expect(command).toMatchObject({ type: "thread.metadata.update" });
-          expect(command).not.toHaveProperty("continuation");
-          expect(result.continuation.status).toBe("skipped");
-          expect(result.setupScript).toEqual({
-            status: "failed",
-            detail: "The blocking setup script exited with code 17.",
+          expect(harness.dispatch).not.toHaveBeenCalled();
+          expectTypedFailure(result, {
+            code: "operation_failed",
+            message: "The blocking setup script exited with code 17.",
           });
         }
       }),
@@ -757,7 +776,7 @@ describe("t3_worktree_handoff", () => {
     }),
   );
 
-  it.effect("cancels timed-out blocking setup and binds without the continuation", () =>
+  it.effect("cancels timed-out blocking setup and rolls back before binding", () =>
     Effect.gen(function* () {
       const waiting = yield* Deferred.make<void>();
       const harness = makeHarness({
@@ -769,15 +788,51 @@ describe("t3_worktree_handoff", () => {
       }).pipe(Effect.forkChild);
       yield* Deferred.await(waiting);
       yield* TestClock.adjust("10 minutes");
-      const result = yield* Fiber.join(fiber);
+      const result = yield* Fiber.await(fiber);
       expect(harness.cancelSetup).toHaveBeenCalledExactlyOnceWith(threadId);
-      expect(result.setupScript).toMatchObject({
-        status: "failed",
-        detail: expect.stringContaining("timed out"),
+      expectTypedFailure(result, {
+        code: "operation_failed",
+        message: expect.stringContaining("timed out"),
       });
-      expect(result.continuation.status).toBe("skipped");
-      expect(harness.dispatch.mock.calls[0]?.[0]).not.toHaveProperty("continuation");
+      expect(harness.removeWorktree).toHaveBeenCalledWith(
+        expect.objectContaining({ force: false }),
+      );
+      expect(harness.dispatch).not.toHaveBeenCalled();
     }),
+  );
+
+  it.effect.each(["moved tip", "removal failed"] as const)(
+    "keeps the session and reports the checkout after %s",
+    (problem) =>
+      Effect.gen(function* () {
+        let reads = 0;
+        const harness = makeHarness({
+          setupOutput: `${"🎉".repeat(1200)} password=private-value setup failed`,
+          setupCompletion: Effect.succeed({ exitCode: 1, durationMs: 0 }),
+          checkoutGit: {
+            resolveCommit: () =>
+              Effect.sync(() => ({
+                commitSha: ++reads > 1 && problem === "moved tip" ? "new-commit" : "initial",
+              })),
+          },
+          ...(problem === "removal failed"
+            ? { git: { removeWorktree: () => Effect.die("worktree removal failed") } }
+            : {}),
+        });
+        const branch = "feature/preserve";
+        const result = yield* runHandoff(harness, { branch }).pipe(Effect.flip);
+        expect(result.code).toBe("operation_failed");
+        expect(result.message).toContain(
+          `worktreePath '/worktrees/project/${branch}' and branch '${branch}'`,
+        );
+        expect(result.message).toContain("password=[REDACTED] setup failed");
+        expect(result.message).not.toContain("private-value");
+        expect(
+          new TextEncoder().encode(result.message.split("Setup output tail:\n")[1]).length,
+        ).toBeLessThanOrEqual(4096);
+        expect(harness.dispatch).not.toHaveBeenCalled();
+        if (problem === "moved tip") expect(harness.removeWorktree).not.toHaveBeenCalled();
+      }),
   );
 
   it.effect("runs the setup script even when interrupted during the binding dispatch", () =>
@@ -858,12 +913,12 @@ describe("t3_worktree_handoff", () => {
     }),
   );
 
-  it.effect("reports a setup script defect without failing the handoff", () => {
+  it.effect("rolls back when the setup runner defects", () => {
     const harness = makeHarness({ setupScript: "dies" });
     return Effect.gen(function* () {
-      const result = yield* runHandoff(harness, { branch: "feature/setup-dies" });
-      expect(result.setupScript).toEqual({ status: "failed", detail: "setup runner defect" });
-      expect(harness.dispatch).toHaveBeenCalled();
+      const result = yield* runHandoff(harness, { branch: "feature/setup-dies" }).pipe(Effect.exit);
+      expectTypedFailure(result, { code: "operation_failed", message: "setup runner defect" });
+      expect(harness.dispatch).not.toHaveBeenCalled();
     });
   });
 });
