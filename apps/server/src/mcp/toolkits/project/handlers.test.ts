@@ -46,6 +46,7 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../../vcs/VcsProcess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
 
@@ -1429,6 +1430,40 @@ it.effect("reading a project shows the default model and actions saved in Settin
 
     expect(read.at(-1)?.result).toMatchObject({
       defaultModelSelection: overrideModel,
+      scripts: overrideScripts,
+    });
+
+    const threadId = ThreadId.make("caller");
+    const fromThread = yield* toolkit.handle("hobotnica_project_read", {}).pipe(
+      Stream.unwrap,
+      Stream.runCollect,
+      Effect.provide(
+        Layer.mergeAll(
+          dependencies,
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: () =>
+              Effect.succeed({
+                ...McpToolAccessTestkit.liveThreadShell(threadId),
+                projectId: harness.projectId,
+              }),
+          }),
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("environment"),
+            requestNamespace: "caller",
+            thread: {
+              threadId,
+              providerSessionId: "caller",
+              providerInstanceId: overrideModel.instanceId,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration" as const]),
+            issuedAt: 0,
+          }),
+        ),
+      ),
+    );
+    expect(fromThread.at(-1)?.result).toMatchObject({
+      id: harness.projectId,
       scripts: overrideScripts,
     });
   }),

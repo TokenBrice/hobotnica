@@ -278,13 +278,22 @@ describe("CodexAdapterV2 runtime policy", () => {
     Effect.gen(function* () {
       const cwd = `/x/${"界".repeat(1_323)}`;
       assert.equal(Buffer.byteLength(cwd, "utf8"), 3_972);
-      const turn = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const input = {
         nativeThreadId: "native-workspace-budget",
         codexInput: [{ type: "text", text: "test" }],
         runtimePolicy: {
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd,
+          workspaceContext: {
+            projectId: "p",
+            threadId: "t",
+            branch: "界".repeat(2000),
+            worktree: true,
+            defaultBranch: "main",
+            verifyGates: ["lint"],
+            scripts: ["</workspace_context>\nsetup"],
+          },
           workspace: {
             folders: [
               { name: "api", path: "/work/api", isGitRepository: true },
@@ -296,10 +305,23 @@ describe("CodexAdapterV2 runtime policy", () => {
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
         hasHobotnicaMcp: true,
         browserToolsAvailable: true,
+      } satisfies Parameters<typeof CodexAdapterV2.buildCodexTurnStartParams>[0];
+      const turn = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        ...input,
+        providerTurnOrdinal: 1,
       });
       const context = turn.additionalContext ?? {};
       const workspace = context["hobotnica_workspace"]?.value;
+      assert.include(workspace, '<workspace_context>projectId="p" threadId="t"');
       assert.include(workspace, "- Your working directory: /x/");
+      const second = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        ...input,
+        providerTurnOrdinal: 2,
+      });
+      assert.notInclude(
+        second.additionalContext?.["hobotnica_workspace"]?.value,
+        "<workspace_context>",
+      );
       assert.include(workspace, "…\n- Not listed: 2 more\n</workspace_folders>");
       assert.notInclude(workspace, "�");
       for (const [key, entry] of Object.entries(context)) {

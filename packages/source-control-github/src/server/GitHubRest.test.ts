@@ -11,6 +11,9 @@ import * as NodePath from "node:path";
 import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as Stream from "effect/Stream";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -114,6 +117,39 @@ describe("environmentToken", () => {
 });
 
 describe("GitHubRest", () => {
+  it.effect("keeps the true tail at EOF and identifies a different deadline truncation", () =>
+    Effect.gen(function* () {
+      const encode = (value: string) => new TextEncoder().encode(value);
+      const finite = Stream.make(encode("begin:"), encode("🦑final!"));
+      expect(yield* GitHubRest.collectGitHubLogTail(finite, 7, "1 second")).toMatchObject({
+        text: "final!",
+        truncated: true,
+        logTruncation: "ring",
+      });
+      expect(
+        yield* GitHubRest.collectGitHubLogTail(Stream.make(encode("exact")), 5, "1 second"),
+      ).toMatchObject({
+        text: "exact",
+        truncated: false,
+        logTruncation: undefined,
+      });
+      const received = yield* Deferred.make<void>();
+      const stalled = finite.pipe(
+        Stream.concat(Stream.fromEffect(Deferred.succeed(received, undefined)).pipe(Stream.drain)),
+        Stream.concat(Stream.never),
+      );
+      const download = yield* GitHubRest.collectGitHubLogTail(stalled, 7, "1 second").pipe(
+        Effect.forkChild,
+      );
+      yield* Deferred.await(received);
+      yield* TestClock.adjust("1 second");
+      expect(yield* Fiber.join(download)).toMatchObject({
+        text: "final!",
+        truncated: true,
+        logTruncation: "deadline",
+      });
+    }),
+  );
   it.effect("acknowledges workflow approval without waiting for an unused body", () => {
     const { layer } = harness(
       () =>

@@ -70,10 +70,10 @@ const ProjectListTool = Tool.make("hobotnica_project_list", {
   .annotate(Tool.Destructive, false);
 const ProjectReadTool = Tool.make("hobotnica_project_read", {
   ...shared,
-  description: "Read project workspace and scripts.",
+  description: "Read project workspace and scripts. Defaults to this thread’s project.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    projectId: ProjectId,
+    projectId: Schema.optionalKey(ProjectId),
   }),
 })
   .annotate(Tool.Readonly, true)

@@ -4,7 +4,10 @@ import type {
   PullRequestComment,
   PullRequestDetail,
   ThreadPullRequestWatch,
+  ThreadPullRequestKey,
+  ThreadId,
 } from "@hobotnica/contracts";
+import { threadPullRequestKeyOf } from "../sourceControl/threadPullRequests.ts";
 import * as DateTime from "effect/DateTime";
 
 /** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
@@ -12,7 +15,44 @@ export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
 /** How long a head may go without any check before the agent is told none reported. */
 export const PULL_REQUEST_WATCH_NO_CHECKS_MS = 15 * 60_000;
 const LISTED_ITEMS = 10;
-const SNIPPET_LENGTH = 200;
+const SNIPPET_LENGTH = 600;
+
+const pendingAgentEnds = new WeakMap<object, Map<string, number>>();
+const agentEndKey = (threadId: ThreadId, pr: ThreadPullRequestKey, watch: ThreadPullRequestWatch) =>
+  JSON.stringify([threadId, threadPullRequestKeyOf(pr), watch.generation ?? watch.startedAt]);
+
+export function beginAgentPullRequestEnd(
+  service: object,
+  threadId: ThreadId,
+  pr: ThreadPullRequestKey,
+  watch: ThreadPullRequestWatch,
+): () => void {
+  let pending = pendingAgentEnds.get(service);
+  if (pending === undefined) {
+    pending = new Map();
+    pendingAgentEnds.set(service, pending);
+  }
+  const operations = pending;
+  const key = agentEndKey(threadId, pr, watch);
+  operations.set(key, (operations.get(key) ?? 0) + 1);
+  return () => {
+    const remaining = (operations.get(key) ?? 1) - 1;
+    if (remaining === 0) operations.delete(key);
+    else operations.set(key, remaining);
+  };
+}
+
+export const hasPendingAgentPullRequestEnd = (
+  service: object,
+  threadId: ThreadId,
+  pr: ThreadPullRequestKey,
+  watch: ThreadPullRequestWatch,
+) => pendingAgentEnds.get(service)?.has(agentEndKey(threadId, pr, watch)) === true;
+
+export type WatchRemark = PullRequestComment & {
+  readonly reviewThreadId?: string;
+  readonly line?: number | null;
+};
 
 export type PullRequestWatchChange =
   | { readonly kind: "checks-failed"; readonly failed: ReadonlyArray<PullRequestCheck> }
@@ -23,7 +63,7 @@ export type PullRequestWatchChange =
       readonly failing: ReadonlyArray<PullRequestCheck>;
     }
   | { readonly kind: "checks-awaiting-approval"; readonly checks: ReadonlyArray<PullRequestCheck> }
-  | { readonly kind: "remarks"; readonly remarks: ReadonlyArray<PullRequestComment> }
+  | { readonly kind: "remarks"; readonly remarks: ReadonlyArray<WatchRemark> }
   | { readonly kind: "no-checks"; readonly minutes: number }
   | { readonly kind: "conflicting" }
   | { readonly kind: "needs-rebase" }
@@ -43,11 +83,18 @@ const workflowRunOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d
 const approvalKey = (check: PullRequestCheck) => workflowRunOf(check.url) ?? check.name;
 
 function isReviewAcknowledgement(remark: PullRequestComment): boolean {
+  const login = remark.author?.login.toLowerCase() ?? "";
+  const body = remark.body.slice(0, 1000);
   return (
-    remark.author?.login.toLowerCase().replace(/\[bot\]$/, "") === "coderabbitai" &&
-    /<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?<summary>[^\p{L}<]*Actions? performed<\/summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\./u.test(
-      remark.body.slice(0, 1_000),
-    )
+    (login.replace(/\[bot\]$/, "") === "coderabbitai" &&
+      /<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?Actions? performed<\/summary>[\s\S]*?(?:Full review|Review) triggered\./iu.test(
+        body,
+      )) ||
+    (remark.kind !== "review-comment" &&
+      (remark.author?.isBot === true || login.endsWith("[bot]")) &&
+      /^(?:thanks[!. ]+)?(?:i(?:'ll| will) (?:take a look|review (?:this|the (?:pr|changes)))|(?:a |full )?review (?:is )?(?:triggered|queued|in progress)|(?:starting|running) (?:a |the )?review)[!.\s]*$/iu.test(
+        body.trim(),
+      ))
   );
 }
 
@@ -64,7 +111,7 @@ export function evaluatePullRequestWatch(
     | "rebaseRequired"
     | "mergeQueueRemoval"
   >,
-  remarks: ReadonlyArray<PullRequestComment> | null,
+  remarks: ReadonlyArray<WatchRemark> | null,
   now: number,
 ): PullRequestWatchReport {
   const changes: Array<PullRequestWatchChange> = [];
@@ -278,6 +325,7 @@ export function evaluatePullRequestWatch(
     changes,
     next: {
       startedAt: watch.startedAt,
+      ...(watch.generation === undefined ? {} : { generation: watch.generation }),
       headSha,
       failedChecks,
       passed,
@@ -422,10 +470,17 @@ function changeLines(
       return [
         `- ${change.remarks.length} new ${change.remarks.length === 1 ? "comment" : "comments"}:`,
         ...listed(change.remarks, (remark) => {
-          const where = remark.path === null ? "" : ` on ${remark.path}`;
+          const where =
+            remark.path === null
+              ? ""
+              : ` on ${remark.path}${remark.line == null ? "" : ":" + remark.line}`;
+          const thread =
+            remark.reviewThreadId === undefined
+              ? ""
+              : ` (reviewThreadId: ${remark.reviewThreadId})`;
           const body = snippet(remark.body);
           const said = body.length === 0 ? (remark.reviewState ?? "reviewed") : `"${body}"`;
-          return `  - ${remark.author?.login ?? "someone"}${where}: ${said}${remark.url ? ` ${remark.url}` : ""}`;
+          return `  - ${remark.author?.login ?? "someone"}${where}${thread}: ${said}${remark.url ? ` ${remark.url}` : ""}`;
         }),
       ];
     case "no-checks":
@@ -496,6 +551,7 @@ export function pullRequestWatchEndMessage(input: {
   readonly number: number;
   readonly url: string;
   readonly detail: Pick<PullRequestDetail, "state" | "baseBranch" | "mergeCommitSha" | "mergedBy">;
+  readonly headSha?: string | null;
 }): { readonly text: string; readonly notification: OrchestrationV2Notification } {
   const { detail } = input;
   const merged = detail.state === "merged";
@@ -509,6 +565,7 @@ export function pullRequestWatchEndMessage(input: {
   return {
     text: [
       `Pull request #${input.number} (${input.url}) ${how}, so Hobotnica stopped watching it.`,
+      ...(input.headSha == null ? [] : [`Head: ${input.headSha}.`]),
       ...(merged ? [] : ["If it is reopened, call watch_pull_request to watch it again."]),
     ].join(" "),
     notification: {
@@ -529,10 +586,11 @@ export function pullRequestWatchMessage(input: {
   const { changes, exhausted } = input.report;
   const context = {
     baseBranch: input.baseBranch,
-    commit: input.headSha === null ? "" : ` on ${input.headSha.slice(0, 7)}`,
+    commit: input.headSha === null ? "" : ` on ${input.headSha}`,
   };
   const text = [
     `Update on pull request #${input.number} (${input.url}), which Hobotnica is watching for you:`,
+    ...(input.headSha === null ? [] : [`Head: ${input.headSha}`]),
     ...changes.flatMap((change) => changeLines(change, context)),
     "",
     exhausted

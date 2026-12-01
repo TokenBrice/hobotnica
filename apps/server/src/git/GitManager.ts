@@ -161,6 +161,7 @@ const isPushHooksUnapproved = Schema.is(GitVcsDriver.PushHooksUnapprovedError);
 
 export interface GitCreatePullRequestResult {
   readonly status: "created" | "opened_existing";
+  readonly headSha?: string | null;
   readonly verificationWarning?: string;
   /** Absent when the host accepted the PR but did not list it back yet. */
   readonly url?: string;
@@ -893,7 +894,13 @@ export const make = Effect.gen(function* () {
       ((created?.headSha != null && created.headSha !== verified.headSha) ||
         (!missing && matching.headSha !== verified.headSha));
     return {
-      ...(identity ? { url: identity.url, number: identity.number } : {}),
+      ...(identity
+        ? {
+            url: identity.url,
+            number: identity.number,
+            headSha: matching?.headSha ?? identity.headSha ?? null,
+          }
+        : {}),
       ...(verified !== null && (missing || moved)
         ? {
             verificationWarning: `The PR was created. ${moved ? "Its head differs from the verified commit." : "Its head could not be confirmed."} Protected merges check the exact head again.`,
@@ -2980,6 +2987,7 @@ export const make = Effect.gen(function* () {
         status: "opened_existing" as const,
         url: existing.url,
         number: existing.number,
+        headSha: existing.headSha ?? null,
         baseBranch: existing.baseRefName,
         headBranch: existing.headRefName,
         title: existing.title,
@@ -3234,6 +3242,7 @@ export const make = Effect.gen(function* () {
         status: "opened_existing" as const,
         url: existing.url,
         number: existing.number,
+        headSha: existing.headSha ?? null,
         baseBranch: existing.baseRefName,
         headBranch: existing.headRefName,
         title: existing.title,

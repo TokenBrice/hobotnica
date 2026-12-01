@@ -548,6 +548,7 @@ const subjectScope = (subjectId: string, pullRequestId: string) => ({
 
 const checkRun = (fields: Record<string, unknown>) => ({
   __typename: "CheckRun",
+  permalink: "https://github.com/acme/project/checks",
   name: "",
   status: "COMPLETED",
   conclusion: null,
@@ -832,6 +833,20 @@ layer("GitHubPullRequestApi.layer", (it) => {
       mockedExecute.mockImplementation((call) => {
         if (call.kind !== "rest") return Effect.succeed(output("{}"));
         const log = /actions\/jobs\/(\d+)\/logs$/.exec(call.path);
+        if (/check-runs\/(11|601)\/annotations/.test(call.path))
+          return Effect.succeed(
+            output(
+              encodeJson([
+                { path: "test.ts", start_line: 8, annotation_level: "failure", message: "Broken" },
+              ]),
+            ),
+          );
+        if (log?.[1] === "17")
+          return Effect.succeed(
+            output(
+              "##[group]Run setup\nsetup ok\n##[group]Run tests\nstarting test\n##[error]Tests failed\n##[group]Run cleanup\ncleanup ok",
+            ),
+          );
         if (log?.[1] === "13") return Effect.succeed(output("one long line", true));
         if (log?.[1] === "15") return Effect.succeed(output("x".repeat(100_000)));
         if (log?.[1] === "14") {
@@ -884,17 +899,31 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const logs = yield* api.readCheckLogs({
         host: "github.com",
         repository: "octo/repo",
-        checks: [job(11, 10), external],
+        checks: [job(11, 10), { ...external, checkRunId: "601" }],
         tailLines: 2,
       });
       expect(logs).toMatchObject([
-        { name: "job 11", log: "build\nError: boom", truncated: true, detail: null },
-        { name: "Vercel", log: null },
+        {
+          name: "job 11",
+          log: "build\nError: boom",
+          truncated: true,
+          detail: null,
+          annotations: [{ path: "test.ts", line: 8, message: "Broken" }],
+        },
+        { name: "Vercel", log: null, annotations: [{ path: "test.ts", line: 8 }] },
       ]);
       const capped = { host: "github.com", repository: "octo/repo", tailLines: 5 };
       expect(yield* api.readCheckLogs({ ...capped, checks: [job(13, 30)] })).toMatchObject([
         { log: "one long line", truncated: true },
       ]);
+      expect(
+        yield* api.readCheckLogs({
+          ...capped,
+          checks: [job(17, 30)],
+          failedStepOnly: true,
+          filter: "FAILED",
+        }),
+      ).toMatchObject([{ log: "##[error]Tests failed" }]);
       const refused = yield* Effect.flip(api.readCheckLogs({ ...capped, checks: [job(14, 30)] }));
       const [unstarted] = yield* api.readCheckLogs({ ...capped, checks: [job(16, 30)] });
       expect(unstarted?.detail).toContain("The job was not started because of a billing problem.");

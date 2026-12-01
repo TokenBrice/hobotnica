@@ -595,6 +595,25 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<{ readonly threadId: ThreadId; readonly green: boolean }>,
     ProjectionStoreV2Error
   >;
+  readonly getLatestVerificationReceipt: (
+    input: Parameters<ProjectionStoreV2Shape["getLatestVerification"]>[0],
+  ) => Effect.Effect<
+    { readonly itemId: TurnItemId; readonly result: VerifyGateResult } | null,
+    ProjectionStoreV2Error
+  >;
+  readonly writeVerificationLog: (input: {
+    readonly threadId: ThreadId;
+    readonly itemId: TurnItemId;
+    readonly output: string;
+    readonly truncated: boolean;
+  }) => Effect.Effect<void, ProjectionStoreV2Error>;
+  readonly readVerificationLog: (input: {
+    readonly threadId: ThreadId;
+    readonly itemId: TurnItemId;
+  }) => Effect.Effect<
+    { readonly output: string; readonly truncated: boolean } | null,
+    ProjectionStoreV2Error
+  >;
   readonly getLatestVerification: (input: {
     readonly threadId: ThreadId;
     readonly gate: string;
@@ -603,6 +622,7 @@ export interface ProjectionStoreV2Shape {
   }) => Effect.Effect<VerifyGateResult | null, ProjectionStoreV2Error>;
   readonly getLatestRestorableVerification: (
     threadId: ThreadId,
+    selection?: { readonly gate?: string | undefined; readonly runId?: RunId | undefined },
   ) => Effect.Effect<
     { readonly resultId: TurnItemId; readonly result: VerifyGateResult } | null,
     ProjectionStoreV2Error
@@ -6387,9 +6407,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.mapError(controlReadError(input.threadId)),
       );
 
-    const getLatestVerification = Effect.fn("ProjectionStoreV2.getLatestVerification")(function* (
-      input: Parameters<ProjectionStoreV2Shape["getLatestVerification"]>[0],
-    ) {
+    const getLatestVerificationReceipt = Effect.fn(
+      "ProjectionStoreV2.getLatestVerificationReceipt",
+    )(function* (input: Parameters<ProjectionStoreV2Shape["getLatestVerification"]>[0]) {
       const [item] = yield* sql<PayloadRow>`
         SELECT payload_json ${verificationApprovalItems(input)}
           AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
@@ -6398,19 +6418,51 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.flatMap(decodeRows(decodeTurnItemPayload, input.threadId)),
         Effect.mapError(controlReadError(input.threadId)),
       );
-      return item?.type === "dynamic_tool" ? (item.verifyGate ?? null) : null;
+      return item?.type === "dynamic_tool" && item.verifyGate !== undefined
+        ? { itemId: item.id, result: item.verifyGate }
+        : null;
     });
 
+    const getLatestVerification: ProjectionStoreV2Shape["getLatestVerification"] = (input) =>
+      getLatestVerificationReceipt(input).pipe(Effect.map((receipt) => receipt?.result ?? null));
+
+    const writeVerificationLog: ProjectionStoreV2Shape["writeVerificationLog"] = (input) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`INSERT INTO orchestration_v2_verification_logs (thread_id, item_id, output, truncated)
+          VALUES (${input.threadId}, ${input.itemId}, ${input.output}, ${input.truncated ? 1 : 0})`;
+            yield* sql`DELETE FROM orchestration_v2_verification_logs WHERE rowid IN (
+          SELECT rowid FROM orchestration_v2_verification_logs ORDER BY rowid DESC LIMIT -1 OFFSET 128
+        )`;
+          }),
+        )
+        .pipe(Effect.mapError(controlReadError(input.threadId)));
+
+    const readVerificationLog: ProjectionStoreV2Shape["readVerificationLog"] = (input) =>
+      sql<{ readonly output: string; readonly truncated: number }>`
+        SELECT output, truncated FROM orchestration_v2_verification_logs
+        WHERE thread_id = ${input.threadId} AND item_id = ${input.itemId}
+      `.pipe(
+        Effect.map(([row]) =>
+          row === undefined ? null : { output: row.output, truncated: row.truncated === 1 },
+        ),
+        Effect.mapError(controlReadError(input.threadId)),
+      );
+
     const getLatestRestorableVerification: ProjectionStoreV2Shape["getLatestRestorableVerification"] =
-      Effect.fn("ProjectionStoreV2.getLatestRestorableVerification")(function* (threadId) {
-        const [item] = yield* sql<PayloadRow>`
+      Effect.fn("ProjectionStoreV2.getLatestRestorableVerification")(
+        function* (threadId, selection) {
+          const [item] = yield* sql<PayloadRow>`
           SELECT item.payload_json FROM orchestration_v2_projection_turn_items AS item
-          LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+          LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id AND run.thread_id = item.thread_id
           WHERE item.thread_id = ${threadId} AND item.type = 'dynamic_tool' AND item.status = 'completed'
             AND run.status IS NOT 'rolled_back'
+            ${selection?.runId === undefined ? sql`` : sql`AND run.run_id = ${selection.runId}`}
             AND CASE WHEN json_valid(item.payload_json) THEN
               json_extract(item.payload_json, '$.toolName') = 'hobotnica_verify_gate'
               AND json_extract(item.payload_json, '$.verifyGate.verifiedGreen') = 1
+              ${selection?.gate === undefined ? sql`` : sql`AND json_extract(item.payload_json, '$.verifyGate.gate') = ${selection.gate}`}
               AND json_type(item.payload_json, '$.verifyGate.commitOid') = 'text'
               AND json_type(item.payload_json, '$.verifyGate.treeOid') = 'text'
               AND json_type(item.payload_json, '$.verifyGate.headSha') = 'text'
@@ -6425,13 +6477,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
           LIMIT 1
         `.pipe(
-          Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)),
-          Effect.mapError(controlReadError(threadId)),
-        );
-        return item?.type === "dynamic_tool" && item.verifyGate !== undefined
-          ? { resultId: item.id, result: item.verifyGate }
-          : null;
-      });
+            Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)),
+            Effect.mapError(controlReadError(threadId)),
+          );
+          return item?.type === "dynamic_tool" && item.verifyGate !== undefined
+            ? { resultId: item.id, result: item.verifyGate }
+            : null;
+        },
+      );
 
     const getVerificationHistory: ProjectionStoreV2Shape["getVerificationHistory"] = (threadIds) =>
       threadIds.length === 0
@@ -11495,6 +11548,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getVerificationHistory: readOnReader(getVerificationHistory),
       getLatestRestorableVerification: readOnReader(getLatestRestorableVerification),
       getLatestVerification: readOnReader(getLatestVerification),
+      getLatestVerificationReceipt: readOnReader(getLatestVerificationReceipt),
+      writeVerificationLog,
+      readVerificationLog: readOnReader(readVerificationLog),
       getVerificationFailures: readOnReader(getVerificationFailures),
       getVerifiedTree: readOnReader(getVerifiedTree),
       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),

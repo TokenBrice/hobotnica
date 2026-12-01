@@ -101,6 +101,7 @@ interface HarnessOptions {
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly currentBranch?: string | null;
   readonly notARepo?: boolean;
+  readonly dirty?: boolean;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly projectNewWorktreesStartFromOrigin?: boolean;
   readonly setupScript?: "started" | "no-script" | "fails" | "dies";
@@ -260,7 +261,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
       hasPrimaryRemote: true,
       isDefaultRef: false,
       refName: options.currentBranch === undefined ? "dev" : options.currentBranch,
-      hasWorkingTreeChanges: false,
+      hasWorkingTreeChanges: options.dirty === true,
       workingTree: { files: [], insertions: 0, deletions: 0 },
     }),
   );
@@ -332,6 +333,8 @@ const makeHarness = (options: HarnessOptions = {}) => {
               }),
         }),
         Layer.mock(GitVcsDriver.GitVcsDriver)({
+          resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+          resolveDefaultBranchName: () => Effect.succeed("main"),
           resolveCommit: () => Effect.succeed({ commitSha: "initial" }),
           execute: () => Effect.succeed({ stdout: "", stdoutTruncated: false } as never),
           invalidateRefs: () => Effect.void,
@@ -350,6 +353,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
           runForThread,
           cancel: cancelSetup,
+          isActive: () => Effect.succeed(true),
         } satisfies Partial<WorktreeSetupRunner.WorktreeSetupRunner["Service"]>),
         Layer.mock(TaskFolders.TaskFolders)({
           plan: () => Effect.succeed(null),
@@ -426,6 +430,20 @@ const runStatus = (harness: ReturnType<typeof makeHarness>) =>
 const decodeHandoffInput = Schema.decodeUnknownEffect(WorktreeMcpHandoffInput);
 
 describe("t3_worktree_handoff", () => {
+  it.effect("requires explicit permission to leave uncommitted root changes behind", () =>
+    Effect.gen(function* () {
+      const dirty = makeHarness({ dirty: true });
+      const input = { branch: "feature/dirty-root", runSetupScript: false };
+      expectTypedFailure(yield* Effect.exit(runHandoff(dirty, input)), {
+        code: "invalid_request",
+        message: expect.stringContaining("allowDirtyRoot"),
+      });
+      expect(dirty.createWorktree).not.toHaveBeenCalled();
+      expect((yield* runHandoff(dirty, { ...input, allowDirtyRoot: true })).branch).toBe(
+        input.branch,
+      );
+    }),
+  );
   // regression: #22971 a separate send let the detach settle the run before its follow-up existed
   it.effect("commits the continuation with the thread binding", () => {
     const harness = makeHarness();
@@ -980,6 +998,16 @@ describe("t3_worktree_status", () => {
         worktreePath: "/worktrees/project/existing",
         branch: "feature/existing",
         defaultStartFromOrigin: true,
+        threadId,
+        projectId,
+        defaultBranch: "main",
+        taskFolder: null,
+        repositoryIdentity: null,
+        verifyGates: { approved: [], proposed: [] },
+        setupActive: true,
+        scripts: [],
+        pullRequests: [],
+        issues: [],
       });
     });
   });

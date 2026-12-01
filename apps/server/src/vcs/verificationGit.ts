@@ -1,6 +1,7 @@
 import {
   VerifyGateGitOid,
   type VerifyGateSubmodulePins,
+  type VerifyGateResult,
   type GitCommandError,
   type VcsError,
 } from "@hobotnica/contracts";
@@ -14,7 +15,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { makeManagedGit } from "./managedGit.ts";
 
-import { splitNullSeparatedGitStdoutPaths } from "./GitVcsDriverCore.ts";
+import { parseReviewNumstat, splitNullSeparatedGitStdoutPaths } from "./GitVcsDriverCore.ts";
 import type { VcsDriver } from "./VcsDriver.ts";
 import { canonicalWorkspacePath, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
@@ -710,6 +711,8 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
     temporary: string,
     treeOid: string,
     recordedModules: WorkspaceSnapshot["submoduleOids"],
+    filePath?: string,
+    includeStats = false,
   ) {
     const { commitOid: headSha, submoduleOids: currentModules } = yield* snapshot(
       cwd,
@@ -724,22 +727,36 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
       tracked,
       treeOid,
     );
-    const args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+    const args = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+    const pathspec = filePath === undefined ? [] : [filePath];
     const [patch, names] = yield* Effect.all([
-      run(cwd, [...args, treeOid, currentTree, "--"], {
+      run(cwd, [...args, treeOid, currentTree, "--", ...pathspec], {
         ...gitOptions,
         maxOutputBytes: diffLimit,
         outputMode: "truncate",
       }),
-      run(cwd, [...args, "--name-only", "-z", treeOid, currentTree, "--"], {
-        ...gitOptions,
-        maxOutputBytes: fileListLimit,
-        outputMode: "truncate",
-      }),
+      run(
+        cwd,
+        [
+          ...args,
+          includeStats ? "--numstat" : "--name-only",
+          "-z",
+          treeOid,
+          currentTree,
+          "--",
+          ...pathspec,
+        ],
+        {
+          ...gitOptions,
+          maxOutputBytes: fileListLimit,
+          outputMode: "truncate",
+        },
+      ),
     ]);
     const modulesChanged = [
       ...new Set([...Object.keys(recordedModules), ...Object.keys(currentModules)]),
     ].filter((relative) => {
+      if (filePath !== undefined && relative !== filePath) return false;
       const before = recordedModules[relative];
       const after = currentModules[relative];
       return before?.commitOid !== after?.commitOid || before?.treeOid !== after?.treeOid;
@@ -758,8 +775,14 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
 `;
       })
       .join("\n");
+    const stats = includeStats
+      ? parseReviewNumstat(names.stdout.slice(0, names.stdout.lastIndexOf("\0") + 1))
+      : [];
     const changedFiles = [
-      ...new Set([...modulesChanged, ...splitNullSeparatedGitStdoutPaths(names)]),
+      ...new Set([
+        ...modulesChanged,
+        ...(includeStats ? stats.map(({ path }) => path) : splitNullSeparatedGitStdoutPaths(names)),
+      ]),
     ];
     const summaryBytes = Buffer.from(summary, "utf8");
     const patchBytes = Buffer.from(patch.stdout, "utf8");
@@ -784,8 +807,54 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
       treeOid,
       headSha,
       changedFiles: changedFiles.slice(0, 1024),
+      stats: stats.slice(0, 1024),
     };
   }, Effect.scoped);
+
+  const mutation = Effect.fn("verificationGit.mutation")(function* (
+    cwd: string,
+    before: WorkspaceSnapshot,
+    after: WorkspaceSnapshot,
+  ): Effect.fn.Return<Required<Pick<VerifyGateResult, "mutationDetail" | "mutatedFiles">>> {
+    const modules = [
+      ...new Set([...Object.keys(before.submoduleOids), ...Object.keys(after.submoduleOids)]),
+    ].filter((relative) => {
+      const previous = before.submoduleOids[relative];
+      const current = after.submoduleOids[relative];
+      return previous?.commitOid !== current?.commitOid || previous?.treeOid !== current?.treeOid;
+    });
+    const names =
+      before.treeOid === after.treeOid
+        ? []
+        : yield* run(
+            cwd,
+            [
+              "diff",
+              "--no-ext-diff",
+              "--no-textconv",
+              "--name-only",
+              "-z",
+              before.treeOid,
+              after.treeOid,
+              "--",
+            ],
+            { maxOutputBytes: fileListLimit, outputMode: "truncate" },
+          ).pipe(
+            Effect.map(splitNullSeparatedGitStdoutPaths),
+            Effect.orElseSucceed(() => []),
+          );
+    return {
+      mutatedFiles: [...new Set([...modules, ...names])].slice(0, 50),
+      mutationDetail: modules.some(
+        (relative) =>
+          before.submoduleOids[relative]?.commitOid === after.submoduleOids[relative]?.commitOid,
+      )
+        ? "dirty_submodules"
+        : before.treeOid === after.treeOid && modules.length === 0
+          ? "commit_only"
+          : "working_tree_changed",
+    };
+  });
 
   const diff = (...args: Parameters<typeof readDiff>) =>
     commonDirectory(args[0]).pipe(
@@ -794,6 +863,7 @@ export const make = Effect.fn("verificationGit.make")(function* (git: {
 
   return {
     snapshot,
+    mutation,
     pin,
     exportSnapshot,
     diff,

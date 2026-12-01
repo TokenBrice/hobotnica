@@ -35,7 +35,9 @@ export function buildRuntimeInstructions(runtime: {
   readonly forge?: boolean | undefined;
   readonly subagent?: boolean | undefined;
   /** Adds the folder list of a multi-folder thread. */
-  readonly runtimePolicy?: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace"> | undefined;
+  readonly runtimePolicy?:
+    | Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace" | "workspaceContext">
+    | undefined;
 }): string {
   const harness = toSingleLine(runtime.harness);
   const model = toSingleLine(runtime.model ?? "");
@@ -88,14 +90,29 @@ function folderLabel(name: string): string {
 const folderPath = (value: string) =>
   value.replaceAll(LINE_BREAKING, "?").replaceAll("<", "‹").replaceAll(">", "›");
 
-/** Lists a multi-folder thread's folders. Empty for single-folder threads, so their text is unchanged. */
+/** Formats the first turn summary and any additional workspace folders within one context entry. */
 export function buildWorkspaceInstructions(
-  runtimePolicy: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace">,
+  runtimePolicy: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace" | "workspaceContext">,
 ): string {
-  const workspace = runtimePolicy.workspace;
-  if (workspace === undefined || workspace.folders.length === 0) return "";
+  const { workspace, workspaceContext } = runtimePolicy;
+  const label = (value: string | null) =>
+    value === null
+      ? "-"
+      : JSON.stringify(
+          new TextDecoder().decode(textEncoder.encode(folderPath(value)).subarray(0, 48), {
+            stream: true,
+          }),
+        );
+  const names = (values: ReadonlyArray<string>) =>
+    `[${values.slice(0, 2).map(label).join(",")}]${values.length > 2 ? "+" + (values.length - 2) : ""}`;
+  const context =
+    workspaceContext === undefined
+      ? ""
+      : `<workspace_context>projectId=${label(workspaceContext.projectId)} threadId=${label(workspaceContext.threadId)} branch=${label(workspaceContext.branch)} worktree=${workspaceContext.worktree} defaultBranch=${label(workspaceContext.defaultBranch)} verifyGates=${names(workspaceContext.verifyGates)} scripts=${names(workspaceContext.scripts)}</workspace_context>`;
+  if (workspace === undefined || workspace.folders.length === 0) return context;
   const cwdPrefix = "- Your working directory: ";
   const head = [
+    ...(context === "" ? [] : [context]),
     "<workspace_folders>",
     "This project spans several folders. Each Git repository has its own history and branches: run Git commands inside the repository you change, and commit each one separately.",
   ];

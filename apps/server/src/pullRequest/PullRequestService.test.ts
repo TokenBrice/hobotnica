@@ -1401,6 +1401,7 @@ it.effect(
                   ),
                 ],
               }),
+            rerunChecks: () => Effect.die("cannot rerun a partial name"),
             getCheckLogs: (input) =>
               Effect.sync(() => {
                 asked.push(input.checks.map((entry) => entry.name));
@@ -1416,7 +1417,9 @@ it.effect(
       });
       const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
       yield* service.checkLogs({ ...reference, tailLines: 50 });
-      yield* service.checkLogs({ ...reference, check: "lint", tailLines: 50 });
+      yield* service.checkLogs({ ...reference, check: "lIn", tailLines: 50 });
+      const refused = yield* Effect.flip(service.rerunChecks({ ...reference, check: "lIn" }));
+      assert.include(refused.message, "No check is named lIn");
       const missing = yield* Effect.flip(
         service.checkLogs({ ...reference, check: "Deploy", tailLines: 50 }),
       );

@@ -140,6 +140,7 @@ interface WorkflowRunFields {
 
 /** Check runs use status/conclusion; commit statuses use a single state. */
 interface CheckFields {
+  readonly permalink?: string | undefined;
   readonly name?: string | null | undefined;
   readonly context?: string | null | undefined;
   readonly status?: string | null | undefined;
@@ -664,6 +665,9 @@ function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): Rea
     const name = trimmed(check.name) ?? trimmed(check.context);
     if (name === null) return [];
     const status = toCheckStatus(check);
+    const checkRunId = /(?:[?&]check_run_id=|\/runs\/)(\d+)(?:[/?&#]|$)/u.exec(
+      check.permalink ?? "",
+    )?.[1];
     const run = check.workflowRun;
     if (status === "cancelled" && run != null) {
       // Branch protection names required checks, so only a newer same-name check replaces one.
@@ -677,6 +681,7 @@ function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): Rea
           status,
           description: trimmed(check.description),
           url: trimmed(check.detailsUrl) ?? trimmed(check.targetUrl),
+          ...(checkRunId === undefined ? {} : { checkRunId }),
           ...(typeof check.isRequired === "boolean" ? { required: check.isRequired } : {}),
         },
         workflowName: trimmed(check.workflowName),

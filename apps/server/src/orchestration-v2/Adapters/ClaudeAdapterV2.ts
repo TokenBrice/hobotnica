@@ -2554,6 +2554,7 @@ export function makeClaudeQueryOptions(input: {
   readonly cwd: string | null;
   /** The thread's other folders: listed in the system prompt and granted as directories. */
   readonly workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"];
+  readonly workspaceContext?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspaceContext"];
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
   readonly promptSuggestions?: boolean;
@@ -2726,7 +2727,13 @@ export function makeClaudeQueryOptions(input: {
           forge: input.forge,
           subagent: input.subagent,
           pullRequestLinking: input.mcpServers !== undefined,
-          runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
+          runtimePolicy: {
+            cwd: input.cwd,
+            workspace: input.workspace,
+            ...(input.workspaceContext === undefined
+              ? {}
+              : { workspaceContext: input.workspaceContext }),
+          },
         }) +
           (input.mcpServers === undefined
             ? ""
@@ -2852,6 +2859,7 @@ export const CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS: ReadonlyArray<string>
   claudeHobotnicaMcpTool("hobotnica_thread_wait"),
   claudeHobotnicaMcpTool("hobotnica_worktree_status"),
   claudeHobotnicaMcpTool("hobotnica_verify_gate_list"),
+  claudeHobotnicaMcpTool("hobotnica_checkpoint_diff"),
   claudeHobotnicaMcpTool("hobotnica_worktree_list"),
   claudeHobotnicaMcpTool("hobotnica_project_list"),
   claudeHobotnicaMcpTool("hobotnica_project_read"),
@@ -14150,6 +14158,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
+            ...(turnInput.providerTurnOrdinal === 1
+              ? { workspaceContext: turnInput.runtimePolicy.workspaceContext }
+              : {}),
             attachmentsDir,
             settings: adapterOptions.settings,
             // Delegated threads have no one typing, so they never ask for suggestions.

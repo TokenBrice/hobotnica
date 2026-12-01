@@ -22,6 +22,8 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -31,6 +33,9 @@ import { McpSchema, type Tool } from "effect/ai";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 
 import * as GitManager from "../../../git/GitManager.ts";
+import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
+import { ProjectionStoreV2 } from "../../../orchestration-v2/ProjectionStore.ts";
+import * as PullRequestWatchReactor from "../../../orchestration-v2/PullRequestWatchReactor.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import {
   type PullRequestTestThread,
@@ -159,6 +164,7 @@ interface HarnessOptions {
   >;
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
+  readonly watches?: Partial<PullRequestWatchService.PullRequestWatchService["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
 }
 
@@ -182,7 +188,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       return { sequence: 1, storedEvents: [] };
     });
   const layerDependencies = Layer.mergeAll(
-    Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
+    Layer.mock(PullRequestWatchService.PullRequestWatchService)(options.watches ?? {}),
     Layer.mock(ProjectService.ProjectService)({
       getShell: () => Effect.succeed(Option.fromNullishOr(project)),
       listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
@@ -222,7 +228,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
       Effect.provide(layerDependencies),
     );
-  return { commands, guideRequests, call };
+  return { commands, guideRequests, call, layerDependencies };
 });
 
 describe("pull request toolkit handlers", () => {
@@ -662,6 +668,9 @@ describe("source control tools", () => {
     additions: 1,
     deletions: 0,
     changedFiles: 1,
+    reviewDecision: "approved",
+    mergeCapabilities: { merge: true, squash: true, rebase: false },
+    mergedAt: null,
     labels: [],
     reviewers: [],
     checks: [
@@ -700,11 +709,16 @@ describe("source control tools", () => {
     Effect.gen(function* () {
       const asked: Array<PullRequestRef> = [];
       let reviewThreadsTruncated = false;
+      let activityReads = 0;
       const harness = yield* makeHarness({
         thread: branchThread,
         pullRequests: {
           detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
-          activity: () => Effect.sync(() => ({ ...activity, reviewThreadsTruncated })),
+          activity: () =>
+            Effect.sync(() => {
+              activityReads++;
+              return { ...activity, reviewThreadsTruncated };
+            }),
         },
       });
       const compact = yield* harness.call("pull_request_read", {});
@@ -712,8 +726,11 @@ describe("source control tools", () => {
         visibility: "private",
         headSha: "abc123",
         checks: { passed: 2, pending: 1, failed: ["Lint", "E2E"], incomplete: true },
-        unresolvedThreads: 1,
+        unresolvedThreads: null,
+        reviewDecision: "approved",
+        mergeCapabilities: { merge: true, squash: true, rebase: false },
       });
+      expect(activityReads).toBe(0);
       expect(compact.body).toBeUndefined();
       expect(compact.checkRuns).toBeUndefined();
       expect(compact.conversation).toBeUndefined();
@@ -732,9 +749,9 @@ describe("source control tools", () => {
       expect(result.conversation?.reviewThreads?.map((thread) => thread.id)).toEqual([
         "open-thread",
       ]);
-      // Unfetched threads may be unresolved, so the compact count says it is partial.
+      // A fetched, truncated review list reports a lower bound.
       reviewThreadsTruncated = true;
-      expect(yield* harness.call("pull_request_read", {})).toMatchObject({
+      expect(yield* harness.call("pull_request_read", { include: ["threads"] })).toMatchObject({
         unresolvedThreads: 1,
         unresolvedThreadsTruncated: true,
       });
@@ -823,6 +840,53 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect("reconstructs a large UTF-8 diff and rejects changed heads or source slices", () =>
+    Effect.gen(function* () {
+      const path = "large.txt";
+      const patch = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -0,0 +1 @@\n+${"🦑".repeat(20_000)}\n`;
+      let headSha = "head-one";
+      let sourceKind: "path" | "whole" | "filesPage" = "path";
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () => Effect.sync(() => ({ ...detail, headSha })),
+          diff: () =>
+            Effect.sync(() => ({ patch, truncated: false, nextCursor: null, sourceKind })),
+        },
+      });
+      const first = yield* harness.call("pull_request_read", {
+        diffPath: path,
+        include: ["files"],
+        url: branchThread.branchPullRequest.url,
+      });
+      expect(first.files).toEqual([path]);
+      let current = first.diff!;
+      let rebuilt = "";
+      for (;;) {
+        expect(Buffer.byteLength(current.patch)).toBeLessThanOrEqual(32768);
+        rebuilt += current.patch;
+        if (current.diffCursor === null) break;
+        current = (yield* harness.call("pull_request_read", { diffCursor: current.diffCursor }))
+          .diff!;
+      }
+      expect(rebuilt).toBe(patch);
+      headSha = "head-two";
+      expect(
+        (yield* harness
+          .call("pull_request_read", { diffCursor: first.diff!.diffCursor! })
+          .pipe(Effect.flip))._tag,
+      ).toBe("PullRequestCursorInvalidError");
+      sourceKind = "whole";
+      const whole = yield* harness.call("pull_request_read", { include: ["diff"] });
+      sourceKind = "filesPage";
+      expect(
+        (yield* harness
+          .call("pull_request_read", { diffCursor: whole.diff!.diffCursor! })
+          .pipe(Effect.flip))._tag,
+      ).toBe("PullRequestCursorInvalidError");
+    }),
+  );
+
   it.effect("asks for a number when the thread's branch has no PR", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
@@ -889,6 +953,143 @@ describe("source control tools", () => {
           expectedHeadSha: "abc123",
           mergeMethod: "squash",
         },
+      ]);
+    }),
+  );
+
+  it.effect.each(["merged", "queued", "failed"] as const)(
+    "defers a terminal watch poll while the MCP merge is %s",
+    (outcome) =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const returnMutation = yield* Deferred.make<void>();
+        const watch = {
+          startedAt: "2026-10-21T00:00:00Z",
+          generation: "first",
+          headSha: "abc123",
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          conflicting: false,
+          remarksThrough: "2026-10-21T00:00:00Z",
+          remarkIds: [],
+          wakes: 0,
+        } as const;
+        const thread = { ...branchThread, pullRequests: [makeLink(42, { watch })] };
+        const harness = yield* makeHarness({
+          thread,
+          pullRequests: {
+            runAction: () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(returnMutation)),
+                Effect.andThen(
+                  outcome === "failed"
+                    ? Effect.fail(
+                        new PullRequestOperationError({ operation: "merge", detail: "Rejected" }),
+                      )
+                    : Effect.succeed({ state: outcome === "merged" ? "merged" : "open" } as never),
+                ),
+              ),
+            detail: () => Effect.succeed({ ...detail, state: "merged" }),
+            summary: () => Effect.succeed({ state: "open" } as never),
+            activity: () => Effect.succeed(activity),
+            watchFingerprint: () => Effect.succeed(null),
+          },
+        });
+        const reactor = yield* PullRequestWatchReactor.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              harness.layerDependencies,
+              Layer.mock(EventSinkV2)({}),
+              Layer.mock(ProjectionStoreV2)({
+                getThreadsWithPullRequests: () => Effect.succeed([v2PullRequestThread(thread)]),
+              }),
+            ),
+          ),
+        );
+        const mutation = yield* harness
+          .call("pull_request_merge", { expectedHeadSha: "abc123" })
+          .pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* reactor.sweep;
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
+        yield* Deferred.succeed(returnMutation, undefined);
+        const result = yield* Fiber.join(mutation);
+        expect(result._tag).toBe(outcome === "failed" ? "Failure" : "Success");
+        if (outcome === "merged") {
+          expect(yield* Ref.get(harness.commands)).toMatchObject([
+            { type: "thread.pull-request-watch.sync", generation: "first", watch: null },
+          ]);
+          expect((yield* Ref.get(harness.commands))[0]).not.toHaveProperty("wake");
+        } else {
+          expect(yield* Ref.get(harness.commands)).toEqual([]);
+          yield* reactor.sweep;
+          expect(yield* Ref.get(harness.commands)).toMatchObject([
+            {
+              type: "thread.pull-request-watch.sync",
+              wake: { text: expect.stringContaining("was merged") },
+            },
+          ]);
+        }
+      }),
+  );
+
+  it.effect("disables auto-merge explicitly without requiring a head or merging", () =>
+    Effect.gen(function* () {
+      const actions: Array<string> = [];
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          runAction: (input) => Effect.sync(() => void actions.push(input.action)),
+          summary: () => Effect.succeed({ state: "open" } as never),
+        },
+      });
+      yield* harness.call("pull_request_merge", { disableAutoMerge: true });
+      yield* harness.call("pull_request_merge", { auto: false, expectedHeadSha: "abc123" });
+      expect(actions).toEqual(["disable-auto-merge", "merge"]);
+    }),
+  );
+
+  it.effect("links and watches the created PR with its head in one call", () =>
+    Effect.gen(function* () {
+      const watched: Array<string | undefined> = [];
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        git: {
+          createPullRequest: () =>
+            Effect.succeed({
+              status: "created",
+              url: branchThread.branchPullRequest.url,
+              headSha: "created-head",
+              headBranch: "tools",
+              baseBranch: "main",
+              title: "Title",
+            }),
+        },
+        watches: {
+          setWatching: ({ until }) =>
+            Effect.sync(() => {
+              watched.push(until);
+              return {
+                host: "github.com",
+                repository: "t3tools/t3code",
+                number: 42,
+                url: branchThread.branchPullRequest.url,
+                watching: true,
+                wasWatching: false,
+              };
+            }),
+        },
+      });
+      const result = yield* harness.call("pull_request_create", {
+        title: "Title",
+        body: "",
+        watch: "checks",
+      });
+      expect(result).toMatchObject({ headSha: "created-head", watch: "checks", created: true });
+      expect(watched).toEqual(["checks"]);
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.link", number: 42 },
       ]);
     }),
   );
@@ -2042,6 +2243,7 @@ describe("source control tools", () => {
         removeLabels: ["wip"],
         requestReviewers: ["Octo", "acme/core"],
         state: "closed",
+        updateBranch: true,
       });
       expect(calls).toEqual([
         ["labels", ["bug"], true],
@@ -2053,6 +2255,7 @@ describe("source control tools", () => {
             { id: "core", kind: "team" },
           ],
         ],
+        ["action", "update-branch"],
         ["action", "close"],
       ]);
       const unknown = yield* harness

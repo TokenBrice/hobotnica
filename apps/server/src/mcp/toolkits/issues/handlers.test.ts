@@ -148,6 +148,7 @@ const projectLayer = Layer.mock(ProjectService.ProjectService)({
 const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (
   issues: ReadonlyArray<ThreadIssueLink> = [],
   issueLayer?: Layer.Layer<IssueService.IssueService>,
+  overrides: Partial<ThreadIssueService.ThreadIssueService["Service"]> = {},
 ) {
   const links = yield* Ref.make<ReadonlyArray<ThreadIssueService.LinkThreadIssueInput>>([]);
   const layerDependencies = Layer.mergeAll(
@@ -182,6 +183,8 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (
           Effect.as({ alreadyLinked: false }),
         ),
       unlink: () => Effect.succeed({ wasLinked: true }),
+      linkedThreads: () => Effect.succeed({ threads: [] }),
+      ...overrides,
     }),
     McpToolAccessTestkit.liveThreadsLayer,
   );
@@ -196,6 +199,7 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (
     name: Name,
     params: Parameters<typeof toolkit.handle<Name>>[1],
     capabilities: ReadonlyArray<McpInvocationContext.McpCapability> = ["issues"],
+    external = false,
   ) =>
     toolkit.handle(name, params).pipe(
       Stream.unwrap,
@@ -203,13 +207,124 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (
       Effect.map(
         (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof IssuesToolkit.tools)[Name]>,
       ),
-      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...invocation(capabilities),
+        ...(external ? { thread: undefined } : {}),
+      }),
       Effect.provide(layerDependencies),
     );
   return { links, call };
 });
 
 describe("issue toolkit handlers", () => {
+  it.effect("preserves project-only issue creation and reports a post-create link failure", () =>
+    Effect.gen(function* () {
+      const created = { key: "7", url: detail.url, displayKey: "#7" };
+      const creates = yield* Ref.make(0);
+      const layer = Layer.mock(IssueService.IssueService)({
+        projectScope: () =>
+          Effect.succeed({
+            projectId: PROJECT_ID,
+            tracker: GITHUB,
+            host: "github.com",
+            scope: "t3tools/t3code",
+          }),
+        create: () => Ref.update(creates, (count) => count + 1).pipe(Effect.as(created)),
+      });
+      const harness = yield* makeHarness([], layer);
+      const params = { projectId: PROJECT_ID, title: "Seven" };
+      expect(yield* harness.call("create_issue", params, ["issues"], true)).toMatchObject(created);
+      expect(yield* Ref.get(harness.links)).toEqual([]);
+      expect(yield* harness.call("create_issue", params)).toMatchObject(created);
+      expect(yield* Ref.get(harness.links)).toMatchObject([
+        { threadId: THREAD_ID, ref: { key: "7" } },
+      ]);
+      const missing = yield* harness
+        .call("create_issue", { ...params, threadId: ThreadId.make("missing") })
+        .pipe(Effect.flip);
+      expect(missing._tag).toBe("IssueThreadNotFoundError");
+      expect(yield* Ref.get(creates)).toBe(2);
+      const failing = yield* makeHarness([], layer, {
+        link: () =>
+          Effect.fail(
+            new Orchestrator.OrchestratorProjectionError({ threadId: THREAD_ID, cause: "stopped" }),
+          ),
+      });
+      expect(yield* failing.call("create_issue", params)).toMatchObject({
+        ...created,
+        linkError: expect.any(String),
+      });
+    }),
+  );
+  it.effect(
+    "passes list filters, pages issue comments and applies edits with or without state",
+    () =>
+      Effect.gen(function* () {
+        const calls: Array<unknown> = [];
+        const validSibling = ThreadId.make("sibling");
+        const layer = Layer.mock(IssueService.IssueService)({
+          projectScope: () =>
+            Effect.succeed({
+              projectId: PROJECT_ID,
+              tracker: GITHUB,
+              host: "github.com",
+              scope: "t3tools/t3code",
+            }),
+          detail: () => Effect.succeed({ ...detail, commentsCursor: "older" }),
+          comments: ({ cursor }) =>
+            Effect.sync(() => {
+              calls.push(["comments", cursor]);
+              return { comments: [], nextCursor: null };
+            }),
+          list: (args) =>
+            Effect.sync(() => {
+              calls.push(args);
+              return { entries: [], nextCursors: {}, errors: [], trackers: [], viewers: {} };
+            }),
+          update: ({ title }) => Effect.sync(() => void calls.push(["update", title])),
+          setState: ({ state }) => Effect.sync(() => void calls.push(["state", state])),
+        });
+        const harness = yield* makeHarness([], layer, {
+          linkedThreads: () =>
+            Effect.succeed({
+              threads: [
+                {
+                  id: THREAD_ID,
+                  projectId: PROJECT_ID,
+                  title: "Self",
+                  archivedAt: null,
+                  settled: true,
+                },
+                {
+                  id: validSibling,
+                  projectId: PROJECT_ID,
+                  title: "Unavailable",
+                  archivedAt: null,
+                  settled: true,
+                },
+              ],
+            }),
+        });
+        yield* harness.call("list_issues", {
+          labels: ["bug"],
+          assignee: "dev",
+          involvement: "all",
+        });
+        const issue = yield* harness.call("read_issue", { key: "7" }, ["orchestration", "issues"]);
+        expect(issue).toMatchObject({ commentsCursor: "older", linkedThreads: [] });
+        expect(
+          yield* harness.call("read_issue", { key: "7", commentsCursor: "older" }),
+        ).toMatchObject({ commentsCursor: null });
+        yield* harness.call("set_issue_state", { key: "7", title: "Edited" });
+        yield* harness.call("set_issue_state", { key: "7", state: "closed" });
+        expect(calls).toMatchObject([
+          { labels: ["bug"], assignee: "dev", involvement: "all" },
+          ["comments", "older"],
+          ["update", "Edited"],
+          ["state", "closed"],
+        ]);
+      }),
+  );
   it.effect("returns a Linear issue by URL with one issue read left before the rate limit", () =>
     Effect.gen(function* () {
       const tracker = IssueTrackerKind.make("linear");

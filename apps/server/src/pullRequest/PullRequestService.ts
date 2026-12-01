@@ -241,7 +241,10 @@ export class PullRequestService extends Context.Service<
     readonly withSharedProjectReads: <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
-    readonly detail: (input: PullRequestRef) => Effect.Effect<PullRequestDetail, PullRequestError>;
+    readonly detail: (
+      input: PullRequestRef,
+      options?: { readonly bypassCache?: boolean },
+    ) => Effect.Effect<PullRequestDetail, PullRequestError>;
     readonly preview: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestPreview, PullRequestError>;
@@ -275,9 +278,14 @@ export class PullRequestService extends Context.Service<
       input: PullRequestActionInput,
       authority?: VerifyGateAuthority | null,
     ) => Effect.Effect<PullRequestSummary | undefined, PullRequestActionError>;
-    /** Tails of the failing checks' logs, or only the named check's. */
+    /** Tails of the failing checks' logs, or logs for checks matching a name. */
     readonly checkLogs: (
-      input: PullRequestRef & { readonly check?: string; readonly tailLines: number },
+      input: PullRequestRef & {
+        readonly check?: string;
+        readonly tailLines: number;
+        readonly filter?: string;
+        readonly failedStepOnly?: boolean;
+      },
     ) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, PullRequestError>;
     /** Re-runs the failing checks, or only the named check. */
     readonly rerunChecks: (
@@ -1984,6 +1992,9 @@ export const make = Effect.gen(function* () {
               : {}),
             ...(changeRequest.mergedBy ? { mergedBy: changeRequest.mergedBy } : {}),
             closedAt: changeRequest.closedAt,
+            ...(changeRequest.reviewDecision == null
+              ? {}
+              : { reviewDecision: changeRequest.reviewDecision }),
             reviewers: changeRequest.reviewers,
             labels: changeRequest.labels,
             checks: changeRequest.checks,
@@ -2124,6 +2135,7 @@ export const make = Effect.gen(function* () {
                   host: project.host,
                   number: input.number,
                   ...(input.path === undefined ? {} : { path: input.path }),
+                  ...(input.fresh === true ? { raw: true } : {}),
                   ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
                   ...(input.commit === undefined ? {} : { commit: input.commit }),
                 })
@@ -3563,10 +3575,12 @@ export const make = Effect.gen(function* () {
         }),
       ),
     );
-  const detail: PullRequestService["Service"]["detail"] = (input) => {
+  const detail: PullRequestService["Service"]["detail"] = (input, options) => {
     const key = refCacheKey(input);
     // Skip reads older than strict summaries; caching them would preserve regressions without asking the host again.
-    const read = Cache.get(detailCache, key).pipe(
+    const read = (
+      options?.bypassCache === true ? detailUncached(input) : Cache.get(detailCache, key)
+    ).pipe(
       Effect.tap((value) => {
         if (value.state === "merged") noteMerged(input);
         const summary = summaryFromDetail(value, lastGoodSummary.peek(key));
@@ -3736,6 +3750,7 @@ export const make = Effect.gen(function* () {
   const diff: PullRequestService["Service"]["diff"] = (input) =>
     withListedCommit("diff", input, activity).pipe(
       Effect.flatMap((input) => {
+        if (input.fresh === true) return diffUncached(input);
         const { key, read } = readDiff(input);
         return staleDiff.serve(key, read.pipe(Effect.map((read) => read.value)));
       }),
@@ -3884,9 +3899,9 @@ export const make = Effect.gen(function* () {
         );
         yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
       });
-  const selectChecks = Effect.fn("PullRequestService.selectChecks")(function* (
+  const loadChecks = Effect.fn("PullRequestService.loadChecks")(function* (
     project: SupportedProject,
-    input: PullRequestRef & { readonly check?: string },
+    input: PullRequestRef,
     operation: string,
   ) {
     const ref = {
@@ -3900,6 +3915,14 @@ export const make = Effect.gen(function* () {
         ? project.api.getChangeRequest(ref)
         : project.api.getChangeRequestChecks(ref)
     ).pipe(Effect.mapError(toPullRequestError(operation)));
+    return checks;
+  });
+  const selectChecks = Effect.fn("PullRequestService.selectChecks")(function* (
+    project: SupportedProject,
+    input: PullRequestRef & { readonly check?: string },
+    operation: string,
+  ) {
+    const checks = yield* loadChecks(project, input, operation);
     const named = input.check?.trim().toLowerCase();
     if (named === undefined) {
       return checks
@@ -3928,19 +3951,40 @@ export const make = Effect.gen(function* () {
         detail: "This host cannot read check logs.",
       });
     }
-    const checks = yield* selectChecks(project, input, "checkLogs");
+    const all = yield* loadChecks(project, input, "checkLogs");
+    const needle = input.check?.trim().toLowerCase();
+    const matching = all.filter((check) =>
+      needle === undefined
+        ? check.status === "failure" || check.status === "cancelled"
+        : check.name.toLowerCase().includes(needle),
+    );
+    const checks = matching
+      .toSorted(
+        (left, right) =>
+          Number(right.name.toLowerCase() === needle) - Number(left.name.toLowerCase() === needle),
+      )
+      .map(({ name, url, checkRunId }) => ({
+        name,
+        url,
+        ...(checkRunId === undefined ? {} : { checkRunId }),
+      }));
+    if (needle !== undefined && checks.length === 0)
+      return yield* new PullRequestOperationError({
+        operation: "checkLogs",
+        detail: `No check matches ${input.check}. Checks: ${all.map(({ name }) => name).join(", ") || "none"}.`,
+      });
     if (checks.length === 0) return [];
     // Many failing checks would flood the agent's context; the rest stay a name away.
-    const [shown, rest] =
-      input.check === undefined
-        ? [checks.slice(0, DEFAULT_CHECK_LOGS), checks.slice(DEFAULT_CHECK_LOGS)]
-        : [checks, []];
+    const shown = checks.slice(0, DEFAULT_CHECK_LOGS);
+    const rest = checks.slice(DEFAULT_CHECK_LOGS);
     const logs = yield* read({
       cwd: project.project.workspaceRoot,
       repository: project.repository,
       host: project.host,
       checks: shown,
       tailLines: input.tailLines,
+      ...(input.filter === undefined ? {} : { filter: input.filter }),
+      ...(input.failedStepOnly === undefined ? {} : { failedStepOnly: input.failedStepOnly }),
     }).pipe(Effect.mapError(toPullRequestError("checkLogs")));
     return [
       ...logs,

@@ -83,7 +83,9 @@ thread.
 Thread activity reads return structured receipt metadata under the existing thread read authority.
 `hobotnica_verify_gate_list` reports approval policy, status, and eligibility to thread callers with
 orchestration capability. Discovery snapshots use private scratch indexes and object stores for the
-root repository and every populated submodule.
+root repository and every populated submodule. Failed gate logs are redacted before storage and
+paged by receipt. Reads require both the calling thread and the gate to match the recorded receipt.
+The server retains at most 128 logs of 512 KiB each and reports when a stored log was truncated.
 
 Local owner sessions can inspect a bounded diff from a verified green tree recorded in that thread
 using `threads.verifyGateDiff`. The diff uses private Git scratch storage, leaves the original
@@ -91,7 +93,10 @@ worktree and index alone, and disables external diff drivers and filters.
 
 Local owner WebSocket sessions can read recorded turn diffs through `threads.turnDiff`. The server
 resolves file selections against the recorded tree comparison and sends a bounded patch and
-repository-relative paths. Automatic turn checkpoint capture disables Git filters and transport
+repository-relative paths. The read-only `hobotnica_checkpoint_diff` MCP tool is available only to
+top-level thread credentials and reads checkpoints scoped to the calling thread. A supplied run ID
+must belong to that thread. The tool accepts recorded repository selectors and repository-relative
+paths, bounds patches to 256 KiB, and exposes no restore capability. Automatic turn checkpoint capture disables Git filters and transport
 protocols. Capture and ref cleanup disable both filesystem and configured Git hooks and check the
 checkout, private Git directory, and common Git directory against protected state paths before
 writing. Checkpoint inventory and Git object identifiers stay on the server. Only a local owner

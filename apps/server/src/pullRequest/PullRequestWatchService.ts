@@ -16,6 +16,7 @@ import * as Schema from "effect/Schema";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import {
+  defaultPullRequestTarget,
   resolveTarget,
   type PullRequestTarget,
   type PullRequestTargetError,
@@ -108,7 +109,7 @@ const make = Effect.gen(function* () {
     const project = yield* pullRequests
       .addressedProject(thread.projectId)
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
-    const target = yield* resolveTarget(input.target, project);
+    const target = yield* resolveTarget(defaultPullRequestTarget(input.target, thread), project);
     const watchedLink = (shell: OrchestrationV2ThreadShell) =>
       threadPullRequestsOf(shell).find(
         (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),

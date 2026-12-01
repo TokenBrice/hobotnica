@@ -6,7 +6,6 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
   type PullRequestActivity,
-  type PullRequestComment,
   type PullRequestDetail,
   type PullRequestRef,
   type PullRequestThreadCommentsResult,
@@ -52,6 +51,8 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 import {
   combinePullRequestWatchWakes,
+  hasPendingAgentPullRequestEnd,
+  type WatchRemark,
   evaluatePullRequestWatch,
   PULL_REQUEST_WATCH_NO_CHECKS_MS,
   pullRequestWatchEndMessage,
@@ -129,7 +130,8 @@ interface HeldWake {
   readonly reason?: WatchEndReason;
 }
 
-const watchKey = ({ thread, watch }: WatchTarget) => `${thread.id} ${watch.startedAt}`;
+const watchKey = ({ thread, watch }: WatchTarget) =>
+  `${thread.id} ${watch.generation ?? watch.startedAt}`;
 
 type WatchEndReason =
   | "merged"
@@ -152,7 +154,7 @@ interface WatchLife {
 }
 
 const lifeKeyOf = (threadId: string, link: ThreadPullRequestLink, watch: ThreadPullRequestWatch) =>
-  `${threadId} ${threadPullRequestKeyOf(link)} ${watch.startedAt}`;
+  `${threadId} ${threadPullRequestKeyOf(link)} ${watch.generation ?? watch.startedAt}`;
 const lifeKey = ({ thread, link, watch }: WatchTarget) => lifeKeyOf(thread.id, link, watch);
 
 const minutes = (ms: number) => Math.max(0, Math.round(ms / 60_000));
@@ -354,7 +356,7 @@ export const make = Effect.gen(function* () {
       readonly visibleThrough: number;
       readonly tails: ReadonlyMap<
         string,
-        { readonly count: number; readonly comments: ReadonlyArray<PullRequestComment> }
+        { readonly count: number; readonly comments: ReadonlyArray<WatchRemark> }
       >;
     }
   >();
@@ -382,6 +384,7 @@ export const make = Effect.gen(function* () {
       threadId: target.thread.id,
       ...identityOf(target.link),
       startedAt: target.watch.startedAt,
+      ...(target.watch.generation === undefined ? {} : { generation: target.watch.generation }),
       watch: next,
       ...checksPendingBeforeOf(target),
       ...(endedWatch === undefined ? {} : { endedWatch }),
@@ -445,17 +448,24 @@ export const make = Effect.gen(function* () {
         paginated.every(
           (thread) => cached.tails.get(thread.id)?.count === (thread.commentCount ?? 0),
         );
-      const tails = new Map<
-        string,
-        { count: number; comments: ReadonlyArray<PullRequestComment> }
-      >();
-      const remarks = [...activity.comments];
+      const tails = new Map<string, { count: number; comments: ReadonlyArray<WatchRemark> }>();
+      const locations = new Map(
+        activity.reviewThreads.flatMap((thread) =>
+          thread.comments.map(
+            ({ id }) => [id, { reviewThreadId: thread.id, line: thread.line }] as const,
+          ),
+        ),
+      );
+      const remarks: Array<WatchRemark> = activity.comments.map((comment) => ({
+        ...comment,
+        ...locations.get(comment.id),
+      }));
       for (const thread of paginated) {
         let cursor = thread.nextCommentsCursor ?? null;
         const count = thread.commentCount ?? 0;
         let tail = reuse ? cached.tails.get(thread.id) : undefined;
         if (tail === undefined) {
-          const comments = new Map<string, PullRequestComment>();
+          const comments = new Map<string, WatchRemark>();
           const cursors = new Set<string>();
           let hidden = 0;
           while (cursor !== null) {
@@ -471,6 +481,8 @@ export const make = Effect.gen(function* () {
                 ...comment,
                 kind: "review-comment",
                 path: thread.path,
+                reviewThreadId: thread.id,
+                line: thread.line,
                 reviewState: null,
               });
             }
@@ -534,12 +546,18 @@ export const make = Effect.gen(function* () {
       threadId: first.target.thread.id,
       ...identityOf(first.target.link),
       startedAt: first.target.watch.startedAt,
+      ...(first.target.watch.generation === undefined
+        ? {}
+        : { generation: first.target.watch.generation }),
       watch: first.next,
       ...checksPendingBeforeOf(first.target),
       ...(first.endedWatch === undefined ? {} : { endedWatch: first.endedWatch }),
       others: rest.map((item) => ({
         ...identityOf(item.target.link),
         startedAt: item.target.watch.startedAt,
+        ...(item.target.watch.generation === undefined
+          ? {}
+          : { generation: item.target.watch.generation }),
         watch: item.next,
         ...checksPendingBeforeOf(item.target),
         ...(item.endedWatch === undefined ? {} : { endedWatch: item.endedWatch }),
@@ -569,6 +587,18 @@ export const make = Effect.gen(function* () {
   const sendHeld = Effect.suspend(() => {
     const byThread = new Map<string, Array<HeldWake>>();
     for (const item of held) {
+      if (
+        (item.reason === "merged" || item.reason === "closed") &&
+        hasPendingAgentPullRequestEnd(
+          pullRequests,
+          item.target.thread.id,
+          item.target.link,
+          item.target.watch,
+        )
+      ) {
+        lastReads.delete(item.groupKey);
+        continue;
+      }
       byThread.set(item.target.thread.id, [...(byThread.get(item.target.thread.id) ?? []), item]);
     }
     held = [];
@@ -592,9 +622,14 @@ export const make = Effect.gen(function* () {
   const finished = (
     groupKey: string,
     target: WatchTarget,
-    detail: Pick<PullRequestDetail, "state" | "baseBranch" | "mergeCommitSha" | "mergedBy">,
+    detail: Pick<
+      PullRequestDetail,
+      "state" | "baseBranch" | "mergeCommitSha" | "mergedBy" | "headSha"
+    >,
   ) => {
     const reason = detail.state === "merged" ? "merged" : "closed";
+    if (hasPendingAgentPullRequestEnd(pullRequests, target.thread.id, target.link, target.watch))
+      return Effect.sync(() => void lastReads.delete(groupKey));
     return endedByAgent(target)
       ? record(target, null).pipe(Effect.tap(() => ended(target, reason)))
       : hold({
@@ -605,6 +640,7 @@ export const make = Effect.gen(function* () {
             number: target.link.number,
             url: target.link.url,
             detail,
+            headSha: detail.headSha ?? target.watch.headSha,
           }),
           reason,
         });

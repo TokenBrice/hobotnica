@@ -104,6 +104,21 @@ export class TurnCheckpointService extends Context.Service<
     readonly after: (input: CaptureInput) => Effect.Effect<void, TurnCheckpointError>;
     readonly giveUp: (input: RunKey) => Effect.Effect<void, TurnCheckpointError>;
     readonly repair: Effect.Effect<ReadonlyArray<RunKey>, TurnCheckpointError>;
+    readonly agentDiff: (input: {
+      readonly threadId: ThreadId;
+      readonly runId?: RunId | undefined;
+      readonly repository?: string | undefined;
+      readonly path?: string | undefined;
+    }) => Effect.Effect<
+      Omit<TurnDiffResult, "files"> & {
+        readonly files: ReadonlyArray<{
+          readonly path: string;
+          readonly additions: number | null;
+          readonly deletions: number | null;
+        }>;
+      },
+      TurnDiffError
+    >;
     readonly diff: (input: TurnDiffInput) => Effect.Effect<TurnDiffResult, TurnDiffError>;
   }
 >()("hobotnica/orchestration-v2/TurnCheckpointService") {}
@@ -516,7 +531,10 @@ const make = Effect.gen(function* () {
     return orphaned;
   }).pipe(Effect.mapError((cause) => new TurnCheckpointError({ cause })));
 
-  const diff = Effect.fn("TurnCheckpointService.diff")(function* (input: TurnDiffInput) {
+  const diff = Effect.fn("TurnCheckpointService.diff")(function* (
+    input: TurnDiffInput,
+    fullPatch = false,
+  ) {
     const row = yield* load(input).pipe(
       Effect.mapError(() => new TurnDiffError({ code: "diff_unavailable" })),
     );
@@ -536,9 +554,24 @@ const make = Effect.gen(function* () {
             ? ("unchanged" as const)
             : ("changed" as const),
     }));
-    const base = { repositories, files: [], patch: "", truncated: false };
-    if (input.repositoryId === undefined && input.filePath === undefined) return base;
-    const repo = manifest.repositories.find(({ id }) => id === input.repositoryId);
+    const base = { repositories, files: [], stats: [], patch: "", truncated: false };
+    if (!fullPatch && input.repositoryId === undefined && input.filePath === undefined) return base;
+    const repo =
+      input.repositoryId === undefined && fullPatch
+        ? (manifest.repositories.find(
+            ({ before, after }) =>
+              before !== undefined &&
+              after !== undefined &&
+              before.worktreeTreeOid !== after.worktreeTreeOid,
+          ) ??
+          manifest.repositories.find(
+            ({ before, after }) => before !== undefined && after !== undefined,
+          ))
+        : manifest.repositories.find(
+            ({ id, name }) =>
+              id === input.repositoryId || (fullPatch && name === input.repositoryId),
+          );
+    if (fullPatch && repo === undefined && input.repositoryId === undefined) return base;
     if (repo === undefined) return yield* new TurnDiffError({ code: "invalid_selection" });
     if (repo.checkout === null || repo.before === undefined || repo.after === undefined) {
       return yield* new TurnDiffError({ code: "diff_unavailable" });
@@ -549,11 +582,14 @@ const make = Effect.gen(function* () {
       after: repo.after.worktreeTreeOid,
     };
     return yield* Effect.gen(function* () {
-      const listing = yield* git.files(trees);
-      if (input.filePath === undefined) return { ...base, ...listing };
-      if (!listing.files.includes(input.filePath))
+      const listing = yield* git.files({ ...trees, stats: fullPatch });
+      if (!fullPatch && input.filePath === undefined) return { ...base, ...listing };
+      if (input.filePath !== undefined && !listing.files.includes(input.filePath))
         return yield* new TurnDiffError({ code: "invalid_selection" });
-      const patch = yield* git.patch({ ...trees, filePath: input.filePath });
+      const patch = yield* git.patch({
+        ...trees,
+        ...(input.filePath === undefined ? {} : { filePath: input.filePath }),
+      });
       return {
         ...base,
         ...listing,
@@ -567,7 +603,39 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const agentDiff: TurnCheckpointService["Service"]["agentDiff"] = Effect.fn(
+    "TurnCheckpointService.agentDiff",
+  )(function* (input) {
+    const [row] = yield* sql<{ readonly run_id: RunId }>`
+      SELECT run.run_id FROM orchestration_v2_projection_runs AS run
+      JOIN orchestration_v2_turn_checkpoints AS checkpoint
+        ON checkpoint.thread_id = run.thread_id AND checkpoint.run_id = run.run_id
+      WHERE run.thread_id = ${input.threadId} AND checkpoint.state IN ('ready', 'partial')
+        ${input.runId === undefined ? sql`` : sql`AND run.run_id = ${input.runId}`}
+      ORDER BY run.ordinal DESC, checkpoint.rowid DESC LIMIT 1
+    `.pipe(Effect.mapError(() => new TurnDiffError({ code: "diff_unavailable" })));
+    if (row === undefined) return yield* new TurnDiffError({ code: "not_recorded" });
+    const result = yield* diff(
+      {
+        threadId: input.threadId,
+        runId: row.run_id,
+        ...(input.repository === undefined ? {} : { repositoryId: input.repository }),
+        ...(input.path === undefined ? {} : { filePath: input.path }),
+      },
+      true,
+    );
+    const { stats, files, ...rest } = result;
+    return {
+      ...rest,
+      files:
+        stats.length === 0
+          ? files.map((path) => ({ path, additions: null, deletions: null }))
+          : stats.filter(({ path }) => input.path === undefined || path === input.path),
+    };
+  });
+
   return TurnCheckpointService.of({
+    agentDiff,
     readManifest,
     before,
     providerRequested,
@@ -575,7 +643,10 @@ const make = Effect.gen(function* () {
     after,
     giveUp,
     repair,
-    diff,
+    diff: Effect.fn("TurnCheckpointService.diffForClient")(function* (input) {
+      const { stats: _stats, ...result } = yield* diff(input);
+      return result;
+    }),
   });
 });
 

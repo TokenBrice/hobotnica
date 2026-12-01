@@ -536,6 +536,7 @@ export interface WirePullRequestActor {
 }
 
 export interface WirePullRequestCheck {
+  readonly checkRunId?: string;
   readonly name: string;
   readonly status: WirePullRequestCheckStatus;
   readonly description: string | null;
@@ -645,6 +646,7 @@ export interface WireThreadPullRequestKey {
 export type WirePullRequestWatchUntil = "checks" | "merged";
 
 export interface WireThreadPullRequestWatch {
+  readonly generation?: string;
   readonly startedAt: WireIsoDateTime;
   readonly headSha: string | null;
   readonly failedChecks: ReadonlyArray<string>;
@@ -836,6 +838,13 @@ export interface WireVerifyGateResult {
   readonly runId: string | null;
   readonly trigger?: "agent" | "operator" | "pre_pr";
   readonly tailOutput: string;
+  readonly headOutput?: string;
+  readonly mutatedFiles?: ReadonlyArray<string>;
+  readonly mutationDetail?:
+    | "working_tree_changed"
+    | "dirty_submodules"
+    | "commit_only"
+    | "isolated_export_mutated_during_gate";
   readonly consecutiveFailures: number;
   readonly maxConsecutiveFailures: number;
 }
@@ -851,12 +860,22 @@ export interface WireVerifyGateRequiredError {
 }
 
 export interface WireVerifyGateStatusResult {
+  readonly freshness: "checked";
+  readonly proposedGates: ReadonlyArray<WireProposedVerifyGate>;
   readonly snapshotUnavailable: boolean;
   readonly headSha: string | null;
   readonly matchesCommit: boolean;
   readonly gates: ReadonlyArray<{
     readonly gate: string;
     readonly status: "green" | "stale" | "failed" | "unrun";
+    readonly command: string;
+    readonly cwd: string;
+    readonly timeoutMs: number;
+    readonly isolatedCheckout: boolean;
+    readonly lastExitCode: number | null;
+    readonly lastDurationMs: number | null;
+    readonly lastVerificationReason?: NonNullable<WireVerifyGateResult["verificationReason"]>;
+    readonly receipt: { readonly threadId: string; readonly itemId: string } | null;
     readonly requireBefore: ReadonlyArray<"pr_create" | "pr_merge">;
     readonly autoRunOn: ReadonlyArray<"pre_pr">;
     readonly consecutiveFailures: number;

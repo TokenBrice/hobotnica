@@ -34,6 +34,7 @@ import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { GitManager } from "../git/GitManager.ts";
 import { GitWorkflowService } from "../git/GitWorkflowService.ts";
 import { TaskFolders } from "../workspace/TaskFolders.ts";
+import { TurnCheckpointService } from "../orchestration-v2/TurnCheckpointService.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import {
   McpInvocationContext,
@@ -107,12 +108,13 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(ServerSecretStore)({}),
   layerTestSettings(),
   Layer.mock(SourceControlRepositoryService)({}),
-  Layer.mock(ThreadIssueService)({}),
+  Layer.mock(ThreadIssueService)({ linkedThreads: () => Effect.succeed({ threads: [] }) }),
   Layer.mock(ThreadLaunchService)({}),
   Layer.mock(ThreadManagementService)({}),
   Layer.mock(ThreadSearch)({}),
   Layer.mock(VcsStatusBroadcaster)({}),
   Layer.mock(VerificationOracleService)({}),
+  Layer.mock(TurnCheckpointService)({}),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -563,6 +565,9 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       expect(listed.has("hobotnica_attachment_discard")).toBe(scope.thread === undefined);
       expect(listed.has("hobotnica_thread_send_attachments")).toBe(true);
       expect(listed.has("hobotnica_verify_gate_list")).toBe(scope.thread !== undefined);
+      expect(listed.has("hobotnica_checkpoint_diff")).toBe(
+        scope.thread !== undefined && scope.thread.subagent !== true,
+      );
       expect(listed.has("hobotnica_background_wait")).toBe(
         scope.thread !== undefined && scope.capabilities.has("background-wait"),
       );

@@ -12,6 +12,7 @@ import type {
   PullRequestCapabilities,
   PullRequestChecksState,
   PullRequestCheck,
+  PullRequestCheckAnnotation,
   PullRequestChecks,
   PullRequestComment,
   PullRequestFileViewed,
@@ -209,11 +210,13 @@ export interface ProviderBatchedChangeRequestPage {
 
 /** A check as the change request's checks name it; the host finds its log or run from the URL. */
 export interface ProviderCheckReference {
+  readonly checkRunId?: string;
   readonly name: string;
   readonly url: string | null;
 }
 
 export interface ProviderCheckLog {
+  readonly annotations?: ReadonlyArray<PullRequestCheckAnnotation>;
   readonly name: string;
   readonly url: string | null;
   /** Null when the host holds no log for this check; `detail` says why. */
@@ -295,6 +298,8 @@ export interface ProviderChangeRequestActivity {
 }
 
 export interface ProviderDiffSlice {
+  readonly sourceKind?: "whole" | "filesPage" | "path";
+  readonly sourcePageCursor?: string | null;
   readonly patch: string;
   /** Content was omitted within this slice. */
   readonly truncated: boolean;
@@ -508,6 +513,7 @@ export interface PullRequestProviderApi {
       readonly cursor?: string | undefined;
       readonly commit?: string | undefined;
       readonly path?: string | undefined;
+      readonly raw?: boolean;
     },
   ) => Effect.Effect<ProviderDiffSlice, PullRequestProviderError>;
 
@@ -579,6 +585,8 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & {
       readonly checks: ReadonlyArray<ProviderCheckReference>;
       readonly tailLines: number;
+      readonly filter?: string;
+      readonly failedStepOnly?: boolean;
     },
   ) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, PullRequestProviderError>;
 

@@ -1,5 +1,9 @@
 import {
   IssueCapabilities,
+  IssueCommentsPageInput,
+  IssueLinkedThreadsResult,
+  IssueListInput,
+  IssueUpdateInput,
   IssueListState,
   IssueOperationError,
   IssueState,
@@ -187,6 +191,8 @@ export const ReadIssueResult = Schema.Struct({
   ),
   /** Older comments exist beyond the page returned. */
   commentsTruncated: Schema.Boolean,
+  commentsCursor: Schema.NullOr(Schema.String),
+  linkedThreads: IssueLinkedThreadsResult.fields.threads,
   linkedPullRequests: Schema.Array(
     Schema.Struct({
       url: Schema.String,
@@ -200,6 +206,7 @@ export type ReadIssueResult = typeof ReadIssueResult.Type;
 
 export const CreateIssueResult = Schema.Struct({
   ...IssueIdentity,
+  linkError: Schema.optionalKey(Schema.String),
   displayKey: Schema.String,
 });
 export type CreateIssueResult = typeof CreateIssueResult.Type;
@@ -241,6 +248,9 @@ const ListIssuesTool = Tool.make("list_issues", {
   parameters: Schema.Struct({
     projectId: Schema.optional(ProjectId.annotate({ description: "Default: thread project." })),
     state: Schema.optional(IssueListState.annotate({ description: "Default: open." })),
+    labels: IssueListInput.fields.labels,
+    assignee: IssueListInput.fields.assignee,
+    involvement: IssueListInput.fields.involvement,
     query: Schema.optional(
       TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
         description: "Tracker text query.",
@@ -262,7 +272,10 @@ const ListIssuesTool = Tool.make("list_issues", {
 const ReadIssueTool = Tool.make("read_issue", {
   description:
     "Read body, state, labels, assignees, recent comments, and linked PRs by issue URL or key.",
-  parameters: IssueTargetInput,
+  parameters: Schema.Struct({
+    ...IssueTargetInput.fields,
+    commentsCursor: Schema.optionalKey(IssueCommentsPageInput.fields.cursor),
+  }),
   success: ReadIssueResult,
   failure: IssueToolError,
   dependencies,
@@ -274,7 +287,7 @@ const ReadIssueTool = Tool.make("read_issue", {
   .annotate(Tool.OpenWorld, true);
 
 const CreateIssueTool = Tool.make("create_issue", {
-  description: "File a project tracker issue.",
+  description: "File an issue and link it to the target thread by default.",
   parameters: Schema.Struct({
     projectId: Schema.optional(ProjectId.annotate({ description: "Default: thread project." })),
     scope: Schema.optional(
@@ -282,6 +295,8 @@ const CreateIssueTool = Tool.make("create_issue", {
         description: "Team/repo, e.g. OPS.",
       }),
     ),
+    threadId: Schema.optionalKey(ThreadId),
+    link: Schema.optionalKey(Schema.Boolean),
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
     body: Schema.optional(Schema.String.check(Schema.isMaxLength(65_536))),
     labels: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(50))),
@@ -314,12 +329,14 @@ const CommentOnIssueTool = Tool.make("comment_on_issue", {
   .annotate(Tool.OpenWorld, true);
 
 const SetIssueStateTool = Tool.make("set_issue_state", {
-  description: "Move an issue to a state from `read_issue`.",
+  description: "Update issue fields or move it to a state from `read_issue`.",
   parameters: Schema.Struct({
     ...IssueTargetInput.fields,
-    state: TrimmedNonEmptyString.annotate({
-      description: "Name in `read_issue.states`.",
-    }),
+    state: Schema.optionalKey(TrimmedNonEmptyString),
+    title: IssueUpdateInput.fields.title,
+    body: IssueUpdateInput.fields.body,
+    labels: IssueUpdateInput.fields.labels,
+    assignees: IssueUpdateInput.fields.assignees,
   }),
   success: IssueWriteResult,
   failure: IssueToolError,

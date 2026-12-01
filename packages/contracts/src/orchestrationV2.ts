@@ -4383,6 +4383,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     ...ThreadPullRequestKey.fields,
     startedAt: IsoDateTime,
+    generation: Schema.optionalKey(TrimmedNonEmptyString),
     watch: Schema.NullOr(ThreadPullRequestWatch),
     /**
      * The watch's `checksPending` when this read started. A push that clears it during the read
@@ -4397,6 +4398,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
         Schema.Struct({
           ...ThreadPullRequestKey.fields,
           startedAt: IsoDateTime,
+          generation: Schema.optionalKey(TrimmedNonEmptyString),
           watch: Schema.NullOr(ThreadPullRequestWatch),
           checksPendingBefore: Schema.optional(Schema.Boolean),
           endedWatch: Schema.optional(ThreadPullRequestWatch),

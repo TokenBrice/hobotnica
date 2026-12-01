@@ -1,9 +1,16 @@
-import type { OrchestrationProjectShell, SourceControlProviderKind } from "@hobotnica/contracts";
+import type {
+  OrchestrationV2ThreadShell,
+  OrchestrationProjectShell,
+  SourceControlProviderKind,
+} from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
+import {
+  normalizeThreadPullRequestKey,
+  threadPullRequestsOf,
+} from "../sourceControl/threadPullRequests.ts";
 import { pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 
 export interface PullRequestTarget {
@@ -11,6 +18,25 @@ export interface PullRequestTarget {
   readonly repository?: string | undefined;
   readonly number?: number | undefined;
   readonly host?: string | undefined;
+}
+
+export function defaultPullRequestTarget(
+  input: PullRequestTarget,
+  thread: OrchestrationV2ThreadShell,
+): PullRequestTarget {
+  if (
+    input.url !== undefined ||
+    input.number !== undefined ||
+    input.repository !== undefined ||
+    input.host !== undefined
+  )
+    return input;
+  const branch =
+    thread.branchPullRequest ??
+    threadPullRequestsOf(thread).findLast(
+      (link) => link.source === "created" && link.snapshot?.headBranch === thread.branch,
+    );
+  return branch === undefined || branch === null ? input : { url: branch.url };
 }
 
 export class PullRequestUrlInvalidError extends Schema.TaggedError<PullRequestUrlInvalidError>()(

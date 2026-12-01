@@ -5,6 +5,8 @@ import {
   OrchestratorMcpFailure,
   PositiveInt,
   PullRequestCheck,
+  PullRequestCheckAnnotation,
+  PullRequestDetail,
   PullRequestCommentKind,
   PullRequestChecksState,
   PullRequestInvolvement,
@@ -436,6 +438,7 @@ const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
 
 export const ThreadPullRequestInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
+  url: Schema.optionalKey(TrimmedNonEmptyString),
   number: Schema.optional(PositiveInt.annotate({ description: "Default: branch PR." })),
   repository: Schema.optional(TrimmedNonEmptyString),
 });
@@ -447,6 +450,7 @@ export const PullRequestReadSection = Schema.Literals([
   "threads",
   "comments",
   "diff",
+  "files",
 ]);
 export type PullRequestReadSection = typeof PullRequestReadSection.Type;
 
@@ -479,7 +483,20 @@ export const ReadPullRequestResult = Schema.Struct({
       description: "The host could not list some checks; checkRuns says which.",
     }),
   }),
-  unresolvedThreads: Schema.Int,
+  reviewDecision: Schema.NullOr(PullRequestReviewDecision),
+  reviewers: PullRequestDetail.fields.reviewers,
+  labels: PullRequestDetail.fields.labels,
+  changedFiles: PullRequestDetail.fields.changedFiles,
+  additions: PullRequestDetail.fields.additions,
+  deletions: PullRequestDetail.fields.deletions,
+  rebaseRequired: Schema.NullOr(Schema.Boolean),
+  mergeCapabilities: PullRequestDetail.fields.mergeCapabilities,
+  mergeQueueRemoval: PullRequestDetail.fields.mergeQueueRemoval,
+  workflowApprovalsRequired: Schema.NullOr(Schema.Int),
+  mergedAt: PullRequestDetail.fields.mergedAt,
+  mergeCommitSha: Schema.NullOr(Schema.String),
+  unresolvedThreads: Schema.NullOr(Schema.Int),
+  files: Schema.optionalKey(Schema.Array(Schema.String)),
   unresolvedThreadsTruncated: Schema.optional(Schema.Literal(true)).annotate({
     description: "unresolvedThreads is a lower bound.",
   }),
@@ -518,6 +535,7 @@ export const ReadPullRequestResult = Schema.Struct({
   diff: Schema.optional(
     Schema.Struct({
       patch: Schema.String,
+      diffCursor: Schema.NullOr(Schema.String),
       truncated: Schema.Boolean,
       nextCursor: Schema.NullOr(Schema.String),
     }),
@@ -548,6 +566,9 @@ export type ListPullRequestsResult = typeof ListPullRequestsResult.Type;
 
 export const CreatePullRequestResult = Schema.Struct({
   ...PullRequestIdentity,
+  headSha: Schema.NullOr(Schema.String),
+  watch: Schema.optionalKey(PullRequestWatchUntil),
+  watchError: Schema.optionalKey(Schema.String),
   created: Schema.Boolean.annotate({
     description: "False when the branch already had an open PR.",
   }),
@@ -581,6 +602,8 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
       }),
     ),
     includeResolved: Schema.optional(Schema.Boolean),
+    diffPath: Schema.optionalKey(TrimmedNonEmptyString),
+    diffCursor: Schema.optionalKey(TrimmedNonEmptyString),
     cursor: Schema.optional(TrimmedNonEmptyString),
   }),
   success: ReadPullRequestResult,
@@ -622,6 +645,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     title: TrimmedNonEmptyString,
     body: Schema.String,
     base: Schema.optional(TrimmedNonEmptyString),
+    watch: Schema.optionalKey(Schema.Literals(["checks", "merged"])),
     draft: Schema.optional(Schema.Boolean),
     private: Schema.optional(Schema.Boolean).annotate({
       description: "Writers only. No push.",
@@ -651,6 +675,7 @@ const UpdatePullRequestTool = Tool.make("pull_request_update", {
     title: Schema.optional(TrimmedNonEmptyString),
     body: Schema.optional(Schema.String),
     ready: Schema.optional(Schema.Boolean),
+    updateBranch: Schema.optionalKey(Schema.Literal(true)),
     state: Schema.optional(Schema.Literals(["open", "closed"])),
     addLabels: Schema.optional(UpdateNames),
     removeLabels: Schema.optional(UpdateNames),
@@ -724,8 +749,9 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
   description: "Merge if `expectedHeadSha` from `pull_request_read.headSha` matches.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
-    expectedHeadSha: TrimmedNonEmptyString,
+    expectedHeadSha: Schema.optionalKey(TrimmedNonEmptyString),
     method: Schema.optional(PullRequestMergeMethod),
+    disableAutoMerge: Schema.optionalKey(Schema.Literal(true)),
     auto: Schema.optional(
       Schema.Boolean.annotate({
         description: "Merge when checks pass.",
@@ -755,6 +781,7 @@ export const CheckLogsResult = Schema.Struct({
       name: Schema.String,
       url: Schema.NullOr(Schema.String),
       log: Schema.NullOr(Schema.String),
+      annotations: Schema.optionalKey(Schema.Array(PullRequestCheckAnnotation)),
       truncated: Schema.Boolean,
       detail: Schema.NullOr(Schema.String),
     }),
@@ -775,10 +802,12 @@ export const RerunChecksResult = Schema.Struct({
 export type RerunChecksResult = typeof RerunChecksResult.Type;
 
 const CheckLogsTool = Tool.make("ci_logs", {
-  description: "Tail failing PR check logs or one named check.",
+  description: "Tail failed checks or match names. Include check annotations.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     check: Schema.optional(TrimmedNonEmptyString),
+    filter: Schema.optionalKey(TrimmedNonEmptyString),
+    failedStepOnly: Schema.optionalKey(Schema.Boolean),
     tailLines: Schema.optional(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2000 })).annotate({
         description: "Default: 200.",

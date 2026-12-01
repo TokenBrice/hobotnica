@@ -350,6 +350,7 @@ describe("pull request detail decoding", () => {
         }
       : {
           __typename: "CheckRun",
+          permalink: "https://github.com/acme/project/checks",
           name: "",
           status: "COMPLETED",
           conclusion: null,

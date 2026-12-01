@@ -15,6 +15,7 @@ import {
   type VcsListRefsResult,
 } from "@hobotnica/contracts";
 import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
+import { resolveProjectScripts } from "@hobotnica/shared/projectScripts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -27,9 +28,14 @@ import type * as PlatformError from "effect/PlatformError";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  threadPullRequestsOf,
+  visibleThreadPullRequests,
+} from "../sourceControl/threadPullRequests.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -78,6 +84,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
+  const enrichment = yield* Effect.serviceOption(ProjectEnrichmentService);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
@@ -210,6 +217,13 @@ const make = Effect.gen(function* () {
       return yield* failure(
         "invalid_request",
         `Project workspace '${projectCwd}' is not a git repository.`,
+      );
+    }
+
+    if (projectIsRepository && localStatus.hasWorkingTreeChanges && input.allowDirtyRoot !== true) {
+      return yield* failure(
+        "invalid_request",
+        "The project root has uncommitted changes. Use allowDirtyRoot to branch from its committed state.",
       );
     }
 
@@ -707,7 +721,40 @@ const make = Effect.gen(function* () {
 
       const defaultStartFromOrigin = yield* readDefaultStartFromOrigin(project.id);
 
+      const cwd = projection.thread.worktreePath ?? project.workspaceRoot;
+      const defaultBranch = yield* git.resolvePrimaryRemoteName(cwd).pipe(
+        Effect.flatMap((remote) => git.resolveDefaultBranchName(cwd, remote)),
+        Effect.orElseSucceed(() => null),
+      );
+      const saved = yield* serverSettings.getSettings.pipe(
+        asOperationFailed("Unable to read project settings"),
+      );
       const result: WorktreeMcpStatusResult = {
+        projectId: project.id,
+        threadId: projection.thread.id,
+        defaultBranch,
+        repositoryIdentity: project.repositoryIdentity ?? null,
+        taskFolder:
+          projection.thread.worktreePath === null
+            ? null
+            : yield* taskFolders
+                .find(projection.thread.worktreePath)
+                .pipe(asOperationFailed("Unable to read task folder")),
+        scripts: resolveProjectScripts(saved, project),
+        verifyGates: {
+          approved: (saved.projectSettingsOverrides[project.id]?.verifyGates ?? []).map(
+            ({ name }) => name,
+          ),
+          proposed: Option.isSome(enrichment)
+            ? ((yield* enrichment.value.getAvailable(project.workspaceRoot, project.id))
+                .proposedVerifyGates ?? [])
+            : [],
+        },
+        setupActive: yield* (
+          setupScriptRunner.isActive?.(projection.thread.id) ?? Effect.succeed(false)
+        ),
+        pullRequests: visibleThreadPullRequests(threadPullRequestsOf(projection.thread)),
+        issues: projection.thread.issues ?? [],
         attached: projection.thread.worktreePath !== null,
         worktreePath: projection.thread.worktreePath,
         branch: projection.thread.branch,

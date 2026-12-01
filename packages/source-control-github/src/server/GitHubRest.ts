@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
 
 import { collectUint8StreamText } from "@hobotnica/provider-core/server/collectStreamText";
@@ -25,6 +26,7 @@ export interface GitHubRestResponse {
   readonly truncated: boolean;
   /** Invalid UTF-8 indicates a binary raw file. */
   readonly invalidUtf8: boolean;
+  readonly logTruncation?: "ring" | "deadline";
 }
 
 export interface GitHubRestInput {
@@ -39,6 +41,7 @@ export interface GitHubRestInput {
   /** Revalidate cached answers; 304 returns successfully without spending quota. */
   readonly ifNoneMatch?: string;
   readonly maxResponseBytes?: number;
+  readonly logDownloadDeadline?: Duration.Input;
   /** Use the status and headers for a success, but still read error bodies. */
   readonly discardSuccessBody?: boolean;
   /** Defaults to 30 seconds; a whole pull request's patch may need longer. */
@@ -46,6 +49,49 @@ export interface GitHubRestInput {
   /** Overrides `SourceControlRateLimit.Interactive` for this one request. */
   readonly allowReserve?: boolean;
 }
+
+export const collectGitHubLogTail = Effect.fn("GitHubRest.collectLogTail")(function* <E, R>(
+  stream: Stream.Stream<Uint8Array, E, R>,
+  maxBytes: number,
+  deadline: Duration.Input,
+) {
+  const ring = new Uint8Array(maxBytes);
+  let position = 0;
+  let size = 0;
+  let overflow = false;
+  const complete = yield* Stream.runForEach(stream, (chunk) =>
+    Effect.sync(() => {
+      const bytes = chunk.subarray(-maxBytes);
+      const start = (position + chunk.length - bytes.length) % maxBytes;
+      const contiguous = Math.min(bytes.length, maxBytes - start);
+      ring.set(bytes.subarray(0, contiguous), start);
+      ring.set(bytes.subarray(contiguous), 0);
+      position = (position + chunk.length) % maxBytes;
+      overflow ||= size + chunk.length > maxBytes;
+      size = Math.min(maxBytes, size + chunk.length);
+    }),
+  ).pipe(
+    Effect.as(true),
+    Effect.timeoutOrElse({ duration: deadline, orElse: () => Effect.succeed(false) }),
+  );
+  const bytes = ring.slice(0, size);
+  if (size === maxBytes) {
+    bytes.set(ring.subarray(position), 0);
+    bytes.set(ring.subarray(0, position), maxBytes - position);
+  }
+  let start = 0;
+  if (overflow) while (start < size && (bytes[start]! & 0xc0) === 0x80) start += 1;
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(start), {
+    stream: !complete,
+  });
+  const invalidUtf8 = text.includes("�");
+  return {
+    text,
+    invalidUtf8,
+    truncated: overflow || !complete,
+    logTruncation: !complete ? ("deadline" as const) : overflow ? ("ring" as const) : undefined,
+  };
+});
 
 export class GitHubRest extends Context.Service<
   GitHubRest,
@@ -128,6 +174,7 @@ export const make = Effect.gen(function* () {
     readonly allowReserve: boolean;
     readonly acceptNotModified: boolean;
     readonly discardSuccessBody: boolean;
+    readonly logDownloadDeadline?: Duration.Input | undefined;
   }) {
     const host = normalizeHost(input.host);
     // Query strings can expose SHAs or branches in traces.
@@ -155,14 +202,27 @@ export const make = Effect.gen(function* () {
               Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
             );
           const { status, headers: responseHeaders } = response;
-          const emptyBody = { text: "", truncated: false, invalidUtf8: false };
+          const emptyBody = {
+            text: "",
+            truncated: false,
+            invalidUtf8: false,
+            logTruncation: undefined,
+          };
+          const collection =
+            input.logDownloadDeadline !== undefined && status >= 200 && status < 300
+              ? collectGitHubLogTail(
+                  response.stream,
+                  input.maxResponseBytes,
+                  input.logDownloadDeadline,
+                )
+              : collectUint8StreamText({
+                  stream: response.stream,
+                  maxBytes: input.maxResponseBytes,
+                }).pipe(Effect.map((body) => ({ ...body, logTruncation: undefined })));
           const collected =
             input.discardSuccessBody && status >= 200 && status < 300
               ? emptyBody
-              : yield* collectUint8StreamText({
-                  stream: response.stream,
-                  maxBytes: input.maxResponseBytes,
-                }).pipe(
+              : yield* collection.pipe(
                   Effect.catchIf(
                     (error) => error.reason._tag === "EmptyBodyError",
                     () => Effect.succeed(emptyBody),
@@ -174,6 +234,9 @@ export const make = Effect.gen(function* () {
             body: collected.text,
             truncated: collected.truncated,
             invalidUtf8: collected.invalidUtf8,
+            ...(collected.logTruncation !== undefined
+              ? { logTruncation: collected.logTruncation }
+              : {}),
           };
           return classify({ answer, acceptNotModified: input.acceptNotModified });
         }).pipe(
@@ -214,6 +277,7 @@ export const make = Effect.gen(function* () {
           allowReserve: input.allowReserve ?? interactive,
           acceptNotModified: input.ifNoneMatch !== undefined,
           discardSuccessBody: input.discardSuccessBody === true,
+          logDownloadDeadline: input.logDownloadDeadline,
         }),
       ),
     );

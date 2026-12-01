@@ -1,3 +1,4 @@
+import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import {
   ApplyCheckpointError,
@@ -13,6 +14,10 @@ import {
   VerifyGateRequiredError,
   type ApprovedVerifyGate,
   type ProjectId,
+  type ProposedVerifyGate,
+  type RunId,
+  type VerifyGateListInput,
+  type VerifyGateListResult,
   type ThreadId,
   type VerifyGateAction,
   type VerifyGateStatusResult,
@@ -36,6 +41,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 
 import { ServerConfig } from "../config.ts";
+import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import { ProcessRunner } from "../processRunner.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
@@ -51,6 +57,11 @@ import { VcsDriver } from "./VcsDriver.ts";
 export const verifyGateToolName = "hobotnica_verify_gate";
 const tailBytes = 8192;
 const tailLines = 80;
+const logLimit = 512 * 1024;
+const utf8Prefix = (bytes: Uint8Array, limit: number) =>
+  new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, limit), { stream: true });
+const utf8Boundary = (bytes: Uint8Array, offset: number) =>
+  offset === bytes.length || (bytes[offset]! & 0xc0) !== 0x80;
 const isApplyCheckpointError = Schema.is(ApplyCheckpointError);
 
 const invalidRequest = (message: string) =>
@@ -77,6 +88,7 @@ const make = Effect.gen(function* () {
   const env = yield* HostProcess.Environment;
   const driver = yield* VcsDriver;
   const git = yield* VerificationGit.make(driver);
+  const projectFiles = yield* ProjectFileLoader.make;
   const gateLocks = yield* KeyedLock.make<string>();
 
   const inside = (root: string, candidate: string) => {
@@ -329,7 +341,12 @@ const make = Effect.gen(function* () {
     );
     return yield* Effect.gen(function* () {
       const temporary = yield* privateDirectory("verify-tmp", cwd);
-      const diff = yield* git.diff(cwd, temporary, input.treeOid, verified.submoduleOids);
+      const { stats: _stats, ...diff } = yield* git.diff(
+        cwd,
+        temporary,
+        input.treeOid,
+        verified.submoduleOids,
+      );
       if (input.resultId === undefined) return diff;
       const eligible = yield* eligibleGreen(input.threadId, input.resultId).pipe(Effect.option);
       return Option.isSome(eligible) &&
@@ -337,6 +354,53 @@ const make = Effect.gen(function* () {
         eligible.value.receipt.result.commitOid === verified.commitOid
         ? { ...diff, restoreResultId: input.resultId }
         : diff;
+    }).pipe(
+      Effect.scoped,
+      Effect.mapError(() => new VerifyGateError({ code: "diff_unavailable" })),
+    );
+  });
+
+  const agentDiff = Effect.fn("VerificationOracleService.agentDiff")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly runId?: RunId | undefined;
+    readonly gate?: string | undefined;
+    readonly repository?: string | undefined;
+    readonly path?: string | undefined;
+  }) {
+    const receipt = yield* projection
+      .getLatestRestorableVerification(input.threadId, input)
+      .pipe(Effect.mapError(() => new VerifyGateError({ code: "diff_unavailable" })));
+    if (receipt === null || receipt.result.treeOid === null)
+      return yield* new VerifyGateError({ code: "not_recorded" });
+    const thread = yield* projection
+      .getThreadShell(input.threadId)
+      .pipe(Effect.mapError(() => new VerifyGateError({ code: "workspace_unavailable" })));
+    if (thread === null || thread.deletedAt !== null)
+      return yield* new VerifyGateError({ code: "not_recorded" });
+    const root = yield* workspace(thread).pipe(
+      Effect.mapError(() => new VerifyGateError({ code: "workspace_unavailable" })),
+    );
+    return yield* Effect.gen(function* () {
+      const temporary = yield* privateDirectory("verify-tmp", root);
+      if (input.repository === undefined || input.repository === ".") {
+        return yield* git.diff(
+          root,
+          temporary,
+          receipt.result.treeOid!,
+          receipt.result.submoduleOids,
+          input.path,
+          true,
+        );
+      }
+      const module = Object.entries(receipt.result.submoduleOids).find(
+        ([name]) => name === input.repository,
+      )?.[1];
+      if (module === undefined) return yield* new VerifyGateError({ code: "not_recorded" });
+      const cwd = path.join(root, input.repository);
+      if (!inside(root, cwd) || (yield* fs.realPath(cwd)) !== cwd) {
+        return yield* new VerifyGateError({ code: "workspace_unavailable" });
+      }
+      return yield* git.diff(cwd, temporary, module.treeOid, {}, input.path, true);
     }).pipe(
       Effect.scoped,
       Effect.mapError(() => new VerifyGateError({ code: "diff_unavailable" })),
@@ -422,64 +486,132 @@ const make = Effect.gen(function* () {
     return yield* git.snapshot(cwd, temporary, true);
   }, Effect.scoped);
 
-  const evaluate = Effect.fn("VerificationOracleService.evaluate")(function* (
+  const proposedFor = Effect.fn("VerificationOracleService.proposedFor")(function* (
     thread: OrchestrationV2ThreadShell,
     approvals: ReadonlyArray<ApprovedVerifyGate>,
-    cwd: string | undefined,
+  ) {
+    const project = yield* projects.get(thread.projectId).pipe(Effect.mapError(unavailable));
+    if (Option.isNone(project)) return [];
+    const file = yield* projectFiles.load(project.value.workspaceRoot);
+    return (Option.getOrUndefined(file)?.verifyGates ?? []).map((gate): ProposedVerifyGate => {
+      const definitionHash = verifyGateDefinitionHash(gate);
+      const approval = approvals.find(({ name }) => name === gate.name);
+      return {
+        ...gate,
+        definitionHash,
+        approvalStatus:
+          approval === undefined
+            ? "unapproved"
+            : approval.definitionHash === definitionHash &&
+                verifyGateDefinitionHash(approval) === definitionHash
+              ? "matches"
+              : "differs",
+      };
+    });
+  });
+
+  const summaries = Effect.fn("VerificationOracleService.summaries")(function* (
+    thread: OrchestrationV2ThreadShell,
+    approvals: ReadonlyArray<ApprovedVerifyGate>,
     eligibility: string | undefined,
-  ): Effect.fn.Return<VerifyGateStatusResult, OrchestratorMcpFailure> {
-    if (approvals.length === 0)
-      return { gates: [], snapshotUnavailable: false, headSha: null, matchesCommit: false };
-    const snapshot =
-      cwd === undefined
-        ? undefined
-        : yield* readSnapshot(cwd).pipe(Effect.orElseSucceed(() => undefined));
+  ) {
     const running = new Set(yield* gateLocks.activeKeys);
-    const gates = yield* Effect.forEach(approvals, (approval) =>
+    return yield* Effect.forEach(approvals, (approval) =>
       Effect.gen(function* () {
         const { name: gate, definitionHash, approvedAt } = approval;
         const identity = { threadId: thread.id, gate, definitionHash, approvedAt };
-        const latest = yield* projection.getLatestVerification(identity);
-        const consecutiveFailures = latest?.consecutiveFailures ?? 0;
+        const latest = yield* projection.getLatestVerificationReceipt(identity);
+        const consecutiveFailures = latest?.result.consecutiveFailures ?? 0;
         const maxConsecutiveFailures =
           approval.maxConsecutiveFailures ?? VerifyGateDefaultMaxConsecutiveFailures;
         const refusalReason =
           eligibility ??
           (consecutiveFailures >= maxConsecutiveFailures ? failureCapMessage : undefined);
-        const verified =
-          snapshot !== undefined &&
-          latest?.verifiedGreen === true &&
-          (yield* projection.getVerifiedTree({
-            threadId: thread.id,
-            treeOid: snapshot.treeOid,
-            policy: {
-              gate,
-              definitionHash,
-              approvedAt,
-              headSha: snapshot.commitOid,
-              submoduleOids: snapshot.submoduleOids,
-            },
-          })) !== null;
         return {
-          gate,
-          requireBefore: [...(approval.requireBefore ?? [])].sort(),
-          autoRunOn: [...(approval.autoRunOn ?? [])].sort(),
-          consecutiveFailures,
-          maxConsecutiveFailures,
-          canRun: refusalReason === undefined,
-          ...(refusalReason === undefined ? {} : { refusalReason: refusalReason.slice(0, 256) }),
-          running: running.has(thread.id + "\0" + gate),
-          status: verified
-            ? ("green" as const)
-            : latest === null
+          identity,
+          lastReceiptStatus:
+            latest === null
               ? ("unrun" as const)
-              : latest.verifiedGreen
-                ? ("stale" as const)
+              : latest.result.verifiedGreen
+                ? ("green" as const)
                 : ("failed" as const),
+          summary: {
+            gate,
+            command: approval.command,
+            cwd: approval.cwd ?? ".",
+            timeoutMs: approval.timeoutMs ?? VerifyGateDefaultTimeoutMs,
+            isolatedCheckout: approval.isolatedCheckout === true,
+            requireBefore: [...(approval.requireBefore ?? [])].sort(),
+            autoRunOn: [...(approval.autoRunOn ?? [])].sort(),
+            consecutiveFailures,
+            maxConsecutiveFailures,
+            canRun: refusalReason === undefined,
+            ...(refusalReason === undefined ? {} : { refusalReason: refusalReason.slice(0, 256) }),
+            running: running.has(thread.id + "\0" + gate),
+            lastExitCode: latest?.result.exitCode ?? null,
+            lastDurationMs: latest?.result.durationMs ?? null,
+            ...(latest?.result.verificationReason === undefined
+              ? {}
+              : {
+                  lastVerificationReason: latest.result.verificationReason,
+                }),
+            receipt: latest === null ? null : { threadId: thread.id, itemId: latest.itemId },
+          },
         };
       }).pipe(Effect.mapError(unavailable)),
     );
+  });
+
+  const evaluate = Effect.fn("VerificationOracleService.evaluate")(function* (
+    thread: OrchestrationV2ThreadShell,
+    approvals: ReadonlyArray<ApprovedVerifyGate>,
+    cwd: string | undefined,
+    eligibility: string | undefined,
+    proposedGates: ReadonlyArray<ProposedVerifyGate> = [],
+  ): Effect.fn.Return<VerifyGateStatusResult, OrchestratorMcpFailure> {
+    const base = { freshness: "checked" as const, proposedGates };
+    if (approvals.length === 0)
+      return {
+        ...base,
+        gates: [],
+        snapshotUnavailable: false,
+        headSha: null,
+        matchesCommit: false,
+      };
+    const snapshot =
+      cwd === undefined
+        ? undefined
+        : yield* readSnapshot(cwd).pipe(Effect.orElseSucceed(() => undefined));
+    const gates = yield* Effect.forEach(
+      yield* summaries(thread, approvals, eligibility),
+      ({ identity: { threadId, ...identity }, lastReceiptStatus, summary }) =>
+        Effect.gen(function* () {
+          const verified =
+            snapshot !== undefined &&
+            lastReceiptStatus === "green" &&
+            (yield* projection
+              .getVerifiedTree({
+                threadId,
+                treeOid: snapshot.treeOid,
+                policy: {
+                  ...identity,
+                  headSha: snapshot.commitOid,
+                  submoduleOids: snapshot.submoduleOids,
+                },
+              })
+              .pipe(Effect.mapError(unavailable))) !== null;
+          return {
+            ...summary,
+            status: verified
+              ? ("green" as const)
+              : lastReceiptStatus === "green"
+                ? ("stale" as const)
+                : lastReceiptStatus,
+          };
+        }),
+    );
     return {
+      ...base,
       gates,
       snapshotUnavailable: snapshot === undefined,
       headSha: snapshot?.commitOid ?? null,
@@ -490,24 +622,79 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const readLog = Effect.fn("VerificationOracleService.readLog")(function* (
+    threadId: ThreadId,
+    input: typeof VerifyGateListInput.Type,
+  ) {
+    const { receipt, gate, logOffset = 0, logBytes = 8192 } = input;
+    if (receipt === undefined || receipt.threadId !== threadId || gate === undefined) {
+      return yield* invalidRequest("Pass a gate and a receipt from this thread.");
+    }
+    const item = yield* projection.getTurnItem(receipt).pipe(Effect.mapError(unavailable));
+    if (
+      item?.type !== "dynamic_tool" ||
+      item.toolName !== verifyGateToolName ||
+      item.verifyGate?.gate !== gate ||
+      item.completedAt === null
+    ) {
+      return yield* invalidRequest("The receipt does not belong to this gate.");
+    }
+    const log = yield* projection.readVerificationLog(receipt).pipe(Effect.mapError(unavailable));
+    if (log === null) return null;
+    const bytes = Buffer.from(log.output);
+    if (logOffset > bytes.length || !utf8Boundary(bytes, logOffset)) {
+      return yield* invalidRequest("Use the nextOffset returned for this receipt.");
+    }
+    const output = utf8Prefix(bytes.subarray(logOffset), logBytes);
+    const next = logOffset + Buffer.byteLength(output);
+    return {
+      receipt,
+      output,
+      nextOffset: next < bytes.length ? next : null,
+      truncated: log.truncated,
+    };
+  });
+
   const list = Effect.fn("VerificationOracleService.list")(function* <R>(
     thread: OrchestrationV2ThreadShell,
     check: Effect.Effect<OrchestrationV2ThreadShell, OrchestratorMcpFailure, R>,
-  ) {
-    const approvals = (yield* approvalsFor(thread.projectId)).filter(
-      (approval) => approval.definitionHash === verifyGateDefinitionHash(approval),
+    input: typeof VerifyGateListInput.Type = {},
+  ): Effect.fn.Return<typeof VerifyGateListResult.Type, OrchestratorMcpFailure, R> {
+    const saved = yield* approvalsFor(thread.projectId);
+    const proposedGates = yield* proposedFor(thread, saved);
+    const approvals = saved.filter(
+      (approval) =>
+        approval.definitionHash === verifyGateDefinitionHash(approval) &&
+        (input.gate === undefined || input.gate === approval.name),
     );
-    if (approvals.length === 0) return { gates: [], snapshotUnavailable: false };
-    const eligibility = yield* check.pipe(
-      Effect.flatMap((caller) => activeRun(caller, thread.id)),
-      Effect.result,
-    );
-    return yield* evaluate(
-      thread,
-      approvals,
-      yield* workspace(thread).pipe(Effect.orElseSucceed(() => undefined)),
-      eligibility._tag === "Failure" ? eligibility.failure.message : undefined,
-    );
+    const log =
+      input.receipt === undefined && input.logBytes === undefined && input.logOffset === undefined
+        ? {}
+        : { log: yield* readLog(thread.id, input) };
+    const eligibility =
+      approvals.length === 0
+        ? undefined
+        : yield* check.pipe(
+            Effect.flatMap((caller) => activeRun(caller, thread.id)),
+            Effect.result,
+            Effect.map((result) =>
+              result._tag === "Failure" ? result.failure.message : undefined,
+            ),
+          );
+    if (input.checkFreshness === false) {
+      const entries = yield* summaries(thread, approvals, eligibility);
+      return {
+        ...log,
+        freshness: "unchecked",
+        proposedGates,
+        gates: entries.map(({ summary, lastReceiptStatus }) => ({ ...summary, lastReceiptStatus })),
+      };
+    }
+    const cwd =
+      approvals.length === 0
+        ? undefined
+        : yield* workspace(thread).pipe(Effect.orElseSucceed(() => undefined));
+    return { ...(yield* evaluate(thread, approvals, cwd, eligibility, proposedGates)), ...log };
   });
 
   const run = Effect.fn("VerificationOracleService.run")(function* <R>(
@@ -572,7 +759,7 @@ const make = Effect.gen(function* () {
                 runId,
                 trigger,
                 tailOutput: "",
-                consecutiveFailures: previousFailures + 1,
+                consecutiveFailures: previousFailures,
                 maxConsecutiveFailures,
               };
               const item = {
@@ -605,6 +792,10 @@ const make = Effect.gen(function* () {
           let sourcePath: string | undefined;
           let exitCode: number | null = null;
           let bytes = Buffer.alloc(0);
+          const logBytes = Buffer.alloc(logLimit);
+          let logSize = 0;
+          let logTruncated = false;
+          let mutation: Pick<VerifyGateResult, "mutationDetail" | "mutatedFiles"> = {};
 
           const outcome = yield* Effect.exit(
             restore(
@@ -665,6 +856,10 @@ const make = Effect.gen(function* () {
                   maxOutputBytes: tailBytes,
                   outputMode: "truncate",
                   onStdoutChunk: (chunk) => {
+                    const count = Math.min(chunk.byteLength, logLimit - logSize);
+                    logBytes.set(chunk.subarray(0, count), logSize);
+                    logSize += count;
+                    logTruncated ||= count < chunk.byteLength;
                     bytes = Buffer.concat([
                       bytes,
                       Buffer.from(chunk.subarray(-tailBytes)),
@@ -675,20 +870,33 @@ const make = Effect.gen(function* () {
                 const after = yield* Effect.result(git.snapshot(source, temporary));
                 const exported =
                   root === source ? undefined : yield* Effect.result(git.snapshot(root, temporary));
-                if (output.timedOut) return "timed_out" as const;
-                if (exitCode !== 0) return "command_failed" as const;
+                const reason = output.timedOut
+                  ? ("timed_out" as const)
+                  : exitCode === 126 || exitCode === 127
+                    ? ("command_unavailable" as const)
+                    : exitCode !== 0
+                      ? ("command_failed" as const)
+                      : undefined;
+                if (reason !== undefined && after._tag === "Failure") return reason;
                 if (after._tag === "Failure") return yield* after.failure;
-                if (!sameSnapshot(pre, after.success))
-                  return "workspace_mutated_during_gate" as const;
+                if (!sameSnapshot(pre, after.success)) {
+                  mutation = yield* git.mutation(source, pre, after.success);
+                  return reason ?? ("workspace_mutated_during_gate" as const);
+                }
                 if (exported?._tag === "Failure") {
+                  if (reason !== undefined) return reason;
                   return exported.failure.reason === "submodule_snapshot_unavailable"
                     ? exported.failure.reason
                     : ("isolated_export_unavailable" as const);
                 }
                 if (exported !== undefined && !sameSnapshot(pre, exported.success)) {
-                  return "isolated_export_mutated_during_gate" as const;
+                  mutation = {
+                    ...(yield* git.mutation(root, pre, exported.success)),
+                    mutationDetail: "isolated_export_mutated_during_gate",
+                  };
+                  return reason ?? ("isolated_export_mutated_during_gate" as const);
                 }
-                return undefined;
+                return reason;
               }).pipe(Effect.scoped),
             ),
           );
@@ -712,13 +920,42 @@ const make = Effect.gen(function* () {
             const verifiedGreen = pins !== undefined;
             const ended = yield* Clock.currentTimeMillis;
             const doneAt = DateTime.makeUnsafe(ended);
-            const lastLines = bytes
-              .toString("utf8")
+            const receipt = { threadId, itemId: item.id };
+            const scrub = (output: string) =>
+              redactProviderFailureText(
+                verifiedGreen ? output : output.replaceAll(config.baseDir, "[server home]"),
+              );
+            const cleanLog = Buffer.from(scrub(utf8Prefix(logBytes.subarray(0, logSize), logSize)));
+            if (!verifiedGreen && logSize > 0) {
+              yield* projection
+                .writeVerificationLog({
+                  ...receipt,
+                  output: utf8Prefix(cleanLog, logLimit),
+                  truncated: logTruncated || cleanLog.length > logLimit,
+                })
+                .pipe(Effect.ignore);
+            }
+            const cleanTail = !logTruncated
+              ? cleanLog.toString("utf8")
+              : scrub(
+                  bytes
+                    .subarray(
+                      Math.max(
+                        0,
+                        bytes.findIndex((byte) => (byte & 0xc0) !== 0x80),
+                      ),
+                    )
+                    .toString("utf8"),
+                );
+            const lastLines = cleanTail
               .replace(/\n$/, "")
               .split(/\r\n|\r|\n/)
               .slice(-tailLines)
               .join("\n");
-            const utf8Tail = Buffer.from(lastLines).subarray(-tailBytes);
+            const utf8Tail = Buffer.from(verifiedGreen ? lastLines : cleanTail).subarray(
+              verifiedGreen ? -tailBytes : -6144,
+            );
+            const start = utf8Tail.findIndex((byte) => (byte & 0xc0) !== 0x80);
             const result: VerifyGateResult = {
               ...item.verifyGate,
               passed: exitCode === 0,
@@ -733,15 +970,14 @@ const make = Effect.gen(function* () {
                 ? { submodulePins: pins.submodulePins }
                 : {}),
               headSha: before?.commitOid ?? null,
-              tailOutput: utf8Tail
-                .subarray(
-                  Math.max(
-                    0,
-                    utf8Tail.findIndex((byte) => (byte & 0xc0) !== 0x80),
-                  ),
-                )
-                .toString("utf8"),
-              consecutiveFailures: verifiedGreen ? 0 : previousFailures + 1,
+              ...mutation,
+              ...(verifiedGreen ? {} : { headOutput: utf8Prefix(cleanLog, 2048) }),
+              tailOutput: utf8Tail.subarray(Math.max(0, start)).toString("utf8"),
+              consecutiveFailures: verifiedGreen
+                ? 0
+                : reason === "command_unavailable" || reason === "aborted"
+                  ? previousFailures
+                  : previousFailures + 1,
             };
             yield* writeItem({
               ...item,
@@ -751,7 +987,7 @@ const make = Effect.gen(function* () {
               completedAt: doneAt,
               updatedAt: doneAt,
             });
-            return { ...result, receipt: { threadId, itemId: item.id } };
+            return { ...result, receipt };
           });
           if (reason === undefined && before !== undefined && sourcePath !== undefined) {
             return yield* git
@@ -832,8 +1068,7 @@ const make = Effect.gen(function* () {
   const status = Effect.fn("VerificationOracleService.status")(function* (id: ThreadId) {
     const thread = yield* readThread(id);
     const approvals = yield* approvalsFor(thread.projectId);
-    if (approvals.length === 0)
-      return { gates: [], snapshotUnavailable: false, headSha: null, matchesCommit: false };
+    if (approvals.length === 0) return yield* evaluate(thread, approvals, undefined, undefined);
     const cwd = yield* workspace(thread).pipe(Effect.orElseSucceed(() => undefined));
     const refusal =
       cwd === undefined
@@ -994,6 +1229,7 @@ const make = Effect.gen(function* () {
     run,
     list,
     diff,
+    agentDiff,
     status,
     operatorRun,
     requirePolicy,

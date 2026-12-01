@@ -121,12 +121,22 @@ export const VerifyGateResult = Schema.Struct({
   runId: Schema.NullOr(RunId),
   trigger: Schema.optionalKey(VerifyGateTrigger),
   tailOutput: Schema.String,
+  headOutput: Schema.optionalKey(Schema.String),
+  mutatedFiles: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(50))),
+  mutationDetail: Schema.optionalKey(
+    Schema.Literals([
+      "working_tree_changed",
+      "dirty_submodules",
+      "commit_only",
+      "isolated_export_mutated_during_gate",
+    ]),
+  ),
   consecutiveFailures: NonNegativeInt,
   maxConsecutiveFailures: NonNegativeInt,
 });
 export type VerifyGateResult = typeof VerifyGateResult.Type;
 
-const VerifyGateReceiptRef = Schema.Struct({ threadId: ThreadId, itemId: TurnItemId });
+export const VerifyGateReceiptRef = Schema.Struct({ threadId: ThreadId, itemId: TurnItemId });
 export const VerifyGateToolResult = VerifyGateResult.mapFields((fields) => ({
   ...fields,
   receipt: VerifyGateReceiptRef,
@@ -143,22 +153,69 @@ export const VerifyGateReceipt = Schema.Struct({
   commitOid: Schema.NullOr(VerifyGateGitOid),
 });
 
-export const VerifyGateListResult = Schema.Struct({
+const VerifyGateSummary = Schema.Struct({
+  gate: VerifyGateName,
+  command: VerifyGateFields.command,
+  cwd: Schema.String,
+  timeoutMs: NonNegativeInt,
+  isolatedCheckout: Schema.Boolean,
+  requireBefore: VerifyGateRequireBefore,
+  autoRunOn: VerifyGateAutoRunOn,
+  consecutiveFailures: NonNegativeInt,
+  maxConsecutiveFailures: NonNegativeInt,
+  canRun: Schema.Boolean,
+  refusalReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  running: Schema.Boolean,
+  lastExitCode: VerifyGateResult.fields.exitCode,
+  lastDurationMs: Schema.NullOr(NonNegativeInt),
+  lastVerificationReason: VerifyGateResult.fields.verificationReason,
+  receipt: Schema.NullOr(VerifyGateReceiptRef),
+});
+
+const VerifyGateLogPage = Schema.Struct({
+  receipt: VerifyGateReceiptRef,
+  output: Schema.String,
+  nextOffset: Schema.NullOr(NonNegativeInt),
+  truncated: Schema.Boolean,
+});
+
+export const VerifyGateListInput = Schema.Struct({
+  checkFreshness: Schema.optionalKey(Schema.Boolean),
+  gate: Schema.optionalKey(VerifyGateName),
+  receipt: Schema.optionalKey(VerifyGateReceiptRef),
+  logOffset: Schema.optionalKey(NonNegativeInt),
+  logBytes: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 4, maximum: 32_768 }))),
+});
+
+export const VerifyGateStatusResult = Schema.Struct({
+  freshness: Schema.Literal("checked"),
   snapshotUnavailable: Schema.Boolean,
+  headSha: Schema.NullOr(VerifyGateGitOid),
+  matchesCommit: Schema.Boolean,
+  proposedGates: Schema.Array(ProposedVerifyGate),
   gates: Schema.Array(
-    Schema.Struct({
-      gate: VerifyGateName,
-      requireBefore: VerifyGateRequireBefore,
-      autoRunOn: VerifyGateAutoRunOn,
-      consecutiveFailures: NonNegativeInt,
-      maxConsecutiveFailures: NonNegativeInt,
-      canRun: Schema.Boolean,
-      refusalReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
-      running: Schema.Boolean,
-      status: VerifyGateStatus,
-    }),
+    VerifyGateSummary.mapFields((fields) => ({ ...fields, status: VerifyGateStatus })),
   ),
 });
+export type VerifyGateStatusResult = typeof VerifyGateStatusResult.Type;
+
+export const VerifyGateListResult = Schema.Union([
+  VerifyGateStatusResult.mapFields((fields) => ({
+    ...fields,
+    log: Schema.optionalKey(Schema.NullOr(VerifyGateLogPage)),
+  })),
+  Schema.Struct({
+    freshness: Schema.Literal("unchecked"),
+    proposedGates: Schema.Array(ProposedVerifyGate),
+    gates: Schema.Array(
+      VerifyGateSummary.mapFields((fields) => ({
+        ...fields,
+        lastReceiptStatus: Schema.Literals(["green", "failed", "unrun"]),
+      })),
+    ),
+    log: Schema.optionalKey(Schema.NullOr(VerifyGateLogPage)),
+  }),
+]);
 
 export const VerifyGateDiffInput = Schema.Struct({
   threadId: ThreadId,
@@ -211,14 +268,6 @@ export class VerifyGateFailure extends Schema.TaggedError<VerifyGateFailure>()(
 
 export const VerifyGateStatusInput = Schema.Struct({ threadId: ThreadId });
 export const RunVerifyGateInput = Schema.Struct({ threadId: ThreadId, gate: VerifyGateName });
-export const VerifyGateStatusResult = VerifyGateListResult.mapFields((fields) => ({
-  ...fields,
-  headSha: Schema.NullOr(VerifyGateGitOid),
-  matchesCommit: Schema.Boolean,
-}));
-
-export type VerifyGateStatusResult = typeof VerifyGateStatusResult.Type;
-
 export class VerifyGateRequiredError extends Schema.TaggedError<VerifyGateRequiredError>()(
   "VerifyGateRequiredError",
   {

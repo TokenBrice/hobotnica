@@ -485,6 +485,8 @@ export interface GitHubPullRequestSearchBatch {
 }
 
 export interface GitHubPullRequestDiffSlice {
+  readonly sourceKind?: "whole" | "filesPage" | "path";
+  readonly sourcePageCursor?: string | null;
   readonly patch: string;
   /** Hunks were withheld within this slice. */
   readonly truncated: boolean;
@@ -637,6 +639,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly cursor?: string | undefined;
       readonly commit?: string | undefined;
       readonly path?: string | undefined;
+      readonly raw?: boolean;
     }) => Effect.Effect<GitHubPullRequestDiffSlice, GitHubPullRequestApiError>;
 
     readonly getPullRequestDiffFileContents: (input: {
@@ -777,6 +780,8 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly checks: ReadonlyArray<ProviderCheckReference>;
       readonly tailLines: number;
+      readonly filter?: string;
+      readonly failedStepOnly?: boolean;
     }) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, GitHubPullRequestApiError>;
     readonly rerunChecks: (input: {
       readonly host: string;
@@ -867,7 +872,7 @@ export class GitHubPullRequestApi extends Context.Service<
   }
 >()("@hobotnica/source-control-github/server/GitHubPullRequestApi") {}
 
-const CHECK_LOG_MAX_BYTES = 16 * 1024 * 1024;
+const CHECK_LOG_MAX_BYTES = 1024 * 1024;
 const NOT_A_JOB = "This check is not a GitHub Actions job, so GitHub cannot re-run it.";
 const decodeActionsJob = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Struct({ run_id: Schema.Number })),
@@ -900,11 +905,30 @@ const decodeCheckRunAnnotations = Schema.decodeEffect(
     Schema.Array(
       Schema.Struct({
         annotation_level: Schema.optional(Schema.NullOr(Schema.String)),
+        path: Schema.optionalKey(Schema.String),
+        start_line: Schema.optionalKey(Schema.Int),
         message: Schema.String,
       }),
     ),
   ),
 );
+function failedGitHubLogSteps(text: string): string {
+  const failed: Array<string> = [];
+  let lines: Array<string> = [];
+  let hasError = false;
+  for (const line of text.split("\n")) {
+    if (/##\[group\](?:Run |Run$)/u.test(line)) {
+      if (hasError) failed.push(...lines);
+      lines = [];
+      hasError = false;
+    }
+    lines.push(line);
+    hasError ||= /##\[error\]|Process completed with exit code [1-9]/iu.test(line);
+  }
+  if (hasError) failed.push(...lines);
+  return failed.join("\n");
+}
+
 const FAILED_CONCLUSIONS = new Set(["failure", "cancelled", "timed_out", "startup_failure"]);
 const ONE_JOB_AT_A_TIME =
   "GitHub re-runs one job of a run at a time. Re-run this one after the other finishes.";
@@ -2386,6 +2410,14 @@ export const make = Effect.gen(function* () {
         });
       // GitHub has no per-file diff, so a withheld file is cut from the whole patch here and
       // only its section reaches the client.
+      const taggedFilesPage = (page: number) =>
+        filesPage(page).pipe(
+          Effect.map((slice) =>
+            input.raw === true
+              ? { ...slice, sourceKind: "filesPage" as const, sourcePageCursor: String(page) }
+              : slice,
+          ),
+        );
       if (input.path !== undefined) {
         const path = input.path;
         return fullDiff(WITHHELD_FILE_DIFF_MAX_OUTPUT_BYTES).pipe(
@@ -2405,7 +2437,11 @@ export const make = Effect.gen(function* () {
               );
             }
             return Effect.succeed({
-              patch: truncateLongDiffLines(section, WITHHELD_FILE_MAX_LINE_LENGTH),
+              ...(input.raw === true ? { sourceKind: "path" as const } : {}),
+              patch:
+                input.raw === true
+                  ? section
+                  : truncateLongDiffLines(section, WITHHELD_FILE_MAX_LINE_LENGTH),
               truncated: false,
               nextCursor: null,
             });
@@ -2416,11 +2452,11 @@ export const make = Effect.gen(function* () {
         const page = diffCursorPage(input.cursor);
         return page === null
           ? Effect.fail(new GitHubDiffCursorError({ cwd: input.cwd }))
-          : filesPage(page);
+          : taggedFilesPage(page);
       }
       // A withheld file is read from the whole diff, so it is readable unless GitHub refused that.
       const readableFirstPage = () =>
-        filesPage(1).pipe(
+        taggedFilesPage(1).pipe(
           Effect.map((slice): GitHubPullRequestDiffSlice => ({
             ...slice,
             withheldFilesReadable: true,
@@ -2433,12 +2469,17 @@ export const make = Effect.gen(function* () {
         Effect.flatMap((response) =>
           response.truncated
             ? readableFirstPage()
-            : Effect.succeed({ patch: response.body, truncated: false, nextCursor: null }),
+            : Effect.succeed({
+                ...(input.raw === true ? { sourceKind: "whole" as const } : {}),
+                patch: response.body,
+                truncated: false,
+                nextCursor: null,
+              }),
         ),
         // Above 300 changed files (or about 20,000 lines), GitHub returns 406; use the paged
         // files API. That refusal also covers a single file's read, so none is offered.
         Effect.catchTags({
-          GitHubApiResponseError: (error) => filesPage(1).pipe(Effect.mapError(() => error)),
+          GitHubApiResponseError: (error) => taggedFilesPage(1).pipe(Effect.mapError(() => error)),
         }),
       );
     }),
@@ -3039,79 +3080,116 @@ export const make = Effect.gen(function* () {
         api
           .rest({ host: input.host, operation: "readCheckRun", path })
           .pipe(Effect.flatMap((response) => decode(response.body)));
-      // A job that never started (billing block, skipped) or whose log expired has no log;
-      // its check run (an Actions job id is its check run id) says why.
-      const missingLog = (check: ProviderCheckReference, jobId: string, fallback: string) =>
-        Effect.all(
-          [
-            readCheckRun(`repos/${owner}/${name}/check-runs/${jobId}`, decodeCheckRun),
-            readCheckRun(
-              `repos/${owner}/${name}/check-runs/${jobId}/annotations?per_page=50`,
-              decodeCheckRunAnnotations,
-            ),
-          ],
-          { concurrency: 2 },
-        ).pipe(
-          Effect.map(([run, annotations]) =>
-            [
-              `GitHub returned no log for this job${run.conclusion ? `; it concluded ${run.conclusion}` : ""}.`,
-              run.output?.title,
-              run.output?.summary,
-              ...annotations.map(
-                (annotation) =>
-                  `${annotation.annotation_level ? `${annotation.annotation_level}: ` : ""}${annotation.message}`,
-              ),
-            ]
-              .filter((line) => typeof line === "string" && line.trim() !== "")
-              .join("\n"),
-          ),
-          Effect.catchTags({
-            GitHubApiNotFoundError: () => Effect.succeed(fallback),
-            GitHubApiResponseError: () => Effect.succeed(fallback),
-            SchemaError: () => Effect.succeed(fallback),
-          }),
-          Effect.map((detail) => ({ ...check, log: null, truncated: false, detail })),
-        );
+      const needle = input.filter?.toLowerCase();
       return yield* Effect.forEach(
         input.checks,
-        (check) => {
-          const jobId = gitHubActionsJobId(check.url);
-          if (jobId === null) {
-            return Effect.succeed({
-              ...check,
-              log: null,
-              truncated: false,
-              detail: "This check is not a GitHub Actions job, so GitHub holds no log for it.",
-            });
-          }
-          // The log is a redirect to storage; fetch drops the credential when it leaves GitHub.
-          return api
-            .rest({
-              host: input.host,
-              operation: "readCheckLog",
-              path: `repos/${owner}/${name}/actions/jobs/${jobId}/logs`,
-              maxResponseBytes: CHECK_LOG_MAX_BYTES,
-              timeout: "60 seconds",
-            })
-            .pipe(
-              Effect.map((response) => {
-                const tail = tailLogLines(response.body, input.tailLines);
-                return {
-                  ...check,
-                  log: tail.log,
-                  truncated: tail.truncated || response.truncated,
-                  detail: response.truncated
-                    ? "The log is too large; this is from its start."
-                    : null,
-                };
-              }),
-              // Sign-in and rate-limit failures fail the call; the rest are this check's.
-              Effect.catchTags({
-                GitHubApiNotFoundError: (error) => missingLog(check, jobId, error.message),
-                GitHubApiResponseError: (error) => missingLog(check, jobId, error.message),
-              }),
-            );
-        },
+        (check) =>
+          Effect.gen(function* () {
+            const { name: checkName, url } = check;
+            const identity = { name: checkName, url };
+            const jobId = gitHubActionsJobId(url);
+            const id = check.checkRunId ?? jobId;
+            const annotations =
+              id === null || !/^\d+$/.test(id)
+                ? []
+                : yield* api
+                    .rest({
+                      host: input.host,
+                      operation: "readCheckAnnotations",
+                      path: `repos/${owner}/${name}/check-runs/${id}/annotations?per_page=20`,
+                      maxResponseBytes: 128 * 1024,
+                      timeout: "5 seconds",
+                    })
+                    .pipe(
+                      Effect.flatMap(({ body }) => decodeCheckRunAnnotations(body)),
+                      Effect.map((values) =>
+                        values.slice(0, 20).map((annotation) => ({
+                          path: annotation.path?.slice(0, 1024) ?? null,
+                          line: annotation.start_line ?? null,
+                          level: annotation.annotation_level ?? null,
+                          message: Array.from(annotation.message).slice(0, 600).join(""),
+                        })),
+                      ),
+                      Effect.orElseSucceed(() => []),
+                    );
+            if (jobId === null)
+              return {
+                ...identity,
+                annotations,
+                log: null,
+                truncated: false,
+                detail: "This check is not a GitHub Actions job, so GitHub holds no log for it.",
+              };
+            return yield* api
+              .rest({
+                host: input.host,
+                operation: "readCheckLog",
+                path: `repos/${owner}/${name}/actions/jobs/${jobId}/logs`,
+                maxResponseBytes: CHECK_LOG_MAX_BYTES,
+                timeout: "60 seconds",
+                logDownloadDeadline: "45 seconds",
+              })
+              .pipe(
+                Effect.map((response) => {
+                  const text =
+                    input.failedStepOnly === true
+                      ? failedGitHubLogSteps(response.body)
+                      : response.body;
+                  const filtered =
+                    needle === undefined
+                      ? text
+                      : text
+                          .split("\n")
+                          .filter((line) => line.toLowerCase().includes(needle))
+                          .join("\n");
+                  const tail = tailLogLines(filtered, input.tailLines);
+                  return {
+                    ...identity,
+                    annotations,
+                    log: tail.log,
+                    truncated: tail.truncated || response.truncated,
+                    detail:
+                      response.logTruncation === "deadline"
+                        ? "The download deadline elapsed; this is the latest output received."
+                        : response.truncated
+                          ? "Earlier log output exceeded the download buffer."
+                          : null,
+                  };
+                }),
+                Effect.catchTags({
+                  GitHubApiNotFoundError: (error) => missingLog(jobId, error.message),
+                  GitHubApiResponseError: (error) => missingLog(jobId, error.message),
+                }),
+              );
+            function missingLog(jobId: string, fallback: string) {
+              return readCheckRun(
+                `repos/${owner}/${name}/check-runs/${jobId}`,
+                decodeCheckRun,
+              ).pipe(
+                Effect.map((run) =>
+                  [
+                    `GitHub returned no log for this job${run.conclusion ? `; it concluded ${run.conclusion}` : ""}.`,
+                    run.output?.title,
+                    run.output?.summary,
+                    ...annotations.map(
+                      (annotation) =>
+                        `${annotation.level ? annotation.level + ": " : ""}${annotation.message}`,
+                    ),
+                  ]
+                    .filter((line) => typeof line === "string" && line.trim() !== "")
+                    .join("\n"),
+                ),
+                Effect.orElseSucceed(() => fallback),
+                Effect.map((detail) => ({
+                  ...identity,
+                  annotations,
+                  log: null,
+                  truncated: false,
+                  detail,
+                })),
+              );
+            }
+          }),
         { concurrency: 4 },
       );
     }),

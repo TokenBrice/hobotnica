@@ -1,10 +1,17 @@
 import * as Schema from "effect/Schema";
 
-import { GitRefName, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { GitRefName, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { RepositoryIdentity } from "./environment.ts";
+import { ThreadIssueLink } from "./issue.ts";
+import { ProjectScript } from "./project.ts";
+import { ThreadPullRequestLink } from "./threadPullRequest.ts";
+import { TaskFolder } from "./workspaceFolders.ts";
+import { ProposedVerifyGate, VerifyGateName } from "./verifyGate.ts";
 
 /** Uses the managed worktree folder; handoff detaches the provider, ending this turn and resuming there next run. */
 export const WorktreeMcpHandoffInput = Schema.Struct({
   branch: GitRefName,
+  allowDirtyRoot: Schema.optionalKey(Schema.Boolean),
   baseRef: Schema.optional(
     GitRefName.annotate({
       description: "Default: checked-out branch.",
@@ -75,6 +82,19 @@ export const WorktreeMcpHandoffResult = Schema.Struct({
 export type WorktreeMcpHandoffResult = typeof WorktreeMcpHandoffResult.Type;
 
 export const WorktreeMcpStatusResult = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  defaultBranch: Schema.NullOr(Schema.String),
+  repositoryIdentity: Schema.NullOr(RepositoryIdentity),
+  taskFolder: Schema.NullOr(TaskFolder),
+  scripts: Schema.Array(ProjectScript),
+  verifyGates: Schema.Struct({
+    approved: Schema.Array(VerifyGateName),
+    proposed: Schema.Array(ProposedVerifyGate),
+  }),
+  setupActive: Schema.Boolean,
+  pullRequests: Schema.Array(ThreadPullRequestLink),
+  issues: Schema.Array(ThreadIssueLink),
   attached: Schema.Boolean,
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   branch: Schema.NullOr(GitRefName),

@@ -8,6 +8,7 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@hobotnica/contracts";
+import { resolveProjectScripts } from "@hobotnica/shared/projectScripts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -17,6 +18,7 @@ import * as Schema from "effect/Schema";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
@@ -142,7 +144,9 @@ export const layerFromProjectStore: Layer.Layer<
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
-    const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const { managedPolicy } = settings;
+    const git = yield* Effect.serviceOption(GitVcsDriver);
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
@@ -152,31 +156,28 @@ export const layerFromProjectStore: Layer.Layer<
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const cwd =
-          input.thread.worktreePath ??
-          (yield* projects.get(input.thread.projectId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new RuntimePolicyResolveError({
-                  projectId: input.thread.projectId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  cause,
-                }),
-            ),
-            Effect.flatMap(
-              Option.match({
-                onNone: () =>
-                  Effect.fail(
-                    new RuntimePolicyResolveError({
-                      projectId: input.thread.projectId,
-                      providerInstanceId: input.modelSelection.instanceId,
-                      cause: "Project not found.",
-                    }),
-                  ),
-                onSome: (project) => Effect.succeed(project.workspaceRoot),
-              }),
-            ),
-          ));
+        const project = yield* projects.get(input.thread.projectId).pipe(
+          Effect.catch((cause) =>
+            input.thread.worktreePath !== null
+              ? Effect.succeedNone
+              : Effect.fail(
+                  new RuntimePolicyResolveError({
+                    projectId: input.thread.projectId,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    cause,
+                  }),
+                ),
+          ),
+          Effect.map(Option.getOrUndefined),
+        );
+        const cwd = input.thread.worktreePath ?? project?.workspaceRoot;
+        if (cwd === undefined) {
+          return yield* new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause: "Project not found.",
+          });
+        }
         // The turn can still run in its own cwd, as a single-folder thread does.
         const workspace = yield* workspaceFolders
           .forThread({
@@ -190,7 +191,35 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        const defaultBranch = Option.isSome(git)
+          ? yield* git.value.resolvePrimaryRemoteName(cwd).pipe(
+              Effect.flatMap((remote) => git.value.resolveDefaultBranchName(cwd, remote)),
+              Effect.orElseSucceed(() => null),
+            )
+          : null;
+        const saved = yield* settings.getSettings.pipe(
+          Effect.option,
+          Effect.map(Option.getOrUndefined),
+        );
+        const scripts =
+          project === undefined || saved === undefined
+            ? (project?.scripts ?? [])
+            : resolveProjectScripts(saved, {
+                id: input.thread.projectId,
+                scripts: project.scripts,
+              });
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          workspaceContext: {
+            projectId: input.thread.projectId,
+            threadId: input.thread.id,
+            branch: input.thread.branch,
+            worktree: input.thread.worktreePath !== null,
+            defaultBranch,
+            verifyGates: (
+              saved?.projectSettingsOverrides[input.thread.projectId]?.verifyGates ?? []
+            ).map(({ name }) => name),
+            scripts: scripts.map(({ name }) => name),
+          },
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,

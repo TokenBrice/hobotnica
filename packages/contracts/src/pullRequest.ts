@@ -100,6 +100,14 @@ export const PullRequestLabel = Schema.Struct({
 });
 export type PullRequestLabel = typeof PullRequestLabel.Type;
 
+export const PullRequestCheckAnnotation = Schema.Struct({
+  path: Schema.NullOr(Schema.String),
+  line: Schema.NullOr(Schema.Int),
+  level: Schema.NullOr(Schema.String),
+  message: Schema.String,
+});
+export type PullRequestCheckAnnotation = typeof PullRequestCheckAnnotation.Type;
+
 export const PullRequestCheckStatus = Schema.Literals([
   "pending",
   "action-required",
@@ -112,6 +120,7 @@ export const PullRequestCheckStatus = Schema.Literals([
 export type PullRequestCheckStatus = typeof PullRequestCheckStatus.Type;
 
 export const PullRequestCheck = Schema.Struct({
+  checkRunId: Schema.optionalKey(Schema.String),
   name: TrimmedNonEmptyString,
   status: PullRequestCheckStatus,
   description: Schema.NullOr(Schema.String),
@@ -679,6 +688,7 @@ export const PullRequestDetail = Schema.Struct({
   mergeCommitSha: Schema.optional(TrimmedNonEmptyString),
   mergedBy: Schema.optional(PullRequestActor),
   closedAt: Schema.NullOr(IsoDateTime),
+  reviewDecision: Schema.optionalKey(PullRequestReviewDecision),
   reviewers: Schema.Array(PullRequestActor),
   labels: Schema.Array(PullRequestLabel),
   checks: Schema.Array(PullRequestCheck),
@@ -741,6 +751,7 @@ export const PullRequestDiffInput = Schema.Struct({
   ...PullRequestRef.fields,
   cursor: Schema.optional(TrimmedNonEmptyString),
   commit: Schema.optional(TrimmedNonEmptyString),
+  fresh: Schema.optionalKey(Schema.Boolean),
   /** Reads one file the paged diff withheld as too large; ignores `cursor`. */
   path: Schema.optional(TrimmedNonEmptyString),
 });
@@ -754,6 +765,8 @@ export const PullRequestOmittedFileStat = Schema.Struct({
 export type PullRequestOmittedFileStat = typeof PullRequestOmittedFileStat.Type;
 
 export const PullRequestDiffResult = Schema.Struct({
+  sourceKind: Schema.optionalKey(Schema.Literals(["whole", "filesPage", "path"])),
+  sourcePageCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   patch: Schema.String,
   /** Content omitted within this slice; nextCursor separately indicates more slices. */
   truncated: Schema.Boolean,

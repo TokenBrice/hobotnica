@@ -7,6 +7,7 @@ import {
 } from "@hobotnica/contracts";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as Effect from "effect/Effect";
+import { parseReviewNumstat } from "./GitVcsDriverCore.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -552,22 +553,38 @@ export const make = Effect.fn("turnCheckpointGit.make")(function* (
     repository: checkout,
     before,
     after,
+    stats,
   }) {
     const result = yield* runRecorded(
       checkout,
-      [...diffArgs, "--name-only", "-z", before, after, "--"],
+      [...diffArgs, stats ? "--numstat" : "--name-only", "-z", before, after, "--"],
       {
         maxOutputBytes: TURN_DIFF_PATCH_BYTES,
         outputMode: "truncate",
         appendTruncationMarker: false,
       },
     );
-    const paths = result.stdout.split("\0").slice(0, -1);
+    const complete = result.stdout.slice(0, result.stdout.lastIndexOf("\0") + 1);
+    const statsByPath = stats
+      ? new Map(
+          parseReviewNumstat(complete).map(({ path, additions, deletions }) => [
+            path,
+            { path, additions, deletions },
+          ]),
+        )
+      : undefined;
+    const paths =
+      statsByPath === undefined ? complete.split("\0").slice(0, -1) : [...statsByPath.keys()];
     const selected = paths.filter(
       (file) => file.length <= 4096 && (!result.stdoutInvalidUtf8 || !file.includes("�")),
     );
     return {
       files: selected.slice(0, TURN_DIFF_FILE_LIMIT),
+      ...(statsByPath === undefined
+        ? {}
+        : {
+            stats: selected.slice(0, TURN_DIFF_FILE_LIMIT).map((file) => statsByPath.get(file)!),
+          }),
       truncated:
         result.stdoutTruncated ||
         selected.length !== paths.length ||
@@ -583,7 +600,15 @@ export const make = Effect.fn("turnCheckpointGit.make")(function* (
   }) {
     const result = yield* runRecorded(
       checkout,
-      ["--literal-pathspecs", ...diffArgs, "--patch", before, after, "--", filePath],
+      [
+        "--literal-pathspecs",
+        ...diffArgs,
+        "--patch",
+        before,
+        after,
+        "--",
+        ...(filePath === undefined ? [] : [filePath]),
+      ],
       {
         maxOutputBytes: TURN_DIFF_PATCH_BYTES,
         outputMode: "truncate",

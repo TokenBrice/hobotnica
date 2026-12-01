@@ -14,8 +14,10 @@ import {
   type OrchestrationV2ThreadShell,
   type ThreadId,
   type ThreadPullRequestLink,
-  TrimmedNonEmptyString,
 } from "@hobotnica/contracts";
+// @effect-diagnostics nodeBuiltinImport:off - fingerprints bind opaque cursors to the exact diff slice.
+import * as NodeCrypto from "node:crypto";
+import { parseDiffFilePaths } from "@hobotnica/source-control-core/server/diffFileRevisions";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -24,9 +26,14 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as GitManager from "../../../git/GitManager.ts";
+import { beginAgentPullRequestEnd } from "../../../orchestration-v2/pullRequestWatch.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
-import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
+import {
+  defaultPullRequestTarget,
+  resolveTarget,
+  type ResolvedTarget,
+} from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { reviewPositionInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
 import { sourceControlDefinitions } from "../../../sourceControl/sourceControlDefinitions.ts";
@@ -70,8 +77,24 @@ import {
 
 const isVerifyGateRequiredError = Schema.is(VerifyGateRequiredError);
 
+const DiffCursor = Schema.Struct({
+  sourceKind: Schema.Literals(["whole", "filesPage", "path"]),
+  targetKey: Schema.String,
+  includeDiff: Schema.Boolean,
+  includeFiles: Schema.Boolean,
+  sourcePageCursor: Schema.NullOr(Schema.String),
+  byteOffset: NonNegativeInt,
+  sliceFingerprint: Schema.NullOr(Schema.String),
+  headSha: Schema.NullOr(Schema.String),
+  diffPath: Schema.NullOr(Schema.String),
+});
+const fingerprintDiff = (
+  identity: ReadonlyArray<string | number | boolean | null | undefined>,
+  patch: Uint8Array,
+) => NodeCrypto.createHash("sha256").update(JSON.stringify(identity)).update(patch).digest("hex");
+
 const ReadCursor = Schema.Union([
-  Schema.Struct({ diff: TrimmedNonEmptyString }),
+  Schema.Struct({ diff: DiffCursor }),
   // Null marks a list the read did not ask for.
   Schema.Struct({
     threads: Schema.NullOr(NonNegativeInt),
@@ -532,12 +555,16 @@ const make = Effect.gen(function* () {
       project.repositoryIdentity == null
         ? undefined
         : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
+    if (input.url !== undefined && (input.number !== undefined || input.repository !== undefined))
+      return yield* new PullRequestNothingToDoError({ detail: "Pass exactly one target form." });
     const named =
-      input.number !== undefined
-        ? { number: input.number, repository: input.repository ?? branchRepository }
-        : branchPullRequest === null
-          ? null
-          : { number: branchPullRequest.number, repository: branchPullRequest.repository };
+      input.url !== undefined
+        ? { url: input.url }
+        : input.number !== undefined
+          ? { number: input.number, repository: input.repository ?? branchRepository }
+          : branchPullRequest === null
+            ? null
+            : { number: branchPullRequest.number, repository: branchPullRequest.repository };
     if (named === null) return yield* new PullRequestBranchHasNoneError();
     const target = yield* resolveTarget(named, project);
     const ref: PullRequestRef = {
@@ -546,12 +573,60 @@ const make = Effect.gen(function* () {
       repository: target.repository,
       number: target.number,
     };
-    if (input.number === undefined && opened !== undefined && opened.snapshot === null) {
+    if (
+      input.url === undefined &&
+      input.number === undefined &&
+      opened !== undefined &&
+      opened.snapshot === null
+    ) {
       // Not synced yet, so only the host knows which branch it was opened from.
       const summary = yield* pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure));
       if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
     }
     return { thread, project, target, ref };
+  });
+
+  const mutateWatch = Effect.fn("PullRequestsToolkit.mutateWatch")(function* <A, E, R>(
+    thread: OrchestrationV2ThreadShell,
+    target: ResolvedTarget,
+    action: Effect.Effect<A, E, R>,
+    ended: (value: A) => boolean,
+  ) {
+    const live = yield* engine.getThreadShell(thread.id).pipe(Effect.mapError(forgeFailure));
+    const watch =
+      live === null
+        ? undefined
+        : threadPullRequestsOf(live).find((link) => threadPullRequestKeysEqual(link, target))
+            ?.watch;
+    if (watch === undefined) return yield* action;
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => beginAgentPullRequestEnd(pullRequests, thread.id, target, watch)),
+      () =>
+        action.pipe(
+          Effect.tap((value) =>
+            ended(value)
+              ? Effect.gen(function* () {
+                  yield* engine.dispatch({
+                    type: "thread.pull-request-watch.sync",
+                    commandId: yield* commandId("mcp-pr-ended", thread.id),
+                    threadId: thread.id,
+                    host: target.host,
+                    repository: target.repository,
+                    number: target.number,
+                    startedAt: watch.startedAt,
+                    ...(watch.generation === undefined ? {} : { generation: watch.generation }),
+                    watch: null,
+                  });
+                }).pipe(
+                  Effect.catch((error) =>
+                    Effect.logWarning("Could not end the pull request watch.", error),
+                  ),
+                )
+              : Effect.void,
+          ),
+        ),
+      (release) => Effect.sync(release),
+    );
   });
 
   const identityOf = (target: ResolvedTarget) => ({
@@ -584,17 +659,36 @@ const make = Effect.gen(function* () {
     sections: ReadonlyArray<PullRequestReadSection>,
     includeResolved: boolean,
     cursor: ReadCursor | undefined,
+    requestedPath?: string,
   ) {
     const wants = (section: PullRequestReadSection) => sections.includes(section);
     const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
+    const path = requestedPath ?? diffCursor?.diffPath ?? null;
+    const sourcePage = diffCursor?.sourcePageCursor ?? null;
+    const targetKey = threadPullRequestKeyOf({
+      host: ref.host ?? "",
+      repository: ref.repository,
+      number: ref.number,
+    });
+    if (diffCursor !== undefined && diffCursor.targetKey !== targetKey) {
+      return yield* new PullRequestCursorInvalidError({});
+    }
     const [detail, activity, diff] = yield* Effect.all(
       [
         // Agents pin merges to this headSha, so it must not come from a stale snapshot.
-        pullRequests.detail({ ...ref, allowStale: false }),
-        pullRequests.activity(ref),
-        wants("diff")
+        pullRequests.detail(
+          { ...ref, allowStale: false },
+          { bypassCache: wants("diff") || wants("files") },
+        ),
+        wants("threads") || wants("comments") ? pullRequests.activity(ref) : Effect.succeed(null),
+        wants("diff") || wants("files")
           ? pullRequests
-              .diff({ ...ref, ...(diffCursor === undefined ? {} : { cursor: diffCursor }) })
+              .diff({
+                ...ref,
+                fresh: true,
+                ...(path === null ? {} : { path }),
+                ...(sourcePage === null ? {} : { cursor: sourcePage }),
+              })
               .pipe(Effect.asSome)
           : Effect.succeedNone,
       ],
@@ -603,7 +697,7 @@ const make = Effect.gen(function* () {
     const wantsThreads = wants("threads");
     const wantsComments = wants("comments");
     const page =
-      wantsThreads || wantsComments
+      activity !== null
         ? Option.some(
             conversationPage(
               activity,
@@ -619,6 +713,88 @@ const make = Effect.gen(function* () {
           concurrency: 4,
         })
       : [];
+    const headSha = detail.headSha ?? null;
+    let pageDiff: ReadPullRequestResult["diff"];
+    let files: ReadPullRequestResult["files"];
+    if (Option.isSome(diff)) {
+      const source = diff.value;
+      const sourceKind =
+        source.sourceKind ?? (path !== null ? "path" : sourcePage !== null ? "filesPage" : "whole");
+      const offset = diffCursor?.byteOffset ?? 0;
+      const bytes = Buffer.from(source.patch);
+      const sliceFingerprint = fingerprintDiff(
+        [
+          ref.host,
+          ref.repository,
+          ref.number,
+          sourceKind,
+          source.sourcePageCursor ?? sourcePage,
+          path,
+          source.nextCursor,
+          source.truncated,
+        ],
+        bytes,
+      );
+      if (
+        diffCursor !== undefined &&
+        (diffCursor.headSha !== headSha ||
+          diffCursor.diffPath !== path ||
+          offset > bytes.length ||
+          (offset < bytes.length && (bytes[offset]! & 0xc0) === 0x80) ||
+          diffCursor.sourceKind !== sourceKind ||
+          (diffCursor.sliceFingerprint === null
+            ? offset !== 0
+            : diffCursor.sliceFingerprint !== sliceFingerprint))
+      )
+        return yield* new PullRequestCursorInvalidError({});
+      const patch = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+        bytes.subarray(offset, offset + 32768),
+        { stream: true },
+      );
+      const nextOffset = wants("diff") ? offset + Buffer.byteLength(patch) : bytes.length;
+      const cursorScope = {
+        targetKey,
+        headSha,
+        diffPath: path,
+        includeDiff: wants("diff"),
+        includeFiles: wants("files"),
+      };
+      const next =
+        nextOffset < bytes.length
+          ? {
+              sourceKind,
+              sourcePageCursor: source.sourcePageCursor ?? sourcePage,
+              byteOffset: nextOffset,
+              sliceFingerprint,
+              ...cursorScope,
+            }
+          : source.nextCursor === null
+            ? null
+            : {
+                sourceKind: "filesPage" as const,
+                sourcePageCursor: source.nextCursor,
+                byteOffset: 0,
+                sliceFingerprint: null,
+                ...cursorScope,
+              };
+      const nextCursor = next === null ? null : readCursors.encode({ diff: next });
+      if (wants("diff") || wants("files"))
+        pageDiff = {
+          patch: wants("diff") ? patch : "",
+          truncated: source.truncated,
+          diffCursor: nextCursor,
+          nextCursor,
+        };
+      if (wants("files"))
+        files = [
+          ...new Set([
+            ...parseDiffFilePaths(source.patch)
+              .map(({ oldPath, newPath }) => newPath ?? oldPath ?? "")
+              .filter(Boolean),
+            ...(source.omittedFileStats ?? []).map(({ path }) => path),
+          ]),
+        ];
+    }
     const result: Omit<ReadPullRequestResult, "host" | "repository" | "number" | "url"> = {
       title: detail.title,
       state: detail.state,
@@ -632,11 +808,26 @@ const make = Effect.gen(function* () {
       behindBy: detail.behindBy ?? null,
       autoMergeEnabled: detail.autoMergeEnabled ?? null,
       checks: checksSummary(detail.checks),
-      unresolvedThreads: activity.reviewThreads.filter((thread) => !thread.isResolved).length,
-      ...(activity.reviewThreadsTruncated === true ? { unresolvedThreadsTruncated: true } : {}),
+      reviewDecision: detail.reviewDecision ?? null,
+      reviewers: detail.reviewers,
+      labels: detail.labels,
+      changedFiles: detail.changedFiles,
+      additions: detail.additions,
+      deletions: detail.deletions,
+      rebaseRequired: detail.rebaseRequired ?? null,
+      mergeCapabilities: detail.mergeCapabilities,
+      ...(detail.mergeQueueRemoval === undefined
+        ? {}
+        : { mergeQueueRemoval: detail.mergeQueueRemoval }),
+      workflowApprovalsRequired: detail.workflowApprovalsRequired ?? null,
+      mergedAt: detail.mergedAt,
+      mergeCommitSha: detail.mergeCommitSha ?? null,
+      unresolvedThreads:
+        activity?.reviewThreads.filter((thread) => !thread.isResolved).length ?? null,
+      ...(activity?.reviewThreadsTruncated === true ? { unresolvedThreadsTruncated: true } : {}),
       ...(wants("body") ? { body: detail.body } : {}),
       ...(wants("checks") ? { checkRuns: detail.checks } : {}),
-      ...(Option.isSome(page)
+      ...(Option.isSome(page) && activity !== null
         ? {
             conversation: {
               ...(wantsThreads
@@ -678,18 +869,8 @@ const make = Effect.gen(function* () {
             },
           }
         : {}),
-      ...(Option.isSome(diff)
-        ? {
-            diff: {
-              patch: diff.value.patch,
-              truncated: diff.value.truncated,
-              nextCursor:
-                diff.value.nextCursor === null
-                  ? null
-                  : readCursors.encode({ diff: diff.value.nextCursor }),
-            },
-          }
-        : {}),
+      ...(pageDiff === undefined ? {} : { diff: pageDiff }),
+      ...(files === undefined ? {} : { files }),
     };
     return result;
   });
@@ -728,7 +909,7 @@ const make = Effect.gen(function* () {
         ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
         : {};
     const project = yield* projectOf(thread, PullRequestLinkFailedError);
-    const target = yield* resolveTarget(input, project);
+    const target = yield* resolveTarget(defaultPullRequestTarget(input, thread), project);
     const existing = threadPullRequestsOf(thread).find((link) =>
       threadPullRequestKeysEqual(link, target),
     );
@@ -843,7 +1024,7 @@ const make = Effect.gen(function* () {
   ) {
     const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
     const project = yield* projectOf(thread, PullRequestUnlinkFailedError);
-    const target = yield* resolveTarget(input, project);
+    const target = yield* resolveTarget(defaultPullRequestTarget(input, thread), project);
     return yield* unlinkTarget(thread, threadPullRequestsOf(thread), target);
   });
   const unlinkByState = Effect.fn("PullRequestsToolkit.unlinkByState")(function* (
@@ -936,15 +1117,24 @@ const make = Effect.gen(function* () {
     watch_pull_request: writesThread((input) => setWatching(input, input.action !== "unwatch")),
     pull_request_read: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const cursor =
-          input.cursor === undefined ? undefined : yield* readCursors.decode(input.cursor);
+        if (input.cursor !== undefined && input.diffCursor !== undefined)
+          return yield* new PullRequestCursorInvalidError({});
+        const value = input.diffCursor ?? input.cursor;
+        const cursor = value === undefined ? undefined : yield* readCursors.decode(value);
+        if (input.diffCursor !== undefined && (cursor === undefined || !("diff" in cursor)))
+          return yield* new PullRequestCursorInvalidError({});
         const { target, ref } = yield* locate(input);
         // A cursor continues the one section it came from, with that read's options.
         const sections: ReadonlyArray<PullRequestReadSection> =
           cursor === undefined
-            ? (input.include ?? [])
+            ? input.diffPath === undefined
+              ? (input.include ?? [])
+              : [...(input.include ?? []), "diff"]
             : "diff" in cursor
-              ? ["diff"]
+              ? [
+                  ...(cursor.diff.includeDiff ? ["diff" as const] : []),
+                  ...(cursor.diff.includeFiles ? ["files" as const] : []),
+                ]
               : [
                   ...(cursor.threads === null ? [] : (["threads"] as const)),
                   ...(cursor.comments === null ? [] : (["comments"] as const)),
@@ -955,7 +1145,7 @@ const make = Effect.gen(function* () {
             : input.includeResolved === true;
         return {
           ...identityOf(target),
-          ...(yield* readSections(ref, sections, includeResolved, cursor)),
+          ...(yield* readSections(ref, sections, includeResolved, cursor, input.diffPath)),
         };
       }),
     ),
@@ -1102,8 +1292,27 @@ const make = Effect.gen(function* () {
         }
         const target = yield* resolveTarget({ url: created.url }, project);
         yield* linkToThread(thread, target);
+        const until = input.watch;
+        const watch =
+          until === undefined
+            ? {}
+            : yield* watches
+                .setWatching({
+                  threadId: thread.id,
+                  target,
+                  watching: true,
+                  until,
+                })
+                .pipe(
+                  Effect.map(({ watching }) =>
+                    watching ? { watch: until } : { watchError: "The pull request already ended." },
+                  ),
+                  Effect.catch((error) => Effect.succeed({ watchError: error.message })),
+                );
         return {
           ...identityOf(target),
+          ...watch,
+          headSha: created.headSha ?? null,
           created: created.status === "created",
           ...(created.verificationWarning || hooksSkipped
             ? {
@@ -1127,13 +1336,15 @@ const make = Effect.gen(function* () {
           input.state === undefined &&
           input.addLabels === undefined &&
           input.removeLabels === undefined &&
-          input.requestReviewers === undefined
+          input.requestReviewers === undefined &&
+          input.updateBranch !== true
         ) {
           return yield* new PullRequestNothingToDoError({
-            detail: "Pass title, body, ready, state, addLabels, removeLabels, or requestReviewers.",
+            detail:
+              "Pass title, body, ready, state, addLabels, removeLabels, requestReviewers, or updateBranch.",
           });
         }
-        const { target, ref } = yield* locate(input);
+        const { target, ref, thread } = yield* locate(input);
         if (input.title !== undefined || input.body !== undefined) {
           yield* pullRequests
             .update({
@@ -1161,15 +1372,31 @@ const make = Effect.gen(function* () {
             .requestReviewers({ ...ref, reviewers, requested: true })
             .pipe(Effect.mapError(forgeFailure));
         }
+        if (input.updateBranch === true)
+          yield* pullRequests
+            .runAction({ ...ref, action: "update-branch" })
+            .pipe(Effect.mapError(forgeFailure));
         if (input.ready !== undefined) {
           yield* pullRequests
             .runAction({ ...ref, action: input.ready ? "ready" : "draft" })
             .pipe(Effect.mapError(forgeFailure));
         }
         if (input.state !== undefined) {
-          yield* pullRequests
-            .runAction({ ...ref, action: input.state === "closed" ? "close" : "reopen" })
+          const change = pullRequests
+            .runAction({
+              ...ref,
+              action: input.state === "closed" ? "close" : "reopen",
+              replyWithSummary: true,
+            })
             .pipe(Effect.mapError(forgeFailure));
+          yield* input.state === "closed"
+            ? mutateWatch(
+                thread,
+                target,
+                change,
+                (reply) => reply === undefined || reply.state === "closed",
+              )
+            : change;
         }
         return identityOf(target);
       }),
@@ -1247,21 +1474,46 @@ const make = Effect.gen(function* () {
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const { target, ref, thread } = yield* locate(input);
-        const stack = input.stack === true ? yield* stackMergeScope(ref, input) : {};
+        if (
+          input.disableAutoMerge === true &&
+          (input.auto === true || input.stack === true || input.method !== undefined)
+        )
+          return yield* new PullRequestNothingToDoError({
+            detail: "Use disableAutoMerge by itself.",
+          });
+        const { expectedHeadSha } = input;
+        if (input.disableAutoMerge !== true && expectedHeadSha === undefined)
+          return yield* new PullRequestNothingToDoError({
+            detail: "Pass expectedHeadSha from pull_request_read.",
+          });
+        const stack =
+          input.stack === true && expectedHeadSha !== undefined
+            ? yield* stackMergeScope(ref, { expectedHeadSha })
+            : {};
         const authority = yield* verificationAuthority;
-        yield* pullRequests
+        const mutation = pullRequests
           .runAction(
             {
               ...ref,
+              replyWithSummary: true,
               threadId: thread.id,
-              action: input.auto === true ? "enable-auto-merge" : "merge",
-              expectedHeadSha: input.expectedHeadSha,
+              action:
+                input.disableAutoMerge === true
+                  ? "disable-auto-merge"
+                  : input.auto === true
+                    ? "enable-auto-merge"
+                    : "merge",
+              ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
               ...(input.method === undefined ? {} : { mergeMethod: input.method }),
               ...stack,
             },
             authority,
           )
           .pipe(Effect.mapError(gateOrForgeFailure));
+        const reply = yield* input.disableAutoMerge === true
+          ? mutation
+          : mutateWatch(thread, target, mutation, (value) => value?.state === "merged");
+        if (reply?.state === "merged") return { ...identityOf(target), state: reply.state };
         const after = yield* pullRequests
           .summary({ ...ref, allowStale: false })
           .pipe(Effect.mapError(forgeFailure));
@@ -1275,6 +1527,8 @@ const make = Effect.gen(function* () {
           .checkLogs({
             ...ref,
             tailLines: input.tailLines ?? 200,
+            ...(input.filter === undefined ? {} : { filter: input.filter }),
+            ...(input.failedStepOnly === undefined ? {} : { failedStepOnly: input.failedStepOnly }),
             ...(input.check === undefined ? {} : { check: input.check }),
           })
           .pipe(Effect.mapError(forgeFailure));

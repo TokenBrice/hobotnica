@@ -75,7 +75,10 @@ describe("runMigrations", () => {
         VALUES ('historical', 'thread', 1, 'codex', 'codex', 'completed', '2026-01-01', '2026-01-02', '{}'),
           ('rewound', 'thread', 2, 'codex', 'codex', 'rolled_back', '2026-01-01', '2026-01-03T00:00:00.000Z', '{}')
       `;
-      assert.deepEqual(yield* runMigrations(), [[8, "TurnCheckpoints"]]);
+      assert.deepEqual(yield* runMigrations(), [
+        [8, "TurnCheckpoints"],
+        [9, "VerificationLogs"],
+      ]);
       assert.deepEqual(
         yield* sql`
         SELECT rolled_back_at, json_extract(payload_json, '$.rolledBackAt') AS payload
@@ -131,6 +134,7 @@ describe("runMigrations", () => {
       assert.deepEqual(yield* runMigrations(), [
         [7, "WaveSynthesis"],
         [8, "TurnCheckpoints"],
+        [9, "VerificationLogs"],
       ]);
       assert.deepEqual(
         yield* sql`
@@ -175,6 +179,7 @@ describe("runMigrations", () => {
         [6, "DrainState"],
         [7, "WaveSynthesis"],
         [8, "TurnCheckpoints"],
+        [9, "VerificationLogs"],
       ]);
       assert.deepEqual(
         yield* sql`

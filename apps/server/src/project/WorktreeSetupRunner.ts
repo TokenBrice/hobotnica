@@ -116,6 +116,7 @@ export class WorktreeSetupRunner extends Context.Service<
       input: WorktreeSetupRunnerInput,
     ) => Effect.Effect<WorktreeSetupRunnerResult, WorktreeSetupRunnerError>;
     readonly cancel: (threadId: string) => Effect.Effect<void>;
+    readonly isActive?: (threadId: string) => Effect.Effect<boolean>;
     readonly stopOnSettle?: (threadId: string) => Effect.Effect<void>;
   }
 >()("hobotnica/project/WorktreeSetupRunner") {}
@@ -597,7 +598,14 @@ export const make = Effect.gen(function* () {
     } as const;
   });
 
-  return WorktreeSetupRunner.of({ runForThread, cancel, stopOnSettle });
+  return WorktreeSetupRunner.of({
+    runForThread,
+    cancel,
+    stopOnSettle,
+    isActive: Effect.fn("WorktreeSetupRunner.isActive")((id) =>
+      Effect.sync(() => activeByThread.has(id)),
+    ),
+  });
 });
 
 export const layer = Layer.effect(WorktreeSetupRunner, make);

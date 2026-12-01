@@ -1,5 +1,6 @@
 import {
   type PullRequestCheck,
+  ThreadId,
   PullRequestComment,
   ThreadPullRequestWatch,
 } from "@hobotnica/contracts";
@@ -7,6 +8,8 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
+  beginAgentPullRequestEnd,
+  hasPendingAgentPullRequestEnd,
   evaluatePullRequestWatch as evaluate,
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
@@ -30,6 +33,23 @@ const watch = (overrides: Partial<ThreadPullRequestWatch> = {}): ThreadPullReque
   conflicting: false,
   wakes: 0,
   ...overrides,
+});
+
+it("scopes a pending self-merge by thread, repository and watch generation", () => {
+  const service = {};
+  const thread = ThreadId.make("thread");
+  const ref = { host: "github.com", repository: "owner/repo", number: 1 };
+  const watched = watch({ generation: "first" });
+  const rewatched = watch({ generation: "second" });
+  const release = beginAgentPullRequestEnd(service, thread, ref, watched);
+  assert.isTrue(hasPendingAgentPullRequestEnd(service, thread, ref, watched));
+  assert.isFalse(hasPendingAgentPullRequestEnd(service, thread, ref, rewatched));
+  assert.isFalse(
+    hasPendingAgentPullRequestEnd(service, thread, { ...ref, repository: "owner/other" }, watched),
+  );
+  assert.isFalse(hasPendingAgentPullRequestEnd(service, ThreadId.make("other"), ref, watched));
+  release();
+  assert.isFalse(hasPendingAgentPullRequestEnd(service, thread, ref, watched));
 });
 
 const run = (id: number) => `https://github.com/o/r/actions/runs/${id}`;
@@ -1039,7 +1059,7 @@ Review triggered.
   });
 
   it("cuts a long remark in the wake message without splitting an emoji", () => {
-    const body = `${"x".repeat(196)}🚀 and more`;
+    const body = `${"x".repeat(596)}🚀 and more`;
     const report = evaluatePullRequestWatch(watch(), detail(), [
       remark("reviewer", "2026-10-02T12:06:00Z", body),
     ]);
@@ -1051,7 +1071,7 @@ Review triggered.
       report,
     });
     assert.isTrue(text.isWellFormed());
-    assert.include(text, `"${"x".repeat(196)}..."`);
+    assert.include(text, `"${"x".repeat(596)}..."`);
   });
 
   it.each([

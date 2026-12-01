@@ -562,7 +562,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   hobotnica_project_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const projects = yield* access;
-      const result = yield* projects.getById(input.projectId).pipe(Effect.mapError(unavailable));
+      const result = yield* projects
+        .getById(input.projectId ?? (yield* resolveProjectId(yield* readCaller(), undefined)))
+        .pipe(Effect.mapError(unavailable));
       if (Option.isNone(result))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",

@@ -191,6 +191,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "task-cancel",
   ),
   task_resume: tool(["Resume", "Resuming", "Resumed", "a delegated task"], "task-resume"),
+  hobotnica_checkpoint_diff: tool(["Read", "Reading", "Read", "a checkpoint diff"], "verify-gate"),
   hobotnica_verify_gate_list: tool(
     ["List", "Listing", "Listed", "verification gates"],
     "verify-gate",

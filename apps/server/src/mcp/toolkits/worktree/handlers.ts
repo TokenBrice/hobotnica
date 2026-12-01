@@ -8,15 +8,46 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
 import { VerificationOracleService } from "../../../vcs/VerificationOracleService.ts";
+import { TurnCheckpointService } from "../../../orchestration-v2/TurnCheckpointService.ts";
 import { WorktreeToolkit } from "./tools.ts";
 
 const handlers = {
-  hobotnica_verify_gate_list: McpToolAccess.readsAsCaller(() =>
+  hobotnica_checkpoint_diff: McpToolAccess.readsAsCaller(({ target, ...input }) =>
+    Effect.gen(function* () {
+      const { caller } = yield* readCaller();
+      if (caller === undefined) return yield* unavailable();
+      if (
+        input.path !== undefined &&
+        (input.path.includes("\0") ||
+          input.path.includes("\\") ||
+          input.path.split("/").some((part) => part === "" || part === "." || part === ".."))
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Use a repository-relative file path.",
+        });
+      }
+      const selection = { ...input, threadId: caller.id };
+      if (target === "turn") return yield* (yield* TurnCheckpointService).agentDiff(selection);
+      const diff = yield* (yield* VerificationOracleService).agentDiff(selection);
+      const paths = new Map(
+        diff.stats.map(({ path, additions, deletions }) => [path, { path, additions, deletions }]),
+      );
+      return {
+        patch: diff.diff,
+        files: diff.changedFiles.map(
+          (path) => paths.get(path) ?? { path, additions: null, deletions: null },
+        ),
+        truncated: diff.truncated,
+      };
+    }),
+  ),
+  hobotnica_verify_gate_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const { caller } = yield* readCaller();
       if (caller === undefined) return yield* unavailable();
       const service = yield* VerificationOracleService;
-      return yield* service.list(caller, McpToolAccess.checkVerificationWrite);
+      return yield* service.list(caller, McpToolAccess.checkVerificationWrite, input);
     }),
   ),
   hobotnica_verify_gate: McpToolAccess.writesEnvironment(({ gate }) =>

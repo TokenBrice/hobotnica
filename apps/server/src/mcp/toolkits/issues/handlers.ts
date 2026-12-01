@@ -1,4 +1,5 @@
 import {
+  OrchestratorMcpFailure,
   threadIssueKeysEqual,
   type IssueDetail,
   type IssueRef,
@@ -14,6 +15,8 @@ import * as IssueService from "../../../issue/IssueService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { assertSameLink } from "../../linkOrigin.ts";
+import { assertTargetWithinLimits, loadCaller } from "../../threadAccess.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   IssueLinkFailedError,
@@ -166,6 +169,9 @@ const make = Effect.gen(function* () {
         const result = yield* issues.list({
           projectId,
           state: input.state ?? "open",
+          ...(input.labels === undefined ? {} : { labels: input.labels }),
+          ...(input.assignee === undefined ? {} : { assignee: input.assignee }),
+          ...(input.involvement === undefined ? {} : { involvement: input.involvement }),
           ...(input.query === undefined ? {} : { query: input.query }),
           ...(input.limit === undefined ? {} : { limit: input.limit }),
           ...(input.cursors === undefined ? {} : { cursors: input.cursors }),
@@ -199,6 +205,37 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
         const detail = yield* readIssue(target);
+        const page =
+          input.commentsCursor === undefined
+            ? { comments: detail.comments, nextCursor: detail.commentsCursor }
+            : yield* issues.comments({ ...refOf(target), cursor: input.commentsCursor });
+        const context = yield* loadCaller();
+        const linked = context.scope.capabilities.has("orchestration")
+          ? (yield* threadIssues.linkedThreads(target)).threads
+          : [];
+        const linkedThreads = yield* Effect.filter(
+          linked,
+          (entry) =>
+            Effect.gen(function* () {
+              if (
+                entry.id === context.caller?.id ||
+                (context.caller !== undefined && entry.projectId !== context.caller.projectId)
+              )
+                return false;
+              const shell = yield* engine.getThreadShell(entry.id);
+              if (
+                shell === null ||
+                shell.deletedAt !== null ||
+                shell.lineage.relationshipToParent === "subagent"
+              )
+                return false;
+              return yield* assertSameLink(context, shell).pipe(
+                Effect.andThen(assertTargetWithinLimits(context.limits, shell)),
+                Effect.as(true),
+              );
+            }).pipe(Effect.orElseSucceed(() => false)),
+          { concurrency: 4 },
+        );
         return {
           ...identityOf(target),
           url: target.url ?? detail.url,
@@ -215,13 +252,15 @@ const make = Effect.gen(function* () {
           updatedAt: detail.updatedAt,
           closedAt: detail.closedAt,
           body: detail.body,
-          comments: detail.comments.map((comment) => ({
+          comments: page.comments.map((comment) => ({
             id: comment.id,
             author: comment.author?.login ?? null,
             body: comment.body,
             createdAt: comment.createdAt,
           })),
-          commentsTruncated: detail.commentsCursor !== null,
+          commentsTruncated: page.nextCursor !== null,
+          commentsCursor: page.nextCursor,
+          linkedThreads,
           linkedPullRequests: detail.linkedPullRequests.map((pullRequest) => ({
             url: pullRequest.url,
             title: pullRequest.title,
@@ -231,23 +270,52 @@ const make = Effect.gen(function* () {
         };
       }),
     ),
-    create_issue: McpToolAccess.writesWithCapability((input) =>
-      Effect.gen(function* () {
-        const scope = yield* requireProjectScope(input.projectId, { scope: input.scope });
-        const created = yield* issues.create({
-          ...scope,
-          title: input.title,
-          body: input.body ?? "",
-          labels: input.labels ?? [],
-          assignees: input.assignees ?? [],
-        });
-        return {
-          ...scope,
-          key: created.key,
-          url: created.url,
-          displayKey: created.displayKey,
-        };
-      }),
+    create_issue: McpToolAccess.writesWithCapability(
+      (input) =>
+        Effect.gen(function* () {
+          const caller = yield* McpInvocationContext.requireMcpCapability("issues");
+          const id = input.threadId ?? caller.thread?.threadId;
+          const target =
+            input.link !== false && id !== undefined ? yield* requireThread(id) : undefined;
+          if (input.link === true && target === undefined)
+            return yield* new IssueThreadRequiredError();
+          const scope = yield* requireProjectScope(input.projectId ?? target?.projectId, {
+            scope: input.scope,
+          });
+          const created = yield* issues.create({
+            ...scope,
+            title: input.title,
+            body: input.body ?? "",
+            labels: input.labels ?? [],
+            assignees: input.assignees ?? [],
+          });
+          const link =
+            target === undefined
+              ? {}
+              : yield* threadIssues
+                  .link({
+                    threadId: target.id,
+                    ref: { ...scope, key: created.key },
+                    url: created.url,
+                    displayKey: created.displayKey,
+                    title: input.title,
+                    source: "agent",
+                  })
+                  .pipe(
+                    Effect.as({}),
+                    Effect.orElseSucceed(() => ({
+                      linkError: "The issue was created but could not be linked.",
+                    })),
+                  );
+          return {
+            ...scope,
+            ...link,
+            key: created.key,
+            url: created.url,
+            displayKey: created.displayKey,
+          };
+        }),
+      (input) => (input.link === false ? [] : [input.threadId]),
     ),
     comment_on_issue: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
@@ -259,10 +327,27 @@ const make = Effect.gen(function* () {
     set_issue_state: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
-        yield* issues.setState({
-          ...refOf(target),
-          state: input.state,
-        });
+        const { title, body, labels, assignees, state } = input;
+        if (
+          title !== undefined ||
+          body !== undefined ||
+          labels !== undefined ||
+          assignees !== undefined
+        ) {
+          yield* issues.update({
+            ...refOf(target),
+            ...(title === undefined ? {} : { title }),
+            ...(body === undefined ? {} : { body }),
+            ...(labels === undefined ? {} : { labels }),
+            ...(assignees === undefined ? {} : { assignees }),
+          });
+        } else if (state === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Pass state, title, body, labels, or assignees.",
+          });
+        }
+        if (state !== undefined) yield* issues.setState({ ...refOf(target), state });
         return identityOf(target);
       }),
     ),

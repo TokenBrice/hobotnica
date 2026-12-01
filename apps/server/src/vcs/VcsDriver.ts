@@ -172,11 +172,18 @@ export interface VcsTurnCheckpointOps {
     readonly target: VcsTurnTreeSnapshot;
     readonly checkOnly?: boolean;
   }) => Effect.Effect<void, VcsError>;
-  readonly files: (
-    input: VcsTurnDiffTrees,
-  ) => Effect.Effect<Pick<TurnDiffResult, "files" | "truncated">, VcsError>;
+  readonly files: (input: VcsTurnDiffTrees & { readonly stats?: boolean }) => Effect.Effect<
+    Pick<TurnDiffResult, "files" | "truncated"> & {
+      readonly stats?: ReadonlyArray<{
+        readonly path: string;
+        readonly additions: number;
+        readonly deletions: number;
+      }>;
+    },
+    VcsError
+  >;
   readonly patch: (
-    input: VcsTurnDiffTrees & { readonly filePath: string },
+    input: VcsTurnDiffTrees & { readonly filePath?: string },
   ) => Effect.Effect<Pick<TurnDiffResult, "patch" | "truncated">, VcsError>;
 }
 

@@ -74,6 +74,17 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  workspaceContext: Schema.optionalKey(
+    Schema.Struct({
+      projectId: Schema.String,
+      threadId: Schema.String,
+      branch: Schema.NullOr(Schema.String),
+      worktree: Schema.Boolean,
+      defaultBranch: Schema.NullOr(Schema.String),
+      verifyGates: Schema.Array(Schema.String),
+      scripts: Schema.Array(Schema.String),
+    }),
+  ),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 

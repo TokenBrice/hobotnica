@@ -5,9 +5,11 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  CheckpointScopeId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
+  HOBOTNICA_PROJECT_FILE_NAME,
   RunId,
   ThreadId,
   TurnItemId,
@@ -15,6 +17,7 @@ import {
   type OrchestrationV2AppThread,
   VerifyGateGitOid,
   type VerifyGateDefinition,
+  VerifyGateListInput,
 } from "@hobotnica/contracts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -41,6 +44,7 @@ import * as CheckpointOperations from "../orchestration-v2/CheckpointOperations.
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as TurnCheckpointService from "../orchestration-v2/TurnCheckpointService.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
@@ -76,6 +80,7 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
   readonly linked?: boolean;
   readonly objectFormat?: "sha256";
   readonly onCommandOutput?: (chunk: Uint8Array) => void;
+  readonly beforeCommand?: Effect.Effect<void>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -89,13 +94,17 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
   const realRunner = yield* ProcessRunner.ProcessRunner;
   const testProcessLayer = Layer.succeed(ProcessRunner.ProcessRunner, {
     run: (input) =>
-      realRunner.run({
-        ...input,
-        onStdoutChunk: (chunk) => {
-          input.onStdoutChunk?.(chunk);
-          options.onCommandOutput?.(chunk);
-        },
-      }),
+      (options.beforeCommand ?? Effect.void).pipe(
+        Effect.andThen(
+          realRunner.run({
+            ...input,
+            onStdoutChunk: (chunk) => {
+              input.onStdoutChunk?.(chunk);
+              options.onCommandOutput?.(chunk);
+            },
+          }),
+        ),
+      ),
   });
   const primary = options.linked ? yield* fs.realPath(yield* fs.makeTempDirectoryScoped()) : root;
   const recordLayer = EventSink.layer.pipe(
@@ -247,8 +256,11 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
   const toolkit = yield* WorktreeToolkit.pipe(
     Effect.provide(McpToolAccess.HandlersLayer.layer(WorktreeHandlers.layer)),
   );
-  const list = (options?: { readonly runtimeMode?: "auto"; readonly noCapability?: boolean }) =>
-    toolkit.handle("hobotnica_verify_gate_list", {}).pipe(
+  const list = (
+    options?: { readonly runtimeMode?: "auto"; readonly noCapability?: boolean },
+    input: typeof VerifyGateListInput.Type = {},
+  ) =>
+    toolkit.handle("hobotnica_verify_gate_list", input).pipe(
       Stream.unwrap,
       Stream.runCollect,
       Effect.map((results) => results.at(-1)?.result),
@@ -289,6 +301,21 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
         Layer.fresh(Oracle.layer).pipe(
           Layer.provide(Layer.succeedContext(context)),
           Layer.provide(config),
+        ),
+      ),
+    ),
+    turnCheckpoints: TurnCheckpointService.TurnCheckpointService.pipe(
+      Effect.provide(
+        TurnCheckpointService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeedContext(context),
+              IdAllocator.layer,
+              Layer.mock(TaskFolderStore.TaskFolderStore)({
+                findContaining: () => Effect.succeed(null),
+              }),
+            ),
+          ),
         ),
       ),
     ),
@@ -490,13 +517,23 @@ it.live.skipIf(!posix)("fingerprints dirty nested submodules and rejects a damag
     const green = yield* run("read");
     assert.isTrue(green.verifiedGreen, green.verificationReason);
     const greenList = yield* list();
-    assert.equal(greenList && "gates" in greenList ? greenList.gates[0]?.status : null, "green");
+    assert.equal(
+      greenList && "freshness" in greenList && greenList.freshness === "checked"
+        ? greenList.gates[0]?.status
+        : null,
+      "green",
+    );
     yield* fs.writeFileString(
       path.join(nested, "untracked-submodule"),
       "drift only inside submodule\n",
     );
     const stale = yield* list();
-    assert.equal(stale && "gates" in stale ? stale.gates[0]?.status : null, "stale");
+    assert.equal(
+      stale && "freshness" in stale && stale.freshness === "checked"
+        ? stale.gates[0]?.status
+        : null,
+      "stale",
+    );
     yield* fs.writeFileString(
       path.join(nested, "untracked-submodule"),
       "discovery submodule blob\n",
@@ -511,6 +548,8 @@ it.live.skipIf(!posix)("fingerprints dirty nested submodules and rejects a damag
     assert.isTrue(edit.passed);
     assert.isFalse(edit.verifiedGreen);
     assert.equal(edit.verificationReason, "workspace_mutated_during_gate");
+    assert.equal(edit.mutationDetail, "dirty_submodules");
+    assert.include(edit.mutatedFiles ?? [], "modules/outer/nested/inner");
     if (green.treeOid === null || green.commitOid === null)
       return assert.fail("Expected a pinned submodule snapshot");
     const beforeObjects = yield* gitAt(nested, "count-objects", "-v");
@@ -618,7 +657,7 @@ it.live.skipIf(!posix)(
         list(options).pipe(
           Effect.map((result) => (result && "gates" in result ? result.gates[0] : undefined)),
         );
-      assert.deepEqual(yield* gateStatus(), {
+      assert.deepInclude(yield* gateStatus(), {
         gate: "test",
         requireBefore: ["pr_create", "pr_merge"],
         autoRunOn: ["pre_pr"],
@@ -641,7 +680,11 @@ it.live.skipIf(!posix)(
       assert.equal(recorded?.status, "completed");
       assert.equal(green.receipt.threadId, threadId);
       assert.match(green.receipt.itemId, /^verify-gate:/);
-      assert.equal((yield* gateStatus())?.status, "green");
+      const greenStatus = yield* gateStatus();
+      assert.equal(
+        greenStatus && "status" in greenStatus ? greenStatus.status : undefined,
+        "green",
+      );
       yield* fs.remove(path.join(root, "ready"));
       const results = yield* Effect.all([run("test"), run("test"), run("test")], {
         concurrency: "unbounded",
@@ -652,7 +695,7 @@ it.live.skipIf(!posix)(
       assert.equal(yield* failures(), 3);
       yield* fs.writeFileString(path.join(root, "ready"), "yes");
       const failed = yield* gateStatus();
-      assert.equal(failed?.status, "failed");
+      assert.equal(failed && "status" in failed ? failed.status : undefined, "failed");
       assert.isFalse(failed?.canRun);
       assert.equal(failed?.consecutiveFailures, 3);
       assert.equal(failed?.refusalReason, refusal.message);
@@ -693,7 +736,12 @@ for (const reason of ["timed_out", "aborted"] as const) {
         yield* Deferred.await(started);
         const during = yield* list();
         assert.isTrue(during && "gates" in during && during.gates[0]?.running);
-        assert.equal(during && "gates" in during ? during.gates[0]?.status : null, "unrun");
+        assert.equal(
+          during && "freshness" in during && during.freshness === "checked"
+            ? during.gates[0]?.status
+            : null,
+          "unrun",
+        );
         assert.equal(during && "gates" in during ? during.gates[0]?.consecutiveFailures : null, 0);
         assert.isTrue(during && "gates" in during && during.gates[0]?.canRun);
         assert.isUndefined(during && "gates" in during ? during.gates[0]?.refusalReason : null);
@@ -717,7 +765,7 @@ for (const reason of ["timed_out", "aborted"] as const) {
           return assert.fail("missing verification result");
         const result = item.verifyGate;
         assert.equal(result.verificationReason, reason);
-        assert.equal(result.consecutiveFailures, 1);
+        assert.equal(result.consecutiveFailures, reason === "aborted" ? 0 : 1);
         assert.isFalse(result.passed);
         assert.isTrue(result.tailOutput.includes("child-ready"));
         assert.equal(yield* fs.readFileString(path.join(root, "child-terminated")), "killed");
@@ -860,6 +908,194 @@ it.effect.skipIf(!posix)(
       yield* Deferred.succeed(publish, undefined);
       yield* Fiber.join(startup);
       assert.include((yield* Fiber.join(attempt)).message, "Wait for provider");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!posix)(
+  "reads a bounded agent checkpoint diff and rejects the same run from another thread",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, root, turnCheckpoints, run, service, sink, appThread } = yield* setup({
+        gates: [approve({ name: "test", command: "true" })],
+      });
+      const turns = yield* turnCheckpoints;
+      const scopeId = CheckpointScopeId.make("agent-diff-scope");
+      const key = { threadId, runId, scopeId, cwd: root, projectId: testProject };
+      yield* turns.before(key);
+      yield* turns.providerRequested(key);
+      yield* fs.writeFileString(path.join(root, "tracked"), "after\n");
+      yield* turns.after(key);
+      const own = yield* turns.agentDiff({ threadId, runId, path: "tracked" });
+      assert.include(own.patch, "+after");
+      assert.deepEqual(own.files, [{ path: "tracked", additions: 1, deletions: 1 }]);
+      const foreign = ThreadId.make("foreign-checkpoint-thread");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("foreign-checkpoint-thread"),
+            type: "thread.created",
+            threadId: foreign,
+            occurredAt: appThread.createdAt,
+            payload: { ...appThread, id: foreign },
+          },
+        ],
+      });
+      assert.equal(
+        (yield* turns.agentDiff({ threadId: foreign, runId }).pipe(Effect.flip)).code,
+        "not_recorded",
+      );
+      const green = yield* run("test");
+      assert.isTrue(green.verifiedGreen);
+      yield* fs.writeFileString(path.join(root, "tracked"), "after green\n");
+      const diff = yield* service.agentDiff({ threadId, runId, gate: "test", path: "tracked" });
+      assert.include(diff.diff, "+after green");
+      assert.equal(
+        (yield* service.agentDiff({ threadId: foreign, runId }).pipe(Effect.flip)).code,
+        "not_recorded",
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!posix)(
+  "reports proposals before approvals and keeps unchecked results coherent",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, root, setGates, run, list } = yield* setup({ gates: [] });
+      yield* fs.writeFileString(
+        path.join(root, HOBOTNICA_PROJECT_FILE_NAME),
+        '{"verifyGates":[{"name":"lint","command":"true"}]}',
+      );
+      const initial = yield* list();
+      assert.deepInclude(initial, { freshness: "checked", gates: [], snapshotUnavailable: false });
+      if (initial === undefined || !("proposedGates" in initial))
+        return assert.fail("missing proposals");
+      assert.deepInclude(initial.proposedGates[0], { name: "lint", approvalStatus: "unapproved" });
+      yield* setGates([approve({ name: "lint", command: "true" })]);
+      const green = yield* run("lint");
+      yield* fs.writeFileString(path.join(root, "tracked"), "drift");
+      const unchecked = yield* list(undefined, { checkFreshness: false });
+      assert.notProperty(unchecked, "snapshotUnavailable");
+      if (
+        unchecked === undefined ||
+        !("freshness" in unchecked) ||
+        unchecked.freshness !== "unchecked"
+      )
+        return assert.fail("missing unchecked result");
+      assert.deepInclude(unchecked.gates[0], {
+        gate: "lint",
+        command: "true",
+        cwd: ".",
+        timeoutMs: 60_000,
+        isolatedCheckout: false,
+        lastReceiptStatus: "green",
+        lastExitCode: 0,
+        receipt: green.receipt,
+      });
+      assert.notProperty(unchecked.gates[0], "status");
+      const checked = yield* list();
+      if (checked === undefined || !("freshness" in checked) || checked.freshness !== "checked")
+        return assert.fail("missing checked result");
+      assert.equal(checked.gates[0]?.status, "stale");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!posix)("pages scrubbed UTF-8 logs by receipt across reruns and restart", () =>
+  Effect.gen(function* () {
+    const { fs, path, root, run, list, restart, projections } = yield* setup({
+      gates: [
+        approve({ name: "test", command: "cat tracked; printf '\ntoken=secret-output\n'; false" }),
+      ],
+    });
+    const body = "🦑".repeat(2200);
+    yield* fs.writeFileString(path.join(root, "tracked"), "first:" + body);
+    const first = yield* run("test");
+    assert.isAtMost(Buffer.byteLength(first.headOutput ?? ""), 2048);
+    assert.isAtMost(Buffer.byteLength(first.tailOutput), 6144);
+    assert.include(first.headOutput, "first:");
+    assert.include(first.tailOutput, "token=[REDACTED]");
+    yield* fs.writeFileString(path.join(root, "tracked"), "second:" + body);
+    const second = yield* run("test");
+    assert.notDeepEqual(first.receipt, second.receipt);
+    const service = yield* restart;
+    const caller = yield* projections.getThreadShell(threadId);
+    if (caller === null) return assert.fail("missing thread");
+    let output = "";
+    let logOffset = 0;
+    for (;;) {
+      const page = yield* service.list(caller, Effect.succeed(caller), {
+        checkFreshness: false,
+        gate: "test",
+        receipt: first.receipt,
+        logOffset,
+        logBytes: 1025,
+      });
+      if (page.log == null) return assert.fail("missing page");
+      assert.deepEqual(page.log.receipt, first.receipt);
+      assert.isAtMost(Buffer.byteLength(page.log.output), 1025);
+      assert.notInclude(page.log.output, "�");
+      output += page.log.output;
+      if (page.log.nextOffset === null) break;
+      logOffset = page.log.nextOffset;
+    }
+    assert.equal(output, "first:" + body + "\ntoken=[REDACTED]");
+    const wrong = yield* list(undefined, { gate: "different", receipt: first.receipt });
+    assert.deepInclude(wrong, { code: "invalid_request" });
+    const foreign = yield* list(undefined, {
+      gate: "test",
+      receipt: { ...second.receipt, threadId: ThreadId.make("foreign") },
+    });
+    assert.deepInclude(foreign, { code: "invalid_request" });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!posix)(
+  "keeps prior failures after an unavailable command for operators and providers",
+  () =>
+    Effect.gen(function* () {
+      for (const idle of [false, true]) {
+        const gate = approve({
+          name: "test",
+          command: "if test -e unavailable; then exec hobotnica-no-such-test-command; fi; exit 1",
+        });
+        const started = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        let hold = false;
+        const beforeCommand = Effect.suspend(() =>
+          hold
+            ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(finish)))
+            : Effect.void,
+        );
+        const { fs, path, root, run, service, projections } = yield* setup({
+          gates: [gate],
+          idle,
+          beforeCommand,
+        });
+        const invoke = idle ? service.operatorRun(threadId, "test") : run("test");
+        assert.equal((yield* invoke).consecutiveFailures, 1);
+        yield* fs.writeFileString(path.join(root, "unavailable"), "");
+        hold = true;
+        const running = yield* invoke.pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"]);
+        const item = turnItems.find(
+          (item) => item.type === "dynamic_tool" && item.status === "running",
+        );
+        if (item?.type !== "dynamic_tool") return assert.fail("missing provisional receipt");
+        assert.equal(item.verifyGate?.consecutiveFailures, 1);
+        yield* Deferred.succeed(finish, undefined);
+        const result = yield* Fiber.join(running);
+        assert.equal(result.verificationReason, "command_unavailable");
+        assert.equal(result.consecutiveFailures, 1);
+        assert.equal(
+          yield* projections.getVerificationFailures({
+            threadId,
+            gate: gate.name,
+            definitionHash: gate.definitionHash,
+            approvedAt,
+          }),
+          1,
+        );
+      }
     }).pipe(Effect.provide(layerTest)),
 );
 

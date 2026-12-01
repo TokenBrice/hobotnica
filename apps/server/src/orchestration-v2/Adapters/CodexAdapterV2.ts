@@ -922,6 +922,7 @@ function codexCyberAccess(
 export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTurnStartParams")(
   function* (input: {
     readonly nativeThreadId: string;
+    readonly providerTurnOrdinal?: number;
     readonly codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly modelSelection: ModelSelection;
@@ -997,7 +998,14 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
           )
         : undefined;
     // Its own entry, so the folder list reaches the model without Hobotnica's MCP tools too.
-    const workspaceInstructions = buildWorkspaceInstructions(input.runtimePolicy);
+    const workspaceInstructions = buildWorkspaceInstructions({
+      cwd: input.runtimePolicy.cwd,
+      workspace: input.runtimePolicy.workspace,
+      ...((input.providerTurnOrdinal ?? 1) === 1 &&
+      input.runtimePolicy.workspaceContext !== undefined
+        ? { workspaceContext: input.runtimePolicy.workspaceContext }
+        : {}),
+    });
     const workspaceContext =
       workspaceInstructions === ""
         ? undefined
@@ -1007,7 +1015,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
       workspaceContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...hobotnicaContext, ...workspaceContext, ...appContext };
+        : { ...hobotnicaContext, ...appContext, ...workspaceContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -8055,6 +8063,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
             nativeThreadId: threadId,
             codexInput,
+            providerTurnOrdinal: turnInput.providerTurnOrdinal,
             runtimePolicy: turnInput.runtimePolicy,
             modelSelection: turnInput.modelSelection,
             hasHobotnicaMcp: mcpSession !== undefined,

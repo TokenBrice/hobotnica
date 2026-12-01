@@ -10114,7 +10114,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               : "off",
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
-            runtimePolicy: turnInput.runtimePolicy,
+            runtimePolicy: {
+              cwd: turnInput.runtimePolicy.cwd,
+              workspace: turnInput.runtimePolicy.workspace,
+              ...(turnInput.providerTurnOrdinal === 1 &&
+              turnInput.runtimePolicy.workspaceContext !== undefined
+                ? { workspaceContext: turnInput.runtimePolicy.workspaceContext }
+                : {}),
+            },
             pullRequestLinking: mcpSession !== undefined,
             forge: mcpSession?.forge,
             subagent:

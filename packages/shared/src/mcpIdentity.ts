@@ -157,6 +157,7 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "hobotnica_worktree_list",
   "hobotnica_verify_gate",
   "hobotnica_verify_gate_list",
+  "hobotnica_checkpoint_diff",
 ]);
 
 /** Server names accepted across Claude, Codex, Codex Direct, and ACP adapters. */

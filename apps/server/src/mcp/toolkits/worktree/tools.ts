@@ -3,6 +3,7 @@ import {
   VerifyGateFailure,
   VerifyGateName,
   VerifyGateListResult,
+  VerifyGateListInput,
   VerifyGateToolResult,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -12,6 +13,9 @@ import {
   WorktreeMcpHandoffResult,
   WorktreeMcpStatusResult,
   ThreadId,
+  RunId,
+  TurnDiffError,
+  VerifyGateError,
 } from "@hobotnica/contracts";
 import * as Schema from "effect/Schema";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -23,6 +27,7 @@ import {
   VerificationOracleService,
   verifyGateToolName,
 } from "../../../vcs/VerificationOracleService.ts";
+import { TurnCheckpointService } from "../../../orchestration-v2/TurnCheckpointService.ts";
 import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
 
 const dependencies = [
@@ -115,7 +120,8 @@ const VerifyGateTool = Tool.make(verifyGateToolName, {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.verificationGateVisible);
 
 const VerifyGateListTool = Tool.make("hobotnica_verify_gate_list", {
-  description: "List approved verification gates and their status.",
+  description: "List gates and proposals or page a receipt log.",
+  parameters: VerifyGateListInput,
   success: VerifyGateListResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -128,7 +134,50 @@ const VerifyGateListTool = Tool.make("hobotnica_verify_gate_list", {
   .annotate(Tool.Readonly, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const CheckpointDiffTool = Tool.make("hobotnica_checkpoint_diff", {
+  description: "Read this thread’s turn or verified green diff.",
+  parameters: Schema.Struct({
+    target: Schema.Literals(["turn", "green"]),
+    runId: Schema.optionalKey(RunId),
+    gate: Schema.optionalKey(VerifyGateName),
+    repository: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
+    path: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
+  }),
+  success: Schema.Struct({
+    patch: Schema.String,
+    files: Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        additions: Schema.NullOr(Schema.Int),
+        deletions: Schema.NullOr(Schema.Int),
+      }),
+    ),
+    truncated: Schema.Boolean,
+    repositories: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          name: Schema.String,
+          state: Schema.Literals(["changed", "unchanged", "unavailable"]),
+        }),
+      ),
+    ),
+  }),
+  failure: Schema.Union([OrchestratorMcpFailure, TurnDiffError, VerifyGateError]),
+  failureMode: "return",
+  dependencies: [...dependencies, TurnCheckpointService, VerificationOracleService],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.allEnabled(
+      McpInvocationContext.hiddenFromOutsideClients,
+      McpInvocationContext.hiddenFromSubagents,
+    ),
+  );
+
 export const WorktreeToolkit = Toolkit.make(
+  CheckpointDiffTool,
   WorktreeHandoffTool,
   WorktreeStatusTool,
   WorktreeListTool,
