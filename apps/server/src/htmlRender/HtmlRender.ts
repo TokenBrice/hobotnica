@@ -125,7 +125,7 @@ const VIEWPORT_HEIGHT_UNIT =
 
 const decodeStyleAttribute = (value: string) =>
   value.replace(
-    /&(?:#(?:x([\da-f]+)|(\d+));?|([a-z][\da-z]*);|(quot)(?![\w=]))/gi,
+    /&(?:#(?:x([\da-f]+)|(\d+));?|([a-z][\da-z]*);|(quot)(?![A-Za-z0-9=]))/gi,
     (reference: string, hex?: string, decimal?: string, named?: string, bareQuote?: string) => {
       if (hex !== undefined || decimal !== undefined) {
         const point = hex !== undefined ? Number.parseInt(hex, 16) : Number(decimal);

@@ -13,6 +13,7 @@ import {
   type PullRequestWatchUntil,
   type OrchestrationV2ThreadShell,
   type ThreadId,
+  type ThreadPullRequestKey,
   type ThreadPullRequestLink,
 } from "@hobotnica/contracts";
 // @effect-diagnostics nodeBuiltinImport:off - fingerprints bind opaque cursors to the exact diff slice.
@@ -21,6 +22,7 @@ import { parseDiffFilePaths } from "@hobotnica/source-control-core/server/diffFi
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -87,6 +89,7 @@ const DiffCursor = Schema.Struct({
   sliceFingerprint: Schema.NullOr(Schema.String),
   headSha: Schema.NullOr(Schema.String),
   baseBranch: Schema.String,
+  baseSha: Schema.NullOr(Schema.String),
   diffPath: Schema.NullOr(Schema.String),
 });
 const fingerprintDiff = (
@@ -450,7 +453,8 @@ const make = Effect.gen(function* () {
         detail: `PR #${ref.number} is not in a stack this host can merge. Merge it without stack.`,
       });
     const expectedStackHeads: Array<{ readonly number: number; readonly headSha: string }> = [];
-    for (const layer of stack.layers.slice(0, end + 1)) {
+    const layers = stack.layers.slice(0, end + 1);
+    for (const layer of layers) {
       if (layer.state === "merged") continue;
       const headSha =
         layer.number !== ref.number
@@ -465,7 +469,11 @@ const make = Effect.gen(function* () {
         });
       expectedStackHeads.push({ number: layer.number, headSha });
     }
-    return { stackNumber: stack.number, expectedStackHeads };
+    return {
+      stackNumber: stack.number,
+      expectedStackHeads,
+      openNumbers: layers.filter(({ state }) => state === "open").map(({ number }) => number),
+    };
   });
 
   /** A login or org/team, matched to the host's own reviewer id. */
@@ -572,26 +580,37 @@ const make = Effect.gen(function* () {
     return { thread, project, target, ref };
   });
 
-  const mutateWatch = Effect.fn("PullRequestsToolkit.mutateWatch")(function* <A, E, R>(
+  const mutateWatches = Effect.fn("PullRequestsToolkit.mutateWatches")(function* <A, E, R>(
     thread: OrchestrationV2ThreadShell,
-    target: ResolvedTarget,
+    targets: ReadonlyArray<ThreadPullRequestKey>,
     action: Effect.Effect<A, E, R>,
-    ended: (value: A) => boolean,
+    ended: (target: ThreadPullRequestKey, exit: Exit.Exit<A, E>) => Effect.Effect<boolean>,
   ) {
     const live = yield* engine.getThreadShell(thread.id).pipe(Effect.mapError(forgeFailure));
-    const watch =
+    const watched =
       live === null
-        ? undefined
-        : threadPullRequestsOf(live).find((link) => threadPullRequestKeysEqual(link, target))
-            ?.watch;
-    if (watch === undefined) return yield* action;
+        ? []
+        : threadPullRequestsOf(live).flatMap((link) =>
+            link.watch !== undefined &&
+            targets.some((target) => threadPullRequestKeysEqual(link, target))
+              ? [{ target: link, watch: link.watch }]
+              : [],
+          );
+    if (watched.length === 0) return yield* action;
     return yield* Effect.acquireUseRelease(
-      Effect.sync(() => beginAgentPullRequestEnd(pullRequests, thread.id, target, watch)),
+      Effect.sync(() =>
+        watched.map(({ target, watch }) =>
+          beginAgentPullRequestEnd(pullRequests, thread.id, target, watch),
+        ),
+      ),
       () =>
         action.pipe(
-          Effect.tap((value) =>
-            ended(value)
-              ? Effect.gen(function* () {
+          Effect.onExit((exit) =>
+            Effect.forEach(
+              watched,
+              ({ target, watch }) =>
+                Effect.gen(function* () {
+                  if (!(yield* ended(target, exit))) return;
                   yield* engine.dispatch({
                     type: "thread.pull-request-watch.sync",
                     commandId: yield* commandId("mcp-pr-ended", thread.id),
@@ -607,11 +626,12 @@ const make = Effect.gen(function* () {
                   Effect.catch((error) =>
                     Effect.logWarning("Could not end the pull request watch.", error),
                   ),
-                )
-              : Effect.void,
+                ),
+              { discard: true },
+            ),
           ),
         ),
-      (release) => Effect.sync(release),
+      (releases) => Effect.sync(() => releases.forEach((release) => release())),
     );
   });
 
@@ -700,6 +720,7 @@ const make = Effect.gen(function* () {
         })
       : [];
     const headSha = detail.headSha ?? null;
+    const baseSha = detail.baseSha ?? null;
     let pageDiff: ReadPullRequestResult["diff"];
     let files: ReadPullRequestResult["files"];
     if (Option.isSome(diff)) {
@@ -725,6 +746,7 @@ const make = Effect.gen(function* () {
         diffCursor !== undefined &&
         (diffCursor.headSha !== headSha ||
           diffCursor.baseBranch !== detail.baseBranch ||
+          diffCursor.baseSha !== baseSha ||
           diffCursor.diffPath !== path ||
           offset > bytes.length ||
           (offset < bytes.length && (bytes[offset]! & 0xc0) === 0x80) ||
@@ -743,6 +765,7 @@ const make = Effect.gen(function* () {
         targetKey,
         headSha,
         baseBranch: detail.baseBranch,
+        baseSha,
         diffPath: path,
         includeDiff: wants("diff"),
         includeFiles: wants("files"),
@@ -1378,11 +1401,11 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.mapError(forgeFailure));
           yield* input.state === "closed"
-            ? mutateWatch(
-                thread,
-                target,
-                change,
-                (reply) => reply === undefined || reply.state === "closed",
+            ? mutateWatches(thread, [target], change, (_, exit) =>
+                Effect.succeed(
+                  Exit.isSuccess(exit) &&
+                    (exit.value === undefined || exit.value.state === "closed"),
+                ),
               )
             : change;
         }
@@ -1477,7 +1500,7 @@ const make = Effect.gen(function* () {
         const stack =
           input.stack === true && expectedHeadSha !== undefined
             ? yield* stackMergeScope(ref, { expectedHeadSha })
-            : {};
+            : undefined;
         const authority = yield* verificationAuthority;
         const mutation = pullRequests
           .runAction(
@@ -1493,17 +1516,41 @@ const make = Effect.gen(function* () {
                     : "merge",
               ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
               ...(input.method === undefined ? {} : { mergeMethod: input.method }),
-              ...stack,
+              ...(stack === undefined
+                ? {}
+                : {
+                    stackNumber: stack.stackNumber,
+                    expectedStackHeads: stack.expectedStackHeads,
+                  }),
             },
             authority,
           )
           .pipe(Effect.mapError(gateOrForgeFailure));
+        const mergesStack = stack !== undefined && input.auto !== true;
         const reply = yield* input.disableAutoMerge === true
           ? mutation
-          : mutateWatch(thread, target, mutation, (value) => value?.state === "merged");
+          : mutateWatches(
+              thread,
+              mergesStack ? stack.openNumbers.map((number) => ({ ...target, number })) : [target],
+              mutation,
+              (watched, exit) =>
+                mergesStack
+                  ? pullRequests
+                      .summary(
+                        { ...ref, number: watched.number, allowStale: false },
+                        { bypassCache: true },
+                      )
+                      .pipe(
+                        Effect.match({
+                          onFailure: () => false,
+                          onSuccess: ({ state }) => state === "merged",
+                        }),
+                      )
+                  : Effect.succeed(Exit.isSuccess(exit) && exit.value?.state === "merged"),
+            );
         if (reply?.state === "merged") return { ...identityOf(target), state: reply.state };
         const after = yield* pullRequests
-          .summary({ ...ref, allowStale: false })
+          .summary({ ...ref, allowStale: false }, mergesStack ? { bypassCache: true } : undefined)
           .pipe(Effect.mapError(forgeFailure));
         return { ...identityOf(target), state: after.state };
       }),

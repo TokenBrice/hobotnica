@@ -115,9 +115,7 @@ export function capabilityQuotaHeadroom(
       : Math.min(...general.map(({ usedPercent }) => 100 - usedPercent));
   const modelBlocks = models.flatMap((model) => {
     const blocks = currentWindows(model).filter(
-      (window) =>
-        window.usedPercent >= 100 &&
-        (window.modelIds !== undefined || window.providerIds !== undefined),
+      (window) => window.usedPercent >= 100 && !general.includes(window),
     );
     if (blocks.length === 0) return [];
     const blockedUntil = blocks.some(({ resetsAt }) => resetsAt === undefined)

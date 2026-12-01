@@ -204,11 +204,16 @@ function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWa
           ? { status: structured.status, sourceRunId: structured.sourceRunId, valueOmitted: true }
           : structured;
       const boundedLabel = label === undefined ? undefined : truncateUtf8Head(label, 96, "…");
-      const base = {
+      const core = {
         taskId: result.taskId,
+        status: result.status,
+        workspace: workspace === undefined ? undefined : { status: workspace.status },
+      };
+      const base = {
+        taskId: core.taskId,
         childThreadId: result.childThreadId,
         label: boundedLabel,
-        status: result.status,
+        status: core.status,
         structuredResult: structuredHandle,
         workspace:
           workspace?.status === "ready"
@@ -222,8 +227,9 @@ function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWa
         label,
         link: ref === null ? null : formatThreadLink(ref, remoteChild?.title),
       };
-      const line = JSON.stringify(base);
+      const line = JSON.stringify(core);
       return {
+        core,
         base,
         display,
         structured,
@@ -235,12 +241,14 @@ function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWa
     },
   );
   const overflowNotice = (count: number) => `\n...and ${count} more seats`;
-  const baseBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  const coreBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
   const reserve =
-    results.length > 0 && Buffer.byteLength(heading) + baseBytes > MAX_DELEGATED_RESULT_BYTES
-      ? Buffer.byteLength(overflowNotice(results.length))
-      : 0;
-  const boundedHeading = truncateUtf8Head(heading, MAX_DELEGATED_RESULT_BYTES - reserve, "");
+    coreBytes > MAX_DELEGATED_RESULT_BYTES ? Buffer.byteLength(overflowNotice(results.length)) : 0;
+  const boundedHeading = truncateUtf8Head(
+    heading,
+    MAX_DELEGATED_RESULT_BYTES - (reserve === 0 ? coreBytes : reserve),
+    "",
+  );
   let remaining = MAX_DELEGATED_RESULT_BYTES - reserve - Buffer.byteLength(boundedHeading);
   let count = 0;
   for (const entry of entries) {
@@ -249,63 +257,47 @@ function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWa
     remaining -= entry.bytes;
   }
   let summaryTruncated = count < results.length || boundedHeading !== heading;
-  const included = entries.slice(0, count).map(({ base, display, line, ...entry }) => {
-    const json = JSON.stringify(display);
-    const extra = Buffer.byteLength(json) - Buffer.byteLength(line);
+  type Entry = (typeof entries)[number];
+  type Detail = Entry["core"] &
+    Partial<Pick<Entry["display"], "childThreadId" | "link">> & {
+      label?: string | undefined;
+      structuredResult?: Entry["base"]["structuredResult"] | DelegatedStructuredResult;
+      summary?: string;
+    };
+  const included: Array<Entry & { detail: Detail }> = entries
+    .slice(0, count)
+    .map((entry) => ({ ...entry, detail: entry.core }));
+  const fit = (entry: (typeof included)[number], detail: Detail) => {
+    const line = JSON.stringify(detail);
+    const extra = Buffer.byteLength(line) - Buffer.byteLength(entry.line);
     if (extra > remaining) {
       summaryTruncated = true;
-      return { base, line, ...entry };
+      return;
     }
+    entry.detail = detail;
+    entry.line = line;
     remaining -= extra;
-    return { base: display, line: json, ...entry };
-  });
-  const detailEntries = included.map(({ base, structured, summary, workspace, line }) => {
-    let detail: Omit<typeof base, "structuredResult"> & {
-      structuredResult: typeof base.structuredResult | DelegatedStructuredResult;
-      summary?: string;
-    } = base;
-    if (structured.status === "accepted") {
-      const candidate = { ...base, structuredResult: structured };
-      const json = JSON.stringify(candidate);
-      const extra = Buffer.byteLength(json) - Buffer.byteLength(line);
-      if (extra <= remaining) {
-        detail = candidate;
-        line = json;
-        remaining -= extra;
-      } else {
-        summaryTruncated = true;
-      }
+  };
+  for (const field of ["base", "display"] as const) {
+    for (const entry of included) fit(entry, entry[field]);
+  }
+  for (const entry of included) {
+    if (entry.structured.status === "accepted") {
+      fit(entry, { ...entry.detail, structuredResult: entry.structured });
     }
+    const { summary } = entry;
     if (summary != null && summary !== "") {
       const excerpt = summary.slice(0, splitsSurrogatePair(summary, 1500) ? 1499 : 1500);
-      const candidate = { ...detail, summary: excerpt };
-      const json = JSON.stringify(candidate);
-      const extra = Buffer.byteLength(json) - Buffer.byteLength(line);
-      if (extra <= remaining) {
-        detail = candidate;
-        line = json;
-        remaining -= extra;
-      }
-      if (line !== json || excerpt !== summary) {
-        summaryTruncated = true;
-      }
+      summaryTruncated ||= excerpt !== summary;
+      fit(entry, { ...entry.detail, summary: excerpt });
     }
-    return { detail, line, workspace };
-  });
-  const detailLines = detailEntries.map(({ detail, line, workspace }) => {
-    if (workspace === undefined) return line;
-    const full = JSON.stringify({ ...detail, workspace });
-    const extra = Buffer.byteLength(full) - Buffer.byteLength(line);
-    if (extra <= remaining) {
-      remaining -= extra;
-      return full;
-    }
-    summaryTruncated = true;
-    return line;
-  });
+  }
+  for (const entry of included) {
+    if (entry.workspace !== undefined) fit(entry, { ...entry.detail, workspace: entry.workspace });
+  }
   return {
     text:
-      [boundedHeading, ...detailLines].join("\n") +
+      [boundedHeading, ...included.map(({ line }) => line)].join("\n") +
       (count < results.length ? overflowNotice(results.length - count) : ""),
     summaryTruncated,
   };

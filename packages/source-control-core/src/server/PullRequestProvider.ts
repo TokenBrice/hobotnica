@@ -96,6 +96,7 @@ export interface ProviderChangeRequest {
   readonly headBranch: string;
   readonly headRepositoryNameWithOwner?: string | null;
   readonly baseBranch: string;
+  readonly baseSha?: string | undefined;
   readonly state: PullRequestState;
   readonly isDraft: boolean;
   readonly mergeability: PullRequestMergeability;
@@ -120,6 +121,7 @@ export interface ProviderChangeRequestSummary {
   readonly url: string;
   readonly headBranch: string;
   readonly baseBranch: string;
+  readonly baseSha?: string | undefined;
   readonly state: PullRequestState;
   readonly isDraft?: boolean;
   readonly closedAt?: string | null;

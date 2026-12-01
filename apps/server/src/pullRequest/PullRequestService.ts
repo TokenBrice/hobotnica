@@ -1846,6 +1846,7 @@ export const make = Effect.gen(function* () {
     state: changeRequest.state,
     headBranch: changeRequest.headBranch,
     baseBranch: changeRequest.baseBranch,
+    ...(changeRequest.baseSha ? { baseSha: changeRequest.baseSha } : {}),
     // An action reply may not carry these, and null would erase a time a client already holds.
     ...(changeRequest.closedAt === undefined && reply
       ? {}
@@ -1983,6 +1984,7 @@ export const make = Effect.gen(function* () {
               : { headRepositoryNameWithOwner: changeRequest.headRepositoryNameWithOwner }),
             ...(changeRequest.headSha ? { headSha: changeRequest.headSha } : {}),
             baseBranch: changeRequest.baseBranch,
+            ...(changeRequest.baseSha ? { baseSha: changeRequest.baseSha } : {}),
             createdAt: changeRequest.createdAt,
             updatedAt: changeRequest.updatedAt,
             observedAt,
@@ -3500,6 +3502,7 @@ export const make = Effect.gen(function* () {
     ...(detail.rebaseRequired === undefined ? {} : { rebaseRequired: detail.rebaseRequired }),
     headBranch: detail.headBranch,
     baseBranch: detail.baseBranch,
+    ...(detail.baseSha === undefined ? {} : { baseSha: detail.baseSha }),
     closedAt: detail.closedAt,
     mergedAt: detail.mergedAt,
     updatedAt: detail.updatedAt,

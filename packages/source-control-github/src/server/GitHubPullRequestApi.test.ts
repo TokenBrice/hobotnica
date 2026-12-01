@@ -1251,6 +1251,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
           avatarUrl: "https://avatars.githubusercontent.com/u/1",
         },
         baseRefName: "main",
+        ...(number === 7 ? { baseRefOid: "base-7" } : {}),
         headRefName: `feat/${number}`,
         state: "OPEN",
         isDraft: false,
@@ -1324,6 +1325,9 @@ layer("GitHubPullRequestApi.layer", (it) => {
         },
       );
       assert.strictEqual(eight?.headBranch, "feat/8");
+      expect(seven?.baseSha).toBe("base-7");
+      expect(eight?.baseSha).toBeUndefined();
+      expect(queryAt(0)).toContain("baseRefOid");
       expect(mockedExecute).toHaveBeenCalledOnce();
       expect(queryAt(0)).toContain(
         "_0_repository:repository(owner:$_0_owner name:$_0_name){pullRequest(number:$_0_number)",
@@ -4215,6 +4219,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
             encodeJson(
               coreResponse({
                 baseRef: null,
+                baseRefOid: "base-7",
                 reviewRequests: {
                   nodes: [
                     { requestedReviewer: { __typename: "User", login: "reviewer", name: null } },
@@ -4285,6 +4290,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
       });
       expect(mockedExecute).toHaveBeenCalledOnce();
       expect(detail.comparison).toBeNull();
+      expect(detail.baseSha).toBe("base-7");
       expect(detail.reviewRequestLogins).toEqual(["reviewer"]);
       expect(detail.hasTeamReviewRequest).toBe(true);
       expect(detail.reviewRequestTeams).toEqual([

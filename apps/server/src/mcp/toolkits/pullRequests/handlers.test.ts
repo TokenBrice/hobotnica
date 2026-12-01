@@ -891,14 +891,15 @@ describe("source control tools", () => {
     }),
   );
 
-  it.effect("reconstructs host diff pages and rejects a retarget at the page boundary", () =>
+  it.effect("pages diffs and rejects a changed base commit or branch", () =>
     Effect.gen(function* () {
       let baseBranch = "main";
+      let baseSha = "base-before";
       const patches = ["first page", "second page", "third page"];
       const harness = yield* makeHarness({
         thread: branchThread,
         pullRequests: {
-          detail: () => Effect.sync(() => ({ ...detail, baseBranch })),
+          detail: () => Effect.sync(() => ({ ...detail, baseBranch, baseSha })),
           diff: ({ cursor }) => {
             const page = Number(cursor ?? 0);
             return Effect.succeed({
@@ -919,6 +920,12 @@ describe("source control tools", () => {
         cursor = diff!.diffCursor;
       }
       expect(rebuilt).toBe(patches.join(""));
+      baseSha = "base-after";
+      const moved = yield* harness
+        .call("pull_request_read", { diffCursor: first.diffCursor! })
+        .pipe(Effect.flip);
+      expect(moved._tag).toBe("PullRequestCursorInvalidError");
+      baseSha = "base-before";
       baseBranch = "release";
       const error = yield* harness
         .call("pull_request_read", { diffCursor: first.diffCursor! })
@@ -1078,6 +1085,101 @@ describe("source control tools", () => {
             },
           ]);
         }
+      }),
+  );
+
+  it.effect.each(["complete", "partial"] as const)(
+    "suppresses every watched stack layer and clears confirmed merges after a %s merge",
+    (outcome) =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        const watch = {
+          startedAt: "2026-10-21T00:00:00Z",
+          headSha: "abc123",
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          conflicting: false,
+          remarksThrough: "2026-10-21T00:00:00Z",
+          remarkIds: [],
+          wakes: 0,
+        } as const;
+        const watched = [41, 42].map((number) =>
+          makeLink(number, { watch: { ...watch, generation: `watch-${number}` } }),
+        );
+        const thread = { ...branchThread, pullRequests: watched };
+        const merged = (number: number) => number === 41 || outcome === "complete";
+        const harness = yield* makeHarness({
+          thread,
+          pullRequests: {
+            stack: () =>
+              Effect.succeed({
+                id: "stack-1",
+                number: 7,
+                url: "https://github.com/t3tools/t3code/stacks/7",
+                base: "main",
+                layers: [41, 42].map((number) => ({
+                  number,
+                  state: "open",
+                  headBranch: `layer-${number}`,
+                  headSha: "abc123",
+                })),
+              }),
+            runAction: () =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(finish);
+                if (outcome === "partial")
+                  return yield* new PullRequestOperationError({
+                    operation: "merge",
+                    detail: "Upper layer rejected",
+                  });
+              }),
+            detail: ({ number }) => Effect.succeed({ ...detail, number, state: "merged" }),
+            summary: ({ number }, options) => {
+              expect(options?.bypassCache).toBe(true);
+              return Effect.succeed({ state: merged(number) ? "merged" : "open" } as never);
+            },
+            activity: () => Effect.succeed(activity),
+            watchFingerprint: () => Effect.succeed(null),
+          },
+        });
+        const reactor = yield* PullRequestWatchReactor.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              harness.layerDependencies,
+              Layer.mock(EventSinkV2)({}),
+              Layer.mock(ProjectionStoreV2)({
+                getThreadsWithPullRequests: () => Effect.succeed([v2PullRequestThread(thread)]),
+              }),
+            ),
+          ),
+        );
+        const mutation = yield* harness
+          .call("pull_request_merge", {
+            url: branchThread.branchPullRequest.url,
+            expectedHeadSha: "abc123",
+            stack: true,
+          })
+          .pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* reactor.sweep;
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
+        yield* Deferred.succeed(finish, undefined);
+        expect((yield* Fiber.join(mutation))._tag).toBe(
+          outcome === "complete" ? "Success" : "Failure",
+        );
+        const commands = yield* Ref.get(harness.commands);
+        expect(commands).toMatchObject(
+          [41, 42].filter(merged).map((number) => ({
+            type: "thread.pull-request-watch.sync",
+            number,
+            generation: `watch-${number}`,
+            watch: null,
+          })),
+        );
+        for (const command of commands) expect(command).not.toHaveProperty("wake");
       }),
   );
 

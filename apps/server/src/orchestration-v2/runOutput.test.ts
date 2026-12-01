@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import { MessageId, NodeId, ProviderInstanceId, RunId, ThreadId } from "@hobotnica/contracts";
+import { derive } from "@hobotnica/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -12,6 +13,7 @@ import {
   outputRequestProblem,
   rejectionText,
 } from "./runOutput.ts";
+import { waveSeatCommandId } from "./WaveCoordinator.ts";
 
 const open = { type: "object", properties: { verdict: { type: "string" } }, required: ["verdict"] };
 const closed = { ...open, additionalProperties: false };
@@ -112,6 +114,48 @@ it("reserves every worktree seat in the first wake before spending bytes on diff
     ]),
   );
   assert.isTrue(lines.some(({ workspace }) => workspace.diffStat?.length === 1024));
+});
+
+it("keeps twenty completed worktree seats with long wave IDs and accepted results", () => {
+  const clientRequestId = "w".repeat(80);
+  const parent = "mcp:6e4ba634-2034-4c16-9474-ea88797a8822";
+  const waveId = `wave:command:mcp:wave:${encodeURIComponent(parent)}:${clientRequestId}`;
+  const seats = Array.from({ length: 20 }, (_, index) => {
+    const commandId = waveSeatCommandId(waveId, index);
+    const childThreadId = derive.delegatedTaskThread({ commandId });
+    return {
+      taskId: derive.delegatedTaskNode({ commandId }),
+      childThreadId,
+      label: `Seat ${index} ${"x".repeat(100)}`,
+      status: "completed",
+      structuredResult: {
+        status: "accepted" as const,
+        sourceRunId: derive.run({ threadId: childThreadId, ordinal: 1 }),
+        value: { summary: "Implemented the change.".repeat(100) },
+      },
+      workspace: {
+        status: "ready" as const,
+        branch: `hbt/child/seat-${index}-${clientRequestId}`,
+        worktreePath: `/worktrees/seat-${index}`,
+        baseCommitSha: "a".repeat(40),
+        headCommitSha: "b".repeat(40),
+        commitCount: 1,
+        dirtyFileCount: 0,
+        diffStat: "x".repeat(1024),
+      },
+    };
+  });
+  const { text, summaryTruncated } = delegatedWakeDetail(`Wave ${waveId} settled.`, seats);
+  assert.isAtMost(Buffer.byteLength(text), 16_000);
+  assert.isTrue(summaryTruncated);
+  assert.notInclude(text, "more seats");
+  assert.deepEqual(
+    text
+      .split("\n")
+      .slice(1)
+      .map((line) => JSON.parse(line).taskId),
+    seats.map(({ taskId }) => taskId),
+  );
 });
 
 it("reports overflow when the task handles alone exceed the wake budget", () => {

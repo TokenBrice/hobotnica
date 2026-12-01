@@ -64,6 +64,7 @@ query PullRequestCore(
   $required: Boolean!
   $requestedReviewers: Int!
   $mergeQueue: Boolean!
+  $baseOid: Boolean! = true
 ) {
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed
@@ -100,6 +101,7 @@ query PullRequestCore(
       closedAt
       headRefName
       baseRefName
+      baseRefOid @include(if: $baseOid)
       headRefOid
       isCrossRepository
       maintainerCanModify

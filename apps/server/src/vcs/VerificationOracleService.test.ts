@@ -44,6 +44,7 @@ import * as CheckpointOperations from "../orchestration-v2/CheckpointOperations.
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
+import * as RunFinalization from "../orchestration-v2/RunFinalizationService.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as TurnCheckpointService from "../orchestration-v2/TurnCheckpointService.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -78,6 +79,7 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
   readonly gates: ReadonlyArray<ApprovedVerifyGate>;
   readonly idle?: boolean;
   readonly linked?: boolean;
+  readonly delegated?: boolean;
   readonly objectFormat?: "sha256";
   readonly onCommandOutput?: (chunk: Uint8Array) => void;
   readonly beforeCommand?: Effect.Effect<void>;
@@ -177,6 +179,7 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
   const projections = yield* ProjectionStore.ProjectionStoreV2.pipe(Effect.provide(context));
   const settings = yield* Settings.ServerSettingsService.pipe(Effect.provide(context));
   const service = yield* Oracle.VerificationOracleService.pipe(Effect.provide(context));
+  const parent = ThreadId.make("verify-parent");
   const appThread = {
     id: threadId,
     projectId: testProject,
@@ -187,11 +190,13 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
     modelSelection,
     runtimeMode: "full-access",
     interactionMode: "default",
-    branch: null,
+    branch: options.delegated ? "verified" : null,
     worktreePath: root,
     activeProviderThreadId: null,
     forkedFrom: null,
-    lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+    lineage: options.delegated
+      ? { rootThreadId: parent, parentThreadId: parent, relationshipToParent: "subagent" }
+      : { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
     createdAt: started,
     updatedAt: started,
     archivedAt: null,
@@ -235,6 +240,15 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
                 startedAt: started,
                 completedAt: null,
                 contextHandoffId: null,
+                ...(options.delegated
+                  ? {
+                      workspacePreparation: {
+                        type: "worktree" as const,
+                        baseRef: "HEAD",
+                        baseCommitSha: (yield* gitAt(root, "rev-parse", "HEAD")).stdout.trim(),
+                      },
+                    }
+                  : {}),
               },
             } as const,
           ]),
@@ -331,6 +345,16 @@ const setup = Effect.fn("VerificationOracleServiceTest.setup")(function* (option
               Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
               Layer.mock(TurnCheckpointService.TurnCheckpointService)({}),
             ),
+          ),
+        ),
+      ),
+    ),
+    finalizer: RunFinalization.RunFinalizationService.pipe(
+      Effect.provide(
+        RunFinalization.layer.pipe(
+          Layer.provide(Layer.succeedContext(context)),
+          Layer.provide(
+            GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer), Layer.provide(config)),
           ),
         ),
       ),
@@ -801,11 +825,10 @@ it.live.skipIf(!posix)("exports an isolated SHA-256 repository in its source obj
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.live.skipIf(!posix)("requires the latest approved receipt for the exact commit", () =>
+it.effect.skipIf(!posix)("requires the latest approved receipt for the exact commit", () =>
   Effect.gen(function* () {
-    const { fs, path, root, home, run, service, setGates, projections, gitAt } = yield* setup({
-      gates: [],
-    });
+    const { fs, path, root, home, run, service, setGates, projections, gitAt, finalizer } =
+      yield* setup({ gates: [], linked: true, delegated: true });
     const failFlag = path.join(home, "fail");
     const gate = approve({
       name: "test",
@@ -825,7 +848,19 @@ it.live.skipIf(!posix)("requires the latest approved receipt for the exact commi
     assert.equal((yield* Effect.flip(requireMerge))._tag, "VerifyGateRequiredError");
     yield* fs.writeFileString(path.join(root, "tracked"), "before\n");
     yield* fs.writeFileString(failFlag, "");
-    assert.isFalse((yield* run(gate.name)).verifiedGreen);
+    const failed = yield* run(gate.name);
+    assert.isFalse(failed.verifiedGreen);
+    assert.equal(failed.headSha, green.headSha);
+    assert.equal(failed.treeOid, green.treeOid);
+    assert.isFalse(yield* service.matchesFinalWorkspace(threadId, root, head));
+    yield* (yield* finalizer).finalize({
+      threadId,
+      runId,
+      scopeId: CheckpointScopeId.make("verify"),
+    });
+    const artifact = (yield* projections.getRun(threadId, runId))?.workspace;
+    assert.include(artifact, { status: "ready", dirtyFileCount: 0, headCommitSha: head });
+    assert.notProperty(artifact, "verifyGateStatus");
     const refusal = yield* Effect.flip(requireMerge);
     assert.equal(refusal._tag, "VerifyGateRequiredError");
     if (refusal._tag === "VerifyGateRequiredError")
@@ -1042,6 +1077,32 @@ end`;
     assert.include(paged, '"password":"[REDACTED]"');
     assert.notInclude(paged, marker);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!posix)(
+  "drops a standalone JWT clipped mid-payload from the log and receipt",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, root, run, projections } = yield* setup({
+        gates: [approve({ name: "test", command: "cat tracked; false" })],
+      });
+      const header = "eyJhbGciOiJIUzI1NiJ9";
+      const payload = "eyJzdWIiOiJmaXh0dXJlIn0";
+      const jwt = `${header}.${payload}.Zml4dHVyZS1zaWduYXR1cmU`;
+      const prefix = "x".repeat(512 * 1024 - header.length - 12);
+      yield* fs.writeFileString(path.join(root, "tracked"), `${prefix}\n${jwt}\n`);
+      const result = yield* run("test");
+      const log = yield* projections.readVerificationLog(result.receipt);
+      const item = yield* projections.getTurnItem(result.receipt);
+      if (log === null || item?.type !== "dynamic_tool")
+        return assert.fail("missing log or receipt");
+      assert.isTrue(log.truncated);
+      assert.equal(log.output.length, prefix.length);
+      assert.isFalse(log.output.includes(header));
+      assert.isFalse(log.output.includes(payload.slice(0, 10)));
+      assert.notInclude(item.verifyGate?.tailOutput, header);
+      assert.notInclude(item.verifyGate?.tailOutput, payload.slice(0, 10));
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect.skipIf(!posix)("pages scrubbed UTF-8 logs by receipt across reruns and restart", () =>

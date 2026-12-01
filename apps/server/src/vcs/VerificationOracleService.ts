@@ -920,7 +920,10 @@ const make = Effect.gen(function* () {
               redactProviderFailureText(
                 verifiedGreen ? output : output.replaceAll(config.baseDir, "[server home]"),
               );
-            const cleanLog = Buffer.from(scrub(utf8Prefix(logBytes.subarray(0, logSize), logSize)));
+            const captured = utf8Prefix(logBytes.subarray(0, logSize), logSize);
+            const cleanLog = Buffer.from(
+              scrub(logTruncated ? captured.replace(/(?<!\S)\S+(?![\s\S])/u, "") : captured),
+            );
             if (!verifiedGreen && logSize > 0) {
               yield* projection
                 .writeVerificationLog({
@@ -1215,16 +1218,18 @@ const make = Effect.gen(function* () {
 
   const matchesFinalWorkspace = Effect.fn("VerificationOracleService.matchesFinalWorkspace")(
     function* (threadId: ThreadId, cwd: string, headSha: string) {
-      const receipt = yield* projection.getLatestRestorableVerification(threadId);
-      if (receipt?.result.headSha !== headSha || receipt.result.treeOid === null) return false;
-      const root = yield* fs.realPath(cwd);
-      const snapshot = yield* readSnapshot(root);
+      const restorable = yield* projection.getLatestRestorableVerification(threadId);
+      if (restorable?.result.headSha !== headSha) return false;
+      const thread = yield* readThread(threadId);
+      const approvals = yield* approvalsFor(thread.projectId);
+      const final = yield* evaluate(thread, approvals, yield* fs.realPath(cwd), undefined);
       return (
-        sameSnapshot(snapshot, {
-          commitOid: headSha,
-          treeOid: receipt.result.treeOid,
-          submoduleOids: receipt.result.submoduleOids,
-        }) && (yield* git.matchesCommit(root, snapshot))
+        final.headSha === headSha &&
+        final.matchesCommit &&
+        final.gates.some(
+          ({ status, receipt }) => status === "green" && receipt?.itemId === restorable.resultId,
+        ) &&
+        final.gates.every(({ status }) => status === "green" || status === "unrun")
       );
     },
     Effect.orElseSucceed(() => false),

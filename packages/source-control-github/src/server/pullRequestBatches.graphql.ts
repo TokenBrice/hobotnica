@@ -129,6 +129,8 @@ export const PullRequestSummaryRepositoryPullRequestPullRequest = Schema.Struct(
   headRefName: Schema.String,
   /** Identifies the name of the base Ref associated with the pull request, even if the ref has been deleted. */
   baseRefName: Schema.String,
+  /** Identifies the oid of the base ref associated with the pull request, even if the ref has been deleted. */
+  baseRefOid: Schema.optionalKey(Shared.GitObjectID),
   /** The actor who authored the comment. */
   author: Schema.NullOr(Schema.Union([
     User,
@@ -159,10 +161,11 @@ export const PullRequestSummary = GraphQL.query("PullRequestSummary", {
       { name: "owner", body: "String!" },
       { name: "name", body: "String!" },
       { name: "number", body: "Int!" },
-      { name: "stacks", body: "Boolean!" }
+      { name: "stacks", body: "Boolean!" },
+      { name: "baseOid", body: "Boolean!=true" }
     ],
     selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName baseRefName author{__typename login avatarUrl...on User{name}}latestReviews(first:20){nodes{state isMinimized author{__typename login}}}commits(last:1){nodes{commit{statusCheckRollup{state}}}}stack@include(if:$", "stacks", "){number size baseRefName}stackEntry@include(if:$", "stacks", "){position}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName baseRefName baseRefOid@include(if:$", "baseOid", ")author{__typename login avatarUrl...on User{name}}latestReviews(first:20){nodes{state isMinimized author{__typename login}}}commits(last:1){nodes{commit{statusCheckRollup{state}}}}stack@include(if:$", "stacks", "){number size baseRefName}stackEntry@include(if:$", "stacks", "){position}}}"] }
     ],
     fragments: []
   },
@@ -170,7 +173,9 @@ export const PullRequestSummary = GraphQL.query("PullRequestSummary", {
     owner: Schema.String,
     name: Schema.String,
     number: Shared.Int,
-    stacks: Schema.Boolean
+    stacks: Schema.Boolean,
+    /** @default true */
+    baseOid: Schema.optional(Schema.Boolean)
   },
   result: Schema.Struct({
     /** Lookup a given repository by the owner and repository name. */

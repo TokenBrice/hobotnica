@@ -2463,7 +2463,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
-  it.effect("reports only active provider-wide quota blocks in the capabilities response", () =>
+  it.effect("reports provider and OpenCode Go quota blocks in capabilities", () =>
     Effect.gen(function* () {
       const checkedAt = "2026-09-13T00:00:00.000Z";
       const resetsAt = "2026-09-13T01:00:00.000Z";
@@ -2483,12 +2483,16 @@ describe("OrchestratorMcpService provider resolution", () => {
         failed: { ...timed, lastProbeFailed: true },
         model: { checkedAt, windows: [{ ...window, modelIds: ["codex-only"], resetsAt }] },
         upstream: { checkedAt, windows: [{ ...window, providerIds: ["upstream"] }] },
+        opencode: {
+          checkedAt,
+          windows: [{ ...window, id: "go_weekly", kind: "weekly", resetsAt }],
+        },
       } satisfies Record<string, ServerProvider["usageLimits"]>;
       const providers = Object.entries(limits).map(([id, usageLimits]) => ({
         ...providerSnapshot({
           instanceId: ProviderInstanceId.make(id),
-          driver: ProviderDriverKind.make("codex"),
-          model: "gpt-5.4",
+          driver: ProviderDriverKind.make(id === "opencode" ? "opencode" : "codex"),
+          model: id === "opencode" ? "opencode-go/big-pickle" : "gpt-5.4",
         }),
         ...(usageLimits === undefined ? {} : { usageLimits }),
       }));
@@ -2498,8 +2502,17 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: () => Effect.succeed(parentProjection([])),
         }),
-        ServerSettings.layerTest(),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
+        ServerSettings.layerTest({
+          providerInstances: {
+            [ProviderInstanceId.make("opencode")]: {
+              driver: ProviderDriverKind.make("opencode"),
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed(providers),
+        }),
         adapterRegistryLayer(providers.map(({ instanceId }) => instanceId)),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
@@ -2517,6 +2530,11 @@ describe("OrchestratorMcpService provider resolution", () => {
           ["zero", null],
           ["resetless", null],
         ]);
+        assert.deepEqual(
+          encoded.providers.find(({ providerInstanceId }) => providerInstanceId === "opencode")
+            ?.modelBlocks,
+          [{ model: "opencode-go/big-pickle", blockedUntil: resetsAt }],
+        );
         const withoutQuota = {
           ...encoded,
           providers: encoded.providers.map(

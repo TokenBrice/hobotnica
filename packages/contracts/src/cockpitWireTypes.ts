@@ -563,6 +563,7 @@ export interface WirePullRequestSummary {
   readonly isDraft?: boolean;
   readonly headBranch: string;
   readonly baseBranch: string;
+  readonly baseSha?: string;
   readonly closedAt?: string | null;
   readonly mergedAt?: string | null;
   readonly updatedAt: WireIsoDateTime;

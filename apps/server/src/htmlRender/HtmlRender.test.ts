@@ -174,6 +174,7 @@ describe("HtmlRender", () => {
         const error = yield* htmlRender.prepare(page).pipe(Effect.flip);
         expect(error).toBeInstanceOf(HtmlRender.HtmlRenderViewportHeightError);
       }
+      yield* htmlRender.prepare('<div style="--label:&quot_ 100vh&quot;"></div>');
       for (const quote of ["&quot;", "&#34;", "&#x22;", "&apos;", "&#39;", "&#x27;"]) {
         yield* htmlRender.prepare(`<div style="--label: ${quote}100vh${quote}"></div>`);
       }

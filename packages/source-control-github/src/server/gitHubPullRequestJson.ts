@@ -380,6 +380,7 @@ export interface GitHubPullRequestDetail extends GitHubPullRequestListItem {
   readonly headRepositoryOwner: string | null;
   readonly headRepositoryNameWithOwner?: string | null;
   readonly headSha?: string | null;
+  readonly baseSha?: string;
   readonly body: string;
   readonly changedFiles: number;
   readonly mergedAt: string | null;
@@ -823,6 +824,7 @@ interface DetailFields extends ListItemFields {
   readonly isCrossRepository?: boolean | undefined;
   readonly headRepositoryOwner?: { readonly login: string } | null | undefined;
   readonly headRefOid?: string | null | undefined;
+  readonly baseRefOid?: string | undefined;
   readonly body?: string | undefined;
   readonly changedFiles?: number | undefined;
   readonly closedAt?: string | null | undefined;
@@ -834,6 +836,7 @@ interface DetailFields extends ListItemFields {
 
 function toDetail(raw: DetailFields): GitHubPullRequestDetail {
   const autoMergeMethod = toMergeMethod(raw.autoMergeRequest?.mergeMethod);
+  const baseSha = trimmed(raw.baseRefOid);
   return {
     ...toListItem(raw),
     ...(typeof raw.isCrossRepository === "boolean"
@@ -841,6 +844,7 @@ function toDetail(raw: DetailFields): GitHubPullRequestDetail {
       : {}),
     headRepositoryOwner: trimmed(raw.headRepositoryOwner?.login),
     headSha: trimmed(raw.headRefOid),
+    ...(baseSha === null ? {} : { baseSha }),
     body: raw.body ?? "",
     changedFiles: raw.changedFiles ?? 0,
     mergedAt: trimmed(raw.mergedAt),
@@ -991,6 +995,7 @@ export interface GitHubPullRequestSummary {
   readonly url: string;
   readonly headBranch: string;
   readonly baseBranch: string;
+  readonly baseSha?: string;
   readonly state: PullRequestState;
   readonly isDraft: boolean;
   readonly closedAt: string | null;
@@ -1008,12 +1013,14 @@ export interface GitHubPullRequestSummary {
 }
 
 export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullRequestSummary {
+  const baseSha = trimmed(pr.baseRefOid);
   return {
     number: pr.number,
     title: pr.title,
     url: pr.url,
     headBranch: pr.headRefName,
     baseBranch: pr.baseRefName,
+    ...(baseSha === null ? {} : { baseSha }),
     state: toState(pr),
     isDraft: pr.isDraft,
     closedAt: trimmed(pr.closedAt),

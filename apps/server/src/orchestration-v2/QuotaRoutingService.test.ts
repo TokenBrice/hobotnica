@@ -124,6 +124,23 @@ it("reports only configured pool IDs and numeric headroom from quota telemetry",
   );
 });
 
+it("reports an exhausted OpenCode Go window only for Go models", () => {
+  const model = "opencode-go/big-pickle";
+  const openCode = provider(ProviderInstanceId.make("opencode"), 0, {
+    driver: ProviderDriverKind.make("opencode"),
+    usageLimits: {
+      checkedAt: start,
+      windows: [
+        { id: "go_weekly", kind: "weekly", label: "Go", usedPercent: 100, resetsAt: reset },
+      ],
+    },
+  });
+  assert.deepEqual(
+    capabilityQuotaHeadroom(openCode, [model, "other/big-pickle"], settings, Date.parse(start)),
+    { modelBlocks: [{ model, blockedUntil: reset }] },
+  );
+});
+
 it("reports a Cursor-wide block only when neither split allowance has headroom", () => {
   const blocked = (apiUsed: number) =>
     providerQuotaBlockedUntil(
