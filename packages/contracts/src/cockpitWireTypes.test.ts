@@ -999,6 +999,17 @@ describe("cockpitWireTypes.ts zero-Effect and golden fixture parity", () => {
         turnItemId: "i1",
         answer: { type: "reference", reference: { provider: "op", reference: "op://vault/item" } },
       },
+      {
+        threadId: "t1",
+        turnItemId: "i1",
+        answer: {
+          type: "reference",
+          references: {
+            email: { provider: "op", reference: "op://vault/item/email" },
+            token: { provider: "op", reference: "op://vault/item/token" },
+          },
+        },
+      },
     ];
     for (const answer of secretAnswers) {
       expect(decodeSecretRequestAnswerInput(answer as unknown as Schema.Json)).toEqual(answer);

@@ -681,6 +681,7 @@ const layerMakeServer = Layer.unwrap(
     const config = { ...initialConfig, staticDir };
     // Before anything opens the database: one server per Hobotnica home.
     const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
+    yield* ServerSecretStore.recoverRequestTemps(config.secretsDir);
     const controlSocketPath = yield* prepareControlSocketPath(config.stateDir);
     const activation = yield* Deferred.make<void>();
     const awaitActivation = Deferred.await(activation);

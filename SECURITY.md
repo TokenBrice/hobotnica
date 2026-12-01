@@ -152,6 +152,15 @@ replays across restarts. The proxy discards any incoming invocation header. A wo
 string or finite numeric request ID. Claims are removed after the run settles and its event consumer
 detaches.
 
+## Secret requests
+
+Literal answers and provider reference paths stay out of orchestration events, diagnostic
+errors, traces, logs, and MCP captures. The server resolves every provider reference before
+storing any answer. Multi-field writes use distinct HMAC handles bound to a durable answer
+generation, thread, and project. Only a committed generation can be returned, and replay
+requires every field handle to remain live. Thread settlement rechecks its generation under
+the same lock used for answer storage, consumption, and expiry before revoking handles and files.
+
 ## Delegated wave controls
 
 An agent can stop its own wave only after the server checks the caller's runtime and interaction

@@ -178,7 +178,7 @@ import {
   isBufferedProviderNotification,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
-import { EventSinkV2 } from "./EventSink.ts";
+import { EventSinkV2, isEventSinkStreamOverflow } from "./EventSink.ts";
 import * as WaveCoordinator from "./WaveCoordinator.ts";
 import { recheckWavePoolSelection, selectWavePoolCandidates } from "./QuotaRoutingService.ts";
 import {
@@ -322,6 +322,11 @@ export class OrchestratorDomainEventStreamError extends Schema.TaggedError<Orche
     return "Failed while streaming orchestration domain events.";
   }
 }
+
+const isOrchestratorDomainEventStreamError = Schema.is(OrchestratorDomainEventStreamError);
+
+export const isStoredEventStreamOverflow = (error: unknown): boolean =>
+  isOrchestratorDomainEventStreamError(error) && isEventSinkStreamOverflow(error.cause);
 
 export class OrchestratorProviderAdapterError extends Schema.TaggedError<OrchestratorProviderAdapterError>()(
   "OrchestratorProviderAdapterError",
@@ -12827,79 +12832,100 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const existing = projection.turnItems.find((item) => item.id === command.turnItemId);
-      // Only a new card needs its run's current root. A steer restarts the run
-      // under a new root, and the card asked before it must still close.
-      if (existing === undefined && run.rootNodeId !== command.nodeId) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Node ${command.nodeId} is not the root of run ${command.runId}.`,
-        });
-      }
       if (existing !== undefined && existing.type !== "secret_request") {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Turn item ${command.turnItemId} is not a secret request.`,
+          cause: "The turn item is not a secret request.",
         });
       }
       if (existing !== undefined && existing.runId !== command.runId) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Secret request ${command.turnItemId} belongs to another run.`,
+          cause: "The secret request belongs to another run.",
         });
       }
-      const nodeId = existing?.nodeId ?? command.nodeId;
-      const delivery = existing === undefined ? command.delivery : existing.delivery;
-      const now = yield* DateTime.now;
-      const unchanged =
-        existing !== undefined &&
-        (existing.secretStatus !== "pending" || command.secretStatus === "pending");
+      if (existing !== undefined && existing.secretStatus !== "pending") return;
       const pending = command.secretStatus === "pending";
-      const turnItem: OrchestrationV2TurnItem = unchanged
-        ? existing
-        : {
-            id: command.turnItemId,
-            threadId: command.threadId,
-            runId: command.runId,
-            nodeId,
-            // An update keeps where the card was asked, even after a restart.
-            ...(existing === undefined
-              ? {
-                  providerThreadId: run.providerThreadId,
-                  providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
-                }
-              : {
-                  providerThreadId: existing.providerThreadId,
-                  providerTurnId: existing.providerTurnId,
-                }),
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal(projection)),
-            status: pending
-              ? "waiting"
-              : command.secretStatus === "saved"
-                ? "completed"
-                : "cancelled",
-            title: command.label,
-            startedAt: existing?.startedAt ?? now,
-            completedAt: pending ? null : now,
-            updatedAt: now,
-            type: "secret_request",
-            label: command.label,
-            reason: command.reason,
-            ...(command.url === undefined ? {} : { url: command.url }),
-            ...(command.placeholder === undefined ? {} : { placeholder: command.placeholder }),
-            ...(delivery === undefined ? {} : { delivery }),
-            ...(command.fields === undefined ? {} : { fields: command.fields }),
-            secretStatus: command.secretStatus,
-          };
-      if (
-        !unchanged &&
-        command.secretStatus === "saved" &&
-        projection.thread.snoozedUntil != null
+      if (command.secretStatus === "cancelled") {
+        if (existing === undefined) return;
+      } else if (
+        run.rootNodeId !== command.nodeId ||
+        (existing !== undefined && existing.nodeId !== command.nodeId)
       ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Node ${command.nodeId} is not the root of run ${command.runId} that owns the secret request.`,
+        });
+      } else if (
+        !isActiveRun(run) ||
+        projection.thread.archivedAt != null ||
+        projection.thread.deletedAt != null ||
+        projection.thread.settledOverride === "settled"
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The run that asked for the secret is no longer active.",
+        });
+      }
+      const generation = existing?.answerGeneration;
+      if (pending && command.answerGeneration === undefined && existing !== undefined) return;
+      if (
+        (pending &&
+          command.answerGeneration !== undefined &&
+          (existing?.fields === undefined || command.answerGeneration !== (generation ?? 0) + 1)) ||
+        (command.secretStatus === "saved" &&
+          (existing === undefined || command.answerGeneration !== generation))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The secret answer generation is no longer current.",
+        });
+      }
+      const answerGeneration = pending ? command.answerGeneration : generation;
+      const nodeId = existing?.nodeId ?? command.nodeId;
+      const { label, reason, url, placeholder, delivery, referenceDelivery, fields } =
+        existing ?? command;
+      const now = yield* DateTime.now;
+      const turnItem: OrchestrationV2TurnItem = {
+        id: command.turnItemId,
+        threadId: command.threadId,
+        runId: command.runId,
+        nodeId,
+        // An update keeps where the card was asked, even after a restart.
+        ...(existing === undefined
+          ? {
+              providerThreadId: run.providerThreadId,
+              providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
+            }
+          : {
+              providerThreadId: existing.providerThreadId,
+              providerTurnId: existing.providerTurnId,
+            }),
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal(projection)),
+        status: pending ? "waiting" : command.secretStatus === "saved" ? "completed" : "cancelled",
+        title: label,
+        startedAt: existing?.startedAt ?? now,
+        completedAt: pending ? null : now,
+        updatedAt: now,
+        type: "secret_request",
+        label,
+        reason,
+        ...(url === undefined ? {} : { url }),
+        ...(placeholder === undefined ? {} : { placeholder }),
+        ...(delivery === undefined ? {} : { delivery }),
+        ...(referenceDelivery === undefined ? {} : { referenceDelivery }),
+        ...(fields === undefined ? {} : { fields }),
+        secretStatus: command.secretStatus,
+        ...(answerGeneration === undefined ? {} : { answerGeneration }),
+      };
+      if (command.secretStatus === "saved" && projection.thread.snoozedUntil != null) {
         yield* emit(
           events,
           command,
@@ -18773,6 +18799,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "subagent.stop" ||
           command.type === "wave.stop" ||
           command.type === "wave.member.launch" ||
+          // A secret card may have already reached a terminal status.
+          command.type === "secret_request.record" ||
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),

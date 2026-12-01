@@ -1,4 +1,6 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 
@@ -600,7 +602,11 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
 });
 
 const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
-  payload: SecretRequestAnswerInput,
+  payload: SecretRequestAnswerInput.pipe(
+    Schema.catchDecoding(() =>
+      Effect.fail(new SchemaIssue.InvalidValue({ message: "Invalid secret request answer." })),
+    ),
+  ),
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
 });
 

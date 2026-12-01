@@ -30,7 +30,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
-import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
+import { LiveStreamBufferError, replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectRunLedger, runLedgerChangedThreads } from "./RunLedger.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
@@ -70,6 +70,12 @@ export class EventSinkStreamError extends Schema.TaggedError<EventSinkStreamErro
       : `Failed to stream orchestration V2 events for thread ${this.threadId}.`;
   }
 }
+
+const isEventSinkStreamError = Schema.is(EventSinkStreamError);
+const isLiveStreamBufferError = Schema.is(LiveStreamBufferError);
+
+export const isEventSinkStreamOverflow = (error: unknown): boolean =>
+  isEventSinkStreamError(error) && isLiveStreamBufferError(error.cause);
 
 export const EventSinkV2Error = Schema.Union([EventSinkWriteError, EventSinkStreamError]);
 export type EventSinkV2Error = typeof EventSinkV2Error.Type;

@@ -28,7 +28,7 @@ import { ModelCapabilities, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
-import { ServerSettings } from "./settings.ts";
+import { SecretProviderKind, ServerSettings } from "./settings.ts";
 
 const DesktopUpdateChannelSchema = Schema.Literals(["latest", "nightly"]);
 
@@ -843,6 +843,8 @@ export const ServerConfig = Schema.Struct({
   secretReferences: Schema.optionalKey(Schema.Boolean),
   /** A secret request card may be answered with a secret provider reference. */
   secretRequestReferences: Schema.optionalKey(Schema.Boolean),
+  secretRequestFieldReferences: Schema.optionalKey(Schema.Boolean),
+  secretProviderKinds: Schema.optionalKey(Schema.Array(SecretProviderKind)),
   scratchWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
   newProjectsRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /**

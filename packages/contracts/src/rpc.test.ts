@@ -111,6 +111,21 @@ describe("WebSocket RPC contracts", () => {
     ).toBe(true);
   });
 
+  it("redacts malformed private answers in RPC decode errors", () => {
+    const rpc = WsRpcGroup.requests.get(WS_METHODS.secretsAnswerRequest);
+    if (rpc === undefined) throw new Error("Secret answer RPC is not registered");
+    const decode = Schema.decodeUnknownSync(Schema.toCodecJson(rpc.payloadSchema));
+    const reference = { provider: "vault", reference: "op://private/path" };
+    for (const answer of [
+      { type: "reference", reference, references: { first: reference } },
+      { type: "save", secret: { value: "private-secret" } },
+    ]) {
+      expect(() => decode({ threadId: "thread-1", turnItemId: "item-1", answer })).toThrow(
+        /^Invalid secret request answer\.$/,
+      );
+    }
+  });
+
   it("mounts shell.openExternal with bounded url payload", () => {
     const openExternal = WsRpcGroup.requests.get(WS_METHODS.shellOpenExternal);
     if (openExternal === undefined) throw new Error("shell.openExternal is not registered");

@@ -12,14 +12,21 @@ import {
   SourceControlProviderKind,
   ThreadId,
 } from "@hobotnica/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import { HttpRouter } from "effect/http";
+import * as Schema from "effect/Schema";
+import { Tool, Toolkit } from "effect/ai";
+import { HttpRouter, HttpServer } from "effect/http";
+import * as NetAddress from "effect/net/NetAddress";
+import { vi } from "vite-plus/test";
 import { fetch } from "undici";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
+import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
 import * as GitManager from "../../git/GitManager.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -310,4 +317,111 @@ it.live(
         ),
       ),
     ),
+);
+
+it.live("interrupts direct and proxied MCP POST calls when the caller disconnects", () =>
+  Effect.gen(function* () {
+    const secrets = yield* SecretStore.ServerSecretStore;
+    const registry = yield* McpSessionRegistry.__testing
+      .make({ persistence: secrets })
+      .pipe(Effect.provideService(ServerEnvironment.ServerEnvironment, environment));
+    const worker = yield* makeWorkerMcpProxy(() => true);
+    const registered = yield* registry.issue({ threadId, providerInstanceId });
+    const authorization = registered.config.authorizationHeader;
+    const WaitToolkit = Toolkit.make(
+      Tool.make("request_secret", {
+        description: "Waits for a private card.",
+        parameters: Schema.Struct({ timeoutMs: Schema.Number }),
+        success: Schema.Void,
+      }),
+    );
+    const entered = yield* Deferred.make<void>();
+    const interrupted = yield* Deferred.make<void>();
+    const proxyEntered = yield* Deferred.make<void>();
+    const proxyInterrupted = yield* Deferred.make<void>();
+    let calls = 0;
+    const registrations = McpHttpServer.toolkitRegistration(
+      WaitToolkit,
+      McpToolAccess.toLayer(WaitToolkit, {
+        request_secret: McpToolAccess.reads(() =>
+          Effect.gen(function* () {
+            const direct = ++calls === 1;
+            yield* Deferred.succeed(direct ? entered : proxyEntered, undefined);
+            return yield* Effect.never;
+          }).pipe(
+            Effect.onInterrupt(() =>
+              Deferred.succeed(calls === 1 ? interrupted : proxyInterrupted, undefined),
+            ),
+          ),
+        ),
+      }),
+    );
+    const router = McpHttpServer.layerMcpTransport(registrations).pipe(
+      Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: () => Effect.succeed(shell),
+        }),
+      ),
+    );
+    yield* Layer.build(HttpRouter.serve(router, { disableListenLog: true, disableLogger: true }));
+    const { address } = yield* HttpServer.HttpServer;
+    if (!NetAddress.isInetAddress(address)) return yield* Effect.die("Expected a TCP test server");
+    const upstream = `http://127.0.0.1:${address.port}/mcp`;
+    yield* worker.configure(authorization, upstream);
+    const deadlines = yield* Effect.acquireRelease(
+      Effect.sync(() => vi.spyOn(AbortSignal, "timeout")),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    );
+    for (const [url, started, stopped] of [
+      [upstream, entered, interrupted],
+      [worker.endpoint, proxyEntered, proxyInterrupted],
+    ] as const) {
+      const client = yield* Effect.promise((signal) =>
+        fetch(url, {
+          method: "POST",
+          signal,
+          headers: {
+            authorization,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-method": "tools/call",
+            "mcp-name": "request_secret",
+            "mcp-protocol-version": "2026-07-28",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 7,
+            method: "tools/call",
+            params: {
+              name: "request_secret",
+              arguments: { timeoutMs: 3_600_000 },
+              _meta: {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": { name: "worker-test", version: "1.0.0" },
+              },
+            },
+          }),
+        }).catch(() => undefined),
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(client);
+      yield* Deferred.await(stopped);
+    }
+    assert.isTrue(deadlines.mock.calls.some(([ms]) => ms === 3_610_000));
+    assert.equal(calls, 2);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.merge(
+        NodeHttpServer.layerTest,
+        SecretStore.layer.pipe(
+          Layer.provide(ServerConfig.layerTest("/example", { prefix: "worker-mcp-disconnect-" })),
+          Layer.provideMerge(nodeLayers),
+        ),
+      ),
+    ),
+  ),
 );

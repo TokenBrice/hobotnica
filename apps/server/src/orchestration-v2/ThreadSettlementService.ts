@@ -940,7 +940,7 @@ export const layerCleanup = Layer.effect(
       }) {
         const settled = yield* findSettledThread(threadId, settledAtMs);
         if (settled === null) return;
-        yield* secrets.removeOwnedFiles(
+        yield* secrets.revokeThreadSecrets(
           threadId,
           findSettledThread(threadId, settledAtMs).pipe(
             Effect.map((thread) => thread !== null),

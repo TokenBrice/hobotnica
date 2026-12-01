@@ -2955,7 +2955,9 @@ export interface WireOrchestrationV2SecretRequestTurnItem extends WireOrchestrat
   readonly url?: string;
   readonly placeholder?: string;
   readonly delivery?: "file";
+  readonly referenceDelivery?: true;
   readonly fields?: ReadonlyArray<WireOrchestrationV2SecretRequestField>;
+  readonly answerGeneration?: number;
   readonly secretStatus: WireOrchestrationV2SecretRequestStatus;
 }
 
@@ -4911,6 +4913,8 @@ export interface WireServerConfig {
   readonly secretProviderSettings?: boolean;
   readonly secretReferences?: boolean;
   readonly secretRequestReferences?: boolean;
+  readonly secretRequestFieldReferences?: boolean;
+  readonly secretProviderKinds?: ReadonlyArray<string>;
   readonly scratchWorkspaceRoot?: string;
   readonly newProjectsRoot?: string;
   readonly lastEventLoopStall?: WireServerEventLoopStall;
@@ -4963,7 +4967,16 @@ export type WireSecretRequestAnswer =
   | { readonly type: "save"; readonly secret: string }
   | { readonly type: "save"; readonly values: Readonly<Record<string, string>> }
   | { readonly type: "decline" }
-  | { readonly type: "reference"; readonly reference: WireSecretReference };
+  | {
+      readonly type: "reference";
+      readonly reference: WireSecretReference;
+      readonly references?: never;
+    }
+  | {
+      readonly type: "reference";
+      readonly reference?: never;
+      readonly references: Readonly<Record<string, WireSecretReference>>;
+    };
 
 export interface WireSecretRequestAnswerInput {
   readonly threadId: string;

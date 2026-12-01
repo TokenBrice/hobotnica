@@ -3,6 +3,9 @@ import * as Schema from "effect/Schema";
 import { ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 import { SecretReference } from "./secretReference.ts";
 
+export const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60_000;
+export const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60_000;
+
 /** The http(s) page a secret card may open, or null for anything else. */
 export function secretRequestPageUrl(value: string): URL | null {
   // React Native's URL has no `canParse`.
@@ -27,7 +30,21 @@ export const SecretRequestAnswerInput = Schema.Struct({
     }),
     Schema.Struct({ type: Schema.Literal("decline") }),
     /** Read once through a configured secret provider; only servers advertising `secretRequestReferences` accept it. */
-    Schema.Struct({ type: Schema.Literal("reference"), reference: SecretReference }),
+    Schema.Struct({
+      type: Schema.Literal("reference"),
+      reference: SecretReference,
+      references: Schema.optionalKey(Schema.Never),
+    }),
+    Schema.Struct({
+      type: Schema.Literal("reference"),
+      reference: Schema.optionalKey(Schema.Never),
+      references: Schema.Record(Schema.String, SecretReference).check(
+        Schema.makeFilter((references) => {
+          const count = Object.keys(references).length;
+          return count >= 1 && count <= 8;
+        }),
+      ),
+    }),
   ]),
 });
 export type SecretRequestAnswerInput = typeof SecretRequestAnswerInput.Type;

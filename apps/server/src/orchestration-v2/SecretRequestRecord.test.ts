@@ -188,7 +188,17 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
       },
     });
 
-    const record = (commandId: string, nodeId: NodeId, turnItemId: TurnItemId) =>
+    const fields = [
+      { name: "login", label: "Login" },
+      { name: "token", label: "Token" },
+    ];
+    const record = (
+      commandId: string,
+      nodeId: NodeId,
+      turnItemId: TurnItemId,
+      secretStatus: "pending" | "saved" | "cancelled" = "pending",
+      answerGeneration?: number,
+    ) =>
       orchestrator.dispatch({
         type: "secret_request.record",
         commandId: CommandId.make(commandId),
@@ -198,7 +208,9 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
         turnItemId,
         label: "Booking details",
         reason: "To check the passenger in.",
-        secretStatus: "pending" as const,
+        fields,
+        secretStatus,
+        ...(answerGeneration === undefined ? {} : { answerGeneration }),
       });
     const readCard = (id: TurnItemId) =>
       projections
@@ -217,6 +229,27 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
     const opened = yield* readCard(cardId);
     assert.equal(opened?.secretStatus, "pending");
     assert.equal(opened?.providerTurnId, originalTurnId);
+
+    const savedId = TurnItemId.make("turn-item:secret-request:committed-generation");
+    yield* record("secret-request-record:open-saved", originalRoot, savedId);
+    yield* record("secret-request-record:generation-1", originalRoot, savedId, "pending", 1);
+    yield* record("secret-request-record:generation-2", originalRoot, savedId, "pending", 2);
+    const staleSave = yield* record(
+      "secret-request-record:stale-save",
+      originalRoot,
+      savedId,
+      "saved",
+      1,
+    ).pipe(Effect.flip);
+    assert.match(
+      String((staleSave as { cause?: unknown }).cause ?? ""),
+      /generation is no longer current/,
+    );
+    yield* record("secret-request-record:save", originalRoot, savedId, "saved", 2);
+    yield* record("secret-request-record:close-saved", originalRoot, savedId, "cancelled");
+    const saved = yield* readCard(savedId);
+    assert.equal(saved?.secretStatus, "saved");
+    assert.equal(saved?.answerGeneration, 2);
 
     // The user steers while the card waits: the run's root moves to a new attempt.
     yield* projections.apply({

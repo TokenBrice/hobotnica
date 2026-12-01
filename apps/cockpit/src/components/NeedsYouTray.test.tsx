@@ -1,6 +1,9 @@
 import type {
+  WireOrchestrationV2SecretRequestTurnItem,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2TurnItem,
+  WireServerConfig,
+  WireServerSettings,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -112,6 +115,168 @@ describe("NeedsYouTray question box", () => {
     useCockpitStore.getState().reset();
     vi.restoreAllMocks();
   });
+
+  it.each([false, true])(
+    "gates secret card references and keeps settings refreshes from changing the answer (%s)",
+    async (multiple) => {
+      const question = makeQuestionProjection([]);
+      const threadId = question.thread.id;
+      const original = question.turnItems[0];
+      if (original?.type !== "user_input_request") throw new Error("Expected a question fixture");
+      const item = {
+        ...original,
+        type: "secret_request",
+        label: "Credentials",
+        reason: "Sign in to staging.",
+        secretStatus: "pending",
+        ...(multiple
+          ? {
+              fields: [
+                { name: "login", label: "Login" },
+                { name: "token", label: "Token" },
+              ],
+            }
+          : {}),
+      } satisfies WireOrchestrationV2SecretRequestTurnItem;
+      const answerSecretRequest = vi.fn(async () => undefined);
+      const { serverConfig } = useCockpitStore.getState();
+      const settings = {
+        secretProviders: {
+          vault: { kind: "onePassword", label: "Work vault" },
+          other: { kind: "onePassword", label: "Personal vault" },
+          unsupported: { kind: "unknown", label: "Unknown vault" },
+        },
+      } as unknown as WireServerSettings;
+      const enableReferences = (secretProviders: WireServerSettings["secretProviders"]) =>
+        act(() =>
+          useCockpitStore.setState({
+            serverConfig: {
+              ...serverConfig,
+              settings: { ...settings, secretProviders },
+              config: {
+                ...(multiple
+                  ? { secretRequestFieldReferences: true }
+                  : { secretRequestReferences: true }),
+                secretProviderKinds: ["onePassword"],
+              } as unknown as WireServerConfig,
+            },
+          }),
+        );
+      useCockpitStore.setState({
+        activeThreadId: threadId,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          projection: { ...question, runtimeRequests: [], turnItems: [item] },
+        },
+        serverConfig: {
+          ...serverConfig,
+          settings,
+          config: {
+            ...(multiple
+              ? { secretRequestReferences: true }
+              : { secretRequestFieldReferences: true }),
+            secretProviderKinds: ["onePassword"],
+          } as unknown as WireServerConfig,
+        },
+        answerSecretRequest,
+      });
+      act(() => root.render(<NeedsYouTray threadId={threadId} />));
+      const button = (label: string) =>
+        [...container.querySelectorAll("button")].find((entry) => entry.textContent === label);
+      const fill = (input: HTMLInputElement, value: string) =>
+        act(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+            input,
+            value,
+          );
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      const literalInputs = [
+        ...container.querySelectorAll<HTMLInputElement>('input[type="password"]'),
+      ];
+      expect(literalInputs).toHaveLength(multiple ? 2 : 1);
+      literalInputs.forEach((input, index) => fill(input, `literal-${index}`));
+      expect(button("Use secret provider")).toBeUndefined();
+      const { vault, unsupported } = settings.secretProviders;
+      enableReferences({ unsupported: unsupported! });
+      expect(button("Use secret provider")).toBeUndefined();
+      enableReferences(settings.secretProviders);
+      act(() => button("Use secret provider")!.click());
+      expect(container.querySelectorAll("select")).toHaveLength(multiple ? 2 : 1);
+      expect([...container.querySelector("select")!.options].map((option) => option.value)).toEqual(
+        ["vault", "other"],
+      );
+      act(() => button("Enter value manually")!.click());
+      expect(container.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe(
+        "literal-0",
+      );
+      await act(async () => button("Submit")!.click());
+      expect(answerSecretRequest).toHaveBeenLastCalledWith({
+        threadId,
+        turnItemId: item.id,
+        answer: multiple
+          ? { type: "save", values: { login: "literal-0", token: "literal-1" } }
+          : { type: "save", secret: "literal-0" },
+      });
+      act(() => button("Use secret provider")!.click());
+      await act(async () => button("Submit")!.click());
+      expect(answerSecretRequest).toHaveBeenCalledTimes(1);
+      const provider = container.querySelector("select")!;
+      act(() => {
+        provider.value = "other";
+        provider.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      const referenceInputs = [
+        ...container.querySelectorAll<HTMLInputElement>('input[placeholder="Provider reference"]'),
+      ];
+      referenceInputs.forEach((input, index) => fill(input, ` vault://item/${index} `));
+      enableReferences({ vault: vault! });
+      expect(provider.selectedOptions[0]?.textContent).toBe("Provider unavailable");
+      expect(button("Submit")?.disabled).toBe(true);
+      await act(async () => button("Submit")!.click());
+      expect(answerSecretRequest).toHaveBeenCalledTimes(1);
+      act(() => {
+        provider.value = "vault";
+        provider.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await act(async () => button("Submit")!.click());
+      const first = { provider: "vault", reference: "vault://item/0" };
+      expect(answerSecretRequest).toHaveBeenLastCalledWith({
+        threadId,
+        turnItemId: item.id,
+        answer: multiple
+          ? {
+              type: "reference",
+              references: {
+                login: first,
+                token: { provider: "vault", reference: "vault://item/1" },
+              },
+            }
+          : { type: "reference", reference: first },
+      });
+      act(() => button("Enter value manually")!.click());
+      [...container.querySelectorAll<HTMLInputElement>('input[type="password"]')].forEach((input) =>
+        fill(input, "earlier draft"),
+      );
+      act(() => button("Use secret provider")!.click());
+      enableReferences({ unsupported: unsupported! });
+      expect(container.querySelector("select")).toBeNull();
+      expect(container.querySelector('input[type="password"]')).toBeNull();
+      expect(button("Submit")?.disabled).toBe(true);
+      await act(async () => button("Submit")!.click());
+      expect(answerSecretRequest).toHaveBeenCalledTimes(2);
+      act(() => button("Enter value manually")!.click());
+      expect(container.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+      expect(button("Submit")?.disabled).toBe(true);
+      await act(async () => button("Decline")!.click());
+      expect(answerSecretRequest).toHaveBeenLastCalledWith({
+        threadId,
+        turnItemId: item.id,
+        answer: { type: "decline" },
+      });
+    },
+  );
 
   it("waits for the targeted paused task and focuses its card by subagent ID", () => {
     const projection = makeQuestionProjection([]);

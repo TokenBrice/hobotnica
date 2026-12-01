@@ -171,12 +171,6 @@ const RequestSecretTool = Tool.make("request_secret", {
   parameters: OrchestratorMcpRequestSecretInput.mapFields((fields) => ({
     ...fields,
     url: fields.url.annotate({ description: "Sign-in/setup page, shown as a button." }),
-    delivery: fields.delivery.annotate({
-      description: "file (default) for commands; secretRef for tools.",
-    }),
-    fields: fields.fields.annotate({
-      description: "User-only fields. Use file delivery.",
-    }),
   })),
   success: OrchestratorMcpRequestSecretResult,
   failure: OrchestratorMcpFailure,

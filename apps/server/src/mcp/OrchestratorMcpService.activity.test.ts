@@ -40,6 +40,8 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { EventSinkStreamError } from "../orchestration-v2/EventSink.ts";
+import { LiveStreamBufferError } from "../orchestration-v2/LiveStreamBudget.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -1532,7 +1534,15 @@ it("requestSecret returns unsaved notes and replays a legacy saved card as a sec
         turnItems:
           card === undefined
             ? []
-            : [{ type: "secret_request", id: card.turnItemId, secretStatus: outcome }],
+            : [
+                {
+                  type: "secret_request",
+                  id: card.turnItemId,
+                  nodeId: taskId,
+                  secretStatus: outcome,
+                  ...(outcome === "saved" ? {} : { delivery: "file" }),
+                },
+              ],
         providerTurns: [],
         runtimeRequests: [],
         messages: [],
@@ -1546,6 +1556,8 @@ it("requestSecret returns unsaved notes and replays a legacy saved card as a sec
         Layer.mergeAll(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadRecords: () => Effect.sync(projection),
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: () => Stream.never,
             getThreadShell: () =>
               Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
             dispatch: (command) => Effect.sync(() => void dispatched.push(command) as never),
@@ -1641,50 +1653,77 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
       updatedAt: now,
     } as unknown as OrchestrationV2ThreadProjection;
   };
-  const layer = layerOrchestratorService.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadRecords: () => Effect.sync(projection),
-          getThreadShell: () =>
-            Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
-          dispatch: (command) =>
-            Effect.sync(() => {
-              dispatched.push(command as (typeof dispatched)[number]);
-              // The user steers right after the card opens, replacing the run's root.
-              if (command.type === "secret_request.record" && command.secretStatus === "pending") {
-                steered = true;
-              }
-              return undefined as never;
-            }),
-        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
-        ServerSettings.layerTest(),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.succeed([]),
-        } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
-        Layer.mock(ProjectService.ProjectService)({}),
-        Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
-        NodeCrypto.layer,
-      ),
-    ),
-  );
-
   await Effect.gen(function* () {
-    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-    const result = yield* service.requestSecret(makeScope(), {
-      label: "Booking details",
-      reason: "To check the passenger in.",
-      timeoutMs: 60_000,
-    });
-    // The wait ended the moment its attempt was superseded instead of blocking
-    // the agent's turn until the timeout, and the card closed with it.
-    expect(result).toEqual({ status: "cancelled", note: SECRET_REQUEST_UNSAVED_NOTE.cancelled });
-    const records = dispatched.filter((command) => command.type === "secret_request.record");
-    expect(records.map((command) => command.secretStatus)).toEqual(["pending", "cancelled"]);
-    expect(records.every((command) => command.nodeId === originalRoot)).toBe(true);
-    expect(records.map((command) => command.delivery)).toEqual(["file", "file"]);
-  }).pipe(Effect.provide(layer), Effect.runPromise);
+    const subscribed = yield* Deferred.make<void>();
+    const steer = yield* Deferred.make<void>();
+    const layer = layerOrchestratorService.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: () => Effect.sync(projection),
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: () =>
+              Stream.fromEffect(
+                Deferred.succeed(subscribed, undefined).pipe(
+                  Effect.andThen(Deferred.await(steer)),
+                  Effect.map(
+                    () =>
+                      ({
+                        sequence: 1,
+                        commandId: null,
+                        event: {
+                          id: EventId.make("secret-request-steer"),
+                          type: "run.updated",
+                          threadId: parentThreadId,
+                          occurredAt: now,
+                          payload: projection().runs[0]!,
+                        },
+                      }) as const,
+                  ),
+                ),
+              ),
+            getThreadShell: () =>
+              Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatched.push(command as (typeof dispatched)[number]);
+                return undefined as never;
+              }),
+          } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([]),
+          } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
+          Layer.mock(ProjectService.ProjectService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+          NodeCrypto.layer,
+        ),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const waiting = yield* service
+        .requestSecret(makeScope(), {
+          label: "Booking details",
+          reason: "To check the passenger in.",
+          timeoutMs: 60_000,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(subscribed);
+      steered = true;
+      yield* Deferred.succeed(steer, undefined);
+      const result = yield* Fiber.join(waiting);
+      // The wait ended the moment its attempt was superseded instead of blocking
+      // the agent's turn until the timeout, and the card closed with it.
+      expect(result).toEqual({ status: "cancelled", note: SECRET_REQUEST_UNSAVED_NOTE.cancelled });
+      const records = dispatched.filter((command) => command.type === "secret_request.record");
+      expect(records.map((command) => command.secretStatus)).toEqual(["pending", "cancelled"]);
+      expect(records.every((command) => command.nodeId === originalRoot)).toBe(true);
+      expect(records.map((command) => command.delivery)).toEqual(["file", "file"]);
+    }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())));
+  }).pipe(Effect.runPromise);
 });
 
 it("requestSecret closes its card when the call is aborted while the card is being recorded", async () => {
@@ -1718,6 +1757,8 @@ it("requestSecret closes its card when the call is aborted while the card is bei
         Layer.mergeAll(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadRecords: () => Effect.sync(projection),
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: () => Stream.never,
             getThreadShell: () =>
               Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
             // The pending card is stored before the dispatch returns to the caller.
@@ -1768,13 +1809,18 @@ it("requestSecret delivers a fields card as one file per field", async () => {
     readonly type: string;
     readonly turnItemId?: string;
     readonly secretStatus?: string;
+    readonly delivery?: string | undefined;
   }> = [];
   const files = {
     email: "/home/user/.t3/userdata/secrets/files/0123456789abcdef0123456789abcdef",
     password: "/home/user/.t3/userdata/secrets/files/fedcba9876543210fedcba9876543210",
   };
+  const secretRefs = {
+    email: SecretRef.make("ref-email"),
+    password: SecretRef.make("ref-password"),
+  };
   const projection = () => {
-    const card = dispatched.find((command) => command.type === "secret_request.record");
+    const card = dispatched.filter((command) => command.type === "secret_request.record").at(-1);
     return {
       thread: baseThread({
         threadId: parentThreadId,
@@ -1794,7 +1840,7 @@ it("requestSecret delivers a fields card as one file per field", async () => {
                 type: "secret_request",
                 id: card.turnItemId,
                 secretStatus: "saved",
-                delivery: "file",
+                delivery: card.delivery,
               },
             ],
       runtimeRequests: [],
@@ -1809,6 +1855,8 @@ it("requestSecret delivers a fields card as one file per field", async () => {
       Layer.mergeAll(
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: () => Effect.sync(projection),
+          getThreadEventSequence: () => Effect.succeed(0),
+          streamStoredEventsFrom: () => Stream.never,
           getThreadShell: () =>
             Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
           dispatch: (command) => Effect.sync(() => void dispatched.push(command) as never),
@@ -1820,6 +1868,7 @@ it("requestSecret delivers a fields card as one file per field", async () => {
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(SecretRequests.SecretRequests)({
           saveToFile: () => Effect.succeed({ files }),
+          savedRefs: () => Effect.succeed(secretRefs),
         }),
         Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
         NodeCrypto.layer,
@@ -1833,17 +1882,15 @@ it("requestSecret delivers a fields card as one file per field", async () => {
 
   await Effect.gen(function* () {
     const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-    for (const conflicting of [{ delivery: "secretRef" as const }, { value: "pw" }]) {
-      const refused = yield* service
-        .requestSecret(makeScope(), {
-          label: "Staging login",
-          reason: "Signs in the QA account.",
-          fields,
-          ...conflicting,
-        })
-        .pipe(Effect.flip);
-      expect(refused.code).toBe("invalid_request");
-    }
+    const refused = yield* service
+      .requestSecret(makeScope(), {
+        label: "Staging login",
+        reason: "Signs in the QA account.",
+        fields,
+        value: "pw",
+      })
+      .pipe(Effect.flip);
+    expect(refused.code).toBe("invalid_request");
     expect(dispatched).toEqual([]);
 
     const result = yield* service.requestSecret(makeScope(), {
@@ -1858,5 +1905,154 @@ it("requestSecret delivers a fields card as one file per field", async () => {
       delivery: "file",
       fields,
     });
+    expect(
+      yield* service.requestSecret(makeScope(), {
+        label: "Staging login",
+        reason: "Signs in the QA account.",
+        fields,
+        delivery: "secretRef",
+      }),
+    ).toEqual({ status: "saved", secretRefs });
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
+
+it.each([false, true])(
+  "recovers a wrapped overflow on the original deadline and honors a save racing the timeout (%s)",
+  async (saveOnClose) => {
+    await Effect.gen(function* () {
+      const firstListen = yield* Deferred.make<void>();
+      const overflow = yield* Deferred.make<void>();
+      const secondListen = yield* Deferred.make<void>();
+      const cardWrites: string[] = [];
+      const order: string[] = [];
+      const cursors: number[] = [];
+      let sequence = 10;
+      let card: { id: TurnItemId; status: "pending" | "saved" | "cancelled" } | undefined;
+      const run = {
+        ...makeRun({ id: activeRunId, ordinal: 1, status: "running" }),
+        rootNodeId: taskId,
+      };
+      const thread = baseThread({
+        threadId: parentThreadId,
+        title: "Parent",
+        instanceId: parentInstanceId,
+        model: "gpt-5.4",
+      });
+      const layer = layerOrchestratorService.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed(thread as unknown as OrchestrationV2ThreadShell),
+              getThreadEventSequence: () =>
+                Effect.sync(() => {
+                  order.push(`cursor:${sequence}`);
+                  return sequence;
+                }),
+              getThreadRecords: (_id, fields) =>
+                Effect.sync(() => {
+                  if (fields.some((field) => field === "turnItems")) order.push("projection");
+                  return {
+                    thread,
+                    runs: [run],
+                    turnItems:
+                      card === undefined
+                        ? []
+                        : [
+                            {
+                              type: "secret_request",
+                              id: card.id,
+                              nodeId: taskId,
+                              secretStatus: card.status,
+                              referenceDelivery: true,
+                            },
+                          ],
+                  } as unknown as OrchestrationV2ThreadProjection;
+                }),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  if (command.type !== "secret_request.record") return undefined as never;
+                  cardWrites.push(command.secretStatus);
+                  if (command.secretStatus === "pending")
+                    card = { id: command.turnItemId, status: "pending" };
+                  if (command.secretStatus === "cancelled" && card?.status === "pending") {
+                    card.status = saveOnClose ? "saved" : "cancelled";
+                  }
+                  return undefined as never;
+                }),
+              streamStoredEventsFrom: (input) =>
+                Stream.unwrap(
+                  Effect.gen(function* () {
+                    cursors.push(input?.afterSequence ?? -1);
+                    if (cursors.length === 1) {
+                      yield* Deferred.succeed(firstListen, undefined);
+                      yield* Deferred.await(overflow);
+                      return Stream.fail(
+                        new Orchestrator.OrchestratorDomainEventStreamError({
+                          cause: new EventSinkStreamError({
+                            cause: new LiveStreamBufferError({ message: "buffer is full" }),
+                          }),
+                        }),
+                      );
+                    }
+                    yield* Deferred.succeed(secondListen, undefined);
+                    return Stream.never;
+                  }),
+                ),
+            }),
+            ServerSettings.layerTest(),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+            Layer.mock(ProjectService.ProjectService)({}),
+            Layer.mock(SecretRequests.SecretRequests)({
+              savedRef: () => Effect.succeedSome(SecretRef.make("secret-ref:saved")),
+            }),
+            Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+            NodeCrypto.layer,
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const input = {
+          label: "Password",
+          reason: "QA",
+          clientRequestId: "shared-wait",
+          delivery: "secretRef",
+          timeoutMs: 1_000,
+        } as const;
+        const first = yield* service.requestSecret(makeScope(), input).pipe(Effect.forkChild);
+        yield* Deferred.await(firstListen);
+        expect(order).toEqual(["cursor:10", "projection", "projection"]);
+        const joined = yield* service
+          .requestSecret(makeScope(), { ...input, timeoutMs: 60_000 })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        for (const change of [
+          { delivery: "file" as const },
+          { fields: [{ name: "token", label: "Token" }] },
+        ]) {
+          const mismatch = yield* service
+            .requestSecret(makeScope(), { ...input, ...change })
+            .pipe(Effect.flip);
+          expect(mismatch.code).toBe("invalid_request");
+        }
+        yield* TestClock.adjust(600);
+        yield* Fiber.interrupt(first);
+        expect(cardWrites).toEqual(["pending"]);
+        expect(order).toEqual(["cursor:10", "projection", "projection"]);
+        sequence = 29;
+        yield* Deferred.succeed(overflow, undefined);
+        yield* Deferred.await(secondListen);
+        expect(cursors).toEqual([10, 29]);
+        expect(order.slice(-2)).toEqual(["cursor:29", "projection"]);
+        yield* TestClock.adjust(399);
+        expect(cardWrites).toEqual(["pending"]);
+        yield* TestClock.adjust(1);
+        expect(yield* Fiber.join(joined)).toEqual(
+          saveOnClose
+            ? { status: "saved", secretRef: "secret-ref:saved" }
+            : { status: "timed_out", note: SECRET_REQUEST_UNSAVED_NOTE.timed_out },
+        );
+        expect(cardWrites).toEqual(["pending", "cancelled"]);
+      }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())));
+    }).pipe(Effect.runPromise);
+  },
+);

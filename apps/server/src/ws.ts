@@ -107,6 +107,7 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
+import { BUILT_IN_SECRET_PROVIDER_DRIVER_LIST } from "./secrets/secretProviderDefinitions.ts";
 import {
   bufferShellLiveStream,
   coalesceShellApplicationEvents,
@@ -1435,6 +1436,8 @@ export const layerWsRpc = (
           secretProviderSettings: true,
           secretReferences: true,
           secretRequestReferences: true,
+          secretRequestFieldReferences: true,
+          secretProviderKinds: BUILT_IN_SECRET_PROVIDER_DRIVER_LIST.map(({ kind }) => kind),
           featureFlags: {
             secretProviders: featureFlags.secretProviders,
           },

@@ -1,3 +1,7 @@
+import {
+  DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
+  MAX_SECRET_REQUEST_TIMEOUT_MS,
+} from "@hobotnica/contracts";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 // @effect-diagnostics nodeBuiltinImport:off -- The worker keeps the loopback MCP transport open across server restarts.
 import * as NodeHttp from "node:http";
@@ -5,7 +9,7 @@ import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeURL from "node:url";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { fetch, Headers, type Response } from "undici";
+import { Agent, fetch, Headers, type Response } from "undici";
 import {
   hashWorkerInvocationId,
   workerCallOutcomeUnknown,
@@ -14,6 +18,8 @@ import {
 
 const MAX_FRAME = 16 * 1024 * 1024;
 const RETRY_ATTEMPTS = 30;
+const NORMAL_DEADLINE_MS = 120_000;
+const SECRET_REPLY_MARGIN_MS = 10_000;
 const RetryStatus = new Set([404, 408, 409, 500, 502, 503, 504]);
 
 class McpProxyError extends Schema.TaggedError<McpProxyError>()("McpProxyError", {
@@ -65,9 +71,24 @@ async function readResponse(response: Response) {
 export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(function* (
   canRetryTool: (tool: string) => boolean,
 ) {
+  const dispatcher = yield* Effect.acquireRelease(
+    Effect.sync(
+      () =>
+        new Agent({
+          headersTimeout: MAX_SECRET_REQUEST_TIMEOUT_MS + SECRET_REPLY_MARGIN_MS,
+          bodyTimeout: MAX_SECRET_REQUEST_TIMEOUT_MS + SECRET_REPLY_MARGIN_MS,
+        }),
+    ),
+    (agent) => Effect.promise(() => agent.destroy()),
+  );
   const targets = new Map<string, Target>();
   let port = 0;
   const server = NodeHttp.createServer((request, response) => {
+    const disconnected = new AbortController();
+    const abortOnClose = () => {
+      if (!response.writableFinished) disconnected.abort();
+    };
+    response.once("close", abortOnClose);
     const handle = async () => {
       const authorization = request.headers.authorization;
       const target = authorization === undefined ? undefined : targets.get(authorization);
@@ -89,6 +110,18 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
       }
       const { method, id, params }: Frame = parsed;
       const tool = isObject(params) && typeof params.name === "string" ? params.name : undefined;
+      const timeoutMs =
+        isObject(params) && isObject(params.arguments) ? params.arguments.timeoutMs : undefined;
+      const deadline =
+        method === "tools/call" && tool === "request_secret"
+          ? (typeof timeoutMs === "number" &&
+            Number.isInteger(timeoutMs) &&
+            timeoutMs >= 1_000 &&
+            timeoutMs <= MAX_SECRET_REQUEST_TIMEOUT_MS
+              ? timeoutMs
+              : DEFAULT_SECRET_REQUEST_TIMEOUT_MS) + SECRET_REPLY_MARGIN_MS
+          : NORMAL_DEADLINE_MS;
+      const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(deadline)]);
       const validId = typeof id === "string" || (typeof id === "number" && Number.isFinite(id));
       const replayableTool =
         validId && method === "tools/call" && tool !== undefined && canRetryTool(tool);
@@ -124,7 +157,8 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
           body: payload,
           headers: upstreamHeaders,
           redirect: "error",
-          signal: AbortSignal.timeout(120_000),
+          dispatcher,
+          signal,
         });
         const data = await readResponse(upstream);
         if (RetryStatus.has(upstream.status)) throw new Error("MCP transport disconnected");
@@ -159,18 +193,23 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
           if (replayableTool) headers.set("x-hobotnica-worker-retry", "1");
           for (
             let attempt = 0;
-            attempt < RETRY_ATTEMPTS && result === undefined && !response.destroyed;
+            attempt < RETRY_ATTEMPTS && result === undefined && !signal.aborted;
             attempt++
           ) {
             result = await restore()
               .then(() => requestUpstream(body, headers))
               .catch(() => undefined);
-            if (result === undefined) await NodeTimersPromises.setTimeout(100);
+            if (result === undefined && !signal.aborted) {
+              await NodeTimersPromises.setTimeout(100, undefined, { signal }).catch(
+                () => undefined,
+              );
+            }
           }
         }
         return result;
       };
       const result = await forward();
+      if (disconnected.signal.aborted) return;
       if (result === undefined) {
         if (method === "tools/call" && !replayableTool) {
           response.writeHead(200, { "content-type": "application/json" }).end(
@@ -204,10 +243,13 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
       }
       response.writeHead(upstream.status, replyHeaders).end(data);
     };
-    void handle().catch(() => {
-      if (!response.headersSent) response.writeHead(502);
-      response.end();
-    });
+    void handle()
+      .catch(() => {
+        if (response.destroyed) return;
+        if (!response.headersSent) response.writeHead(502);
+        response.end();
+      })
+      .finally(() => response.off("close", abortOnClose));
   });
 
   port = yield* Effect.acquireRelease(

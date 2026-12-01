@@ -166,13 +166,58 @@ export class ServerSecretStore extends Context.Service<
   }
 >()("hobotnica/security/ServerSecretStore") {}
 
+const assertDirectSecretsDirectory = Effect.fnUntraced(function* (
+  directory: string,
+  options: { readonly allowMissing: boolean },
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const info = yield* fileSystem
+    .lstat(directory)
+    .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+  if (info === undefined) {
+    if (options.allowMissing) return false;
+    return yield* new SecretStoreSecureError({
+      resource: `secrets directory ${directory}`,
+      cause: new Error("Secrets directory does not exist."),
+    });
+  }
+  if (info.type !== "Directory") {
+    return yield* new SecretStoreSecureError({
+      resource: `secrets directory ${directory}`,
+      cause: new Error(`Expected secrets directory to be a real directory, got ${info.type}.`),
+    });
+  }
+  return true;
+});
+
+// Run under the server ownership lock, before starting any request-secret writers.
+export const recoverRequestTemps = Effect.fn("ServerSecretStore.recoverRequestTemps")(function* (
+  directory: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* assertNotStockT3Home(directory);
+  if (!(yield* assertDirectSecretsDirectory(directory, { allowMissing: true }))) return;
+  for (const file of yield* fileSystem.readDirectory(directory)) {
+    if (
+      /^secret-request-[0-9a-f]{32}\.bin\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/.test(
+        file,
+      )
+    ) {
+      yield* fileSystem.remove(path.join(directory, file), { force: true });
+    }
+  }
+});
+
 /** @public */
 const makeAt = Effect.fn("ServerSecretStore.makeAt")(function* (secretsDir: string) {
   const crypto = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   yield* assertNotStockT3Home(secretsDir);
+  yield* assertDirectSecretsDirectory(secretsDir, { allowMissing: true });
   yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+  yield* assertDirectSecretsDirectory(secretsDir, { allowMissing: false });
   yield* fileSystem.chmod(secretsDir, 0o700).pipe(
     Effect.mapError(
       (cause) =>
@@ -238,20 +283,15 @@ const makeAt = Effect.fn("ServerSecretStore.makeAt")(function* (secretsDir: stri
             }),
           );
           yield* fileSystem.chmod(tempPath, 0o600);
-          yield* fileSystem.rename(tempPath, secretPath);
+          yield* fileSystem.rename(tempPath, secretPath).pipe(Effect.uninterruptible);
         }).pipe(
-          Effect.catch((cause) =>
-            fileSystem.remove(tempPath).pipe(
-              Effect.ignore,
-              Effect.flatMap(() =>
-                Effect.fail(
-                  new SecretStorePersistError({
-                    resource: `secret ${name}`,
-                    cause,
-                  }),
-                ),
-              ),
-            ),
+          Effect.onError(() => fileSystem.remove(tempPath).pipe(Effect.ignore)),
+          Effect.mapError(
+            (cause) =>
+              new SecretStorePersistError({
+                resource: `secret ${name}`,
+                cause,
+              }),
           ),
         );
       }),
@@ -282,7 +322,7 @@ const makeAt = Effect.fn("ServerSecretStore.makeAt")(function* (secretsDir: stri
             }),
           );
           yield* fileSystem.chmod(tempPath, 0o600);
-          yield* fileSystem.link(tempPath, secretPath);
+          yield* fileSystem.link(tempPath, secretPath).pipe(Effect.uninterruptible);
         }).pipe(
           Effect.ensuring(fileSystem.remove(tempPath).pipe(Effect.ignore)),
           Effect.mapError(

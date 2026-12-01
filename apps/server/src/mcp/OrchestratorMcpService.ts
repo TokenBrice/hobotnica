@@ -70,6 +70,8 @@ import {
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   resolveProjectProviderInstanceEnabled,
+  DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
+  MAX_SECRET_REQUEST_TIMEOUT_MS,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@hobotnica/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@hobotnica/shared/model";
@@ -87,13 +89,15 @@ import { latestRootProviderFailure } from "@hobotnica/shared/orchestrationV2Thre
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import {
   DELEGATED_FORK_EMPTY,
@@ -131,6 +135,7 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { isStoredEventStreamOverflow } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -166,8 +171,6 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 // Return recoverable handles before common MCP client timeouts expire.
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
 const MAX_WAIT_TIMEOUT_MS = 45_000;
-const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
-const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
 const TASK_WAKE_EVENTS = [
   { thread: "parent", eventType: "subagent.updated" },
   { thread: "parent", eventType: "delegated_task.paused" },
@@ -176,7 +179,6 @@ const TASK_WAKE_EVENTS = [
   { thread: "child", eventType: "provider-thread.updated" },
   { thread: "child", eventType: "runtime-request.updated" },
 ] as const;
-const SECRET_REQUEST_POLL_INTERVAL_MS = 500;
 const MAX_LISTED_TASKS = 10;
 const DEFAULT_THREAD_LIST_LIMIT = 10;
 const DEFAULT_THREAD_READ_LIMIT = 10;
@@ -1423,6 +1425,19 @@ function timelineItemsWithinBudget(
     : { items, start: 0 };
 }
 
+const secretWaiterKey = (threadId: ThreadId, runId: RunId, turnItemId: TurnItemId) =>
+  JSON.stringify([threadId, runId, turnItemId]);
+
+type SecretAnswer = {
+  readonly status: "saved" | "declined" | "cancelled" | "timed_out";
+  readonly delivery?: "file" | undefined;
+};
+
+const secretFieldsKey = (fields: OrchestratorMcpRequestSecretInput["fields"]) =>
+  JSON.stringify(
+    fields?.map(({ name, label, placeholder, secret }) => [name, label, placeholder, secret]),
+  );
+
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -1469,6 +1484,21 @@ const make = Effect.gen(function* () {
     );
 
   const secretRequests = yield* SecretRequests.SecretRequests;
+  const secretWaitScope = yield* Effect.scope;
+  const secretWaitLock = yield* Semaphore.make(1);
+  const secretWaiters = new Map<
+    string,
+    {
+      readonly nodeId: NodeId;
+      readonly fieldsKey: string | undefined;
+      readonly delivery: "file" | "secretRef";
+      readonly deadline: number;
+      readonly done: Deferred.Deferred<SecretAnswer, OrchestratorMcpFailure>;
+      watcher?: Fiber.Fiber<void>;
+      waiters: number;
+      finished: boolean;
+    }
+  >();
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -2892,14 +2922,8 @@ const make = Effect.gen(function* () {
           "Asking for a secret requires an active run owned by this MCP provider session.",
         );
       }
-      if (
-        input.fields !== undefined &&
-        (input.value !== undefined || input.delivery === "secretRef")
-      ) {
-        return yield* failure(
-          "invalid_request",
-          '`fields` values are saved as files. Leave out `value` and `delivery: "secretRef"`.',
-        );
+      if (input.fields !== undefined && input.value !== undefined) {
+        return yield* failure("invalid_request", "Leave out `value` when asking for `fields`.");
       }
       const delivery = input.delivery ?? "file";
       // A secret the user already pasted needs no card: it goes straight to a file.
@@ -2928,13 +2952,15 @@ const make = Effect.gen(function* () {
       const turnItemId = TurnItemId.make(
         `turn-item:secret-request:${stablePart(threadId)}:${stablePart(key)}`,
       );
-      const record = (secretStatus: "pending" | "cancelled") =>
-        threadManagement
+      const record = Effect.fnUntraced(function* (secretStatus: "pending" | "cancelled") {
+        // A no-op close for an absent card must not deduplicate a later close after a pending retry.
+        const recordKey = secretStatus === "pending" ? key : `${key}:${yield* random.uuidV4()}`;
+        return yield* threadManagement
           .dispatch({
             type: "secret_request.record",
             commandId: stableCommandId({
               scope,
-              requestKey: key,
+              requestKey: recordKey,
               operation: `secret-${secretStatus}`,
             }),
             threadId: threadId,
@@ -2945,7 +2971,7 @@ const make = Effect.gen(function* () {
             reason: input.reason,
             ...(input.url === undefined ? {} : { url: input.url }),
             ...(input.placeholder === undefined ? {} : { placeholder: input.placeholder }),
-            ...(delivery === "file" ? { delivery: "file" as const } : {}),
+            ...(delivery === "file" ? { delivery } : { referenceDelivery: true }),
             ...(input.fields === undefined ? {} : { fields: input.fields }),
             secretStatus,
           })
@@ -2957,83 +2983,189 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-      // Only this call can hand the agent its ref, so the card must not
-      // outlive it: a timeout, a failed wait or an aborted call closes it as
-      // cancelled.
+      });
+      const loadCard = threadManagement
+        .getThreadRecords(threadId, ["runs", "turnItems"], {
+          turnItemTypes: ["secret_request"],
+          messageRoles: [],
+        })
+        .pipe(
+          Effect.mapError(() =>
+            failure("orchestration_error", "Unable to read the secret request."),
+          ),
+        );
+      const cursor = threadManagement
+        .getThreadEventSequence(threadId)
+        .pipe(
+          Effect.mapError(() =>
+            failure("orchestration_error", "Unable to read the secret request cursor."),
+          ),
+        );
+      const findCard = (projection: Effect.Success<typeof loadCard>) => {
+        const item = projection.turnItems.find((candidate) => candidate.id === turnItemId);
+        return item?.type === "secret_request" ? item : undefined;
+      };
+      const answered = (card: ReturnType<typeof findCard>): SecretAnswer | undefined =>
+        card !== undefined && card.secretStatus !== "pending"
+          ? { status: card.secretStatus, delivery: card.delivery }
+          : undefined;
       const closeCard = record("cancelled").pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Could not close a secret request card", { error: error.message }),
+        Effect.catch(() =>
+          Effect.logWarning("Could not close a secret request card", { threadId }),
         ),
       );
-
-      const answered = yield* Effect.acquireUseRelease(
-        record("pending"),
-        () =>
-          Effect.gen(function* () {
-            while (true) {
-              const projection = yield* threadManagement
-                .getThreadRecords(threadId, ["runs", "turnItems"], {
-                  turnItemTypes: ["secret_request"],
-                  messageRoles: [],
-                })
-                .pipe(
-                  Effect.mapError((error) =>
-                    failure(
-                      "orchestration_error",
-                      `Unable to read the secret request: ${errorMessage(error)}`,
-                    ),
-                  ),
-                );
-              const item = projection.turnItems.find((candidate) => candidate.id === turnItemId);
-              if (item?.type === "secret_request" && item.secretStatus !== "pending") {
-                return { status: item.secretStatus, delivery: item.delivery };
-              }
-              const current = projection.runs.find((candidate) => candidate.id === runId);
-              if (
-                current === undefined ||
-                ThreadManagementService.isTerminalRunStatus(current.status)
-              ) {
-                yield* record("cancelled");
-                return { status: "cancelled" as const };
-              }
-              // A steering restart replaced the run's root, so this request belonged to
-              // the superseded attempt: its card can never be answered into that attempt,
-              // and the call must stop blocking the agent's turn.
-              if (current.rootNodeId !== nodeId) {
-                yield* record("cancelled");
-                return { status: "cancelled" as const };
-              }
-              yield* Effect.sleep(Duration.millis(SECRET_REQUEST_POLL_INTERVAL_MS));
-            }
-          }).pipe(
-            Effect.timeoutOption(
-              Duration.millis(
-                Math.min(
-                  input.timeoutMs ?? DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
-                  MAX_SECRET_REQUEST_TIMEOUT_MS,
-                ),
-              ),
-            ),
-          ),
-        (_, exit) => (Exit.isSuccess(exit) && Option.isSome(exit.value) ? Effect.void : closeCard),
-      );
-      const answer = Option.isSome(answered)
-        ? answered.value
-        : yield* threadManagement
-            .getThreadRecords(threadId, ["turnItems"], {
-              turnItemTypes: ["secret_request"],
-              messageRoles: [],
-            })
+      const closeAndRead = Effect.fn("OrchestratorMcpService.closeSecretRequest")(function* (
+        fallback: "cancelled" | "timed_out",
+      ) {
+        yield* closeCard;
+        const answer = answered(findCard(yield* loadCard));
+        return answer?.status === "saved" || answer?.status === "declined"
+          ? answer
+          : { status: fallback };
+      });
+      const observe = Effect.fnUntraced(function* () {
+        const projection = yield* loadCard;
+        const answer = answered(findCard(projection));
+        if (answer !== undefined) return answer;
+        const current = projection.runs.find((candidate) => candidate.id === runId);
+        if (
+          current === undefined ||
+          current.rootNodeId !== nodeId ||
+          ThreadManagementService.isTerminalRunStatus(current.status) ||
+          projection.thread.settledOverride === "settled" ||
+          projection.thread.archivedAt != null ||
+          projection.thread.deletedAt != null
+        )
+          return yield* closeAndRead("cancelled");
+      });
+      const watch = Effect.fn("OrchestratorMcpService.watchSecretRequest")(function* (
+        initialCursor: number,
+      ) {
+        let afterSequence = initialCursor;
+        while (true) {
+          const current = yield* observe();
+          if (current !== undefined) return current;
+          const events = yield* threadManagement
+            .streamStoredEventsFrom({ threadId, afterSequence })
             .pipe(
-              Effect.map((records) => {
-                const item = records.turnItems.find((candidate) => candidate.id === turnItemId);
-                return item?.type === "secret_request" &&
-                  (item.secretStatus === "saved" || item.secretStatus === "declined")
-                  ? { status: item.secretStatus, delivery: item.delivery }
-                  : { status: "timed_out" as const };
-              }),
-              Effect.orElseSucceed(() => ({ status: "timed_out" as const })),
+              Stream.filter(
+                ({ event }) =>
+                  (event.type === "turn-item.updated" &&
+                    event.payload.id === turnItemId &&
+                    event.payload.type === "secret_request" &&
+                    event.payload.secretStatus !== "pending") ||
+                  (event.type === "run.updated" &&
+                    event.payload.id === runId &&
+                    (event.payload.rootNodeId !== nodeId ||
+                      ThreadManagementService.isTerminalRunStatus(event.payload.status))) ||
+                  event.type === "thread.metadata-updated" ||
+                  event.type === "thread.settled" ||
+                  event.type === "thread.deleted",
+              ),
+              Stream.mapEffect(() => observe()),
+              Stream.filter((answer): answer is SecretAnswer => answer !== undefined),
+              Stream.runHead,
+              Effect.result,
             );
+          if (events._tag === "Success" && Option.isSome(events.success))
+            return events.success.value;
+          if (events._tag === "Success" || !isStoredEventStreamOverflow(events.failure)) {
+            return yield* failure("orchestration_error", "Unable to watch the secret request.");
+          }
+          // A committed cursor before the reread covers updates during overflow recovery.
+          afterSequence = yield* cursor;
+        }
+      });
+      const waiterKey = secretWaiterKey(threadId, runId, turnItemId);
+      const fieldsKey = secretFieldsKey(input.fields);
+      const mismatch = () =>
+        failure(
+          "invalid_request",
+          "This clientRequestId belongs to a different secret request. Use a new clientRequestId.",
+        );
+      const acquire = secretWaitLock.withPermit(
+        Effect.gen(function* () {
+          const joined = secretWaiters.get(waiterKey);
+          if (joined !== undefined) {
+            if (
+              joined.nodeId !== nodeId ||
+              joined.delivery !== delivery ||
+              joined.fieldsKey !== fieldsKey
+            ) {
+              return yield* mismatch();
+            }
+            joined.waiters += 1;
+            return joined;
+          }
+          const deadline =
+            (yield* Clock.currentTimeMillis) +
+            Math.min(
+              input.timeoutMs ?? DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
+              MAX_SECRET_REQUEST_TIMEOUT_MS,
+            );
+          const initialCursor = yield* cursor;
+          const existing = findCard(yield* loadCard);
+          if (
+            existing !== undefined &&
+            (existing.nodeId !== nodeId ||
+              secretFieldsKey(existing.fields) !== fieldsKey ||
+              (existing.delivery === "file"
+                ? delivery !== "file"
+                : existing.referenceDelivery === true
+                  ? delivery !== "secretRef"
+                  : input.delivery === "file"))
+          ) {
+            return yield* mismatch();
+          }
+          const done = yield* Deferred.make<SecretAnswer, OrchestratorMcpFailure>();
+          const entry: NonNullable<ReturnType<typeof secretWaiters.get>> = {
+            nodeId,
+            fieldsKey,
+            delivery,
+            deadline,
+            done,
+            waiters: 1,
+            finished: false,
+          };
+          secretWaiters.set(waiterKey, entry);
+          if (existing === undefined) {
+            yield* record("pending").pipe(
+              Effect.onError(() =>
+                closeCard.pipe(Effect.andThen(Effect.sync(() => secretWaiters.delete(waiterKey)))),
+              ),
+            );
+          }
+          entry.watcher = yield* Effect.gen(function* () {
+            const remaining = Math.max(0, entry.deadline - (yield* Clock.currentTimeMillis));
+            const result = yield* watch(initialCursor).pipe(
+              Effect.timeoutOption(Duration.millis(remaining)),
+            );
+            const answer = Option.isSome(result) ? result.value : yield* closeAndRead("timed_out");
+            entry.finished = true;
+            return answer;
+          }).pipe(
+            Deferred.into(done),
+            Effect.asVoid,
+            Effect.interruptible,
+            Effect.forkIn(secretWaitScope),
+          );
+          return entry;
+        }),
+      );
+      const answer = yield* Effect.acquireUseRelease(
+        acquire,
+        (entry) => Deferred.await(entry.done),
+        (entry) =>
+          secretWaitLock.withPermit(
+            Effect.gen(function* () {
+              entry.waiters -= 1;
+              if (entry.waiters !== 0) return;
+              if (entry.watcher !== undefined) yield* Fiber.interrupt(entry.watcher);
+              if (!entry.finished) yield* closeCard;
+              secretWaiters.delete(waiterKey);
+            }),
+          ),
+      );
       const { status } = answer;
       yield* Effect.annotateCurrentSpan({ "secret_request.status": status });
       yield* Metrics.increment(Metrics.secretRequestsTotal, { status });
@@ -3044,7 +3176,13 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
         return { status, ...saved };
       }
-      const secretRef = yield* secretRequests.savedRef({ threadId: threadId, turnItemId });
+      if (input.fields !== undefined) {
+        const secretRefs = yield* secretRequests
+          .savedRefs({ threadId, turnItemId })
+          .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
+        return { status, secretRefs };
+      }
+      const secretRef = yield* secretRequests.savedRef({ threadId, turnItemId });
       if (Option.isNone(secretRef)) {
         return yield* failure(
           "orchestration_error",

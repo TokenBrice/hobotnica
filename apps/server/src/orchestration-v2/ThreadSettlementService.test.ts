@@ -812,7 +812,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     }),
     layerCleanup: ThreadSettlementService.layerCleanup.pipe(
       Layer.provide(
-        Layer.mock(SecretRequests.SecretRequests)({ removeOwnedFiles: () => Effect.void }),
+        Layer.mock(SecretRequests.SecretRequests)({ revokeThreadSecrets: () => Effect.void }),
       ),
       Layer.provide(layerDependencies),
       Layer.provideMerge(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
@@ -1016,7 +1016,7 @@ it.effect(
             ProjectionStore.layer,
             ProjectStore.layer,
             ServerSettings.layerTest(),
-            Layer.mock(SecretRequests.SecretRequests)({ removeOwnedFiles: () => Effect.void }),
+            Layer.mock(SecretRequests.SecretRequests)({ revokeThreadSecrets: () => Effect.void }),
             scripts,
           ).pipe(Layer.provide(database)),
         ),

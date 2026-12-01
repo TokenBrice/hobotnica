@@ -35,7 +35,7 @@ import {
   ThreadPullRequestKey,
   ThreadPullRequestLinkSource,
 } from "./threadPullRequest.ts";
-import { secretRequestPageUrl } from "./secretRequest.ts";
+import { MAX_SECRET_REQUEST_TIMEOUT_MS, secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
@@ -1140,18 +1140,17 @@ export const OrchestratorMcpRequestSecretInput = Schema.Struct({
   }),
   placeholder: Schema.optional(TrimmedNonEmptyString),
   delivery: Schema.optional(Schema.Literals(["secretRef", "file"])).annotate({
-    description: "file (default) for commands; secretRef for tools.",
+    description: "Prefer file (default); secretRef for tools.",
   }),
   fields: Schema.optional(RequestSecretFields).annotate({
-    description:
-      'Values only the user has, in one card, e.g. email + password, with delivery "file". Returns `files` by name.',
+    description: "Files or secretRefs by field.",
   }),
   value: Schema.optional(PastedSecretValue).annotate({
     description: "Pasted in this thread; no card.",
   }),
   /** Default 10 minutes. */
   timeoutMs: Schema.optional(
-    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 60 * 60 * 1_000 })),
+    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: MAX_SECRET_REQUEST_TIMEOUT_MS })),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId).annotate({
     description: "Retry key.",
@@ -1165,6 +1164,10 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
     secretRef: SecretRef.annotate({
       description: "One-use. Pass to a tool that accepts a secretRef. You never see the value.",
     }),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("saved"),
+    secretRefs: Schema.Record(Schema.String, SecretRef),
   }),
   Schema.Struct({
     status: Schema.Literal("saved").annotate({ description: "file holds the value." }),

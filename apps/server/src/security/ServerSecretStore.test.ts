@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as PlatformError from "effect/PlatformError";
 
@@ -271,5 +272,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStor
       assert.instanceOf(error.cause, PlatformError.PlatformError);
       assert.equal((error.cause as PlatformError.PlatformError).reason._tag, "PermissionDenied");
     }).pipe(Effect.provide(layerRenameFailureSecretStore())),
+  );
+
+  it.effect(
+    "refuses a symlinked secrets directory in both startup recovery and initialization",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "secret-symlink-dir-" });
+        const target = path.join(root, "real-secrets");
+        const symlink = path.join(root, "secrets-link");
+        yield* fs.makeDirectory(target, { recursive: true, mode: 0o700 });
+        yield* fs.symlink(target, symlink);
+
+        const recoveryError = yield* ServerSecretStore.recoverRequestTemps(symlink).pipe(
+          Effect.flip,
+        );
+        assert.instanceOf(recoveryError, ServerSecretStore.SecretStoreSecureError);
+
+        const initError = yield* ServerSecretStore.ServerSecretStore.use(() => Effect.void).pipe(
+          Effect.provide(ServerSecretStore.layerAt(symlink)),
+          Effect.flip,
+        );
+        assert.instanceOf(initError, ServerSecretStore.SecretStoreSecureError);
+      }),
   );
 });

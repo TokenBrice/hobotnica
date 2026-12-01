@@ -2000,8 +2000,10 @@ const OrchestrationV2SecretRequestFields = {
   url: Schema.optional(Schema.String),
   placeholder: Schema.optional(Schema.String),
   delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
+  referenceDelivery: Schema.optionalKey(Schema.Literal(true)),
   fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
   secretStatus: OrchestrationV2SecretRequestStatus,
+  answerGeneration: Schema.optionalKey(Schema.Int),
 } as const;
 
 export const OrchestrationV2LinkRequestStatus = Schema.Literals([
@@ -4663,8 +4665,10 @@ const OrchestrationV2InternalCommand = Schema.Union([
     url: Schema.optional(Schema.String),
     placeholder: Schema.optional(Schema.String),
     delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
+    referenceDelivery: Schema.optionalKey(Schema.Literal(true)),
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
+    answerGeneration: Schema.optionalKey(Schema.Int),
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({
