@@ -11,6 +11,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import {
+  capabilityQuotaHeadroom,
   providerQuotaBlockedUntil,
   recheckWavePoolSelection,
   selectQuotaFailoverCandidates,
@@ -80,6 +81,48 @@ const select = (overrides: Partial<Parameters<typeof selectQuotaFailoverCandidat
     now: Date.parse(start),
     ...overrides,
   });
+
+it("reports only configured pool IDs and numeric headroom from quota telemetry", () => {
+  const providerWithQuota = provider(codex, 0, {
+    usageLimits: {
+      checkedAt: start,
+      credentialFingerprint: "private-credential",
+      externalUsage: {
+        label: "Private Account Name",
+        url: "https://example.test/person@example.test",
+      },
+      windows: [
+        {
+          id: "person@example.test",
+          kind: "session",
+          label: "Private Account Name",
+          usedPercent: 19,
+        },
+        {
+          id: "private-model-quota",
+          kind: "other",
+          label: "person@example.test",
+          usedPercent: 100,
+          modelIds: ["model"],
+          resetsAt: reset,
+        },
+      ],
+    },
+  });
+  assert.deepEqual(
+    capabilityQuotaHeadroom(
+      providerWithQuota,
+      ["model", "another-model"],
+      { quotaAccountPools: { team: [codex] } },
+      Date.parse(start),
+    ),
+    {
+      poolId: "team",
+      remainingPercent: 81,
+      modelBlocks: [{ model: "model", blockedUntil: reset }],
+    },
+  );
+});
 
 it("reports a Cursor-wide block only when neither split allowance has headroom", () => {
   const blocked = (apiUsed: number) =>
@@ -341,6 +384,17 @@ it.effect(
       const fullAccess = { ...policy, runtimeMode: "full-access" } as const;
       const unrestricted = { ...input, policyFor: () => Effect.succeed(fullAccess) };
       assert.deepEqual((yield* selectWavePoolCandidates(unrestricted))?.candidates, [fallback]);
+      assert.deepEqual(
+        (yield* selectWavePoolCandidates({
+          ...unrestricted,
+          allowCrossPoolFailover: false,
+          settings: {
+            ...unrestricted.settings,
+            quotaAccountPools: { ...unrestricted.settings.quotaAccountPools, original: [codex] },
+          },
+        }))?.candidates,
+        [],
+      );
       assert.deepEqual(
         yield* recheckWavePoolSelection({ ...launch, policyFor: unrestricted.policyFor }),
         fallback,

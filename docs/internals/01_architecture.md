@@ -104,6 +104,11 @@ A run records its terminal status when its provider turn ends. The same transact
 checkpoint pending and schedules finalization. Provider work for that thread waits for finalization
 to publish a checkpoint outcome. Display refresh can continue after that barrier clears.
 
+An isolated delegate records its checkout reservation on the preparing run before Git creates it.
+Its parent waits for the selected result run's workspace artifact while finalization is pending.
+If finalization was never scheduled or ends without an artifact, settlement records the artifact
+as unavailable and releases the parent.
+
 A turn diff compares two Git-visible workspace snapshots. Threads using the same checkout can
 contribute to each other's diffs. The checkpoint summary records observed overlap and whether the
 second snapshot was taken after server restart.

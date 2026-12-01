@@ -1804,73 +1804,121 @@ it.effect.each(["fails", "is interrupted"] as const)(
     }),
 );
 
-it.effect("holds wave preparation until release and checks out the admitted commit", () =>
-  Effect.gen(function* () {
-    const setupEntered = yield* Deferred.make<void>();
-    const allowSetup = yield* Deferred.make<void>();
-    const baseCommitSha = "a".repeat(40);
-    const harness = makeHarness({
-      hasCommit: ({ refName }) => Effect.succeed(refName === baseCommitSha || refName === "main"),
-      runSetup: () =>
-        Deferred.succeed(setupEntered, undefined).pipe(
-          Effect.andThen(Deferred.await(allowSetup)),
-          Effect.as({ status: "no-script" as const }),
-        ),
-    });
-    yield* Effect.gen(function* () {
-      const launches = yield* ThreadLaunch.ThreadLaunchService;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      const workspaceStrategy = { type: "worktree", baseRef: "main", baseCommitSha } as const;
-      const input = launchInput({
-        command: "command:prepare-wave",
-        thread: "thread:prepare-wave",
-        message: "Review the admitted commit",
-        workspace: workspaceStrategy,
-      });
-      yield* threads.dispatch({
-        type: "thread.create",
-        commandId: input.commandId,
-        threadId: input.threadId,
-        projectId: input.projectId,
-        title: input.title,
-        modelSelection: input.modelSelection,
-        runtimeMode: input.runtimeMode,
-        interactionMode: input.interactionMode,
-        branch: null,
-        worktreePath: null,
-        createdBy: input.createdBy,
-        creationSource: input.creationSource,
-      });
-      yield* threads.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("command:prepare-wave:message"),
-        threadId: input.threadId,
-        messageId: MessageId.make("message:prepare-wave"),
-        text: "Review the admitted commit",
-        attachments: [],
-        dispatchMode: { type: "defer_start", workspaceStrategy },
-        createdBy: input.createdBy,
-        creationSource: input.creationSource,
-      });
-      const { runs } = yield* threads.getThreadRecords(input.threadId, ["runs"]);
-      const run = runs[0]!;
-      const preparing = yield* Effect.forkScoped(
-        launches.prepareWaveRun({
-          commandId: CommandId.make("command:prepare-wave:seat"),
-          threadId: input.threadId,
-          runId: run.id,
+it.effect.each(["existing strategy", "reserved replay"] as const)(
+  "holds durable preparation until release and uses the admitted commit ($0)",
+  (kind) =>
+    Effect.gen(function* () {
+      const setupEntered = yield* Deferred.make<void>();
+      const allowSetup = yield* Deferred.make<void>();
+      const baseCommitSha = "a".repeat(40);
+      const root = "/worktrees/child-reservation";
+      const branch = "t3/01234567";
+      const plan = {
+        projectId,
+        anchor: "/repo",
+        projectRoot: "/repo",
+        projectIsRepository: true,
+        trackedRepositories: [],
+        repositories: [],
+      };
+      const create = vi.fn<TaskFolders.TaskFolders["Service"]["create"]>(() =>
+        Effect.succeed({
+          taskFolder: { ...plan, root, projectPath: root, projectIsWorktree: true },
+          branch: branch + "-2",
+          createdBranchIn: new Map(),
+          laidOutByProject: false,
+          repositoriesStartedFromOrigin: false,
         }),
       );
-      yield* Deferred.await(setupEntered);
-      assert.isUndefined(preparing.pollUnsafe());
-      assert.equal(harness.createWorktree.mock.calls[0]?.[0].refName, baseCommitSha);
-      assert.equal(harness.createWorktree.mock.calls[0]?.[0].baseRefName, "main");
-      yield* Deferred.succeed(allowSetup, undefined);
-      yield* Fiber.join(preparing);
-      const { runs: released } = yield* threads.getThreadRecords(input.threadId, ["runs"]);
-      assert.equal(released[0]?.status, "starting");
-    }).pipe(Effect.provide(harness.layer));
-  }),
+      const harness = makeHarness({
+        ...(kind === "reserved replay"
+          ? {
+              taskFolders: Layer.mock(TaskFolders.TaskFolders)({
+                plan: () => Effect.succeed(plan),
+                create,
+              }),
+            }
+          : {}),
+        hasCommit: ({ refName }) => Effect.succeed(refName === baseCommitSha || refName === "main"),
+        runSetup: () =>
+          Deferred.succeed(setupEntered, undefined).pipe(
+            Effect.andThen(Deferred.await(allowSetup)),
+            Effect.as({ status: "no-script" as const }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const workspaceStrategy = {
+          type: "worktree",
+          baseRef: "main",
+          baseCommitSha,
+          ...(kind === "reserved replay" ? { reservationPath: root, branch } : {}),
+        } as const;
+        const input = launchInput({
+          command: "command:prepare-wave",
+          thread: "thread:prepare-wave",
+          message: "Review the admitted commit",
+          workspace: workspaceStrategy,
+        });
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: input.commandId,
+          threadId: input.threadId,
+          projectId: input.projectId,
+          title: input.title,
+          modelSelection: input.modelSelection,
+          runtimeMode: input.runtimeMode,
+          interactionMode: input.interactionMode,
+          branch: null,
+          worktreePath: null,
+          createdBy: input.createdBy,
+          creationSource: input.creationSource,
+        });
+        yield* threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:prepare-wave:message"),
+          threadId: input.threadId,
+          messageId: MessageId.make("message:prepare-wave"),
+          text: "Review the admitted commit",
+          attachments: [],
+          dispatchMode: { type: "defer_start", workspaceStrategy },
+          createdBy: input.createdBy,
+          creationSource: input.creationSource,
+        });
+        const { runs } = yield* threads.getThreadRecords(input.threadId, ["runs"]);
+        const run = runs[0]!;
+        const preparing = yield* Effect.forkScoped(
+          launches.prepareDurableRun({
+            commandId: CommandId.make("command:prepare-wave:seat"),
+            threadId: input.threadId,
+            runId: run.id,
+          }),
+        );
+        yield* Deferred.await(setupEntered);
+        assert.isUndefined(preparing.pollUnsafe());
+        if (kind === "reserved replay") {
+          assert.include(create.mock.calls[0]?.[0], { reservationPath: root, branch });
+          assert.deepEqual(create.mock.calls[0]?.[0].projectStart, {
+            refName: baseCommitSha,
+            baseRefName: "main",
+            pinnedCommit: baseCommitSha,
+          });
+          assert.isEmpty(harness.createWorktree.mock.calls);
+          assert.isEmpty(harness.generateBranchName.mock.calls);
+          const bound = yield* threads.getThreadRecords(input.threadId, []);
+          assert.equal(bound.thread.worktreePath, root);
+          assert.equal(bound.thread.branch, branch + "-2");
+        } else {
+          assert.equal(harness.createWorktree.mock.calls[0]?.[0].refName, baseCommitSha);
+          assert.equal(harness.createWorktree.mock.calls[0]?.[0].baseRefName, "main");
+        }
+        yield* Deferred.succeed(allowSetup, undefined);
+        yield* Fiber.join(preparing);
+        const { runs: released } = yield* threads.getThreadRecords(input.threadId, ["runs"]);
+        assert.equal(released[0]?.status, "starting");
+      }).pipe(Effect.provide(harness.layer));
+    }),
 );
 
 it.effect("returns from prepareRun without retrying a scheduling failure", () =>

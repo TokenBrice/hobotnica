@@ -67,6 +67,7 @@ import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
   handoffBudget,
+  DEFAULT_HANDOFF_BYTE_CAP,
   attachmentTokenAllowance,
   estimateTextTokens,
   contextUsageForHandoff,
@@ -1468,12 +1469,18 @@ export const layer: Layer.Layer<
           legacyInputRunIds,
           missedRuns,
           missedRunIds,
-          budget: Effect.gen(function* () {
+          budget: Effect.fn("ProviderTurnStartService.handoffBudget")(function* (
+            attachments: typeof providerMessage.attachments = providerMessage.attachments,
+            sideContext = "",
+          ) {
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: restartNote === "" ? userText : `${restartNote}\n\n${userText}`,
-              attachments: providerMessage.attachments,
+              byteCap: DEFAULT_HANDOFF_BYTE_CAP,
+              userText: [restartNote, sideContext, userText + rosterHint]
+                .filter(Boolean)
+                .join("\n\n"),
+              attachments,
               providerThread: budgetProviderThread,
               nativeContextEstimate:
                 budgetProviderThread.contextUsage?.usedTokens === undefined
@@ -1932,13 +1939,18 @@ export const layer: Layer.Layer<
         );
         if (resumed._tag === "Success") {
           const context = handoffContextForThread(resumed.success);
-          context.budget = yield* Effect.cached(context.budget);
           resumedHandoffContext = context;
           resumedRetryHandoff = yield* prepareRetryHandoff(context);
           const fits = yield* deliverContextHandoffs({
             handoffs: [...handoffs, ...resumedRetryHandoff.handoffs],
             providerThread: { ...resumed.success, id: providerThread.id },
-            budget: context.budget,
+            budget: context.budget([
+              ...providerMessage.attachments,
+              ...resumedRetryHandoff.attachments.filter(
+                (missed) =>
+                  !providerMessage.attachments.some((current) => current.id === missed.id),
+              ),
+            ]),
             deferInline: slashCommand,
             alreadyDeliveredItemIds: context.deliveredItemIds,
             persist: () => Effect.void,
@@ -1959,7 +1971,7 @@ export const layer: Layer.Layer<
           const fitsFresh = yield* deliverContextHandoffs({
             handoffs: withRecoveryHandoff(handoff),
             providerThread: freshThread,
-            budget: freshContext.budget,
+            budget: freshContext.budget(),
             alreadyDeliveredItemIds: freshContext.deliveredItemIds,
             persist: () => Effect.void,
           }).pipe(
@@ -2370,11 +2382,26 @@ export const layer: Layer.Layer<
       });
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
+          const missedAttachments =
+            compact || slashCommand
+              ? []
+              : retryHandoff.attachments.filter(
+                  (missed) =>
+                    !turnInput.message.attachments.some((current) => current.id === missed.id),
+                );
+          const sideChatContext =
+            sideChatHandoff === undefined || compact || slashCommand
+              ? ""
+              : sideChatHandoff.summaryText;
+          // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           const delivery = yield* deliverContextHandoffs({
             handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
             deferInline: compact || slashCommand,
             providerThread: runningProviderThread,
-            budget,
+            budget: budget(
+              [...turnInput.message.attachments, ...missedAttachments],
+              sideChatContext,
+            ),
             alreadyDeliveredItemIds: deliveredItemIds,
             ...(session.injectHistory === undefined
               ? {}
@@ -2394,11 +2421,6 @@ export const layer: Layer.Layer<
           }
           const start = compact ? session.compactThread! : session.startTurn;
           // Like history, the side chat context waits for a turn that sends a prompt.
-          const sideChatContext =
-            sideChatHandoff === undefined || compact || slashCommand
-              ? ""
-              : sideChatHandoff.summaryText;
-          // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           inlineDeliveredHandoffs = [
             ...delivery.inlineHandoffs.map((handoff) =>
               retryHandoffIds.has(handoff.id)
@@ -2414,13 +2436,6 @@ export const layer: Layer.Layer<
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;
           const { message: resumeMessage, resume: _resumeIntent, ...resumeInput } = startInput;
-          const missedAttachments =
-            compact || slashCommand
-              ? []
-              : retryHandoff.attachments.filter(
-                  (missed) =>
-                    !turnInput.message.attachments.some((current) => current.id === missed.id),
-                );
           // Like pending history, pending images need a prompt; native resume carries none.
           const prompted = context !== "" || missedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.

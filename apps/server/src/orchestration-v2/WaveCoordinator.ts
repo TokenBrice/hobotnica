@@ -234,6 +234,7 @@ export function settledMembers(
         (isSynthesisSeat(wave, member.seat_index) ? "Synthesis" : `Seat ${member.seat_index + 1}`),
       status: statuses.get(member.seat_index) ?? member.status,
       summary: task?.result?.trim() ?? null,
+      ...(task?.workspace === undefined ? {} : { workspace: task.workspace }),
       ...(task?.structuredResult === undefined ? {} : { structuredResult: task.structuredResult }),
     };
   };
@@ -398,7 +399,11 @@ export function synthesisBrief(
         ? { status: result.status, sourceRunId: result.sourceRunId, valueOmitted: true as const }
         : result;
     const summary = task?.result == null ? undefined : truncateUtf8Head(task.result, 1500);
-    const detail = { ...outcome, ...(structuredResult === undefined ? {} : { structuredResult }) };
+    const detail = {
+      ...outcome,
+      ...(task?.workspace === undefined ? {} : { workspace: task.workspace }),
+      ...(structuredResult === undefined ? {} : { structuredResult }),
+    };
     for (const candidate of [
       detail,
       { ...detail, summary },

@@ -13,13 +13,17 @@ import * as SqlSchema from "effect/sql/SqlSchema";
  * The record of each task folder. Reads live here so the services that only need to know where a
  * thread works do not depend on Git; `TaskFolders` owns every change.
  */
+type StoredTaskFolder = TaskFolder & { readonly reservedBranch?: string | null };
+
 export class TaskFolderStore extends Context.Service<
   TaskFolderStore,
   {
     /** The task folder that is, or contains, `target`. */
-    readonly findContaining: (target: string) => Effect.Effect<TaskFolder | null, TaskFolderError>;
+    readonly findContaining: (
+      target: string,
+    ) => Effect.Effect<StoredTaskFolder | null, TaskFolderError>;
     readonly list: Effect.Effect<ReadonlyArray<TaskFolder>, TaskFolderError>;
-    readonly put: (taskFolder: TaskFolder) => Effect.Effect<void, TaskFolderError>;
+    readonly put: (taskFolder: StoredTaskFolder) => Effect.Effect<void, TaskFolderError>;
     readonly remove: (root: string) => Effect.Effect<void, TaskFolderError>;
   }
 >()("hobotnica/workspace/TaskFolderStore") {}
@@ -31,6 +35,7 @@ const TaskFolderRow = Schema.Struct({
   anchor: Schema.String,
   projectPath: Schema.String,
   projectIsWorktree: Schema.BooleanFromBit,
+  reservedBranch: Schema.NullOr(Schema.String),
   repositories: Schema.fromJsonString(Schema.Array(TaskFolderRepository)),
 });
 
@@ -67,7 +72,8 @@ const make = Effect.gen(function* () {
     anchor,
     project_path AS "projectPath",
     project_is_worktree AS "projectIsWorktree",
-    repositories_json AS "repositories"
+    repositories_json AS "repositories",
+    reserved_branch AS "reservedBranch"
   `;
 
   // Both spellings on both sides: a worktrees directory reached through a symlink is stored as
@@ -93,6 +99,9 @@ const make = Effect.gen(function* () {
     Schema.fromJsonString(Schema.Array(TaskFolderRepository)),
   );
 
+  const fromRow = ({ reservedBranch, ...folder }: typeof TaskFolderRow.Type) =>
+    reservedBranch === null ? folder : { ...folder, reservedBranch };
+
   const findContaining: TaskFolderStore["Service"]["findContaining"] = Effect.fn(
     "TaskFolderStore.findContaining",
   )(function* (target) {
@@ -102,7 +111,7 @@ const make = Effect.gen(function* () {
       ...new Set([...ancestors(named), ...ancestors(yield* realLocation(named))]),
     ];
     const rows = yield* findRows(candidates).pipe(Effect.mapError(failed));
-    return rows[0] ?? null;
+    return rows[0] === undefined ? null : fromRow(rows[0]);
   });
 
   const put: TaskFolderStore["Service"]["put"] = Effect.fn("TaskFolderStore.put")(function* (
@@ -114,11 +123,11 @@ const make = Effect.gen(function* () {
     yield* sql`
         INSERT INTO task_folders (
           root, real_root, project_id, project_root, anchor, project_path,
-          project_is_worktree, repositories_json, created_at
+          project_is_worktree, repositories_json, created_at, reserved_branch
         ) VALUES (
           ${taskFolder.root}, ${realRoot}, ${taskFolder.projectId}, ${taskFolder.projectRoot},
           ${taskFolder.anchor}, ${taskFolder.projectPath},
-          ${taskFolder.projectIsWorktree ? 1 : 0}, ${repositories}, ${createdAt}
+          ${taskFolder.projectIsWorktree ? 1 : 0}, ${repositories}, ${createdAt}, ${taskFolder.reservedBranch ?? null}
         )
         ON CONFLICT (root) DO UPDATE SET
           real_root = excluded.real_root,
@@ -130,7 +139,10 @@ const make = Effect.gen(function* () {
 
   return TaskFolderStore.of({
     findContaining,
-    list: listRows(undefined).pipe(Effect.mapError(failed)),
+    list: listRows(undefined).pipe(
+      Effect.map((rows) => rows.map(fromRow)),
+      Effect.mapError(failed),
+    ),
     put,
     remove: Effect.fn("TaskFolderStore.remove")(function* (root) {
       yield* sql`DELETE FROM task_folders WHERE root = ${root}`.pipe(Effect.mapError(failed));

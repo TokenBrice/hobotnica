@@ -2,6 +2,9 @@ import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderA
 import { assert, describe, it } from "@effect/vitest";
 import {
   ContextHandoffId,
+  NodeId,
+  MessageId,
+  PlanId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -18,15 +21,20 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
   contextUsageForHandoff,
-  handoffBudget,
+  handoffBudget as calculateHandoffBudget,
+  historyFits,
   handoffCoverage,
   historyCost,
   historyResponseItems,
   selectHistory,
   historicalMessage,
 } from "@hobotnica/provider-core/server/handoffBudget";
+
+const handoffBudget = (input: Parameters<typeof calculateHandoffBudget>[0]) =>
+  calculateHandoffBudget(input).tokens;
 import { projectContextHandoffForWire } from "./WireProjection.ts";
 import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
+import { makeParentDigest } from "./ContextHandoffService.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeHandoff = Schema.decodeUnknownSync(OrchestrationV2ContextHandoff);
@@ -163,6 +171,64 @@ describe("handoff budget", () => {
         streaming: false,
       }),
     );
+    const summaries = [
+      historicalMessage({
+        ...base,
+        type: "subagent",
+        subagentId: NodeId.make("task:child"),
+        origin: "app_owned",
+        driver: providerThread.driver,
+        providerInstanceId: providerThread.providerInstanceId,
+        childThreadId: null,
+        prompt: "Inspect",
+        result: "Found a regression",
+      }),
+      historicalMessage({
+        ...base,
+        type: "todo_list",
+        planId: PlanId.make("plan:test"),
+        steps: [{ id: "review", status: "completed", text: "Review the diff" }],
+      }),
+      historicalMessage({
+        ...base,
+        type: "compaction",
+        driver: providerThread.driver,
+        summary: "Kept the user requirements",
+      }),
+      historicalMessage({
+        ...base,
+        type: "dynamic_tool",
+        toolName: "verify_gate",
+        input: "secret input",
+        output: "secret output",
+      }),
+    ].map((summary) => summary?.text);
+    assert.deepEqual(summaries, [
+      "Subagent task:child (failed): Found a regression",
+      "Todo list:\n- [completed] Review the diff",
+      "Context compaction (failed): Kept the user requirements",
+      "Tool verify_gate: failed",
+    ]);
+    assert.equal(
+      makeParentDigest([
+        { ...base, type: "command_execution", input: "shell-secret", output: "stdout-secret" },
+        {
+          ...base,
+          type: "assistant_message",
+          messageId: MessageId.make("message:stream"),
+          streaming: true,
+          text: "partial update",
+        },
+        {
+          ...base,
+          type: "assistant_message",
+          messageId: MessageId.make("message:done"),
+          streaming: false,
+          text: "Final parent context",
+        },
+      ]),
+      "- Assistant: Final parent context",
+    );
     assert.equal(historyResponseItems([command!], "Activity")[1]?.type, "message");
   });
 
@@ -176,7 +242,7 @@ describe("handoff budget", () => {
     const selected = selectHistory({
       messages: candidates,
       coverage: "thread:handoff runs 1-4",
-      budget: 3_000,
+      budget: { tokens: 3_000, bytes: 3_000 },
     });
     assert.deepEqual(selected.messages, messages);
     assert.equal(selected.omittedItems, 2);
@@ -192,7 +258,7 @@ describe("handoff budget", () => {
         ...Array.from({ length: 3 }, (_, i) => message(`item:recent-${i}`, "assistant", "recent")),
       ],
       coverage: handoffCoverage({ threadId, coveredRunOrdinals: { from: 1, to: 46 }, items: [] }),
-      budget: 3_000,
+      budget: { tokens: 3_000, bytes: 3_000 },
     });
     assert.deepEqual(selected.omittedItemIds, [omitted.itemId]);
     assert.include(selected.context, omitted.itemId);
@@ -206,10 +272,27 @@ describe("handoff budget", () => {
       const selected = selectHistory({
         messages: candidates,
         coverage: "Retrieve omitted history",
-        budget,
+        budget: { tokens: budget, bytes: budget },
       });
       assert.isAtMost(historyCost(selected.messages, selected.context), budget);
       assert.isAbove(selected.omittedItems, 0);
+    }
+  });
+
+  it("keeps both ends of a single oversized item within independent budgets", () => {
+    const history = [
+      message("oversized", "assistant", "First line" + '\u0000"界🧪'.repeat(5_000) + "Last line"),
+    ];
+    for (const budget of [
+      { tokens: 8_000, bytes: 1_500 },
+      { tokens: 1_500, bytes: 8_000 },
+    ]) {
+      const selected = selectHistory({ messages: history, coverage: "Recover history", budget });
+      assert.isTrue(historyFits(selected.messages, selected.context, budget));
+      assert.include(selected.messages[0]?.text, "First line");
+      assert.include(selected.messages[0]?.text, "Last line");
+      assert.include(selected.messages[0]?.text, "Middle of historical item omitted.");
+      assert.deepEqual(selected.omittedItemIds, [history[0]!.itemId]);
     }
   });
 
@@ -222,7 +305,7 @@ describe("handoff budget", () => {
         messages: candidates,
         coverage: "Recover history",
         omittedItems: 90,
-        budget,
+        budget: { tokens: budget, bytes: budget },
       });
       assert.isAtMost(historyCost(selected.messages, selected.context), budget);
     }
@@ -415,7 +498,11 @@ describe("handoff budget", () => {
       }
       if (count === PROVIDER_SEND_TURN_MAX_ATTACHMENTS) assert.equal(budget, 0);
       if (budget > 0) {
-        const selected = selectHistory({ messages, coverage: "Recover omitted history", budget });
+        const selected = selectHistory({
+          messages,
+          coverage: "Recover omitted history",
+          budget: { tokens: budget, bytes: budget },
+        });
         assert.isAtMost(historyCost(selected.messages, selected.context), budget);
       }
       assert.equal(handoffBudget({ ...input, modelContextWindow: 2_000_000 }), 16_000);
@@ -464,14 +551,15 @@ describe("handoff delivery", () => {
       const result = yield* deliverContextHandoffs({
         handoffs: [durable],
         providerThread,
-        budget: 16_000,
+        budget: { tokens: 16_000, bytes: 16_000 },
         alreadyDeliveredItemIds: new Set(),
         inject: (value) => {
-          assert.include(value.context, "omitted 2 items");
-          assert.notInclude(
-            value.messages.map((item) => item.itemId),
-            oversized.itemId,
+          assert.include(value.context, "1 excerpts; omitted 1 items");
+          assert.include(
+            value.messages.find((item) => item.itemId === oversized.itemId)?.text,
+            "Middle of historical item omitted.",
           );
+
           return Effect.succeed(native);
         },
         persist: (value) =>
@@ -484,7 +572,7 @@ describe("handoff delivery", () => {
       assert.equal(durable.delivery?.status, native ? "injected" : "inline");
       assert.deepEqual(
         durable.delivery?.itemIds,
-        messages.map((item) => item.itemId),
+        [...messages, oversized].map((item) => item.itemId),
       );
       assert.deepEqual(durable.delivery?.omittedItemIds, [omittedBeforeDelivery, oversized.itemId]);
       assert.deepEqual(decodeHandoff(durable).delivery, durable.delivery);
@@ -498,7 +586,7 @@ describe("handoff delivery", () => {
       const statuses: string[] = [];
       const input = {
         providerThread,
-        budget: 16_000,
+        budget: { tokens: 16_000, bytes: 16_000 },
         alreadyDeliveredItemIds: new Set<string>(),
         inject: (value: ProviderAdapter.ProviderAdapterV2HistoricalContext) =>
           Effect.sync(() => {
@@ -529,7 +617,7 @@ describe("handoff delivery", () => {
         const result = yield* deliverContextHandoffs({
           handoffs: [handoff],
           providerThread,
-          budget: 16_000,
+          budget: { tokens: 16_000, bytes: 16_000 },
           alreadyDeliveredItemIds: new Set(),
           inject: () => Effect.succeed(false),
           persist: (value) =>
@@ -557,7 +645,7 @@ describe("handoff delivery", () => {
         const compact = yield* deliverContextHandoffs({
           handoffs: [durable],
           providerThread,
-          budget: 16_000,
+          budget: { tokens: 16_000, bytes: 16_000 },
           alreadyDeliveredItemIds: new Set(),
           deferInline: true,
           inject: () => Effect.succeed(false),
@@ -569,7 +657,7 @@ describe("handoff delivery", () => {
         const next = yield* deliverContextHandoffs({
           handoffs: [durable],
           providerThread,
-          budget: 16_000,
+          budget: { tokens: 16_000, bytes: 16_000 },
           alreadyDeliveredItemIds: new Set(),
           inject: () => Effect.succeed(false),
           persist,
@@ -590,7 +678,7 @@ describe("handoff delivery", () => {
       const result = yield* deliverContextHandoffs({
         handoffs: many,
         providerThread,
-        budget: 2_500,
+        budget: { tokens: 2_500, bytes: 2_500 },
         alreadyDeliveredItemIds: new Set(),
         inject: (history) =>
           Effect.sync(() => {
@@ -615,7 +703,7 @@ describe("handoff delivery", () => {
       let calls = 0;
       const input = {
         providerThread,
-        budget: 16_000,
+        budget: { tokens: 16_000, bytes: 16_000 },
         alreadyDeliveredItemIds: new Set<string>(),
         inject: () =>
           Effect.sync(() => {
@@ -650,7 +738,7 @@ describe("handoff delivery", () => {
       yield* deliverContextHandoffs({
         handoffs: [handoff, extra],
         providerThread,
-        budget: 2_500,
+        budget: { tokens: 2_500, bytes: 2_500 },
         alreadyDeliveredItemIds: new Set(["item:one"]),
         inject: (value) =>
           Effect.sync(() => {
@@ -673,7 +761,7 @@ describe("handoff delivery", () => {
       const result = yield* deliverContextHandoffs({
         handoffs: [handoff],
         providerThread,
-        budget: 0,
+        budget: { tokens: 0, bytes: 0 },
         alreadyDeliveredItemIds: new Set(),
         inject: () =>
           Effect.sync(() => {

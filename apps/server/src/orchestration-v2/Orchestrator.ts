@@ -1050,6 +1050,31 @@ function legacyPullRequestLink(
   );
 }
 
+type DelegationQuotaPreflight = {
+  readonly thread: OrchestrationV2AppThread;
+} & (
+  | { readonly type: "selection"; readonly selection: ModelSelection | undefined }
+  | { readonly type: "wave"; readonly seats: ReadonlyArray<OrchestrationV2WaveSeat> }
+);
+
+const CurrentDelegationQuota = Context.Reference<DelegationQuotaPreflight | undefined>(
+  "hobotnica/orchestration-v2/CurrentDelegationQuota",
+  { defaultValue: () => undefined },
+);
+
+function matchesDelegationQuotaWorkspace(
+  quota: DelegationQuotaPreflight,
+  thread: OrchestrationV2AppThread,
+) {
+  return (
+    quota.thread.id === thread.id &&
+    quota.thread.projectId === thread.projectId &&
+    quota.thread.worktreePath === thread.worktreePath &&
+    quota.thread.runtimeMode === thread.runtimeMode &&
+    quota.thread.interactionMode === thread.interactionMode
+  );
+}
+
 function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
@@ -1065,6 +1090,7 @@ function delegatedCompletionWakeDetail(
         ...(task?.title == null ? {} : { label: task.title }),
         summary: task?.result ?? null,
         ...(task?.remoteChild === undefined ? {} : { remoteChild: task.remoteChild }),
+        ...(task?.workspace === undefined ? {} : { workspace: task.workspace }),
         ...(task?.structuredResult === undefined
           ? {}
           : { structuredResult: task.structuredResult }),
@@ -10567,6 +10593,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
+      const quota = yield* CurrentDelegationQuota;
+      if (wave === undefined && quota?.type === "selection") {
+        if (
+          !matchesDelegationQuotaWorkspace(quota, parentProjection.thread) ||
+          quota.selection === undefined ||
+          !resolveProjectProviderInstanceEnabled(
+            yield* serverSettings.getSettings.pipe(mapDispatchError(command)),
+            parentProjection.thread.projectId,
+            quota.selection.instanceId,
+          )
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "No eligible provider with confirmed quota headroom for this delegated task.",
+          });
+        }
+        command = { ...command, modelSelection: quota.selection };
+      }
+
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
           (cause) =>
@@ -10585,6 +10631,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const childThreadId = idAllocator.derive.delegatedTaskThread({
         commandId: command.commandId,
       });
+      const workspaceId =
+        command.workspaceReservationDirectory === undefined
+          ? undefined
+          : new Uint8Array(
+              yield* Effect.promise(() =>
+                globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(childThreadId)),
+              ),
+            )
+              .toHex()
+              .slice(0, 16);
+      const workspaceStrategy =
+        command.workspaceStrategy?.type === "worktree" &&
+        command.workspaceReservationDirectory !== undefined
+          ? {
+              ...command.workspaceStrategy,
+              reservationPath: `${command.workspaceReservationDirectory}/child-${workspaceId}`,
+              branch:
+                command.workspaceStrategy.branch ??
+                `hbt/child/${
+                  (command.title ?? command.task)
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/gu, "-")
+                    .slice(0, 32)
+                    .replace(/^-|-$/gu, "") || "task"
+                }-${workspaceId}`,
+            }
+          : command.workspaceStrategy;
       const childMessageId = idAllocator.derive.delegatedTaskMessage({
         commandId: command.commandId,
       });
@@ -10740,9 +10813,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         attachments: [],
         modelSelection: command.modelSelection,
         dispatchMode:
-          command.workspaceStrategy === undefined
+          workspaceStrategy === undefined
             ? { type: "start_immediately" }
-            : { type: "defer_start", workspaceStrategy: command.workspaceStrategy },
+            : { type: "defer_start", workspaceStrategy },
       } satisfies Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
       yield* dispatchMessage(
         childMessageCommand,
@@ -10801,17 +10874,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             childThreadId,
           },
         });
-        if (childRun.workspacePreparation !== undefined) {
-          yield* Ref.update(effects, (existing) => [
-            ...existing,
-            {
-              id: `effect:${command.commandId}:prepare`,
-              commandId: command.commandId,
-              threadId: childThreadId,
-              request: { type: "wave.member.prepare" as const, runId: childRun.id },
-            },
-          ]);
-        }
+      }
+      if (childRun.status === "preparing" && childRun.workspacePreparation !== undefined) {
+        yield* Ref.update(effects, (existing) => [
+          ...existing,
+          {
+            id: `effect:${command.commandId}:prepare`,
+            commandId: command.commandId,
+            threadId: childThreadId,
+            request: { type: "run.workspace.prepare" as const, runId: childRun.id },
+          },
+        ]);
       }
       yield* emitEvent({
         type: "context-transfer.created",
@@ -11072,30 +11145,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "The synthesis brief and primary seat outcomes must fit within 48,000 UTF-8 bytes.",
       });
     }
-    const quotaRouting = yield* Effect.cached(
-      serverSettings.getSettings.pipe(
-        Effect.flatMap((settings) =>
-          Object.keys(settings.quotaAccountPools).length === 0
-            ? Effect.undefined
-            : waveQuotaContext(parent.thread).pipe(
-                Effect.map((context) => ({ settings, context })),
-              ),
-        ),
-      ),
+    const quota = yield* CurrentDelegationQuota;
+    if (quota?.type === "wave" && !matchesDelegationQuotaWorkspace(quota, parent.thread)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The parent workspace or mode changed while resolving wave quota.",
+      });
+    }
+    const seatsAndSynthesis =
+      quota?.type === "wave"
+        ? [...quota.seats]
+        : yield* WaveCoordinator.balanceSeats(
+            manifest.synthesis === undefined
+              ? manifest.seats
+              : [...manifest.seats, manifest.synthesis],
+            () => Effect.undefined,
+          );
+    const synthesis =
+      manifest.synthesis === undefined
+        ? undefined
+        : {
+            ...seatsAndSynthesis.pop()!,
+            startPolicy: manifest.synthesis.startPolicy,
+          };
+    const plan = WaveCoordinator.admit(
+      command,
+      {
+        ...manifest,
+        seats: seatsAndSynthesis,
+        ...(synthesis === undefined ? {} : { synthesis }),
+      },
+      yield* DateTime.now,
     );
-    const seats = yield* WaveCoordinator.balanceSeats(manifest.seats, (seat, routing) =>
-      Effect.flatMap(quotaRouting, (quota) =>
-        quota === undefined
-          ? Effect.undefined
-          : selectWavePoolCandidates({
-              ...quota.context(seat),
-              ...routing,
-              sourceSelection: seat.modelSelection,
-              settings: quota.settings,
-            }),
-      ),
-    ).pipe(mapDispatchError(command));
-    const plan = WaveCoordinator.admit(command, { ...manifest, seats }, yield* DateTime.now);
     yield* emit(events, command)(plan.event);
     yield* Ref.update(effects, (existing) => [...existing, ...plan.effects]);
   });
@@ -11199,22 +11281,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             )
               return { refusal: "A wave seat exceeds the parent thread's current mode." };
             const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
-            const { modelSelection, alternates, quotaPoolDriver, quotaPoolSourceSelection } =
-              seat.target;
+            const { modelSelection, alternates } = seat.target;
             if (alternates !== undefined) {
-              const context = yield* waveQuotaContext(parent);
+              const quota = yield* CurrentDelegationQuota;
               const selected =
-                quotaPoolSourceSelection === undefined
-                  ? undefined
-                  : yield* recheckWavePoolSelection({
-                      ...context(seat.target),
-                      settings,
-                      primary: modelSelection,
-                      sourceSelection: quotaPoolSourceSelection,
-                      alternates,
-                      driver: quotaPoolDriver,
-                    });
-              return selected === undefined
+                quota?.type === "selection" && matchesDelegationQuotaWorkspace(quota, parent)
+                  ? quota.selection
+                  : undefined;
+              return selected === undefined ||
+                !resolveProjectProviderInstanceEnabled(
+                  settings,
+                  parent.projectId,
+                  selected.instanceId,
+                )
                 ? {
                     refusal:
                       "No eligible provider with confirmed quota headroom for this wave seat.",
@@ -16873,6 +16952,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cappedOutputDigest: _digest,
         ...taskWithoutPause
       } = task;
+      let workspace = childRun.workspace;
+      if (
+        workspace === undefined &&
+        (childRun.workspacePreparation?.type === "worktree" ||
+          childControls.runs.some((run) => run.workspacePreparation?.type === "worktree"))
+      ) {
+        const finalizer = yield* effectOutbox.get(`effect:run.finalize:${childRun.id}`);
+        if (
+          Option.isSome(finalizer) &&
+          (finalizer.value.status === "pending" || finalizer.value.status === "running")
+        )
+          return;
+        workspace = (yield* projectionStore.getRun(childThreadId, childRun.id))?.workspace;
+        if (workspace === undefined) {
+          workspace = {
+            status: "unavailable",
+            reason: Option.isNone(finalizer)
+              ? "No workspace finalizer was scheduled for this run."
+              : "Workspace finalization ended without a recorded artifact.",
+          };
+          yield* writeSystemEvents([
+            {
+              type: "run.workspace-artifact.updated",
+              threadId: childThreadId,
+              runId: childRun.id,
+              occurredAt: now,
+              payload: { runId: childRun.id, workspace },
+            },
+          ]);
+        }
+      }
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
       const structuredResult = delegatedStructuredResult(task.id, taskRuns);
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
@@ -16885,6 +16995,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const updatedTask: OrchestrationV2Subagent = {
         ...taskWithoutPause,
+        ...(workspace === undefined ? {} : { workspace }),
         structuredResult,
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
@@ -18375,11 +18486,91 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  const preflightDelegationQuota = Effect.fn("Orchestrator.preflightDelegationQuota")(function* (
+    command: OrchestratorDispatchCommand,
+  ): Effect.fn.Return<DelegationQuotaPreflight | undefined, OrchestratorV2Error> {
+    if (
+      command.type !== "delegated_task.request" &&
+      command.type !== "wave.request" &&
+      command.type !== "wave.member.launch"
+    )
+      return undefined;
+    if (command.type === "delegated_task.request" && command.quotaPoolRouting === undefined)
+      return undefined;
+    if (
+      command.type === "wave.request" &&
+      (command.manifest === undefined ||
+        (command.manifest.synthesis?.quotaPoolRouting === undefined &&
+          command.manifest.seats.every((seat) => seat.quotaPoolRouting === undefined)))
+    )
+      return undefined;
+    if (command.type === "wave.member.launch" && command.launchFailed === true) return undefined;
+    const receipt = yield* commandReceipts
+      .getByCommandId(command.commandId)
+      .pipe(mapDispatchError(command));
+    if (Option.isSome(receipt)) return undefined;
+    const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
+    if (
+      command.type !== "wave.member.launch" &&
+      Object.keys(settings.quotaAccountPools).length === 0
+    )
+      return undefined;
+    const seat =
+      command.type === "wave.member.launch"
+        ? yield* (
+            eventSink.waves?.seat(command.waveId, command.seatIndex) ?? Effect.undefined
+          ).pipe(mapDispatchError(command))
+        : undefined;
+    if (command.type === "wave.member.launch" && seat?.target.alternates === undefined)
+      return undefined;
+    const thread = yield* projectionStore
+      .getThread(command.parentThreadId)
+      .pipe(mapDispatchError(command));
+    const context = yield* waveQuotaContext(thread).pipe(mapDispatchError(command));
+    if (command.type === "wave.request" && command.manifest !== undefined) {
+      const { seats, synthesis } = command.manifest;
+      const balanced = yield* WaveCoordinator.balanceSeats(
+        synthesis === undefined ? seats : [...seats, synthesis],
+        (target, routing) =>
+          selectWavePoolCandidates({
+            ...context(target),
+            ...routing,
+            sourceSelection: target.modelSelection,
+            settings,
+          }),
+      ).pipe(mapDispatchError(command));
+      return { thread, type: "wave", seats: balanced };
+    }
+    if (command.type === "delegated_task.request" && command.quotaPoolRouting !== undefined) {
+      const pool = yield* selectWavePoolCandidates({
+        ...context({ ...command, brief: command.task }),
+        ...command.quotaPoolRouting,
+        sourceSelection: command.modelSelection,
+        settings,
+      }).pipe(mapDispatchError(command));
+      return pool === undefined
+        ? undefined
+        : { thread, type: "selection", selection: pool.candidates[0] };
+    }
+    if (seat?.target.alternates === undefined || seat.target.quotaPoolSourceSelection === undefined)
+      return undefined;
+    const selection = yield* recheckWavePoolSelection({
+      ...context(seat.target),
+      settings,
+      primary: seat.target.modelSelection,
+      sourceSelection: seat.target.quotaPoolSourceSelection,
+      alternates: seat.target.alternates,
+      driver: seat.target.quotaPoolDriver,
+    }).pipe(mapDispatchError(command));
+    return { thread, type: "selection", selection };
+  });
+
   // dispatchWithReceiptEffect owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: OrchestratorDispatchCommand) {
+    const quota = yield* preflightDelegationQuota(command);
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
-      dispatchWithReceiptEffect(command),
+      dispatchWithReceiptEffect(command).pipe(Effect.provideService(CurrentDelegationQuota, quota)),
     );
     // A fork holds its source's lock, so a source deletion and its fork never interleave. A
     // parent's lock comes before its side chats' locks. A side chat fork from a side chat or a

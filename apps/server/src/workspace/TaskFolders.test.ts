@@ -106,6 +106,72 @@ const withState = <A, E>(
   return test(state).pipe(Effect.provide(layerFor(state, policy)), Effect.scoped);
 };
 
+it.live(
+  "reuses the claimed suffix and checkout on replay, and preserves a conflicting checkout",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { path, tmp, run, repository, worktreeCount } = yield* fixture;
+        const project = yield* repository("project");
+        const sibling = yield* repository("sibling");
+        state.workspaceRoot = project;
+        state.trackedFolders = tracked(sibling);
+        const folders = yield* TaskFolders.TaskFolders;
+        const plan = (yield* folders.plan({ projectId }))!;
+        const branch = "hbt/child/fix-example";
+        yield* run(sibling, "branch", branch);
+        const pinnedCommit = yield* run(project, "rev-parse", "HEAD");
+        const input = {
+          plan,
+          branch,
+          reservationPath: path.join(tmp, "reserved-child"),
+          projectStart: { refName: pinnedCommit, baseRefName: "main", pinnedCommit },
+          startFromOrigin: false,
+          projectCommands: "permitted" as const,
+        };
+        const first = yield* folders.create(input);
+        assert.equal(first.branch, branch + "-2");
+        const second = yield* folders.create(input);
+        assert.equal(second.branch, first.branch);
+        assert.deepEqual(second.taskFolder, first.taskFolder);
+        assert.equal(yield* worktreeCount(project), 2);
+        assert.equal(yield* worktreeCount(sibling), 2);
+
+        const foreignPath = path.join(tmp, "foreign-child");
+        yield* run(project, "worktree", "add", "-b", "foreign", foreignPath);
+        yield* folders.create({ ...input, reservationPath: foreignPath }).pipe(Effect.flip);
+        assert.equal(yield* run(foreignPath, "branch", "--show-current"), "foreign");
+        assert.equal(yield* worktreeCount(project), 3);
+      }),
+    ),
+);
+
+it.live("replays a reserved checkout when the project starts inside a Git repository", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, fileSystem, repository, worktreeCount } = yield* fixture;
+      const root = yield* repository("nested-project");
+      const source = path.join(root, "src");
+      yield* fileSystem.makeDirectory(source);
+      state.workspaceRoot = source;
+      const folders = yield* TaskFolders.TaskFolders;
+      const plan = (yield* folders.plan({ projectId, forceTaskFolder: true }))!;
+      const commit = yield* run(root, "rev-parse", "HEAD");
+      const input = {
+        plan,
+        branch: "hbt/child/nested-project",
+        reservationPath: path.join(tmp, "nested-child"),
+        projectStart: { refName: commit, baseRefName: "main", pinnedCommit: commit },
+        startFromOrigin: false,
+        projectCommands: "permitted" as const,
+      };
+      const first = yield* folders.create(input);
+      assert.deepEqual((yield* folders.create(input)).taskFolder, first.taskFolder);
+      assert.equal(yield* worktreeCount(root), 2);
+    }),
+  ),
+);
+
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -855,10 +921,7 @@ it.live.each([true, false])(
           const { taskFolder } = yield* created;
           assert.equal(yield* run(taskFolder.projectPath, "rev-parse", "HEAD"), pinnedCommit);
         } else {
-          assert.include(
-            (yield* Effect.flip(created)).detail,
-            "must check out the wave's pinned commit",
-          );
+          assert.include((yield* Effect.flip(created)).detail, "must check out the pinned commit");
         }
       }),
     ),

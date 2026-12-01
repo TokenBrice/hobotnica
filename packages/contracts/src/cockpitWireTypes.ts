@@ -1776,6 +1776,19 @@ export interface WireOrchestrationV2RunBackgroundWorkCancelled {
   readonly restartCancelledBackgroundWork: ReadonlyArray<WireOrchestrationV2RestartCancelledBackgroundWork>;
 }
 
+export type WireChildWorkspaceArtifact =
+  | {
+      readonly status: "ready";
+      readonly branch: string;
+      readonly worktreePath: string;
+      readonly baseCommitSha: string;
+      readonly headCommitSha: string;
+      readonly commitCount: number;
+      readonly dirtyFileCount: number;
+      readonly diffStat: string;
+    }
+  | { readonly status: "unavailable"; readonly reason: string };
+
 export type WireOrchestrationV2ThreadLaunchWorkspaceStrategy =
   | { readonly type: "root"; readonly branch?: string }
   | { readonly type: "existing_worktree"; readonly worktreePath: string; readonly branch?: string }
@@ -1856,7 +1869,12 @@ export interface WireOrchestrationV2Run {
   readonly restartCancelledBackgroundWork?: ReadonlyArray<WireOrchestrationV2RestartCancelledBackgroundWork>;
   readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
   readonly delegatedCompletion?: WireOrchestrationV2DelegatedCompletionCohort;
-  readonly workspacePreparation?: WireOrchestrationV2ThreadLaunchWorkspaceStrategy;
+  readonly workspacePreparation?:
+    | Exclude<WireOrchestrationV2ThreadLaunchWorkspaceStrategy, { readonly type: "worktree" }>
+    | (Extract<WireOrchestrationV2ThreadLaunchWorkspaceStrategy, { readonly type: "worktree" }> & {
+        readonly reservationPath?: string;
+      });
+  readonly workspace?: WireChildWorkspaceArtifact;
   readonly freshContext?: boolean;
   readonly outputSchema?: WireJsonObject;
   readonly output?: WireOrchestrationV2RunOutput;
@@ -2017,6 +2035,7 @@ export type WireOrchestrationV2SubagentStatus =
   | "rolled_back";
 
 export interface WireOrchestrationV2Subagent {
+  readonly workspace?: WireChildWorkspaceArtifact;
   readonly structuredResult?: WireDelegatedStructuredResult;
   readonly workState?: "paused";
   readonly pause?: WireDelegatedTaskPause;
@@ -3219,6 +3238,10 @@ export type WireOrchestrationV2DomainEvent =
   | (WireOrchestrationV2DomainEventBase & {
       readonly type: "run.checkpoint.updated";
       readonly payload: { readonly runId: string; readonly checkpoint: WireTurnCheckpointSummary };
+    })
+  | (WireOrchestrationV2DomainEventBase & {
+      readonly type: "run.workspace-artifact.updated";
+      readonly payload: { readonly runId: string; readonly workspace: WireChildWorkspaceArtifact };
     })
   | (WireOrchestrationV2DomainEventBase & {
       readonly type: "thread.checkpoint-operation.updated";

@@ -276,6 +276,7 @@ const SETTLED_PR_LOOKUP_RECHECK_INTERVAL = Duration.minutes(15);
 // cannot fill the git and forge process slots that foreground work also needs.
 const BRANCH_PR_LOOKUP_CONCURRENCY = 4;
 const PR_THREAD_CONTEXT_BYTES = 16_000;
+const PR_THREAD_CONTEXT_TOKENS = 12_000;
 const NO_THREAD_CONTEXT = { history: undefined, producedBy: undefined };
 const PR_THREAD_COMMAND_OUTPUT_CHARS = 2_000;
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
@@ -998,7 +999,7 @@ export const make = Effect.gen(function* () {
           ({ item }) => historicalMessage(limitCommandOutput(item)) ?? [],
         ),
         coverage: "Digest of the thread that made this change, oldest first.",
-        budget: PR_THREAD_CONTEXT_BYTES,
+        budget: { bytes: PR_THREAD_CONTEXT_BYTES, tokens: PR_THREAD_CONTEXT_TOKENS },
       });
       // A thread can switch models mid-way, and a fork inherits its ancestors' history; credit
       // every model behind a turn still visible here. Ancestor runs are best-effort.

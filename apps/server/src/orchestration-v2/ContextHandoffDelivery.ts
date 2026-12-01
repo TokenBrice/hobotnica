@@ -8,6 +8,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
   historyCost,
+  historyFits,
+  type HandoffBudget,
   renderHistory,
   selectHistory,
 } from "@hobotnica/provider-core/server/handoffBudget";
@@ -30,7 +32,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
   function* <InjectError = never, PersistError = never, BudgetError = never>(input: {
     readonly handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>;
     readonly providerThread: OrchestrationV2ProviderThread;
-    readonly budget: number | Effect.Effect<number, BudgetError>;
+    readonly budget: HandoffBudget | Effect.Effect<HandoffBudget, BudgetError>;
     readonly deferInline?: boolean;
     readonly alreadyDeliveredItemIds: ReadonlySet<string>;
     readonly inject?: (
@@ -47,7 +49,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     );
     if (pending.length === 0 || (input.deferInline && input.inject === undefined))
       return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
-    const budget = typeof input.budget === "number" ? input.budget : yield* input.budget;
+    const budget = Effect.isEffect(input.budget) ? yield* input.budget : input.budget;
     let coverage = pending
       .map(
         (handoff) =>
@@ -57,7 +59,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
           }`,
       )
       .join("\n");
-    if (historyCost([], coverage) > Math.min(4_000, budget / 2)) {
+    if (historyCost([], coverage) > Math.min(4_000, budget.bytes / 2, budget.tokens / 2)) {
       const strategies = Array.from(new Set(pending.map((handoff) => handoff.strategy)));
       coverage = `Context handoff (${strategies.join(", ")}). ${pending.length} handoff records; detailed coverage references omitted. Recover an omitted item only when the request needs it, with hobotnica_thread_read({threadId:"${input.providerThread.appThreadId ?? pending[0]!.threadId}",view:"activity",itemId:"<omitted item ID>",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Follow fork/handoff source references in activity. Items included below need no read.`;
     }
@@ -74,7 +76,11 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       .map((handoff) => handoff.summaryText)
       .join("\n\n");
     const fullCoverage =
-      oldContext && historyCost([], `${coverage}\n${oldContext}`) + 512 <= budget
+      oldContext &&
+      historyFits([], `${coverage}\n${oldContext}`, {
+        tokens: budget.tokens - 512,
+        bytes: budget.bytes - 512,
+      })
         ? `${coverage}\n${oldContext}`
         : coverage;
     const selected = selectHistory({
@@ -84,7 +90,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
       budget,
     });
-    if (historyCost(selected.messages, selected.context) > budget) {
+    if (!historyFits(selected.messages, selected.context, budget)) {
       if (input.deferInline)
         return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
       return yield* new ContextHandoffBudgetError();

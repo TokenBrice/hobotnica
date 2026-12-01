@@ -847,6 +847,26 @@ export const OrchestrationV2RunBackgroundWorkCancelled = Schema.Struct({
 export type OrchestrationV2RunBackgroundWorkCancelled =
   typeof OrchestrationV2RunBackgroundWorkCancelled.Type;
 
+export const ChildWorkspaceArtifact = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("ready"),
+    branch: GitRefName,
+    worktreePath: TrimmedNonEmptyString,
+    baseCommitSha: Schema.String,
+    headCommitSha: Schema.String,
+    commitCount: NonNegativeInt,
+    dirtyFileCount: NonNegativeInt,
+    diffStat: Schema.String,
+  }),
+  Schema.Struct({ status: Schema.Literal("unavailable"), reason: Schema.String }),
+]);
+export type ChildWorkspaceArtifact = typeof ChildWorkspaceArtifact.Type;
+
+const RunWorkspaceArtifactUpdated = Schema.Struct({
+  runId: RunId,
+  workspace: ChildWorkspaceArtifact,
+});
+
 export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("root"),
@@ -876,6 +896,15 @@ export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
 ]);
 export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
+
+const OrchestrationV2WorkspacePreparation = Schema.Union([
+  OrchestrationV2ThreadLaunchWorkspaceStrategy.members[0],
+  OrchestrationV2ThreadLaunchWorkspaceStrategy.members[1],
+  OrchestrationV2ThreadLaunchWorkspaceStrategy.members[2].mapFields((fields) => ({
+    ...fields,
+    reservationPath: Schema.optionalKey(TrimmedNonEmptyString),
+  })),
+]);
 
 export const ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed";
 
@@ -938,7 +967,8 @@ export const OrchestrationV2Run = Schema.Struct({
     }),
   ),
   delegatedCompletion: Schema.optional(OrchestrationV2DelegatedCompletionCohort),
-  workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+  workspacePreparation: Schema.optional(OrchestrationV2WorkspacePreparation),
+  workspace: Schema.optionalKey(ChildWorkspaceArtifact),
   /** Starts a new provider conversation; earlier runs stay visible but never reach the provider. */
   freshContext: Schema.optional(Schema.Boolean),
   /** The JSON Schema of the result this run was asked to return as data. */
@@ -1153,6 +1183,7 @@ export const DelegatedVerdict = Schema.Struct({
 });
 
 export const OrchestrationV2Subagent = Schema.Struct({
+  workspace: Schema.optionalKey(ChildWorkspaceArtifact),
   structuredResult: Schema.optionalKey(DelegatedStructuredResult),
   workState: Schema.optionalKey(Schema.Literal("paused")),
   pause: Schema.optionalKey(DelegatedTaskPause),
@@ -2236,11 +2267,18 @@ export type OrchestrationV2ProjectedTurnItem = typeof OrchestrationV2ProjectedTu
 
 export const MAX_WAVE_SEAT_ALTERNATES = 15;
 
+const DelegatedQuotaPoolRouting = Schema.Struct({
+  sameDriver: Schema.Boolean,
+  preserveSelection: Schema.Boolean,
+  allowCrossPoolFailover: Schema.optionalKey(Schema.Boolean),
+});
+
 export const OrchestrationV2WaveSeat = Schema.Struct({
   outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   label: Schema.optional(TrimmedNonEmptyString),
   brief: TrimmedNonEmptyString,
+  workspaceReservationDirectory: Schema.optionalKey(TrimmedNonEmptyString),
   modelSelection: ModelSelection,
   alternates: Schema.optionalKey(
     Schema.Array(ModelSelection).check(Schema.isMaxLength(MAX_WAVE_SEAT_ALTERNATES)),
@@ -2418,6 +2456,11 @@ export const OrchestrationV2DomainEvent = Schema.Union([
     ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("run.checkpoint.updated"),
     payload: RunCheckpointUpdated,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("run.workspace-artifact.updated"),
+    payload: RunWorkspaceArtifactUpdated,
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
@@ -3448,6 +3491,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("run.workspace-artifact.updated"),
+    payload: RunWorkspaceArtifactUpdated,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("thread.checkpoint-operation.updated"),
     payload: ThreadCheckpointOperationUpdated,
   }),
@@ -4201,6 +4249,8 @@ export const OrchestrationV2Command = Schema.Union([
     parentRunId: RunId,
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
+    quotaPoolRouting: Schema.optionalKey(DelegatedQuotaPoolRouting),
+    workspaceReservationDirectory: Schema.optionalKey(TrimmedNonEmptyString),
     title: Schema.optional(TrimmedNonEmptyString),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
@@ -4306,14 +4356,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
           Schema.Struct({
             ...OrchestrationV2WaveSeat.fields,
             startPolicy: WaveSynthesisStartPolicy,
+            quotaPoolRouting: Schema.optionalKey(DelegatedQuotaPoolRouting),
           }),
         ),
         seats: Schema.Array(
           Schema.Struct({
             ...OrchestrationV2WaveSeat.fields,
-            quotaPoolRouting: Schema.optionalKey(
-              Schema.Struct({ sameDriver: Schema.Boolean, preserveSelection: Schema.Boolean }),
-            ),
+            quotaPoolRouting: Schema.optionalKey(DelegatedQuotaPoolRouting),
           }),
         ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
       }),

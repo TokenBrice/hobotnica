@@ -20,6 +20,7 @@ import {
   handoffTokenCapConfig,
   handoffCoverage,
   historicalMessage,
+  DEFAULT_HANDOFF_BYTE_CAP,
   renderHistory,
   selectHistory,
 } from "@hobotnica/provider-core/server/handoffBudget";
@@ -257,6 +258,23 @@ function summarizeDeltaItem(item: OrchestrationV2TurnItem): string | null {
   }
 }
 
+export function makeParentDigest(items: ReadonlyArray<OrchestrationV2TurnItem>): string {
+  const allowed = items.filter(
+    (item) =>
+      item.type === "user_message" ||
+      (item.type === "assistant_message" && !item.streaming) ||
+      (item.type === "proposed_plan" && !item.streaming) ||
+      item.type === "file_change",
+  );
+  return allowed
+    .slice(-16)
+    .flatMap((item) => {
+      if (item.type === "proposed_plan") return [`- Plan: ${compactText(item.markdown)}`];
+      return summarizeDeltaItem(item) ?? [];
+    })
+    .join("\n");
+}
+
 function makeForkDeltaSummary(input: {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
@@ -420,7 +438,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
             return message === null ? [] : [message];
           }),
           coverage,
-          budget: tokenCap,
+          budget: { tokens: tokenCap, bytes: DEFAULT_HANDOFF_BYTE_CAP },
         });
         return {
           id: handoffId,
@@ -490,7 +508,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
             return message === null ? [] : [message];
           }),
           coverage,
-          budget: tokenCap,
+          budget: { tokens: tokenCap, bytes: DEFAULT_HANDOFF_BYTE_CAP },
         });
         return {
           id: handoffId,
@@ -573,7 +591,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
               ];
         }),
         coverage,
-        budget: tokenCap,
+        budget: { tokens: tokenCap, bytes: DEFAULT_HANDOFF_BYTE_CAP },
       });
       return {
         id: handoffId,

@@ -177,6 +177,7 @@ interface DelegatedWakeResult {
   readonly summary?: string | null;
   readonly structuredResult?: DelegatedStructuredResult;
   readonly remoteChild?: OrchestrationV2Subagent["remoteChild"];
+  readonly workspace?: OrchestrationV2Subagent["workspace"];
 }
 
 export function delegatedWakeDetail(
@@ -208,6 +209,7 @@ function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWa
       status: result.status,
       link: ref === null ? null : formatThreadLink(ref, remoteChild?.title),
       structuredResult: structuredHandle,
+      workspace: result.workspace,
     };
     const base = { ...result, structuredResult: structuredHandle };
     const line = JSON.stringify(base);

@@ -391,6 +391,15 @@ export function applyOrchestrationV2ProjectionEvent(
     }
     case "thread.checkpoint-operation.updated":
       return { ...projection, thread: { ...projection.thread, ...event.payload } };
+    case "run.workspace-artifact.updated":
+      return {
+        ...projection,
+        runs: projection.runs.map((run) =>
+          run.id === event.payload.runId && run.workspace === undefined
+            ? { ...run, workspace: event.payload.workspace }
+            : run,
+        ),
+      };
     case "run.checkpoint.updated":
       return {
         ...projection,
@@ -454,6 +463,7 @@ export function applyOrchestrationV2ProjectionEvent(
         ...event.payload,
         ...(known?.output === undefined ? {} : { output: known.output }),
         ...(known?.checkpoint === undefined ? {} : { checkpoint: known.checkpoint }),
+        ...(known?.workspace === undefined ? {} : { workspace: known.workspace }),
         ...(known?.rolledBackAt === undefined ? {} : { rolledBackAt: known.rolledBackAt }),
       };
       const next = { ...base, runs: upsertEntity(base.runs, run) };

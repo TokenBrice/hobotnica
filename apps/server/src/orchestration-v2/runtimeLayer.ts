@@ -213,7 +213,7 @@ const layerRuntimeRequestServiceProvided = RuntimeRequestService.layer.pipe(
   Layer.provide(Layer.merge(ProjectionStore.layer, layerProviderSessionManagerProvided)),
 );
 const layerRunFinalizationServiceProvided = RunFinalizationService.layer.pipe(
-  Layer.provide(ProjectionStore.layer),
+  Layer.provide(Layer.mergeAll(ProjectionStore.layer, layerEventSink, GitVcsDriver.layer)),
 );
 
 const layerOrchestratorProvided = Orchestrator.layer.pipe(

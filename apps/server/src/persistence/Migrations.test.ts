@@ -78,6 +78,7 @@ describe("runMigrations", () => {
       assert.deepEqual(yield* runMigrations(), [
         [8, "TurnCheckpoints"],
         [9, "VerificationLogs"],
+        [10, "TaskFolderReservations"],
       ]);
       assert.deepEqual(
         yield* sql`
@@ -135,6 +136,7 @@ describe("runMigrations", () => {
         [7, "WaveSynthesis"],
         [8, "TurnCheckpoints"],
         [9, "VerificationLogs"],
+        [10, "TaskFolderReservations"],
       ]);
       assert.deepEqual(
         yield* sql`
@@ -180,6 +182,7 @@ describe("runMigrations", () => {
         [7, "WaveSynthesis"],
         [8, "TurnCheckpoints"],
         [9, "VerificationLogs"],
+        [10, "TaskFolderReservations"],
       ]);
       assert.deepEqual(
         yield* sql`

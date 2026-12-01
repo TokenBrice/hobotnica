@@ -92,6 +92,7 @@ export type ThreadLaunchWorkspaceStrategy =
       readonly type: "worktree";
       readonly baseRef: string;
       readonly baseCommitSha?: string | undefined;
+      readonly reservationPath?: string;
       readonly branch?: string | undefined;
       readonly startFromOrigin?: boolean | undefined;
       readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
@@ -272,6 +273,7 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadLaunchNotRepositoryError
       | TaskFolderError
     >;
+    readonly worktreesDirectory: TaskFolders.TaskFolders["Service"]["worktreesDirectory"];
     /** True only when the project's folder is known not to be a Git repository. */
     readonly isNonGitProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     readonly retryPreparation: (
@@ -284,7 +286,7 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadManagement.ThreadManagementProviderInstanceDisabledError
     >;
     readonly prepareRun: (input: ThreadLaunchPreparationInput) => Effect.Effect<void>;
-    readonly prepareWaveRun: (
+    readonly prepareDurableRun: (
       input: ThreadLaunchPreparationInput,
     ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
   }
@@ -802,6 +804,8 @@ const make = Effect.gen(function* () {
       const branchName =
         reused === undefined &&
         initialMessage !== undefined &&
+        (input.workspaceStrategy.type !== "worktree" ||
+          input.workspaceStrategy.reservationPath === undefined) &&
         (input.workspaceStrategy.type === "worktree" || worktreePath !== null) &&
         branch !== null &&
         (generatedTemporaryBranch || isTemporaryWorktreeBranch(branch))
@@ -813,7 +817,11 @@ const make = Effect.gen(function* () {
       if (branchName !== null) stopBranchName = Fiber.interrupt(branchName);
       if (input.workspaceStrategy.type === "worktree") {
         const taskPlan = yield* taskFolders
-          .plan({ projectId: project.id, repositories: input.workspaceStrategy.repositories })
+          .plan({
+            projectId: project.id,
+            repositories: input.workspaceStrategy.repositories,
+            forceTaskFolder: input.workspaceStrategy.reservationPath !== undefined,
+          })
           .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
         // A plain project folder has no branch of its own to fetch or start from.
         const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
@@ -908,6 +916,7 @@ const make = Effect.gen(function* () {
         }
         if (
           branch !== null &&
+          input.workspaceStrategy.reservationPath === undefined &&
           projectIsRepository &&
           (generatedTemporaryBranch || isTemporaryWorktreeBranch(branch))
         ) {
@@ -1002,6 +1011,9 @@ const make = Effect.gen(function* () {
                 .create({
                   plan: taskPlan,
                   branch: branch!,
+                  ...(input.workspaceStrategy.reservationPath === undefined
+                    ? {}
+                    : { reservationPath: input.workspaceStrategy.reservationPath }),
                   projectStart: {
                     refName: startRef,
                     baseRefName,
@@ -1074,6 +1086,8 @@ const make = Effect.gen(function* () {
         worktreePath !== null &&
         branch !== null &&
         initialMessage !== undefined &&
+        (input.workspaceStrategy.type !== "worktree" ||
+          input.workspaceStrategy.reservationPath === undefined) &&
         (generatedTemporaryBranch || isTemporaryWorktreeBranch(branch))
       ) {
         const oldBranch = branch;
@@ -2010,6 +2024,7 @@ const make = Effect.gen(function* () {
     const message = messages.find((candidate) => candidate.id === run.userMessageId);
     const reuse =
       workspacePreparation.type === "worktree" &&
+      workspacePreparation.reservationPath === undefined &&
       thread.worktreePath !== null &&
       thread.branch !== null
         ? {
@@ -2051,11 +2066,12 @@ const make = Effect.gen(function* () {
     initialMessageWasAccepted,
     checkWorktreeBase,
     isNonGitProject,
+    worktreesDirectory: taskFolders.worktreesDirectory,
     retryPreparation,
     prepareRun: Effect.fn("ThreadLaunchService.scheduleRun")((input) =>
       prepareRun(input, false).pipe(Effect.orDie),
     ),
-    prepareWaveRun: Effect.fn("ThreadLaunchService.prepareWaveRun")((input) =>
+    prepareDurableRun: Effect.fn("ThreadLaunchService.prepareDurableRun")((input) =>
       prepareRun(input, true),
     ),
   });

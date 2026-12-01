@@ -298,7 +298,7 @@ export const layerExecutor: Layer.Layer<
               );
             }
             return threadLaunch.value
-              .prepareWaveRun({
+              .prepareDurableRun({
                 commandId: effect.commandId,
                 threadId: effect.threadId,
                 runId: effect.request.runId,
@@ -763,12 +763,6 @@ export const layerExecutor: Layer.Layer<
                 scopeId: effect.request.scopeId,
               })
               .pipe(
-                // Completion bookkeeping must survive a missed live run update, including retries.
-                Effect.andThen(
-                  threads.recoverDelegatedTask(effect.threadId, {
-                    completedRunId: effect.request.runId,
-                  }),
-                ),
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({
@@ -866,13 +860,9 @@ export const layerExecutor: Layer.Layer<
         }
       }),
       onSettled: Effect.fn("OrchestrationEffectExecutorV2.onSettled")(
-        function* (effect, outcome, context) {
+        function* (effect, _outcome, context) {
           const request = effect.request;
-          if (
-            request.type !== "provider-turn.steer" &&
-            !(request.type === "run.finalize" && outcome === "failed")
-          )
-            return;
+          if (request.type !== "provider-turn.steer" && request.type !== "run.finalize") return;
           yield* Effect.gen(function* () {
             if (request.type === "run.finalize") {
               return yield* threads.recoverDelegatedTask(effect.threadId, {

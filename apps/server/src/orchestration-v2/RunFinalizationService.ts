@@ -1,4 +1,12 @@
-import { CheckpointScopeId, ProjectId, RunId, ThreadId } from "@hobotnica/contracts";
+import {
+  CheckpointScopeId,
+  EventId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  type ChildWorkspaceArtifact,
+} from "@hobotnica/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
@@ -13,6 +21,9 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
 import * as TurnCheckpointService from "./TurnCheckpointService.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as EventSink from "./EventSink.ts";
+import { truncateUtf8Head } from "./storageCaps.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export class RunFinalizationError extends Schema.TaggedError<RunFinalizationError>()(
@@ -21,7 +32,7 @@ export class RunFinalizationError extends Schema.TaggedError<RunFinalizationErro
     threadId: ThreadId,
     runId: RunId,
     scopeId: CheckpointScopeId,
-    operation: Schema.Literals(["refresh-workspace", "capture-checkpoint"]),
+    operation: Schema.Literals(["refresh-workspace", "capture-checkpoint", "capture-workspace"]),
     cause: Schema.Defect(),
   },
 ) {}
@@ -61,8 +72,103 @@ const make = Effect.gen(function* () {
   const checkpoints = Option.getOrUndefined(
     yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
   );
+  const sink = Option.getOrUndefined(yield* Effect.serviceOption(EventSink.EventSinkV2));
+  const git = Option.getOrUndefined(yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver));
   const observer = yield* RunFinalizationObserver;
   const refreshes = yield* FiberSet.make<void>();
+
+  const captureWorkspace = Effect.fn("RunFinalizationService.captureWorkspace")(function* (
+    input: Parameters<RunFinalizationService["Service"]["finalize"]>[0],
+  ) {
+    if (sink === undefined) return;
+    const thread = yield* projections.getThread(input.threadId);
+    if (thread.lineage.relationshipToParent !== "subagent") return;
+    const { runs } = yield* projections.getThreadRecords(input.threadId, ["runs"]);
+    const prep = runs.find(
+      (run) => run.workspacePreparation?.type === "worktree",
+    )?.workspacePreparation;
+    if (prep?.type !== "worktree" || runs.find((run) => run.id === input.runId)?.workspace) return;
+    const { branch, worktreePath } = thread;
+    const baseCommitSha = prep.baseCommitSha;
+    const workspace: ChildWorkspaceArtifact = yield* Effect.gen(function* () {
+      if (
+        git === undefined ||
+        branch === null ||
+        worktreePath === null ||
+        baseCommitSha === undefined
+      ) {
+        return {
+          status: "unavailable",
+          reason: "The worktree or its pinned base is unavailable.",
+        } as const;
+      }
+      const execute = (args: ReadonlyArray<string>, maxOutputBytes?: number) =>
+        git.execute({
+          operation: "RunFinalizationService.captureWorkspace",
+          cwd: worktreePath,
+          args,
+          ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
+        });
+      const [root, currentBranch] = yield* Effect.all([
+        execute(["rev-parse", "--show-prefix"]),
+        execute(["symbolic-ref", "--short", "HEAD"]),
+      ]);
+      if (root.stdout.trim() !== "" || currentBranch.stdout.trim() !== branch) {
+        return {
+          status: "unavailable",
+          reason: "The worktree is no longer on the recorded branch.",
+        } as const;
+      }
+      const { commitSha: headCommitSha } = yield* git.resolveCommit({
+        cwd: worktreePath,
+        revision: "HEAD",
+      });
+      const [count, dirty, diff] = yield* Effect.all([
+        execute(["rev-list", "--count", `${baseCommitSha}..${headCommitSha}`]),
+        execute([
+          "--no-optional-locks",
+          "status",
+          "--porcelain=v1",
+          "-z",
+          "--no-renames",
+          "--untracked-files=all",
+        ]),
+        execute(["diff", "--no-ext-diff", "--no-textconv", "--stat", baseCommitSha, "--"], 1024),
+      ]);
+      if (dirty.stdoutTruncated)
+        return {
+          status: "unavailable",
+          reason: "The worktree status exceeded the capture limit.",
+        } as const;
+      return {
+        status: "ready",
+        branch,
+        worktreePath,
+        baseCommitSha,
+        headCommitSha,
+        commitCount: Number(count.stdout.trim()),
+        dirtyFileCount: dirty.stdout.split("\0").filter(Boolean).length,
+        diffStat: truncateUtf8Head(diff.stdout.trimEnd(), 1024, ""),
+      } as const;
+    }).pipe(
+      Effect.orElseSucceed(() => ({
+        status: "unavailable" as const,
+        reason: "Git could not capture the worktree result.",
+      })),
+    );
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`event:workspace-artifact:${input.runId}`),
+          type: "run.workspace-artifact.updated",
+          threadId: input.threadId,
+          runId: input.runId,
+          occurredAt: yield* DateTime.now,
+          payload: { runId: input.runId, workspace },
+        },
+      ],
+    });
+  });
 
   const finalize: RunFinalizationService["Service"]["finalize"] = Effect.fn(
     "RunFinalizationService.finalize",
@@ -76,6 +182,11 @@ const make = Effect.gen(function* () {
               new RunFinalizationError({ ...input, operation: "capture-checkpoint", cause }),
           ),
         ) ?? Effect.void
+    );
+    yield* captureWorkspace(input).pipe(
+      Effect.mapError(
+        (cause) => new RunFinalizationError({ ...input, operation: "capture-workspace", cause }),
+      ),
     );
     const projection = yield* projections
       .getThreadRecords(input.threadId, ["checkpointScopes"])

@@ -24,6 +24,7 @@ import Migration0007 from "./Migrations/007_WaveSynthesis.ts";
 import Migration0008 from "./Migrations/008_TurnCheckpoints.ts";
 
 import Migration0009 from "./Migrations/009_VerificationLogs.ts";
+import Migration0010 from "./Migrations/010_TaskFolderReservations.ts";
 
 const migrationEntries = [
   [1, "HobotnicaInitial", Migration0001],
@@ -35,6 +36,7 @@ const migrationEntries = [
   [7, "WaveSynthesis", Migration0007],
   [8, "TurnCheckpoints", Migration0008],
   [9, "VerificationLogs", Migration0009],
+  [10, "TaskFolderReservations", Migration0010],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

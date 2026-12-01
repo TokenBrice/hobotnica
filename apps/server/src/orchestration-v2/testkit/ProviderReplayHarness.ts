@@ -291,6 +291,7 @@ export function layerWithRegistry<Error>(
     ) => ProjectionStore.ProjectionStoreV2Shape;
     readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
     readonly providerRegistryLayer?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
+    readonly finalizationGitLayer?: Layer.Layer<GitVcsDriver.GitVcsDriver>;
     readonly managedPolicy?: ManagedPolicyDocument;
     /** The instances the ingestor reads snapshots from, such as an endpoint behind a hub. */
     readonly providerInstances?: Partial<
@@ -479,7 +480,13 @@ export function layerWithRegistry<Error>(
     Layer.provide(Layer.merge(layerStores, layerProviderSessionManagerProvided)),
   );
   const layerRunFinalizationServiceProvided = RunFinalizationService.layer.pipe(
-    Layer.provide(layerStores),
+    Layer.provide(
+      Layer.mergeAll(
+        layerStores,
+        layerEventSinkProvided,
+        options.finalizationGitLayer ?? Layer.empty,
+      ),
+    ),
   );
   const layerThreadTitleRegenerationTest = Layer.succeed(
     ThreadTitleRegenerationService.ThreadTitleRegenerationService,

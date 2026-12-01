@@ -3222,6 +3222,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.provide(
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(true),
+            worktreesDirectory: Effect.succeed("/worktrees"),
           }),
         ),
         Layer.provide(
@@ -3325,6 +3326,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(false),
+            worktreesDirectory: Effect.succeed("/worktrees"),
           }),
           Layer.succeed(GitVcsDriver.GitVcsDriver, git),
         );
@@ -3684,7 +3686,6 @@ describe("OrchestratorMcpService provider resolution", () => {
         const runCommitted = yield* Deferred.make<void>();
         const wakePolicies = yield* Ref.make<ReadonlyArray<string>>([]);
         const finishDispatch = yield* Deferred.make<void>();
-        const prepared = yield* Deferred.make<void>();
         const childRunId = RunId.make("run:mcp-delegate-caller-gone");
         const task = {
           id: taskId,
@@ -3758,12 +3759,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         );
         const layerService = OrchestratorMcpService.layer.pipe(
           Layer.provide(layerTestSubagentActivity),
-          Layer.provide(
-            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-              prepareRun: (input) =>
-                input.runId === childRunId ? Deferred.succeed(prepared, undefined) : Effect.void,
-            }),
-          ),
+          Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
           Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
         );
 
@@ -3781,7 +3777,6 @@ describe("OrchestratorMcpService provider resolution", () => {
           yield* Effect.sync(() => delegation.interruptUnsafe());
           yield* Deferred.succeed(finishDispatch, undefined);
           yield* Fiber.await(delegation);
-          yield* Deferred.await(prepared);
           assert.deepEqual(yield* Ref.get(wakePolicies), mode === "wait" ? ["always"] : []);
         }).pipe(Effect.provide(layerService.pipe(Layer.provide(layerDependencies))));
       }),

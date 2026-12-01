@@ -94,7 +94,11 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { providerQuotaBlockedUntil } from "../orchestration-v2/QuotaRoutingService.ts";
+import { makeParentDigest } from "../orchestration-v2/ContextHandoffService.ts";
+import {
+  capabilityQuotaHeadroom,
+  providerQuotaBlockedUntil,
+} from "../orchestration-v2/QuotaRoutingService.ts";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { isSynthesisSeat, synthesisBriefFits } from "../orchestration-v2/WaveCoordinator.ts";
@@ -898,9 +902,24 @@ function mergeRosterSeatTarget(
         ? {}
         : { environmentId: overrideTarget.environmentId }),
       ...(overrideTarget.projectId === undefined ? {} : { projectId: overrideTarget.projectId }),
+      ...(overrideTarget.pinInstance === undefined
+        ? {}
+        : { pinInstance: overrideTarget.pinInstance }),
     },
     inheritParentOptions: !clearedBySeat,
   };
+}
+
+function delegatedQuotaRouting(target: OrchestratorMcpTarget | undefined) {
+  return target?.pinInstance === true
+    ? {}
+    : {
+        quotaPoolRouting: {
+          sameDriver: target?.driverKind !== undefined,
+          preserveSelection: target?.model !== undefined || target?.options !== undefined,
+          allowCrossPoolFailover: target?.providerInstanceId === undefined,
+        },
+      };
 }
 
 function waveRequestFingerprint(input: OrchestratorMcpDelegateWaveInput) {
@@ -2069,7 +2088,11 @@ const make = Effect.gen(function* () {
       (latestRootProviderFailure(taskResultRun, resultRecords.turnItems)?.class ===
         "turn_limit_reached" ||
         isUndeliveredCapContinuationFailure(taskResultRun, task, childControls.providerTurns));
-    const terminalRun = heldForPause ? undefined : terminalCandidate;
+    const heldForWorkspace =
+      !settledTask &&
+      taskWorkState === "result_available" &&
+      childControls.runs.some((run) => run.workspacePreparation?.type === "worktree");
+    const terminalRun = heldForPause || heldForWorkspace ? undefined : terminalCandidate;
     const childProjection = {
       ...childControls,
       messages: [...childControls.messages, ...resultRecords.messages],
@@ -2089,6 +2112,7 @@ const make = Effect.gen(function* () {
           ? "result_available"
           : heldForRestart ||
               heldForPause ||
+              heldForWorkspace ||
               (waitingForStructuredResult && taskWorkState === "result_available")
             ? "working"
             : taskWorkState;
@@ -2172,6 +2196,7 @@ const make = Effect.gen(function* () {
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
+      ...(task.workspace === undefined ? {} : { workspace: task.workspace }),
       ...(task.workState === "paused" && task.pause?.partialSummaryTruncated !== undefined
         ? { summaryTruncated: task.pause.partialSummaryTruncated }
         : {}),
@@ -2409,6 +2434,7 @@ const make = Effect.gen(function* () {
       model: task.model,
       executedModel: task.executedModel ?? null,
       summary: task.result,
+      ...(task.workspace === undefined ? {} : { workspace: task.workspace }),
       structuredResult: task.structuredResult ?? { status: "not_requested", sourceRunId: null },
       resultContextTransferId: null,
       latestTerminalRunId: null,
@@ -2746,20 +2772,32 @@ const make = Effect.gen(function* () {
   const delegatedWorkspaceStrategy = Effect.fn("OrchestratorMcpService.delegatedWorkspaceStrategy")(
     function* (
       parent: Pick<OrchestrationV2ThreadProjection, "thread">,
-      pinBase = false,
+      overrides: { readonly baseRef?: string; readonly branch?: string },
     ): Effect.fn.Return<OrchestrationV2ThreadLaunchWorkspaceStrategy, OrchestratorMcpFailure> {
+      if (
+        overrides.branch !== undefined &&
+        (overrides.branch.startsWith("-") || overrides.branch.startsWith("refs/"))
+      ) {
+        return yield* failure(
+          "invalid_request",
+          "Pass a local branch name without a refs/ prefix.",
+        );
+      }
       if (yield* threadLaunch.isNonGitProject(parent.thread.projectId)) {
-        return { type: "worktree", baseRef: "HEAD" };
+        return { type: "worktree", baseRef: overrides.baseRef ?? "HEAD", branch: overrides.branch };
       }
       const project = yield* requireProject(parent.thread.projectId);
       const base = yield* gitDriver
         .resolveCommit({
-          cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-          revision: "HEAD",
+          cwd:
+            overrides.baseRef === undefined
+              ? (parent.thread.worktreePath ?? project.workspaceRoot)
+              : project.workspaceRoot,
+          revision: overrides.baseRef ?? "HEAD",
         })
         .pipe(
           Effect.mapError(() =>
-            failure("invalid_request", "Unable to resolve the parent checkout commit."),
+            failure("invalid_request", "Unable to resolve the delegated worktree base commit."),
           ),
         );
       // Launch preparation creates the worktree from the project root, so a
@@ -2790,11 +2828,27 @@ const make = Effect.gen(function* () {
           ));
       return {
         type: "worktree",
-        baseRef: branchAtBase ? branch : base.commitSha,
-        ...(pinBase ? { baseCommitSha: base.commitSha } : {}),
+        baseRef: overrides.baseRef ?? (branchAtBase ? branch : base.commitSha),
+        baseCommitSha: base.commitSha,
+        branch: overrides.branch,
         startFromOrigin: false,
       };
     },
+  );
+
+  const parentDigest = (
+    threadId: ThreadId,
+    mode: OrchestratorMcpDelegateTaskInput["contextMode"],
+  ) =>
+    mode !== "parent_digest"
+      ? Effect.succeed("")
+      : loadThreadRecords(threadId, ["turnItems"], {
+          turnItemTypes: ["user_message", "assistant_message", "proposed_plan", "file_change"],
+        }).pipe(Effect.map(({ turnItems }) => makeParentDigest(turnItems)));
+  const worktreesDirectory = Effect.suspend(() =>
+    threadLaunch.worktreesDirectory.pipe(
+      Effect.mapError((error) => failure("invalid_request", error.detail)),
+    ),
   );
 
   return OrchestratorMcpService.of({
@@ -3092,6 +3146,14 @@ const make = Effect.gen(function* () {
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
             ...(quotaBlockedUntil === undefined ? {} : { quotaBlockedUntil }),
+            ...(enabledForCaller
+              ? capabilityQuotaHeadroom(
+                  provider,
+                  listed.map(({ slug }) => slug),
+                  settings,
+                  now,
+                )
+              : {}),
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {
@@ -3163,6 +3225,7 @@ const make = Effect.gen(function* () {
           );
       const existing = yield* dispatch();
       if (existing.wave !== undefined) return existing.wave;
+      const digest = yield* parentDigest(parent.thread.id, input.contextMode);
 
       const parentRun =
         ThreadManagementService.latestActiveRun(parent) ??
@@ -3259,6 +3322,8 @@ const make = Effect.gen(function* () {
               const interactionMode = override?.interactionMode ?? seat.interactionMode;
               return {
                 task: resolvedTask,
+                ...(override?.baseRef === undefined ? {} : { baseRef: override.baseRef }),
+                ...(override?.branch === undefined ? {} : { branch: override.branch }),
                 ...(outputSchema === undefined ? {} : { outputSchema }),
                 ...(title === undefined ? {} : { title }),
                 ...(override?.role === undefined ? {} : { role: override.role }),
@@ -3281,7 +3346,15 @@ const make = Effect.gen(function* () {
           `${seatIndex === seatCount ? "Synthesis" : `Seat ${seatIndex + 1}`}${title === undefined ? "" : ` (${title})`}: ${error.message}`,
         );
       };
-      const briefs = tasks.map(taskPrompt);
+      const context = [
+        input.sharedContext?.trim() ? `Shared wave context:\n${input.sharedContext.trim()}` : "",
+        digest ? `Parent conversation digest:\n${digest}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      const briefs = tasks.map((task) =>
+        context === "" ? taskPrompt(task) : `${taskPrompt(task)}\n\n${context}`,
+      );
       for (const [seatIndex, task] of tasks.entries()) {
         if (task.outputSchema === undefined) continue;
         const problem = outputRequestProblem(task.outputSchema, { text: briefs[seatIndex]! });
@@ -3289,7 +3362,8 @@ const make = Effect.gen(function* () {
           return yield* seatFailure(seatIndex, failure("invalid_request", problem));
       }
       const cwd = yield* parentWorkspaceCwd(parent);
-      const worktreeStrategy = yield* Effect.cached(delegatedWorkspaceStrategy(parent, true));
+      const worktreeStrategy = yield* Effect.cached(delegatedWorkspaceStrategy(parent, {}));
+      const reservationDirectory = yield* Effect.cached(worktreesDirectory);
       const resolvedSeats = yield* Effect.forEach(tasks, (task, seatIndex) =>
         Effect.gen(function* () {
           if (
@@ -3336,7 +3410,11 @@ const make = Effect.gen(function* () {
             task.interactionMode,
           );
           const workspaceStrategy =
-            task.isolation === "worktree" ? yield* worktreeStrategy : undefined;
+            task.isolation !== "worktree"
+              ? undefined
+              : task.baseRef === undefined && task.branch === undefined
+                ? yield* worktreeStrategy
+                : yield* delegatedWorkspaceStrategy(parent, task);
           return {
             brief: briefs[seatIndex]!,
             ...(task.outputSchema === undefined ? {} : { outputSchema: task.outputSchema }),
@@ -3345,18 +3423,15 @@ const make = Effect.gen(function* () {
               : { maxAutoContinuations: input.maxAutoContinuations }),
             ...(task.title === undefined ? {} : { label: task.title }),
             modelSelection: target.modelSelection,
-            ...(seatIndex >= seatCount || task.target?.providerInstanceId !== undefined
-              ? {}
-              : {
-                  quotaPoolRouting: {
-                    sameDriver: task.target?.driverKind !== undefined,
-                    preserveSelection:
-                      task.target?.model !== undefined || task.target?.options !== undefined,
-                  },
-                }),
+            ...delegatedQuotaRouting(task.target),
             runtimeMode,
             interactionMode,
-            ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+            ...(workspaceStrategy === undefined
+              ? {}
+              : {
+                  workspaceStrategy,
+                  workspaceReservationDirectory: yield* reservationDirectory,
+                }),
           };
         }).pipe(Effect.mapError((error) => seatFailure(seatIndex, error))),
       );
@@ -3431,6 +3506,10 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      const digest = isRetryOfAcceptedDelegation
+        ? ""
+        : yield* parentDigest(parent.thread.id, input.contextMode);
+      const brief = taskPrompt(input);
       const cwd = yield* parentWorkspaceCwd(parent);
       const target = yield* resolveTargetRechecking({
         parent,
@@ -3451,15 +3530,15 @@ const make = Effect.gen(function* () {
       );
       const workspaceStrategy =
         input.isolation === "worktree" && !isRetryOfAcceptedDelegation
-          ? yield* delegatedWorkspaceStrategy(parent)
+          ? yield* delegatedWorkspaceStrategy(parent, input)
           : undefined;
+      const workspaceReservationDirectory =
+        workspaceStrategy === undefined ? undefined : yield* worktreesDirectory;
       const warnings =
         input.isolation === "worktree" || isRetryOfAcceptedDelegation
           ? []
           : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
       const parentNodeId = parentRun.rootNodeId;
-      // The command commits the child's preparing run, which only this call
-      // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           // ThreadManagementService.dispatch is the chokepoint for this command
@@ -3474,7 +3553,8 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
-              task: taskPrompt(input),
+              task: digest === "" ? brief : `${brief}\n\nParent conversation digest:\n${digest}`,
+              ...delegatedQuotaRouting(input.target),
               ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               ...(input.maxAutoContinuations === undefined
                 ? {}
@@ -3484,6 +3564,9 @@ const make = Effect.gen(function* () {
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+              ...(workspaceReservationDirectory === undefined
+                ? {}
+                : { workspaceReservationDirectory }),
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
@@ -3511,22 +3594,6 @@ const make = Effect.gen(function* () {
             );
           }
           const taskId = taskEvent.event.payload.id;
-          const childThreadId = taskEvent.event.payload.childThreadId;
-          const childRunEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "run.created" && stored.event.threadId === childThreadId,
-          );
-          if (
-            childThreadId !== null &&
-            childRunEvent?.event.type === "run.created" &&
-            childRunEvent.event.payload.workspacePreparation !== undefined
-          ) {
-            yield* threadLaunch.prepareRun({
-              commandId,
-              threadId: childThreadId,
-              runId: childRunEvent.event.payload.id,
-            });
-          }
           const task = yield* input.mode === "wait"
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));

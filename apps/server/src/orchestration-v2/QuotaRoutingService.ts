@@ -90,6 +90,49 @@ export const resolveQuotaBucketKeys = Effect.fn("QuotaRoutingService.resolveBuck
   );
 });
 
+export function capabilityQuotaHeadroom(
+  provider: ServerProvider,
+  models: ReadonlyArray<string>,
+  settings: Pick<ServerSettings, "quotaAccountPools">,
+  now: number,
+) {
+  const poolId = Object.entries(settings.quotaAccountPools).find(([, members]) =>
+    members.includes(provider.instanceId),
+  )?.[0];
+  const limits = provider.usageLimits;
+  const windows =
+    limits === undefined || limits.unavailable || limits.lastProbeFailed
+      ? []
+      : limits.windows.filter(
+          (window) =>
+            window.providerIds === undefined &&
+            (window.resetsAt === undefined || Date.parse(window.resetsAt) > now),
+        );
+  const general = windows.filter((window) => window.modelIds === undefined);
+  const remainingPercent = limits?.zeroSpendCap
+    ? 0
+    : general.length === 0
+      ? undefined
+      : Math.min(...general.map(({ usedPercent }) => 100 - usedPercent));
+  const modelBlocks = models.flatMap((model) => {
+    const blocks = windows.filter(
+      (window) => window.usedPercent >= 100 && window.modelIds?.includes(model),
+    );
+    if (blocks.length === 0) return [];
+    const blockedUntil = blocks.some(({ resetsAt }) => resetsAt === undefined)
+      ? null
+      : DateTime.formatIso(
+          DateTime.makeUnsafe(Math.max(...blocks.map(({ resetsAt }) => Date.parse(resetsAt!)))),
+        );
+    return [{ model, blockedUntil }];
+  });
+  return {
+    ...(poolId === undefined ? {} : { poolId }),
+    ...(remainingPercent === undefined ? {} : { remainingPercent }),
+    ...(modelBlocks.length === 0 ? {} : { modelBlocks }),
+  };
+}
+
 export function providerQuotaBlockedUntil(provider: ServerProvider, now: number) {
   const limits = provider.usageLimits;
   if (!limits || limits.unavailable || limits.lastProbeFailed) return undefined;
@@ -207,6 +250,7 @@ export const selectWavePoolCandidates = Effect.fn("QuotaRoutingService.selectWav
       readonly sourceSelection: ModelSelection;
       readonly sameDriver: boolean;
       readonly preserveSelection: boolean;
+      readonly allowCrossPoolFailover?: boolean;
     },
   ) {
     const { sourceSelection, settings, projectId, now } = input;
@@ -216,7 +260,7 @@ export const selectWavePoolCandidates = Effect.fn("QuotaRoutingService.selectWav
     const chain = Object.hasOwn(settings.quotaFailoverChains, sourceSelection.instanceId)
       ? settings.quotaFailoverChains[sourceSelection.instanceId]
       : undefined;
-    if (settings.quotaFailoverMode !== "manual") {
+    if (input.allowCrossPoolFailover !== false && settings.quotaFailoverMode !== "manual") {
       for (const entry of chain ?? []) {
         if (!("poolId" in entry) || !Object.hasOwn(settings.quotaAccountPools, entry.poolId))
           continue;

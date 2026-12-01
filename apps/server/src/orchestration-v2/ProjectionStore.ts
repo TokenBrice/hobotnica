@@ -1,6 +1,7 @@
 import { conversationToolContent } from "@hobotnica/shared/toolOutput";
 import type { ProjectThreadAwarenessV2Input } from "@hobotnica/shared/agentAwareness";
 import {
+  ChildWorkspaceArtifact,
   type VerifyGateResult,
   applyOrchestrationV2ThreadVisit,
   pendingGuestMessageCount,
@@ -1071,6 +1072,7 @@ function preserveRunRecordedFields(
   return {
     ...next,
     ...(current.checkpoint === undefined ? {} : { checkpoint: current.checkpoint }),
+    ...(current.workspace === undefined ? {} : { workspace: current.workspace }),
     ...(current.rolledBackAt === undefined ? {} : { rolledBackAt: current.rolledBackAt }),
     ...(next.delegatedCompletion === undefined && current.delegatedCompletion !== undefined
       ? { delegatedCompletion: current.delegatedCompletion }
@@ -1146,6 +1148,15 @@ export function applyToProjection(
       return {
         ...projection,
         thread: { ...projection.thread, ...event.payload },
+      };
+    case "run.workspace-artifact.updated":
+      return {
+        ...projection,
+        runs: projection.runs.map((run) =>
+          run.id === event.payload.runId && run.workspace === undefined
+            ? { ...run, workspace: event.payload.workspace }
+            : run,
+        ),
       };
     case "run.checkpoint.updated":
       return {
@@ -1489,6 +1500,7 @@ const encodeThreadUpdatedAt = Schema.encodeEffect(
 const encodeCheckpointOperation = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema.fields.checkpointOperation),
 );
+const encodeWorkspaceArtifact = Schema.encodeEffect(Schema.fromJsonString(ChildWorkspaceArtifact));
 const encodeCheckpointSummary = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2RunJsonSchema.fields.checkpoint),
 );
@@ -2828,6 +2840,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               `;
               break;
             }
+            case "run.workspace-artifact.updated": {
+              const workspace = yield* encodeWorkspaceArtifact(event.payload.workspace);
+              yield* sql`
+                UPDATE orchestration_v2_projection_runs
+                SET payload_json = json_set(payload_json, '$.workspace',
+                  json(${workspace}))
+                WHERE thread_id = ${event.threadId} AND run_id = ${event.payload.runId}
+                  AND json_type(payload_json, '$.workspace') IS NULL
+              `;
+              break;
+            }
             case "run.checkpoint.updated": {
               const checkpoint = yield* encodeCheckpointSummary(event.payload.checkpoint);
               yield* sql`
@@ -3000,18 +3023,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 payload_json = ${keepRecordedRunFieldAlways(
                   keepRecordedRunFieldAlways(
                     keepRecordedRunFieldAlways(
-                      keepRecordedRunField(
+                      keepRecordedRunFieldAlways(
                         keepRecordedRunField(
-                          keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                          "$.restartCancelledBackgroundWork",
+                          keepRecordedRunField(
+                            keepRecordedRunField(
+                              sql`excluded.payload_json`,
+                              "$.delegatedCompletion",
+                            ),
+                            "$.restartCancelledBackgroundWork",
+                          ),
+                          "$.explicitQueue",
                         ),
-                        "$.explicitQueue",
+                        "$.output",
                       ),
-                      "$.output",
+                      "$.checkpoint",
                     ),
-                    "$.checkpoint",
+                    "$.rolledBackAt",
                   ),
-                  "$.rolledBackAt",
+                  "$.workspace",
                 )}
             `;
               break;
@@ -3735,6 +3764,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             event.type !== "thread.pull-request-link-updated" &&
             event.type !== "thread.checkpoint-operation.updated" &&
             event.type !== "run.checkpoint.updated" &&
+            event.type !== "run.workspace-artifact.updated" &&
             event.type !== "thread.runtime-mode-updated" &&
             event.type !== "thread.interaction-mode-updated" &&
             event.type !== "thread.model-selection-updated" &&
@@ -5981,7 +6011,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           SELECT payload_json FROM orchestration_v2_projection_turn_items
           WHERE thread_id = ${threadId}
             AND type IN ('user_message','assistant_message','command_execution','error',
-              'run_interrupt_result','file_change','proposed_plan')
+              'run_interrupt_result','file_change','proposed_plan','subagent','todo_list','compaction','dynamic_tool')
             AND ${runIds === undefined ? sql`1` : sql`run_id IN ${sql.in(runIds)}`}
           ORDER BY ordinal ASC, turn_item_id ASC
         `;
@@ -6944,9 +6974,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               UNION
               SELECT payload_json FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId} AND json_valid(payload_json)
-                AND json_extract(payload_json, '$.delegatedTaskId') IS NOT NULL
-                AND json_extract(payload_json, '$.delegatedTaskId')
-                  IN (SELECT value FROM json_each(${encodeIdList(taskIds)}))
+                AND (
+                  json_extract(payload_json, '$.workspacePreparation.type') = 'worktree'
+                  OR json_extract(payload_json, '$.delegatedTaskId')
+                    IN (SELECT value FROM json_each(${encodeIdList(taskIds)}))
+                )
               UNION
               -- Unstarted cancelled runs are outside the window's index.
               SELECT payload_json FROM orchestration_v2_projection_runs

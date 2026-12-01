@@ -49,6 +49,7 @@ import {
   OrchestrationV2TurnItemStatus,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
+  ChildWorkspaceArtifact,
 } from "./orchestrationV2.ts";
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -108,6 +109,7 @@ export const OrchestratorMcpTargetOptions = Schema.Union([
 export type OrchestratorMcpTargetOptions = typeof OrchestratorMcpTargetOptions.Type;
 
 export const OrchestratorMcpTarget = Schema.Struct({
+  pinInstance: Schema.optionalKey(Schema.Boolean),
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
       description: "From `orchestrator_capabilities`.",
@@ -184,7 +186,15 @@ const DelegateOutputSchema = Schema.optionalKey(
   }),
 );
 
+const DelegateContextMode = Schema.optionalKey(Schema.Literals(["none", "parent_digest"]));
+const WorktreeOverrides = {
+  baseRef: Schema.optionalKey(TrimmedNonEmptyString),
+  branch: Schema.optionalKey(TrimmedNonEmptyString),
+};
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  ...WorktreeOverrides,
+  contextMode: DelegateContextMode,
   outputSchema: DelegateOutputSchema,
   maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   task: OrchestratorMcpPrompt,
@@ -221,6 +231,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
 const WaveTaskTarget = Schema.Struct({
+  pinInstance: Schema.optionalKey(Schema.Boolean),
   providerInstanceId: Schema.optional(ProviderInstanceId),
   driverKind: Schema.optional(ProviderDriverKind),
   model: Schema.optional(TrimmedNonEmptyString),
@@ -230,6 +241,7 @@ const WaveTaskTarget = Schema.Struct({
 }).annotate({ identifier: "WaveTaskTarget" });
 
 const WaveTask = Schema.Struct({
+  ...WorktreeOverrides,
   outputSchema: DelegateOutputSchema,
   task: OrchestratorMcpPrompt,
   title: Schema.optional(OrchestratorMcpTitle),
@@ -241,6 +253,8 @@ const WaveTask = Schema.Struct({
 });
 
 export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
+  contextMode: DelegateContextMode,
+  sharedContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8_000))),
   maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   clientRequestId: OrchestratorMcpClientRequestId,
   title: Schema.optional(OrchestratorMcpTitle),
@@ -322,6 +336,7 @@ const TaskTelemetry = Schema.Struct({
 });
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  workspace: Schema.optionalKey(ChildWorkspaceArtifact),
   structuredResult: Schema.optionalKey(DelegatedStructuredResult),
   warnings: Schema.optional(Schema.Array(Schema.String)),
   taskId: NodeId,
@@ -865,6 +880,16 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */
   omittedModels: Schema.optional(NonNegativeInt),
   quotaBlockedUntil: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  poolId: Schema.optionalKey(Schema.String),
+  remainingPercent: Schema.optionalKey(Schema.Number),
+  modelBlocks: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        model: Schema.String,
+        blockedUntil: Schema.NullOr(IsoDateTime),
+      }),
+    ),
+  ),
   runtimeModes: Schema.optional(Schema.Array(RuntimeMode)),
   canRunChildTask: Schema.Boolean,
   constraints: Schema.Array(Schema.String),
