@@ -229,7 +229,7 @@ function ensureHooks(purifier: DOMPurifyInstance): void {
       mediaCollectors.has(purifier) &&
       node.tagName.toLowerCase() === "img" &&
       event.attrName === "src" &&
-      /^[a-z]:[/\\]/i.test(event.attrValue)
+      /^[a-z]:(?:[/\\]|%5c)/i.test(event.attrValue)
     ) {
       event.attrValue = `file:///${event.attrValue}`;
     }

@@ -341,7 +341,7 @@ const make = Effect.gen(function* () {
           });
 
         const createdTaskFolder = worktree.taskFolder;
-        const removeCreatedWorktree = Effect.suspend(
+        const removeCreatedWorktreeRaw = Effect.suspend(
           (): Effect.Effect<unknown, GitCommandError | TaskFolderError> =>
             createdTaskFolder === null
               ? gitWorkflow
@@ -365,7 +365,10 @@ const make = Effect.gen(function* () {
                   deleteBranch: worktree.refName,
                   deleteBranchIn: createdTaskFolder.createdBranchIn,
                 }),
-        ).pipe(Effect.ignoreCause({ log: true }));
+        );
+        const removeCreatedWorktree = removeCreatedWorktreeRaw.pipe(
+          Effect.ignoreCause({ log: true }),
+        );
 
         const recheckAttachment = Effect.fn("WorktreeMcpService.recheckAttachment")(function* () {
           const recheck = yield* loadThread(scope);
@@ -494,17 +497,22 @@ const make = Effect.gen(function* () {
         const cancelAndRemove = runSetup
           ? rollBackSetup.pipe(Effect.ignoreCause({ log: true }))
           : removeCreatedWorktree;
+        const formatRollbackIncomplete = (cause: Cause.Cause<unknown>) =>
+          ` Rollback incomplete for worktreePath '${worktreePath}' and branch '${worktree.refName}': ${redactProviderFailureText(errorMessage(Cause.squash(cause)))}`;
         const rollbackDetail = rollBackSetup.pipe(
           Effect.matchCause({
             onSuccess: () => "",
-            onFailure: (cause) =>
-              ` Rollback incomplete for worktreePath '${worktreePath}' and branch '${worktree.refName}': ${redactProviderFailureText(errorMessage(Cause.squash(cause)))}`,
+            onFailure: formatRollbackIncomplete,
+          }),
+        );
+        const removeDetail = removeCreatedWorktreeRaw.pipe(
+          Effect.matchCause({
+            onSuccess: () => "",
+            onFailure: formatRollbackIncomplete,
           }),
         );
         const failBeforeBind = Effect.fnUntraced(function* (error: WorktreeMcpFailure) {
-          const remaining = runSetup
-            ? yield* rollbackDetail
-            : yield* removeCreatedWorktree.pipe(Effect.as(""));
+          const remaining = runSetup ? yield* rollbackDetail : yield* removeDetail;
           return yield* remaining === "" ? error : failure(error.code, error.message + remaining);
         });
         let outputTail = "";

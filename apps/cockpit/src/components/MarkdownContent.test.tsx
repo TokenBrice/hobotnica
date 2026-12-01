@@ -296,6 +296,10 @@ describe("MarkdownContent XSS and link hardening", () => {
       expect(table!.querySelector("tbody > tr > td > img")?.getAttribute("src")).toBe(
         "/api/assets/results/screenshot.png",
       );
+      expect(table!.querySelector("tbody > tr > td > div")).toBeNull();
+      expect(table!.querySelector("tbody > tr > td > span")?.textContent?.trim()).toBe(
+        "Screenshot",
+      );
       expect(mintMarkdownMediaUrls).toHaveBeenCalledExactlyOnceWith({
         threadId: "thread-results",
         messageId: "message-results",

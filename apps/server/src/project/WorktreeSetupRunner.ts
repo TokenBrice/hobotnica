@@ -535,9 +535,18 @@ export const make = Effect.gen(function* () {
       };
       const emitLine = (rawLine: string, clipped: boolean) => {
         if (onOutputLine === undefined) return Effect.void;
-        const text = stripAnsiControl(rawLine);
-        // A clipped prefix may start in the middle of a credential.
-        const cleaned = redactProviderFailureText(clipped ? text.replace(/^\S*/u, "") : text);
+        let text = stripAnsiControl(rawLine);
+        if (clipped) {
+          // A clipped prefix may land inside a quoted value or token containing spaces.
+          for (const quote of ['"', "'"]) {
+            const count = text.split(quote).length - 1;
+            if (count % 2 === 1) {
+              text = text.slice(text.indexOf(quote) + 1);
+            }
+          }
+          text = text.replace(/^\S*/u, "");
+        }
+        const cleaned = redactProviderFailureText(text);
         return cleaned.length === 0
           ? Effect.void
           : onOutputLine(clampLine(cleaned)).pipe(Effect.ignore);

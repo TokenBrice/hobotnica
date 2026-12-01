@@ -15,7 +15,8 @@ describe("sanitizeHtml", () => {
     const sanitized = sanitizeMarkdownMediaHtml(
       '<q><strong><img src="/work/quoted.png" alt="Quoted"></strong></q>' +
         '<blockquote><img src="C:/work/cited.png" alt="Cited"></blockquote>' +
-        '<img src="C:/work/chart.png" alt="Chart">',
+        '<img src="C:/work/chart.png" alt="Chart">' +
+        '<img src="C:%5Cwork%5Cwin.png" alt="Win">',
       entries,
     );
     expect(sanitized).toBeInstanceOf(DocumentFragment);
@@ -23,12 +24,17 @@ describe("sanitizeHtml", () => {
     expect(sanitized.querySelector("strong span")?.textContent).toBe("Quoted");
     expect(sanitized.querySelector("blockquote span")?.textContent).toBe("Cited");
     const images = [...sanitized.querySelectorAll("img")];
-    expect(images).toHaveLength(1);
+    expect(images).toHaveLength(2);
     expect(images[0]?.hasAttribute("src")).toBe(false);
     expect(entries.get(images[0]!)).toEqual({
       path: "C:/work/chart.png",
       mediaKind: "image",
       alt: "Chart",
+    });
+    expect(entries.get(images[1]!)).toEqual({
+      path: "C:\\work\\win.png",
+      mediaKind: "image",
+      alt: "Win",
     });
   });
   it("strips scripts, event handlers, iframes, and dangerous href schemes", () => {

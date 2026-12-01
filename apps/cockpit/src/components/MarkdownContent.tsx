@@ -169,6 +169,8 @@ const TABLE_TAGS = new Set<MarkdownContainerTag>(["table", "thead", "tbody", "tr
 const INLINE_MEDIA_CONTAINERS = new Set<MarkdownContainerTag>([
   "p",
   "span",
+  "td",
+  "th",
   "summary",
   "a",
   "em",

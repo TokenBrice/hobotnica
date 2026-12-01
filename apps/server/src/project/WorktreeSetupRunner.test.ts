@@ -401,4 +401,48 @@ describe("WorktreeSetupRunner", () => {
       }).pipe(Effect.provide(makeRunnerLayer()));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("drops clipped quoted password fragments when a long line splits across chunks", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const root = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "hobotnica-setup-clipped-secret-",
+      });
+      const lines: Array<string> = [];
+      yield* Effect.gen(function* () {
+        const runner = yield* WorktreeSetupRunner.WorktreeSetupRunner;
+        const result = yield* runner.runForThread({
+          threadId: ThreadId.make("thread-clipped-secret"),
+          worktreePath: root,
+          project: {
+            id: ProjectId.make("project-clipped-secret"),
+            workspaceRoot: root,
+            scripts: [
+              {
+                id: "setup-clipped",
+                name: "Clipped Secret",
+                command:
+                  'node -e \'process.stdout.write("password=\\"one " + "x".repeat(70000), () => process.stdout.write(" trailing secret\\" quoted tail error\\n"))\'',
+                icon: "play",
+                runOnWorktreeCreate: true,
+                async: false,
+              },
+            ],
+          },
+          observeCompletion: {
+            onOutputLine: (line) =>
+              Effect.sync(() => {
+                lines.push(line);
+              }),
+          },
+        });
+        assert.equal(result.status, "started");
+        if (result.status !== "started") return;
+        const completion = yield* result.completion!;
+        assert.equal(completion.exitCode, 0);
+        assert.isTrue(lines.some((line) => line.endsWith("quoted tail error")));
+        assert.isFalse(lines.some((line) => line.includes("trailing secret")));
+      }).pipe(Effect.provide(makeRunnerLayer()));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

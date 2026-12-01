@@ -298,10 +298,15 @@ function replaceUnsafeControlCharacters(value: string): string {
 }
 
 export function redactStandaloneProviderSecrets(value: string): string {
-  return value.replace(
-    /\bsk-[A-Za-z0-9_-]{10,}|\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+)\b|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/giu,
-    "[REDACTED]",
-  );
+  return value
+    .replace(
+      /\bsk-[A-Za-z0-9_-]{10,}|\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+)\b/giu,
+      "[REDACTED]",
+    )
+    .replace(
+      /\be[wy3][A-Za-z0-9_-]{4,}\.e[wy3][A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\b/gu,
+      "[REDACTED]",
+    );
 }
 
 export function redactProviderFailureText(value: string): string {
