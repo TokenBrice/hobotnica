@@ -45,6 +45,7 @@ import {
   ACP_MCP_AUTHORIZATION_ENV,
   ACP_MCP_CALL_ENV,
   ACP_MCP_ENDPOINT_ENV,
+  ACP_MCP_TOOL_EXPOSURE_ENV,
   ACP_MCP_ENTRYPOINT_ENV,
   ACP_MCP_NODE_ENV,
   MCP_SERVER_ID,
@@ -802,13 +803,10 @@ export interface AcpAdapterV2Flavor {
    * fail before `session/prompt`.
    */
   readonly supportsImagePrompts?: boolean;
-  /**
-   * True when this session's native system prompt carries T3's PR-linking instructions, so
-   * turns omit them. Must use the same negotiated check that sent them on session setup.
-   */
-  readonly sessionCarriesPullRequestLinking?: (
-    initializeResult: EffectAcpSchema.InitializeResponse,
-  ) => boolean;
+  readonly sessionInstructions?: {
+    readonly text: string;
+    readonly appendsSystemPrompt: (initializeResult: EffectAcpSchema.InitializeResponse) => boolean;
+  };
 }
 
 /**
@@ -1206,6 +1204,9 @@ function acpMcpContext(
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
           { name: ACP_MCP_ENDPOINT_ENV, value: session.endpoint },
           { name: ACP_MCP_AUTHORIZATION_ENV, value: session.authorizationHeader },
+          ...(deferMcpTools === true
+            ? [{ name: ACP_MCP_TOOL_EXPOSURE_ENV, value: "deferred" }]
+            : []),
         ],
       },
     ],
@@ -1235,6 +1236,7 @@ function acpMcpContext(
       [THREAD_ID_ENV]: session.threadId,
       [ACP_MCP_ENDPOINT_ENV]: session.endpoint,
       [ACP_MCP_AUTHORIZATION_ENV]: session.authorizationHeader,
+      ...(deferMcpTools === true ? { [ACP_MCP_TOOL_EXPOSURE_ENV]: "deferred" } : {}),
       [ACP_MCP_NODE_ENV]: self.command,
       ...(self.entrypoint === undefined ? {} : { [ACP_MCP_ENTRYPOINT_ENV]: self.entrypoint }),
       ...(callLauncher === undefined ? {} : { [ACP_MCP_CALL_ENV]: callLauncher }),
@@ -2428,6 +2430,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const { flavor, selfInvocation: self } = options;
   const callLauncher = yield* writeAcpMcpCallLauncher(host.paths.stateDir);
+  const isWindows = yield* HostProcess.isWindows;
   const readMcpContext = (threadId: ThreadId | null) =>
     threadId === null
       ? Effect.succeed(
@@ -10054,9 +10057,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           sessionId: string,
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const sessionSetup = yield* Ref.get(activeSessionSetup);
+          const mcpCapabilities = sessionSetup?.initializeResult.agentCapabilities?.mcpCapabilities;
+          const usesHttp =
+            flavor.mcpOverHttp === true &&
+            mcpCapabilities?.http === true &&
+            mcpCapabilities.acp !== true;
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasHobotnicaMcp: mcpSession !== undefined,
+            browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
+            mcpFallback: usesHttp ? "none" : isWindows ? "powershell" : "shell",
           } satisfies HobotnicaAcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
@@ -10097,18 +10108,26 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? {}
               : { previousState: previousInstructionState }),
           });
-          const sessionSetup = yield* Ref.get(activeSessionSetup);
-          const runtimeInstructions = buildRuntimeInstructions({
+          const runtimeInfo = buildRuntimeInstructions({
             agentFeedback: instructionState.hasHobotnicaMcp
               ? (turnInput.agentFeedback ?? "off")
               : "off",
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
             runtimePolicy: turnInput.runtimePolicy,
-            pullRequestLinking:
-              sessionSetup === null ||
-              flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
+            pullRequestLinking: mcpSession !== undefined,
+            forge: mcpSession?.forge,
+            subagent:
+              turnInput.appThread.lineage.relationshipToParent === "subagent" ||
+              turnInput.appThread.delegatedFrom != null,
           });
+          const nativeRules = flavor.sessionInstructions;
+          const runtimeInstructions =
+            nativeRules === undefined ||
+            (sessionSetup !== null &&
+              nativeRules.appendsSystemPrompt(sessionSetup.initializeResult))
+              ? runtimeInfo
+              : `${runtimeInfo}\n\n${nativeRules.text}`;
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =
             !isNativeSlashCommand &&

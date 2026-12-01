@@ -1,4 +1,8 @@
-import { KNOWN_HOBOTNICA_TOOLS, MCP_SERVER_ALIASES } from "./mcpIdentity.ts";
+import {
+  HISTORICAL_MCP_TOOL_NAMES,
+  KNOWN_HOBOTNICA_TOOLS,
+  MCP_SERVER_ALIASES,
+} from "./mcpIdentity.ts";
 
 export type HobotnicaMcpToolLogo = "hobotnica";
 
@@ -187,6 +191,10 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "task-cancel",
   ),
   task_resume: tool(["Resume", "Resuming", "Resumed", "a delegated task"], "task-resume"),
+  hobotnica_verify_gate_list: tool(
+    ["List", "Listing", "Listed", "verification gates"],
+    "verify-gate",
+  ),
   hobotnica_verify_gate: tool(["Verify", "Verifying", "Verified", "a gate"], "verify-gate"),
   request_secret: tool(["Ask for", "Asking for", "Asked for", "a secret"], "secret-request"),
   create_threads: tool(["Create", "Creating", "Created", "Hobotnica threads"], "thread-create"),
@@ -269,6 +277,16 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
   ),
   preview_scroll: tool(
     ["Scroll", "Scrolling", "Scrolled", "the preview browser"],
+    "browser",
+    "browser",
+  ),
+  preview_configure: tool(
+    ["Configure", "Configuring", "Configured", "the preview browser"],
+    "browser",
+    "browser",
+  ),
+  preview_recording: tool(
+    ["Record", "Recording", "Recorded", "the preview browser"],
     "browser",
     "browser",
   ),
@@ -414,7 +432,11 @@ export const HOBOTNICA_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(
 );
 
 function isKnownPresentationTool(candidate: string): boolean {
-  return KNOWN_HOBOTNICA_TOOLS.has(candidate) || Object.hasOwn(HOBOTNICA_MCP_TOOLS, candidate);
+  return (
+    KNOWN_HOBOTNICA_TOOLS.has(candidate) ||
+    HISTORICAL_MCP_TOOL_NAMES.has(candidate) ||
+    Object.hasOwn(HOBOTNICA_MCP_TOOLS, candidate)
+  );
 }
 
 function normalizeHobotnicaMcpToolLabel(value: string): string {
@@ -491,6 +513,8 @@ const asSummaryInput = (input: unknown): SummaryInput | undefined =>
 /** Action tools present each call as the single-purpose tool its action replaced. */
 const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefined>> = {
   preview_act: (action) => `preview_${action}`,
+  preview_recording: (action) => `preview_recording_${action}`,
+  watch_pull_request: (action) => (action === "unwatch" ? "unwatch_pull_request" : undefined),
   hobotnica_queue: (action) => `hobotnica_queue_${action}`,
   hobotnica_pending_request: (action) => `hobotnica_pending_request_${action}`,
   hobotnica_thread_transfer: (action) =>

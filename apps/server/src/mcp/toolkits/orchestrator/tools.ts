@@ -79,17 +79,16 @@ const DelegateTaskTool = Tool.make("delegate_task", {
   parameters: OrchestratorMcpDelegateTaskInput.mapFields((fields) => ({
     ...fields,
     isolation: fields.isolation.annotate({
-      description: "shared (default): parent checkout. worktree: from parent commit.",
+      description: "Shared checkout or new worktree.",
     }),
     mode: fields.mode.annotate({
-      description: "Default async. Questions/approvals end wait.",
+      description: "Default async. Wait yields for user input.",
     }),
     timeoutMs: fields.timeoutMs.annotate({
       description: "Wait up to 45 s. Child keeps running.",
     }),
     runtimeMode: fields.runtimeMode.annotate({
-      description:
-        "User-requested supervision only. Narrow modes need approval. Above yours fails.",
+      description: "User-requested only. Your mode caps it.",
     }),
   })),
   success: OrchestratorMcpDelegateTaskResult,
@@ -175,8 +174,7 @@ const RequestSecretTool = Tool.make("request_secret", {
       description: "file (default) for commands; secretRef for tools.",
     }),
     fields: fields.fields.annotate({
-      description:
-        'User-only values in one card, e.g. email + password. Use delivery "file"; returns files by name.',
+      description: "User-only fields. Use file delivery.",
     }),
   })),
   success: OrchestratorMcpRequestSecretResult,
@@ -205,7 +203,7 @@ const ThreadListTool = Tool.make("hobotnica_thread_list", {
 
 const ThreadReadTool = Tool.make("hobotnica_thread_read", {
   description:
-    "Read thread by ID, newest first. `messages` default; `activity` all items. Older: `beforePosition=earlierPosition`. From start: `afterPosition=-1`, then `nextPosition`. More text: `itemId`, `textOffset=nextTextOffset`. Reading child's final result marks delivery. Cite verbatim `link`.",
+    "Read a thread and cite its link verbatim. Default view: messages. Older: beforePosition=earlierPosition. From start: afterPosition=-1, then nextPosition. More text: itemId and textOffset=nextTextOffset. Child result reads mark delivery.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadResult,
   failure: OrchestratorMcpFailure,
@@ -219,8 +217,7 @@ const ThreadReadTool = Tool.make("hobotnica_thread_read", {
   .annotate(Tool.Idempotent, true);
 
 const ThreadUpdateTool = Tool.make("hobotnica_thread_update", {
-  description:
-    "Rename (action rename + title) or regenerate a thread title. Default: current thread. Workspace/branch stay.",
+  description: "Rename or regenerate a thread title. Default: current thread.",
   // Keeps the input's action/field check, which rebuilding the struct would drop.
   parameters: ThreadMetadataMcpUpdateInput.mapFields(
     Struct.assign({ environmentId: OrchestratorMcpEnvironmentTarget }),
@@ -237,15 +234,14 @@ const ThreadUpdateTool = Tool.make("hobotnica_thread_update", {
 
 const ThreadSendTool = Tool.make("hobotnica_thread_send", {
   description:
-    "Message a thread within your mode limits. auto: start idle, steer active, or queue. queue: new turn. steer: mid-turn update. restart: interrupt then start. Sending to a finished child starts a fresh task and returns `taskId`. Cite verbatim `link`.",
+    "Send a message to an existing thread. For another delegated review or run, use delegate_task or task_resume.",
   parameters: OrchestratorMcpThreadSendInput.mapFields((fields) => ({
     ...fields,
     freshContext: fields.freshContext.annotate({
-      description: "New provider session without earlier context (like /clear). Never steers.",
+      description: "Start fresh. Never steers.",
     }),
     outputSchema: fields.outputSchema.annotate({
-      description:
-        "Required JSON result schema; read output via hobotnica_thread_wait. Never steers.",
+      description: "Result schema. Never steers.",
     }),
   })),
   success: OrchestratorMcpThreadSendResult,
@@ -263,11 +259,10 @@ const ThreadWaitTool = Tool.make("hobotnica_thread_wait", {
   parameters: OrchestratorMcpThreadWaitInput.mapFields((fields) => ({
     ...fields,
     untilDelegatedWorkSettled: fields.untilDelegatedWorkSettled.annotate({
-      description:
-        "Wait for child/background work and completions. resultRun names the final-answer run.",
+      description: "Wait for delegated work. resultRun is the final answer.",
     }),
     untilOutput: fields.untilOutput.annotate({
-      description: "Also wait for requested output, even from a later turn.",
+      description: "Wait for requested output.",
     }),
   })),
   success: OrchestratorMcpThreadWaitResult,

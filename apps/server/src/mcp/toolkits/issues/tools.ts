@@ -1,3 +1,4 @@
+import * as McpSchema from "effect/ai/McpSchema";
 import {
   IssueCapabilities,
   IssueListState,
@@ -40,24 +41,24 @@ const dependencies = [
 export const IssueTargetInput = Schema.Struct({
   url: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description: "Issue URL, preferred.",
+      description: "Preferred.",
     }),
   ),
   key: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description: "Tracker key, e.g. issue number.",
+      description: "Tracker key.",
     }),
   ),
   projectId: Schema.optional(
     ProjectId.annotate({
-      description: "Key's project. Default: current thread's project.",
+      description: "Default: thread project.",
     }),
   ),
 });
 export type IssueTargetInput = typeof IssueTargetInput.Type;
 
 const ThreadTargetInput = Schema.Struct({
-  threadId: Schema.optional(ThreadId.annotate({ description: "Default: current thread." })),
+  threadId: Schema.optional(ThreadId.annotate({ description: "Current thread by default." })),
 });
 
 export class IssueTargetIncompleteError extends Schema.TaggedError<IssueTargetIncompleteError>()(
@@ -257,7 +258,8 @@ const ListIssuesTool = Tool.make("list_issues", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssueTracker);
 
 const ReadIssueTool = Tool.make("read_issue", {
   description:
@@ -271,7 +273,8 @@ const ReadIssueTool = Tool.make("read_issue", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssueTracker);
 
 const CreateIssueTool = Tool.make("create_issue", {
   description: "File a project tracker issue.",
@@ -279,7 +282,7 @@ const CreateIssueTool = Tool.make("create_issue", {
     projectId: Schema.optional(ProjectId.annotate({ description: "Default: thread project." })),
     scope: Schema.optional(
       TrimmedNonEmptyString.annotate({
-        description: "Bound team/repo, e.g. OPS. Default: project's first.",
+        description: "Team/repo, e.g. OPS.",
       }),
     ),
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
@@ -295,7 +298,8 @@ const CreateIssueTool = Tool.make("create_issue", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssueTracker);
 
 const CommentOnIssueTool = Tool.make("comment_on_issue", {
   description: "Post an issue comment.",
@@ -311,7 +315,8 @@ const CommentOnIssueTool = Tool.make("comment_on_issue", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssueTracker);
 
 const SetIssueStateTool = Tool.make("set_issue_state", {
   description: "Move an issue to a state from `read_issue`.",
@@ -329,7 +334,8 @@ const SetIssueStateTool = Tool.make("set_issue_state", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssueTracker);
 
 const LinkIssueTool = Tool.make("link_issue", {
   description: "Show an issue beside the thread. Link every issue you work on or file.",
@@ -342,7 +348,8 @@ const LinkIssueTool = Tool.make("link_issue", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false);
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssueTracker);
 
 const UnlinkIssueTool = Tool.make("unlink_issue", {
   description: "Unlink an issue from a thread without editing it.",
@@ -355,7 +362,8 @@ const UnlinkIssueTool = Tool.make("unlink_issue", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false);
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssueTracker);
 
 const ListThreadIssuesTool = Tool.make("list_thread_issues", {
   description: "List issues linked to a thread.",
@@ -368,7 +376,8 @@ const ListThreadIssuesTool = Tool.make("list_thread_issues", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false);
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutIssueTracker);
 
 export const IssuesToolkit = Toolkit.make(
   ListIssuesTool,

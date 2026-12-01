@@ -102,7 +102,9 @@ const PersistedCredentials = Schema.fromJsonString(
         threadId: ThreadId,
         workerRunId: RunId,
         subagent: Schema.Boolean,
-        capabilities: Schema.Array(Schema.Literals(McpInvocationContext.ALL_MCP_CAPABILITIES)),
+        capabilities: Schema.Array(
+          Schema.Literals([...McpInvocationContext.ALL_MCP_CAPABILITIES, "device"]),
+        ),
         issuedAt: Schema.Finite,
         lastAliveWallMs: Schema.Finite,
         expired: Schema.Boolean,
@@ -190,7 +192,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
               workerRunId: entry.workerRunId,
             },
             client: undefined,
-            capabilities: new Set(entry.capabilities),
+            capabilities: new Set(
+              entry.capabilities.filter((capability) => capability !== "device"),
+            ),
             issuedAt: entry.issuedAt,
           },
         });

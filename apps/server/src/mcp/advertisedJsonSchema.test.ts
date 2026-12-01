@@ -1,3 +1,4 @@
+import { ModelSelection, ThreadId, TrimmedNonEmptyString } from "@hobotnica/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
@@ -63,4 +64,59 @@ it("advertises only string enum values, which Gemini requires", () => {
   collect(advertisedJsonSchema(tool));
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
+});
+
+const decodeModelSelection = Schema.decodeSync(ModelSelection);
+
+it("advertises annotated transformed fields and both model selection option forms", () => {
+  const tool = Tool.make("model", {
+    parameters: Schema.Struct({
+      threadId: Schema.optional(ThreadId.annotate({ description: "Current thread." })),
+      label: TrimmedNonEmptyString.annotate({ description: "Short label." }),
+      modelSelection: ModelSelection,
+    }),
+  });
+  expect(advertisedJsonSchema(tool).properties).toMatchObject({
+    threadId: { type: "string", description: "Current thread." },
+    label: { type: "string", description: "Short label." },
+    modelSelection: {
+      type: "object",
+      required: ["model"],
+      properties: {
+        provider: { type: "string" },
+        instanceId: { type: "string" },
+        model: { type: "string" },
+        options: {
+          anyOf: [
+            {
+              type: "array",
+              items: {
+                properties: {
+                  id: { type: "string" },
+                  value: {
+                    anyOf: [{ type: "string" }, { type: "boolean" }],
+                  },
+                },
+              },
+            },
+            { type: "object" },
+          ],
+        },
+      },
+    },
+  });
+  expect(
+    decodeModelSelection({
+      provider: "claude",
+      model: "opus",
+      options: { effort: "high", fast: true },
+    }),
+  ).toEqual({
+    instanceId: "claude",
+    model: "opus",
+    options: [
+      { id: "effort", value: "high" },
+      { id: "fast", value: true },
+    ],
+  });
 });

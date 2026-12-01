@@ -513,6 +513,12 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       assert.isUndefined(override(value), String(value));
     }
 
+    assert.equal(override(undefined, undefined, 1_000_000), "true");
+    assert.isUndefined(override(undefined, undefined, 999_999));
+    assert.isUndefined(override(undefined, "https://proxy.example", 1_000_000));
+    assert.equal(override("auto", "https://proxy.example", 1_000_000), "true");
+    assert.isUndefined(override("false", undefined, 1_000_000));
+
     const options = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
       nativeThreadId: "native-tool-search",
@@ -5773,122 +5779,161 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
     );
 
-    it.effect("pins tool search on when the user's Claude settings choose auto", () =>
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const home = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-claude-tool-search-",
-        });
-        const openedToolSearch = (
-          settingsJson: string,
-          cwd = CLAUDE_TEST_RUNTIME_POLICY.cwd,
-          environment?: NodeJS.ProcessEnv,
-          launchArgs = "",
-        ) =>
-          Effect.scoped(
-            Effect.gen(function* () {
-              yield* fileSystem.writeFileString(path.join(home, "settings.json"), settingsJson);
-              const harness = yield* makeWakeHarnessWithOptions({
-                settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: home, launchArgs },
-                ...(environment === undefined ? {} : { environment }),
-              });
-              yield* harness.runtime.startTurn(
-                makeClaudeTestTurnInput({
-                  threadId: harness.threadId,
-                  providerThread: harness.providerThread,
-                  now: yield* DateTime.now,
-                  attemptId: RunAttemptId.make("attempt-tool-search"),
-                  text: "Run git status.",
-                  attachments: [],
-                  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-                    ...CLAUDE_TEST_RUNTIME_POLICY,
-                    cwd,
+    it.effect(
+      "resolves explicit tool search settings and defaults to on for native 1M models",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const home = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "t3-claude-tool-search-",
+          });
+          const catalogEntry = BUNDLED_CLAUDE_MODEL_CATALOG.models[0]!;
+          const modelCatalog = Effect.succeed({
+            models: [
+              ...BUNDLED_CLAUDE_MODEL_CATALOG.models,
+              {
+                ...catalogEntry,
+                model: { ...catalogEntry.model, slug: "test-long-context" },
+                runtime: { fixedContextWindowTokens: 1_000_000 },
+              },
+            ],
+          });
+          const openedToolSearch = (
+            settingsJson: string,
+            cwd = CLAUDE_TEST_RUNTIME_POLICY.cwd,
+            environment?: NodeJS.ProcessEnv,
+            launchArgs = "",
+            useLongContext = false,
+          ) =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                yield* fileSystem.writeFileString(path.join(home, "settings.json"), settingsJson);
+                const harness = yield* makeWakeHarnessWithOptions({
+                  settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: home, launchArgs },
+                  modelCatalog,
+                  ...(environment === undefined ? {} : { environment }),
+                });
+                yield* harness.runtime.startTurn(
+                  makeClaudeTestTurnInput({
+                    threadId: harness.threadId,
+                    providerThread: harness.providerThread,
+                    now: yield* DateTime.now,
+                    attemptId: RunAttemptId.make("attempt-tool-search"),
+                    text: "Run git status.",
+                    ...(useLongContext
+                      ? {
+                          modelSelection: {
+                            instanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
+                            model: "test-long-context",
+                          },
+                        }
+                      : {}),
+                    attachments: [],
+                    runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                      ...CLAUDE_TEST_RUNTIME_POLICY,
+                      cwd,
+                    }),
                   }),
-                }),
-              );
-              const settings = harness.getOpenedOptions()?.settings;
-              return typeof settings === "object" ? settings.env?.ENABLE_TOOL_SEARCH : undefined;
-            }),
+                );
+                const settings = harness.getOpenedOptions()?.settings;
+                return typeof settings === "object" ? settings.env?.ENABLE_TOOL_SEARCH : undefined;
+              }),
+            );
+          assert.equal(yield* openedToolSearch('{"env":{"ENABLE_TOOL_SEARCH":"auto"}}'), "true");
+          assert.isUndefined(yield* openedToolSearch('{"env":{"ENABLE_TOOL_SEARCH":"false"}}'));
+          assert.isUndefined(yield* openedToolSearch("{}"));
+          const cwd = CLAUDE_TEST_RUNTIME_POLICY.cwd;
+          const gateway = '{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.test"}}';
+          assert.equal(yield* openedToolSearch("{}", cwd, undefined, "", true), "true");
+          assert.isUndefined(yield* openedToolSearch(gateway, cwd, undefined, "", true));
+          assert.equal(
+            yield* openedToolSearch(
+              gateway,
+              cwd,
+              undefined,
+              `--settings '{"env":{"ANTHROPIC_BASE_URL":""}}'`,
+              true,
+            ),
+            "true",
           );
-        assert.equal(yield* openedToolSearch('{"env":{"ENABLE_TOOL_SEARCH":"auto"}}'), "true");
-        assert.isUndefined(yield* openedToolSearch('{"env":{"ENABLE_TOOL_SEARCH":"false"}}'));
-        assert.isUndefined(yield* openedToolSearch("{}"));
-        // --settings beats local, project, and user settings.
-        assert.equal(
-          yield* openedToolSearch(
+          // --settings beats local, project, and user settings.
+          assert.equal(
+            yield* openedToolSearch(
+              '{"env":{"ENABLE_TOOL_SEARCH":"auto"}}',
+              CLAUDE_TEST_RUNTIME_POLICY.cwd,
+              undefined,
+              `--settings '{"env":{"ENABLE_TOOL_SEARCH":"false"}}'`,
+            ),
+            "false",
+          );
+
+          // POSIX resolves local settings at the repository root; Windows uses cwd.
+          // Local settings beat user settings wherever they are found.
+          const repo = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-repo-" });
+          const worktree = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-wt-" });
+          const worktreeGitDir = path.join(repo, ".git", "worktrees", "wt");
+          yield* fileSystem.makeDirectory(worktreeGitDir, { recursive: true });
+          yield* fileSystem.writeFileString(path.join(worktreeGitDir, "commondir"), "../..\n");
+          yield* fileSystem.writeFileString(
+            path.join(worktree, ".git"),
+            `gitdir: ${worktreeGitDir}\n`,
+          );
+          yield* fileSystem.makeDirectory(path.join(repo, ".claude"));
+          yield* fileSystem.makeDirectory(path.join(repo, "packages", "app"), { recursive: true });
+          const rootLocal = (value: string) =>
+            fileSystem.writeFileString(
+              path.join(repo, ".claude", "settings.local.json"),
+              `{"env":{"ENABLE_TOOL_SEARCH":"${value}"}}`,
+            );
+          const userAuto = '{"env":{"ENABLE_TOOL_SEARCH":"auto"}}';
+          const platform = yield* HostProcess.Platform;
+          yield* rootLocal("auto");
+          assert.equal(yield* openedToolSearch("{}", repo), "true");
+          assert.equal(
+            yield* openedToolSearch("{}", worktree),
+            platform === "win32" ? undefined : "true",
+          );
+          yield* rootLocal("false");
+          assert.isUndefined(yield* openedToolSearch(userAuto, repo));
+          assert.equal(
+            yield* openedToolSearch(userAuto, worktree),
+            platform === "win32" ? "true" : undefined,
+          );
+          assert.equal(
+            yield* openedToolSearch(userAuto, path.join(repo, "packages", "app")),
+            platform === "win32" ? "true" : undefined,
+          );
+
+          // Project settings beat user settings, and the process env applies only when no file sets it.
+          const project = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "t3-claude-project-",
+          });
+          yield* fileSystem.makeDirectory(path.join(project, ".claude"));
+          yield* fileSystem.writeFileString(
+            path.join(project, ".claude", "settings.json"),
             '{"env":{"ENABLE_TOOL_SEARCH":"auto"}}',
-            CLAUDE_TEST_RUNTIME_POLICY.cwd,
-            undefined,
-            `--settings '{"env":{"ENABLE_TOOL_SEARCH":"false"}}'`,
-          ),
-          "false",
-        );
-
-        // POSIX resolves local settings at the repository root; Windows uses cwd.
-        // Local settings beat user settings wherever they are found.
-        const repo = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-repo-" });
-        const worktree = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-wt-" });
-        const worktreeGitDir = path.join(repo, ".git", "worktrees", "wt");
-        yield* fileSystem.makeDirectory(worktreeGitDir, { recursive: true });
-        yield* fileSystem.writeFileString(path.join(worktreeGitDir, "commondir"), "../..\n");
-        yield* fileSystem.writeFileString(
-          path.join(worktree, ".git"),
-          `gitdir: ${worktreeGitDir}\n`,
-        );
-        yield* fileSystem.makeDirectory(path.join(repo, ".claude"));
-        yield* fileSystem.makeDirectory(path.join(repo, "packages", "app"), { recursive: true });
-        const rootLocal = (value: string) =>
-          fileSystem.writeFileString(
-            path.join(repo, ".claude", "settings.local.json"),
-            `{"env":{"ENABLE_TOOL_SEARCH":"${value}"}}`,
           );
-        const userAuto = '{"env":{"ENABLE_TOOL_SEARCH":"auto"}}';
-        const platform = yield* HostProcess.Platform;
-        yield* rootLocal("auto");
-        assert.equal(yield* openedToolSearch("{}", repo), "true");
-        assert.equal(
-          yield* openedToolSearch("{}", worktree),
-          platform === "win32" ? undefined : "true",
-        );
-        yield* rootLocal("false");
-        assert.isUndefined(yield* openedToolSearch(userAuto, repo));
-        assert.equal(
-          yield* openedToolSearch(userAuto, worktree),
-          platform === "win32" ? "true" : undefined,
-        );
-        assert.equal(
-          yield* openedToolSearch(userAuto, path.join(repo, "packages", "app")),
-          platform === "win32" ? "true" : undefined,
-        );
-
-        // Project settings beat user settings, and the process env applies only when no file sets it.
-        const project = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-project-" });
-        yield* fileSystem.makeDirectory(path.join(project, ".claude"));
-        yield* fileSystem.writeFileString(
-          path.join(project, ".claude", "settings.json"),
-          '{"env":{"ENABLE_TOOL_SEARCH":"auto"}}',
-        );
-        assert.equal(
-          yield* openedToolSearch('{"env":{"ENABLE_TOOL_SEARCH":"false"}}', project),
-          "true",
-        );
-        assert.equal(
-          yield* openedToolSearch("{}", CLAUDE_TEST_RUNTIME_POLICY.cwd, {
-            ENABLE_TOOL_SEARCH: "auto",
-          }),
-          "true",
-        );
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
+          assert.equal(
+            yield* openedToolSearch('{"env":{"ENABLE_TOOL_SEARCH":"false"}}', project),
+            "true",
+          );
+          assert.equal(
+            yield* openedToolSearch("{}", CLAUDE_TEST_RUNTIME_POLICY.cwd, {
+              ENABLE_TOOL_SEARCH: "auto",
+            }),
+            "true",
+          );
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
           ),
         ),
-      ),
     );
   });
 

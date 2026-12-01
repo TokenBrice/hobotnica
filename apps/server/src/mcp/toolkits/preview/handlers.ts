@@ -9,6 +9,9 @@ import {
   PreviewAutomationRecordingDesktopUpdateRequiredError,
   PreviewAutomationRecordingArtifact,
   PreviewAutomationActInputs,
+  PreviewAutomationResizeInput,
+  PreviewViewportPresetId,
+  PREVIEW_VIEWPORT_PRESET_IDS,
   OrchestratorMcpFailure,
   type ToolActivityIcon,
   type ThreadId,
@@ -34,7 +37,12 @@ import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
+import {
+  LegacyPreviewToolkit,
+  PreviewSnapshotToolkit,
+  PreviewStandardToolkit,
+  PreviewToolkit,
+} from "./tools.ts";
 
 /** Whether a preview the agent
  * said nothing about surfaces is the user's `browserAutoShowFloatingPreview`
@@ -189,6 +197,24 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
   return { ...recording, id: finalId, path: finalPath };
 });
 
+const stopRecording = Effect.fn("PreviewToolkit.stopRecording")(function* (
+  input: typeof LegacyPreviewToolkit.tools.preview_recording_stop.parametersSchema.Type,
+) {
+  const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+  const { tabId, ...operationInput } = input;
+  const response = yield* invoke<unknown>(
+    "recordingStop",
+    { ...operationInput, transferToEnvironment: true },
+    PREVIEW_RECORDING_STOP_TIMEOUT_MS,
+    tabId,
+  );
+  const artifact = yield* claimPreviewRecording(scope.thread.threadId, response.result);
+  return { ...artifact, ...(response.toolIcon ? { toolIcon: response.toolIcon } : {}) };
+});
+
+const isViewportPreset = Schema.is(PreviewViewportPresetId);
+const decodeViewportResize = Schema.decodeUnknownEffect(PreviewAutomationResizeInput);
+
 const handlers = {
   preview_dialog: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("dialog", input),
@@ -215,11 +241,34 @@ const handlers = {
   preview_navigate: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("navigate", input, input.timeoutMs),
   ),
-  preview_resize: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
-  ),
-  preview_set_appearance: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", input),
+  preview_configure: McpToolAccess.actsAsCaller(({ colorScheme, ...input }) =>
+    Effect.gen(function* () {
+      const invalid = (message: string) =>
+        new OrchestratorMcpFailure({ code: "invalid_request", message });
+      if (colorScheme !== undefined) {
+        const { mode, preset, width, height, orientation, timeoutMs, ...target } = input;
+        if (
+          [mode, preset, width, height, orientation, timeoutMs].some((value) => value !== undefined)
+        ) {
+          return yield* invalid("Pass colorScheme or viewport settings in one call.");
+        }
+        return yield* invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", {
+          ...target,
+          colorScheme,
+        });
+      }
+      if (input.preset !== undefined && !isViewportPreset(input.preset)) {
+        return yield* invalid(`Valid presets: ${PREVIEW_VIEWPORT_PRESET_IDS.join(", ")}.`);
+      }
+      const viewport = yield* decodeViewportResize(input).pipe(
+        Effect.mapError((error) => invalid(error.message)),
+      );
+      return yield* invokeTargeted<PreviewAutomationResizeResult>(
+        "resize",
+        viewport,
+        viewport.timeoutMs,
+      );
+    }),
   ),
   preview_snapshot: McpToolAccess.readsAsCaller((input) => {
     const { includeImage, save, ...operationInput } = input ?? {};
@@ -258,21 +307,10 @@ const handlers = {
   preview_wait_for: McpToolAccess.readsAsCaller((input) =>
     invokeTargeted<object>("waitFor", input, input.timeoutMs),
   ),
-  preview_recording_start: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationRecordingStatus>("recordingStart", input ?? {}),
-  ),
-  preview_recording_stop: McpToolAccess.actsAsCaller((input) =>
+  preview_recording: McpToolAccess.actsAsCaller(({ action, ...input }) =>
     Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
-      const { tabId, ...operationInput } = input;
-      const response = yield* invoke<unknown>(
-        "recordingStop",
-        { ...operationInput, transferToEnvironment: true },
-        PREVIEW_RECORDING_STOP_TIMEOUT_MS,
-        tabId,
-      );
-      const artifact = yield* claimPreviewRecording(scope.thread.threadId, response.result);
-      return { ...artifact, ...(response.toolIcon ? { toolIcon: response.toolIcon } : {}) };
+      if (action === "stop") return yield* stopRecording(input);
+      return yield* invokeTargeted<PreviewAutomationRecordingStatus>("recordingStart", input);
     }),
   ),
 } satisfies McpToolAccess.Handlers<typeof PreviewToolkit.tools>;
@@ -283,4 +321,17 @@ export const layerStandard = McpToolAccess.toLayer(PreviewStandardToolkit, stand
 
 export const layerSnapshot = McpToolAccess.toLayer(PreviewSnapshotToolkit, {
   preview_snapshot,
+});
+
+export const layerLegacy = McpToolAccess.toLayer(LegacyPreviewToolkit, {
+  preview_resize: McpToolAccess.actsAsCaller((input) =>
+    invokeTargeted<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
+  ),
+  preview_set_appearance: McpToolAccess.actsAsCaller((input) =>
+    invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", input),
+  ),
+  preview_recording_start: McpToolAccess.actsAsCaller((input) =>
+    invokeTargeted<PreviewAutomationRecordingStatus>("recordingStart", input ?? {}),
+  ),
+  preview_recording_stop: McpToolAccess.actsAsCaller(stopRecording),
 });

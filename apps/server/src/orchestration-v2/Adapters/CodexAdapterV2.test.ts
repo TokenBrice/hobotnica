@@ -5099,6 +5099,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
         modelSelection,
         hasHobotnicaMcp: true,
+        browserToolsAvailable: true,
         cyberAccess: { defaultProgram: "daybreakBlue" },
       });
       assert.include(
@@ -13324,6 +13325,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
               modelSelection: CODEX_TEST_MODEL_SELECTION,
               hasHobotnicaMcp: true,
+              browserToolsAvailable: true,
             }),
             (params): CodexReplay.CodexAppServerReplayEntry => ({
               type: "expect_outbound",

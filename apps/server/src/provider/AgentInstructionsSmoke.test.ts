@@ -39,10 +39,7 @@ const CORE_ORCHESTRATION_TOKENS = [
   "hobotnica_thread_read",
 ] as const;
 
-const CHILD_CONSTRAINT_TOKENS = [
-  "Start no subagents unless your task says to.",
-  "Delegated children never watch, even if the brief says babysit.",
-] as const;
+const CHILD_CONSTRAINT_TOKENS = ["Start no subagents unless your task says to."] as const;
 
 const FORBIDDEN_LEGACY_TOKENS = [
   "t3-code",
@@ -88,6 +85,22 @@ describe("AgentInstructionsSmoke", () => {
       },
     });
     expect(wave.required).not.toContain("synthesis");
+    expect(wave.required).toContain("clientRequestId");
+    expect(advertisedJsonSchema(OrchestratorToolkit.tools.task_resume).required).toContain(
+      "clientRequestId",
+    );
+  });
+
+  it("advertises MCP project fields and keeps environment routing", () => {
+    const create = advertisedJsonSchema(ProjectToolkit.tools.hobotnica_project_create).properties;
+    expect(create).toHaveProperty("environmentId");
+    expect(create).not.toHaveProperty("defaultModelSelection");
+    const update = advertisedJsonSchema(ProjectToolkit.tools.hobotnica_project_update).properties;
+    expect(update).toHaveProperty("environmentId");
+    expect(update).toHaveProperty("defaultModelSelection");
+    for (const field of ["projectIcon", "faviconPath", "pinned"]) {
+      expect(update).not.toHaveProperty(field);
+    }
   });
 
   it("assembles Claude, Codex, and ACP instructions with Hobotnica identity and zero legacy tokens", () => {
@@ -99,6 +112,7 @@ describe("AgentInstructionsSmoke", () => {
       nativeThreadId: "instructions-smoke",
       resume: false,
       cwd: null,
+      browserToolsAvailable: true,
       mcpServers: { [MCP_SERVER_ID]: { type: "http", url: "http://127.0.0.1/mcp" } },
     });
     const claudeText =
@@ -129,7 +143,12 @@ describe("AgentInstructionsSmoke", () => {
 
     const acpText = hobotnicaAcpPromptWithInstructions({
       prompt: `${buildRuntimeInstructions({ harness: "ACP", model: "acp-model" })}\n\n${delegatedReviewPrompt}`,
-      state: { interactionMode: "default", hasHobotnicaMcp: true },
+      state: {
+        interactionMode: "default",
+        hasHobotnicaMcp: true,
+        browserToolsAvailable: true,
+        mcpFallback: "powershell",
+      },
     });
 
     expect(claudeText).toContain("send_to_user");

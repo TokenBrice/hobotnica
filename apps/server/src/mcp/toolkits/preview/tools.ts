@@ -46,20 +46,20 @@ const browserTool = <T extends Tool.Any>(tool: T): T =>
   tool
     .annotate(Tool.OpenWorld, true)
     .annotate(Tool.Destructive, true)
-    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients) as T;
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutPreview) as T;
 
 const safeBrowserTool = <T extends Tool.Any>(tool: T): T =>
   tool
     .annotate(Tool.OpenWorld, true)
     .annotate(Tool.Destructive, false)
-    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients) as T;
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutPreview) as T;
 
 const readonlyBrowserTool = <T extends Tool.Any>(tool: T): T =>
   safeBrowserTool(tool).annotate(Tool.Readonly, true).annotate(Tool.Idempotent, true) as T;
 
 const PreviewStatusTool = Tool.make("preview_status", {
   description:
-    "Preview state, thread `tabs`, and login `profiles` for `preview_open`. Read any listed tab. Act only on yours or unclaimed tabs without human control.",
+    "List tabs and login profiles. Act on yours or unclaimed tabs without human control.",
   parameters: PreviewAutomationTabTargetInput,
   success: PreviewAutomationStatus,
   failure: PreviewToolFailure,
@@ -69,7 +69,7 @@ const PreviewStatusTool = Tool.make("preview_status", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutPreview);
 
 const [WebsiteTarget, EnvironmentPort] = BrowserNavigationTarget.members;
 const EnvironmentPortTarget = EnvironmentPort.mapFields((fields) => ({
@@ -79,30 +79,29 @@ const EnvironmentPortTarget = EnvironmentPort.mapFields((fields) => ({
 }));
 const WebsiteNavigationTarget = WebsiteTarget.mapFields((fields) => ({
   ...fields,
-  url: fields.url.annotate({ description: "HTTP(S) URL or bare host (HTTPS, HTTP on loopback)." }),
+  url: fields.url.annotate({ description: "HTTP(S) or bare host." }),
 }));
 
 const PreviewOpenTool = browserTool(
   Tool.make("preview_open", {
     description:
-      "Open a preview (dev server: `target`). Parallel subagents in one session each need `reuseExistingTab=false` and their returned `tabId`.",
+      "Open a preview. Parallel subagents need reuseExistingTab=false and their own tabId.",
     parameters: PreviewAutomationOpenInput.mapFields(
       (fields) => ({
         ...fields,
         // `url` already covers websites.
         target: Schema.optional(EnvironmentPortTarget),
         url: fields.url.annotate({
-          description: "HTTP(S) or bare host (HTTPS, HTTP on loopback). Blank if omitted.",
+          description: "HTTP(S), bare host, or omit.",
         }),
         open: fields.open.annotate({
-          description: "Omit for user preference. True forces show, false keeps background.",
+          description: "True shows. Default: user setting.",
         }),
         reuseExistingTab: fields.reuseExistingTab.annotate({
-          description: "Reuse tabId or current tab (default true); false opens new.",
+          description: "Default true. False opens a tab.",
         }),
         profileId: fields.profileId.annotate({
-          description:
-            "New tab profile ID/name from preview_status. Defaults to user's; fixed per tab.",
+          description: "Profile from preview_status.",
         }),
       }),
       { unsafePreserveChecks: true },
@@ -117,8 +116,7 @@ const PreviewOpenTool = browserTool(
 
 const PreviewDialogTool = browserTool(
   Tool.make("preview_dialog", {
-    description:
-      "Accept or dismiss a `preview_status` dialog on your or an unclaimed tab. Accept prompts with `promptText`. May be unsupported on desktop.",
+    description: "Resolve a dialog on your or an unclaimed tab. Accept prompts with promptText.",
     parameters: PreviewAutomationDialogInput,
     success: PreviewAutomationStatus,
     failure: PreviewToolFailure,
@@ -134,7 +132,7 @@ const PreviewNavigateTool = safeBrowserTool(
       (fields) => ({
         ...fields,
         url: fields.url.annotate({
-          description: "Public HTTP(S) or bare host (HTTPS, HTTP on loopback).",
+          description: "HTTP(S) or bare host.",
         }),
         target: Schema.optional(Schema.Union([WebsiteNavigationTarget, EnvironmentPortTarget])),
         readiness: fields.readiness.annotate({ description: "Default load. none returns now." }),
@@ -179,17 +177,17 @@ const PreviewSetAppearanceTool = safeBrowserTool(
 export const PreviewSnapshotTool = safeBrowserTool(
   Tool.make("preview_snapshot", {
     description:
-      "Inspect page, elements, diagnostics, and screenshot size, including user-driven tabs. Only for browser work requested this turn. Don't repeat earlier turns' snapshots. Target one element (even in frames) with `locator='aria-ref=<ref>'` from `accessibilityTree`. Refs expire on navigation, snapshot, or handoff. Text ~20 KB; for more on your/unclaimed tab use `preview_evaluate`. Requested screenshot: `save=true`, embed ![alt](screenshotPath).",
+      "Inspect page and diagnostics, including user-driven tabs. Use accessibilityTree refs as locator='aria-ref=<ref>'. Refs expire on navigation, snapshot, or handoff. For requested screenshots use save=true and embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
       includeImage: Schema.optional(
         Schema.Boolean.annotate({
-          description: "Default false. True to view page.",
+          description: "True includes PNG.",
         }),
       ),
       save: Schema.optional(
         Schema.Boolean.annotate({
-          description: "Save PNG to `screenshotPath`.",
+          description: "Save PNG.",
         }),
       ),
     }),
@@ -262,19 +260,54 @@ const PreviewRecordingStopTool = safeBrowserTool(
   }).annotate(Tool.Title, "Stop browser recording"),
 );
 
+const PreviewConfigureTool = safeBrowserTool(
+  Tool.make("preview_configure", {
+    description:
+      "Set viewport mode (fill, freeform with width/height, or preset with preset/orientation) or colorScheme (dark, light, system).",
+    parameters: Schema.Struct({
+      ...PreviewAutomationResizeInput.fields,
+      mode: Schema.optional(PreviewAutomationResizeInput.fields.mode),
+      preset: Schema.optional(Schema.String),
+      colorScheme: Schema.optional(PreviewAutomationSetColorSchemeInput.fields.colorScheme),
+    }),
+    success: Schema.Union([
+      PreviewResizeTool.successSchema,
+      PreviewSetAppearanceTool.successSchema,
+    ]),
+    failure: PreviewToolFailure,
+    dependencies,
+  })
+    .annotate(Tool.Title, "Configure preview")
+    .annotate(Tool.Idempotent, true),
+);
+
+const PreviewRecordingTool = safeBrowserTool(
+  Tool.make("preview_recording", {
+    description: "Start or stop recording a tab. Stop returns its local path (max 50 MiB).",
+    parameters: Schema.Struct({
+      ...PreviewAutomationTabTargetInput.fields,
+      action: Schema.Literals(["start", "stop"]),
+    }),
+    success: Schema.Union([
+      PreviewRecordingStartTool.successSchema,
+      PreviewRecordingStopTool.successSchema,
+    ]),
+    failure: PreviewToolFailure,
+    dependencies: [...dependencies, FileSystem.FileSystem, ServerConfig.ServerConfig],
+  }).annotate(Tool.Title, "Record browser preview"),
+);
+
 export const PreviewToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewStatusTool,
   PreviewOpenTool,
   PreviewNavigateTool,
-  PreviewResizeTool,
-  PreviewSetAppearanceTool,
+  PreviewConfigureTool,
   PreviewSnapshotTool,
   PreviewActTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
-  PreviewRecordingStartTool,
-  PreviewRecordingStopTool,
+  PreviewRecordingTool,
 );
 
 export const PreviewStandardToolkit = Toolkit.make(
@@ -282,13 +315,27 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewStatusTool,
   PreviewOpenTool,
   PreviewNavigateTool,
-  PreviewResizeTool,
-  PreviewSetAppearanceTool,
+  PreviewConfigureTool,
   PreviewActTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
-  PreviewRecordingStartTool,
-  PreviewRecordingStopTool,
+  PreviewRecordingTool,
 );
 
 export const PreviewSnapshotToolkit = Toolkit.make(PreviewSnapshotTool);
+
+export const LegacyPreviewToolkit = Toolkit.make(
+  PreviewResizeTool.annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  PreviewSetAppearanceTool.annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  ),
+  PreviewRecordingStartTool.annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  ),
+  PreviewRecordingStopTool.annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  ),
+);

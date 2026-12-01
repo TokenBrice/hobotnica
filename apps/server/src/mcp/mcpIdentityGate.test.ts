@@ -7,7 +7,12 @@ import {
   type AcpToolCallState,
 } from "@hobotnica/provider-acp/server/runtimeModel";
 import { resolveHobotnicaMcpToolId } from "@hobotnica/shared/hobotnicaMcpToolPresentation";
-import { KNOWN_HOBOTNICA_TOOLS, MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
+import {
+  HISTORICAL_MCP_TOOL_NAMES,
+  KNOWN_HOBOTNICA_TOOLS,
+  LEGACY_ALIAS_NAMES,
+  MCP_SERVER_ID,
+} from "@hobotnica/shared/mcpIdentity";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -94,20 +99,19 @@ function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
 }
 
 describe("Stage 1c-3 MCP identity gate", () => {
-  // Retired tools kept in KNOWN_HOBOTNICA_TOOLS for historical transcript rendering while
-  // unregistered on the live MCP server.
-  const HISTORICAL_RETIRED_TOOLS: ReadonlySet<string> = new Set(["create_threads"]);
-
   it("keeps KNOWN_HOBOTNICA_TOOLS strictly equal to the live McpHttpServer toolkit inventory", () => {
     const registered = new Set(
       SERVER_MCP_TOOLKITS.flatMap((toolkit) => Object.keys(toolkit.tools)),
     );
     const missingFromKnown = [...registered].filter((tool) => !KNOWN_HOBOTNICA_TOOLS.has(tool));
-    const staleInKnown = [...KNOWN_HOBOTNICA_TOOLS].filter(
-      (tool) => !registered.has(tool) && !HISTORICAL_RETIRED_TOOLS.has(tool),
-    );
+    const staleInKnown = [...KNOWN_HOBOTNICA_TOOLS].filter((tool) => !registered.has(tool));
     expect(missingFromKnown).toEqual([]);
     expect(staleInKnown).toEqual([]);
+    for (const alias of LEGACY_ALIAS_NAMES) expect(registered.has(alias)).toBe(true);
+    for (const historical of HISTORICAL_MCP_TOOL_NAMES) {
+      expect(registered.has(historical)).toBe(false);
+      expect(resolveHobotnicaMcpToolId(historical)).toBe(historical);
+    }
   });
 
   it("resolves prefixed and unprefixed MCP tools cleanly across GLM, Antigravity, Claude, and Codex", () => {

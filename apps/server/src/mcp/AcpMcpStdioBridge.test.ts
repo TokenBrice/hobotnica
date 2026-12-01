@@ -1,3 +1,4 @@
+import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off
 import * as NodeStream from "node:stream";
 
@@ -18,6 +19,7 @@ function makeHarness(
   const bridge = runAcpMcpStdioBridge({
     endpoint: "http://127.0.0.1:1/mcp",
     authorization: "Bearer bridge-test",
+    toolExposure: "deferred",
     input,
     output: {
       write: (chunk: string) => {
@@ -162,6 +164,7 @@ describe("AcpMcpStdioBridge", () => {
       expect(JSON.parse(written[0]!)).toMatchObject({ id: 1 });
       expect(JSON.parse(written[1]!)).toMatchObject({ id: 2, result: { ok: true } });
       expect(requests[0]?.headers.get("authorization")).toBe("Bearer bridge-test");
+      expect(requests[1]?.headers.get(MCP_TOOL_EXPOSURE_HEADER)).toBe("deferred");
       expect(requests[1]?.headers.get("mcp-session-id")).toBe("session-42");
       expect(requests[1]?.headers.get("mcp-protocol-version")).toBe("2025-06-18");
     }),
@@ -443,8 +446,10 @@ describe("AcpMcpStdioBridge", () => {
       const result = yield* mcpToolSession({
         endpoint: "http://127.0.0.1:1/mcp",
         authorization: "Bearer bridge-test",
+        toolExposure: "deferred",
         clientName: "t3-code-acp-cli",
         fetchImplementation: async (_url, init) => {
+          expect(new Headers(init?.headers).get(MCP_TOOL_EXPOSURE_HEADER)).toBe("deferred");
           if (init?.method === "DELETE") return new Response(null, { status: 204 });
           const message = JSON.parse(String(init?.body)) as (typeof sent)[number];
           sent.push(message);

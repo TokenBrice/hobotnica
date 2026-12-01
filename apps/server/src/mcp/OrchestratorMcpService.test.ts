@@ -2422,14 +2422,12 @@ describe("OrchestratorMcpService provider resolution", () => {
               entry!.canRunChildTask,
               `expected ${instanceId} to advertise canRunChildTask`,
             );
-            assert.isTrue(entry!.canRunCrossProviderChildTask);
             assert.deepEqual(entry!.constraints, []);
           }
 
           const disabled = byId.get(disabledAntigravityInstanceId);
           assert.isDefined(disabled);
           assert.isFalse(disabled!.canRunChildTask);
-          assert.isFalse(disabled!.canRunCrossProviderChildTask);
           assert.deepEqual(disabled!.constraints, ["Provider instance is disabled."]);
 
           const projectDisabled = byId.get(projectDisabledInstanceId);
@@ -2440,7 +2438,6 @@ describe("OrchestratorMcpService provider resolution", () => {
           const disabledWithoutAdapter = byId.get(disabledWithoutAdapterInstanceId);
           assert.isDefined(disabledWithoutAdapter);
           assert.isFalse(disabledWithoutAdapter!.canRunChildTask);
-          assert.isFalse(disabledWithoutAdapter!.canRunCrossProviderChildTask);
           assert.deepEqual(disabledWithoutAdapter!.constraints, [
             "No V2 provider adapter is registered.",
             "Provider instance is disabled.",
@@ -2449,7 +2446,6 @@ describe("OrchestratorMcpService provider resolution", () => {
           const fork = byId.get(forkOnlyInstanceId);
           assert.isDefined(fork);
           assert.isFalse(fork!.canRunChildTask);
-          assert.isFalse(fork!.canRunCrossProviderChildTask);
           assert.deepEqual(fork!.constraints, [
             "No V2 provider adapter is registered.",
             "Driver 'forkOnly' is not registered in this build.",
@@ -3459,7 +3455,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
-  it.effect("advertises batchThreadCreation: false and exposes no createThreads method", () =>
+  it.effect("omits retired batch thread creation from capabilities and service", () =>
     Effect.gen(function* () {
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -3479,16 +3475,16 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(SecretRequests.SecretRequests)({}),
       );
-      const { hasCreateThreads, batchThreadCreation } = yield* Effect.gen(function* () {
+      const { hasCreateThreads, features } = yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const caps = yield* service.capabilities(scope);
         return {
           hasCreateThreads: "createThreads" in service,
-          batchThreadCreation: caps.features.batchThreadCreation,
+          features: caps.features,
         };
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
 
-      assert.equal(batchThreadCreation, false);
+      assert.notProperty(features, "batchThreadCreation");
       assert.equal(hasCreateThreads, false);
     }),
   );
@@ -4912,6 +4908,32 @@ describe("OrchestratorMcpService thread lookup", () => {
         return { read, send, wait, sends: yield* Ref.get(sent) };
       }).pipe(Effect.provide(service(shells, sent)));
     });
+
+  it.effect("routes child stop and interrupt through task cancellation", () =>
+    Effect.gen(function* () {
+      const sent = yield* Ref.make(0);
+      const child = {
+        ...launched,
+        lineage: { ...launched.lineage, relationshipToParent: "subagent" as const },
+      };
+      yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        for (const stop of [false, true]) {
+          const error = yield* mcp
+            .interruptThread(client, { threadId: child.id, stop })
+            .pipe(Effect.flip);
+          assert.equal(error.code, "invalid_request");
+          assert.include(error.message, "task_cancel({ taskId })");
+        }
+      }).pipe(
+        Effect.provide(
+          service([child], sent, {
+            getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(child)),
+          }),
+        ),
+      );
+    }),
+  );
 
   it.effect("points a bare uuid at the mcp: thread it belongs to", () =>
     Effect.gen(function* () {

@@ -2804,19 +2804,14 @@ const make = Effect.gen(function* () {
               ? {}
               : { runtimeModes: [...provider.supportedRuntimeModes] }),
             canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
             constraints: [...constraints],
           };
         }),
         features: {
           appOwnedSubagents: true,
-          asyncPolling: true,
           cancellation: true,
-          batchThreadCreation: false,
           threadManagement: true,
           incrementalThreadRead: true,
-          scheduledTasks: false,
-          maxBatchThreads: 20,
         },
       };
     }),
@@ -3815,6 +3810,12 @@ const make = Effect.gen(function* () {
     }),
     interruptThread: Effect.fn("OrchestratorMcpService.interruptThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
+      if (target.thread.lineage?.relationshipToParent === "subagent") {
+        return yield* failure(
+          "invalid_request",
+          "Cancel a delegated child with task_cancel({ taskId }).",
+        );
+      }
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
       const key = yield* requestKey(input.clientRequestId);

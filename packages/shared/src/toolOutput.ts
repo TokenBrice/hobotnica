@@ -275,11 +275,14 @@ export function sentMessageFromToolItem(item: {
 }
 
 /** The thread-owned file `preview_recording_stop` stored for the agent. */
+const isPreviewRecordingTool = (tool: string | null) =>
+  tool === "preview_recording" || tool === "preview_recording_stop";
+
 export function previewRecordingIdFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): string | undefined {
-  if (resolveHobotnicaMcpToolId(item.toolName) !== "preview_recording_stop") return undefined;
+  if (!isPreviewRecordingTool(resolveHobotnicaMcpToolId(item.toolName))) return undefined;
   const budget: ResultReadBudget = {
     remainingBytes: MAX_PARSED_BYTES,
     remainingNodes: MAX_ENVELOPE_NODES,
@@ -300,7 +303,7 @@ export function compactHobotnicaMcpToolOutput(
   const resolved = resolveHobotnicaMcpToolId(toolName);
   if (resolved === null) return undefined;
   const compact = compactDynamicToolOutput(value);
-  if (resolved === "preview_recording_stop" && !compact?.isError) {
+  if (isPreviewRecordingTool(resolved) && !compact?.isError) {
     const recordingId = previewRecordingIdFromToolItem({ toolName: resolved, output: value });
     if (recordingId !== undefined) {
       return { ...compact, id: recordingId };

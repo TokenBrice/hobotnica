@@ -32,6 +32,7 @@ export const WorkerMcpConfig = Schema.Struct({
   endpoint: Schema.NonEmptyString,
   authorizationHeader: Schema.String.check(Schema.isPattern(/^Bearer [A-Za-z0-9_-]+$/u)),
   browserToolsAvailable: Schema.Boolean,
+  forge: Schema.optionalKey(Schema.Boolean),
   capabilities: Schema.Array(Schema.String),
 });
 

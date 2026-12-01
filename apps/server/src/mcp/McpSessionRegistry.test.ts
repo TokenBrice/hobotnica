@@ -110,7 +110,7 @@ it.live("rehydrates exact scoped worker credentials and durable revocation tombs
         .issue({
           threadId: ThreadId.make(threadId),
           providerInstanceId,
-          capabilities: new Set(["device"]),
+          capabilities: new Set(["preview"]),
           subagent: true,
           ...(persistent ? { workerRunId: RunId.make(`run:${threadId}`) } : {}),
         })
@@ -121,13 +121,18 @@ it.live("rehydrates exact scoped worker credentials and durable revocation tombs
     const expected = yield* before.resolve(active);
     yield* before.revokeThread(ThreadId.make("thread:revoked"));
 
+    const file = path.join(secretsDir, "codex-worker-mcp-credentials-v1.bin");
+    const original = yield* fs.readFileString(file);
+    yield* store.set(
+      "codex-worker-mcp-credentials-v1",
+      new TextEncoder().encode(original.replace('"preview"', '"preview","device"')),
+    );
     const after = yield* make;
     expect(yield* after.resolve(active)).toEqual(expected);
     expect(yield* after.resolve(revoked)).toBeUndefined();
     expect(yield* after.resolve(ephemeral)).toBeUndefined();
     expect((yield* after.resolve(active))?.thread.subagent).toBe(true);
     expect((yield* after.resolve(active))?.thread.workerRunId).toBe("run:thread:active");
-    const file = path.join(secretsDir, "codex-worker-mcp-credentials-v1.bin");
     expect((yield* fs.lstat(file)).mode & 0o777).toBe(0o600);
     const stored = yield* fs.readFileString(file);
     expect(stored).not.toContain(active);
@@ -185,7 +190,7 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
   }),
 );
 
-it.effect("always grants pull-requests and gates browser and device access independently", () =>
+it.effect("always grants pull-requests and gates preview access", () =>
   Effect.gen(function* () {
     const registry = yield* makeRegistry(() => 1_000);
     const withPreview = yield* registry.issue({
@@ -197,11 +202,6 @@ it.effect("always grants pull-requests and gates browser and device access indep
       threadId: ThreadId.make("thread-no-preview"),
       providerInstanceId: ProviderInstanceId.make("codex"),
       capabilities: new Set(),
-    });
-    const withDevice = yield* registry.issue({
-      threadId: ThreadId.make("thread-device"),
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      capabilities: new Set(["device"]),
     });
     const capabilitiesOf = (issued: typeof withPreview) =>
       registry
@@ -216,13 +216,6 @@ it.effect("always grants pull-requests and gates browser and device access indep
       "worktree",
     ]);
     expect(yield* capabilitiesOf(withoutPreview)).toEqual([
-      "issues",
-      "orchestration",
-      "pull-requests",
-      "worktree",
-    ]);
-    expect(yield* capabilitiesOf(withDevice)).toEqual([
-      "device",
       "issues",
       "orchestration",
       "pull-requests",
@@ -342,7 +335,7 @@ it.effect("only a trusted touch restores an expired token with its original scop
     const other = yield* registry.issue({
       threadId: otherThreadId,
       providerInstanceId: ProviderInstanceId.make("codex"),
-      capabilities: new Set(["device"]),
+      capabilities: new Set(["preview"]),
     });
     yield* registry.touch(otherThreadId);
     expect(

@@ -1,3 +1,4 @@
+import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 // Relay JSON-RPC verbatim; schema decoding would reject foreign payloads.
 // @effect-diagnostics globalJsonInEffect:off
 import * as Cause from "effect/Cause";
@@ -7,7 +8,11 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { ACP_MCP_AUTHORIZATION_ENV, ACP_MCP_ENDPOINT_ENV } from "@hobotnica/shared/mcpIdentity";
+import {
+  ACP_MCP_AUTHORIZATION_ENV,
+  ACP_MCP_ENDPOINT_ENV,
+  ACP_MCP_TOOL_EXPOSURE_ENV,
+} from "@hobotnica/shared/mcpIdentity";
 import { discardResponseBody, responsePayloads } from "@hobotnica/shared/mcpResponsePayloads";
 
 /** ACP mandates stdio MCP support; HTTP/SSE support varies. */
@@ -50,6 +55,7 @@ const MCP_PROTOCOL_VERSION = "2025-06-18";
 export interface AcpMcpStdioBridgeOptions {
   readonly endpoint: string;
   readonly authorization: string;
+  readonly toolExposure?: "deferred";
   readonly input: NodeJS.ReadableStream;
   readonly output: { write(chunk: string): unknown };
   readonly fetchImplementation?: (url: string, init?: RequestInit) => Promise<Response>;
@@ -77,6 +83,7 @@ function replyToServerRequest(envelope: JsonRpcEnvelope): unknown {
 export interface McpToolSessionOptions {
   readonly endpoint: string;
   readonly authorization: string;
+  readonly toolExposure?: "deferred";
   readonly clientName: string;
   readonly fetchImplementation?: (url: string, init?: RequestInit) => Promise<Response>;
 }
@@ -104,6 +111,9 @@ export const mcpToolSession = (
   const headers = () => ({
     accept: "application/json, text/event-stream",
     authorization: options.authorization,
+    ...(options.toolExposure === undefined
+      ? {}
+      : { [MCP_TOOL_EXPOSURE_HEADER]: options.toolExposure }),
     ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
     ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
   });
@@ -195,6 +205,7 @@ export const mcpToolSession = (
 function callAcpMcpTool(options: {
   readonly endpoint: string;
   readonly authorization: string;
+  readonly toolExposure?: "deferred";
   readonly tool: string;
   readonly arguments: Readonly<Record<string, unknown>>;
 }): Effect.Effect<unknown, AcpMcpBridgeError> {
@@ -248,6 +259,9 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
                 "content-type": "application/json",
                 accept: "application/json, text/event-stream",
                 authorization: options.authorization,
+                ...(options.toolExposure === undefined
+                  ? {}
+                  : { [MCP_TOOL_EXPOSURE_HEADER]: options.toolExposure }),
                 ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
                 ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
               },
@@ -369,6 +383,10 @@ export async function runAcpMcpCliFastPath(
 ): Promise<void> {
   const endpoint = process.env[ACP_MCP_ENDPOINT_ENV];
   const authorization = process.env[ACP_MCP_AUTHORIZATION_ENV];
+  const exposure =
+    process.env[ACP_MCP_TOOL_EXPOSURE_ENV] === "deferred"
+      ? { toolExposure: "deferred" as const }
+      : {};
   if (endpoint === undefined || authorization === undefined) {
     process.stderr.write(
       `${command} requires ${ACP_MCP_ENDPOINT_ENV} and ${ACP_MCP_AUTHORIZATION_ENV}.\n`,
@@ -379,6 +397,7 @@ export async function runAcpMcpCliFastPath(
   if (command === "acp-mcp-bridge") {
     await Effect.runPromise(
       runAcpMcpStdioBridge({
+        ...exposure,
         endpoint,
         authorization,
         input: process.stdin,
@@ -412,6 +431,7 @@ export async function runAcpMcpCliFastPath(
   }
   let result = await Effect.runPromise(
     callAcpMcpTool({
+      ...exposure,
       endpoint,
       authorization,
       tool,

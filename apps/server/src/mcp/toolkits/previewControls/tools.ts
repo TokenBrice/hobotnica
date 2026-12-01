@@ -38,7 +38,7 @@ const PreviewListTool = Tool.make("hobotnica_preview_list", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutPreview);
 const PreviewCloseTool = Tool.make("hobotnica_preview_close", {
   ...shared,
   description: "Close a thread-owned preview tab, including your own check tab when done.",
@@ -46,5 +46,5 @@ const PreviewCloseTool = Tool.make("hobotnica_preview_close", {
   success: Schema.Struct({}),
 })
   .annotate(Tool.Destructive, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutPreview);
 export const PreviewControlsToolkit = Toolkit.make(PreviewListTool, PreviewCloseTool);

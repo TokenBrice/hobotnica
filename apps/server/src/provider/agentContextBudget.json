@@ -1,5 +1,13 @@
 {
   "claudeSystemAppendBytes": 5421,
   "codexAdditionalContextBytes": 5170,
-  "mcpToolListJsonBytes": 44761
+  "antigravityInstructionsBytes": 5300,
+  "acpInstructionsBytes": 5250,
+  "mcpToolListJsonBytes": 44761,
+  "callerToolListJsonBytes": {
+    "topLevelFull": 41000,
+    "topLevelNoPreviewNoForge": 26000,
+    "subagent": 33000,
+    "deferredFirstList": 7700
+  }
 }

@@ -1,12 +1,10 @@
 import { OrchestratorMcpFailure } from "@hobotnica/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
-  HTML_RENDER_LAYOUT_GUIDE,
   HTML_RENDER_MAX_FIT_HEIGHT,
   HTML_RENDER_MAX_HEIGHT,
   HTML_RENDER_MAX_TITLE_LENGTH,
   HTML_RENDER_MIN_HEIGHT,
-  HTML_RENDER_THEME_GUIDE,
   HTML_RENDER_TOOL_NAME,
 } from "@hobotnica/shared/htmlRender";
 import * as Schema from "effect/Schema";
@@ -43,6 +41,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
     ),
   }),
   success: Schema.Struct({
+    themeReference: Schema.String,
     width: Schema.Int,
     contentHeight: Schema.Int,
     capturedHeight: Schema.Int,
@@ -76,10 +75,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
 
 // This affects only the caller's thread, not its workspace, so read-only sandboxes and plan mode may use it.
 const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
-  description:
-    `Final HTML (chart/diagram/mockup) above reply. Skip announcements/restatements. Fit ≤${HTML_RENDER_MAX_FIT_HEIGHT}px. Mobile scrolls past height. ` +
-    `${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE} ` +
-    'Use data-hbt-choice="<id>" (optional data-hbt-label) or window.hobotnicaBoard.setSelection({items:[{id,state:"pick"|"reject"}]}).',
+  description: `Show final HTML above the reply. Fit within ${HTML_RENDER_MAX_FIT_HEIGHT}px. Run html_preview for contentHeight and the layout/theme reference. Use data-hbt-choice="<id>" or window.hobotnicaBoard.setSelection for user choices. Skip announcing or restating the HTML.`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),

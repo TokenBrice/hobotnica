@@ -30,7 +30,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("hobotnica_thread_organize", {
   description:
-    "Pin, snooze, settle, or mark unread. Default: current thread. Snooze needs `snoozedUntil`. Self-settle at turn end unless failure or queued message.",
+    "Pin, snooze, settle, or mark unread. Current thread by default. Snooze needs `snoozedUntil`. Self-settle at turn end unless failure or queued message.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -59,7 +59,8 @@ const ThreadOrganizeTool = Tool.make("hobotnica_thread_organize", {
 })
   .annotate(Tool.Title, "Organize a thread")
   .annotate(Tool.Strict, true)
-  .annotate(Tool.Destructive, true);
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 
 const commandTool = {
   success: OrchestrationV2DispatchCommandResult,
@@ -80,7 +81,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("hobotnica_queue", {
   ...commandTool,
   description:
-    "Manage queued messages (current thread by default). list: send order, cursor/limit. read: up to 16,000 chars. edit: replace text, keep attachments. cancel. reorder: before `beforeRunId` or end if null. promote_to_steer: steer active `targetRunId` now. Writes require a still-queued run.",
+    "Manage queued messages. Edit keeps attachments. Reorder before beforeRunId or at end if null. promote_to_steer targets the active run. Writes require a queued run.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -103,7 +104,9 @@ const QueueTool = Tool.make("hobotnica_queue", {
     queueEntry,
     OrchestrationV2DispatchCommandResult,
   ]),
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 
 const question = Schema.Struct({
   id: Schema.String,
@@ -159,12 +162,14 @@ const ThreadConfigureTool = Tool.make("hobotnica_thread_configure", {
   }),
   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
   dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 
 const ThreadTransferTool = Tool.make("hobotnica_thread_transfer", {
   ...commandTool,
   description:
-    "Transfer context (default: current thread). fork: ONLY when the user explicitly asks to fork or branch this conversation. Copy `sourcePoint` (default: latest stable run) to new idle thread with same setup. Parallel, independent, or delegated work: `delegate_task`, never `fork`. merge_back: send `sourcePoint` to related `targetThreadId` in same project. status: list transfers.",
+    "Fork ONLY when the user explicitly asks to fork or branch this conversation. Default sourcePoint: latest stable run. For parallel work use `delegate_task`, never `fork`. merge_back sends context to a related thread in the same project. status lists transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -186,7 +191,9 @@ const ThreadTransferTool = Tool.make("hobotnica_thread_transfer", {
       ),
     }),
   ]),
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 
 const ThreadSearchTool = Tool.make("hobotnica_thread_search", {
   ...commandTool,
@@ -227,7 +234,7 @@ const SubmitOutputTool = Tool.make("hobotnica_submit_output", {
   // It writes only the caller's own run, so a read-only or plan-mode agent can still answer.
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.submitOutputVisible);
 
 export const ThreadToolkit = Toolkit.make(
   ThreadSearchTool,

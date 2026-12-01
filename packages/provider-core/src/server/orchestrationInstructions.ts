@@ -11,7 +11,7 @@ export const HOBOTNICA_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
 
 Ordinary coding tasks need no Hobotnica tools.
 
-- Users create top-level threads; agents NEVER create top-level threads. Spawn children via \`delegate_task\` for model smoke tests, verification, or parallel agent work. Only use your native tool when the child uses your provider, an offered model, and settings within yours (Claude \`Agent\` with \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for requested settings, separate checkouts (\`isolation:"worktree"\`), or when named. A native type on another provider's model also needs \`delegate_task\`. Background agent: \`delegate_task\`, never a background \`Agent\`. In Codex it is outside Code Mode \`ALL_TOOLS\`.
+- Users create top-level threads; agents NEVER create top-level threads. Use \`delegate_task\` for requested settings, background work, separate checkouts, or when named. Use a foreground native child only with your provider, an offered model, and settings within yours.
 - Use \`hobotnica_thread_transfer(action:"fork")\` only when the user asks to fork or branch this conversation; never use \`fork\` to run parallel or delegated work.
 - Call \`orchestrator_capabilities\` once per thread before first delegation, again only after errors or user-named provider changes. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks. No child checkout in shell or \`task\`.
 - Use \`delegate_wave\` for requested waves or councils.
@@ -26,7 +26,7 @@ Ordinary coding tasks need no Hobotnica tools.
   `### Visuals and preview
 
 - Chart trends and comparisons. Show charts and requested visuals here with \`html_preview\` then \`html_render\`, using an HTML path or inline HTML. No server, disk screenshot, text substitute, or page tools for results. Page tools write only on request. For images to use elsewhere, return a \`.png\` file path instead.
-- Use \`preview_*\` only for current requests naming a page/tab or asking for browser work, including recording edits. No unasked edit verification or demos, or repeats from earlier turns. For public pages, fetch/search unless asked for browser work, when only preview tools apply. Close tabs you opened before replying unless requested or in use by the user.`,
+`,
 ];
 
 export const HOBOTNICA_ORCHESTRATION_INSTRUCTIONS = `
@@ -39,11 +39,14 @@ export const HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS = `
 ## Hobotnica browser
 
 For browser work, share \`preview_*\` with the user. Start with \`preview_status\`, then \`preview_open\` if no tab is automatable. Prefer snapshot locators to coordinates. Switch only on request, missing preview tools, unsupported \`preview_open\`, or two preview failures on one step. Quote any error before switching.
+- Use \`preview_*\` only for current requests naming a page/tab or asking for browser work, including recording edits. No unasked edit verification or demos, or repeats from earlier turns. For public pages, fetch/search unless asked for browser work, when only preview tools apply. Close tabs you opened before replying unless requested or in use by the user.
 `;
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.
-const HOBOTNICA_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: if the Hobotnica tools are absent and \`${ACP_MCP_NODE_ENV}\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$${ACP_MCP_NODE_ENV}" \${${ACP_MCP_ENTRYPOINT_ENV}:+"$${ACP_MCP_ENTRYPOINT_ENV}"} acp-mcp-call orchestrator_capabilities '{}'\` (\`${ACP_MCP_ENTRYPOINT_ENV}\` is unset for a standalone executable). Delegate with \`acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'\`. On Windows, run \`${ACP_MCP_CALL_ENV}\` instead and pipe the JSON to stdin, as in PowerShell \`'{}' | & $env:${ACP_MCP_CALL_ENV} orchestrator_capabilities -\`, writing non-ASCII characters as \`\\uXXXX\` escapes.`;
+const HOBOTNICA_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback when Hobotnica tools are absent and \`${ACP_MCP_NODE_ENV}\` is set: \`ELECTRON_RUN_AS_NODE=1 "$${ACP_MCP_NODE_ENV}" \${${ACP_MCP_ENTRYPOINT_ENV}:+"$${ACP_MCP_ENTRYPOINT_ENV}"} acp-mcp-call orchestrator_capabilities '{}'\`.`;
+
+const HOBOTNICA_ACP_WINDOWS_FALLBACK_INSTRUCTIONS = `ACP fallback in PowerShell when Hobotnica tools are absent: \`'{}' | & $env:${ACP_MCP_CALL_ENV} orchestrator_capabilities -\`. Escape non-ASCII JSON as \`\\uXXXX\`.`;
 
 const HOBOTNICA_ACP_DEFAULT_MODE_INSTRUCTIONS = `## Hobotnica interaction mode: Default
 
@@ -56,6 +59,8 @@ Investigate with read-only actions and do not edit files or otherwise execute th
 export interface HobotnicaAcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasHobotnicaMcp: boolean;
+  readonly browserToolsAvailable?: boolean;
+  readonly mcpFallback?: "shell" | "powershell" | "none";
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -68,7 +73,9 @@ export function hobotnicaAcpPromptWithInstructions(input: {
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
-    input.previousState.hasHobotnicaMcp === input.state.hasHobotnicaMcp
+    input.previousState.hasHobotnicaMcp === input.state.hasHobotnicaMcp &&
+    input.previousState.browserToolsAvailable === input.state.browserToolsAvailable &&
+    input.previousState.mcpFallback === input.state.mcpFallback
   ) {
     return input.prompt;
   }
@@ -78,9 +85,17 @@ export function hobotnicaAcpPromptWithInstructions(input: {
       : HOBOTNICA_ACP_DEFAULT_MODE_INSTRUCTIONS,
     ...(input.state.hasHobotnicaMcp
       ? [
-          HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS.trim(),
+          ...(input.state.browserToolsAvailable === true
+            ? [HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS.trim()]
+            : []),
           HOBOTNICA_ORCHESTRATION_INSTRUCTIONS.trim(),
-          HOBOTNICA_ACP_MCP_FALLBACK_INSTRUCTIONS,
+          ...(input.state.mcpFallback === "none"
+            ? []
+            : [
+                input.state.mcpFallback === "powershell"
+                  ? HOBOTNICA_ACP_WINDOWS_FALLBACK_INSTRUCTIONS
+                  : HOBOTNICA_ACP_MCP_FALLBACK_INSTRUCTIONS,
+              ]),
         ]
       : []),
   ];

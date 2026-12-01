@@ -35,7 +35,7 @@ const WorktreeToolFailure = Schema.Union([WorktreeMcpFailure, OrchestratorMcpFai
 
 const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
   description:
-    "Move this thread to a new worktree and branch, running setup by default. Call last: it ends the session. `continuationPrompt` resumes there. Otherwise it waits. Fails if already in a worktree. For a separate agent use `delegate_task` with `isolation:'worktree'`.",
+    "Move this thread to a new worktree. Call last: it ends the session. Resume there with continuationPrompt. Fails in an existing worktree.",
   parameters: WorktreeMcpHandoffInput,
   success: WorktreeMcpHandoffResult,
   failure: WorktreeToolFailure,
@@ -47,7 +47,13 @@ const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.allEnabled(
+      McpInvocationContext.hiddenFromOutsideClients,
+      McpInvocationContext.hiddenFromSubagents,
+    ),
+  );
 
 const WorktreeStatusTool = Tool.make("hobotnica_worktree_status", {
   description:

@@ -1,3 +1,4 @@
+import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 // @effect-diagnostics nodeBuiltinImport:off -- The loopback fixture drops responses after the real MCP handler writes.
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -19,6 +20,7 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
+import { PreviewAutomationBroker } from "../../mcp/PreviewAutomationBroker.ts";
 import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
 import * as GitManager from "../../git/GitManager.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -52,12 +54,14 @@ it.live(
       let updates = 0;
       let upstreamEndpoint = "";
       let dropTool: string | undefined;
+      const exposureHeaders: Array<string | string[] | undefined> = [];
       const invocationHeaders: Array<string | string[] | undefined> = [];
       const shim = NodeHttp.createServer((req, res) => {
         const forward = async () => {
           const chunks: Buffer[] = [];
           for await (const chunk of req as AsyncIterable<Buffer>) chunks.push(chunk);
           const tool = req.headers["mcp-name"];
+          exposureHeaders.push(req.headers[MCP_TOOL_EXPOSURE_HEADER]);
           invocationHeaders.push(req.headers[workerInvocationHeader]);
           if (tool === "list_thread_pull_requests") forwardedReads++;
           if (tool === "pull_request_update") forwardedUpdates++;
@@ -104,10 +108,15 @@ it.live(
               }),
           ),
       );
-      const registrations = McpHttpServer.layerPullRequestsToolkit.pipe(
+      const registrations = Layer.merge(
+        McpHttpServer.layerPullRequestsToolkit,
+        McpHttpServer.layerLegacyAliases,
+      ).pipe(
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(ProjectService.ProjectService)({}),
+            Layer.mock(PreviewAutomationBroker)({}),
+            ServerConfig.layerTest("/example", { prefix: "worker-mcp-alias-" }),
             Layer.mock(GitManager.GitManager)({}),
             Layer.mock(Orchestrator.OrchestratorV2)({
               getThreadShell: () => Effect.succeed(shell),
@@ -184,6 +193,7 @@ it.live(
             headers: {
               authorization,
               [workerInvocationHeader]: spoofedId,
+              [MCP_TOOL_EXPOSURE_HEADER]: "deferred",
               "content-type": "application/json",
               "mcp-method": "tools/call",
               "mcp-name": tool,
@@ -277,8 +287,18 @@ it.live(
           assert.equal(result.status, 200);
           assert.include(result.result, "pullRequests");
           assert.equal(forwardedReads, 2);
+          assert.deepEqual(exposureHeaders.slice(beforeRead), ["deferred", "deferred"]);
           assert.deepEqual(
             invocationHeaders.slice(beforeRead),
+            Array(2).fill(hashWorkerInvocationId(7)),
+          );
+          const beforeAlias = invocationHeaders.length;
+          dropTool = "link_pull_requests";
+          const alias = yield* call(creds.active, "link_pull_requests", { urls: ["not-a-pr"] });
+          assert.equal(alias.status, 200);
+          assert.include(alias.result, "invalidUrls");
+          assert.deepEqual(
+            invocationHeaders.slice(beforeAlias),
             Array(2).fill(hashWorkerInvocationId(7)),
           );
           const denied = yield* call(creds.revoked, "pull_request_respond", input);

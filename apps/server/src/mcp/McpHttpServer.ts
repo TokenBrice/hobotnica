@@ -21,6 +21,7 @@ import {
   EnvironmentId,
   OrchestratorMcpFailure,
   PreviewAutomationError,
+  type ProjectId,
   ThreadId,
 } from "@hobotnica/contracts";
 
@@ -35,6 +36,7 @@ import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as IssueService from "../issue/IssueService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
@@ -42,7 +44,7 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import { HTML_RENDER_TOOL_NAME } from "@hobotnica/shared/htmlRender";
-import { MCP_SERVER_DISPLAY_NAME } from "@hobotnica/shared/mcpIdentity";
+import { LEGACY_ALIAS_NAMES, MCP_SERVER_DISPLAY_NAME } from "@hobotnica/shared/mcpIdentity";
 import { compactHobotnicaMcpToolOutput } from "@hobotnica/shared/toolOutput";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
@@ -65,6 +67,7 @@ import {
   PreviewSnapshotTool,
   PreviewSnapshotToolkit,
   PreviewStandardToolkit,
+  LegacyPreviewToolkit,
 } from "./toolkits/preview/tools.ts";
 import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
@@ -72,7 +75,7 @@ import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
-import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
+import { LegacyPullRequestsToolkit, PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
@@ -181,22 +184,47 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
-  // Every request reads it, and a remote added mid-thread shows the tools within a minute.
-  const forgeOfThread = yield* Cache.make({
-    capacity: 1_000,
-    timeToLive: Duration.minutes(1),
-    lookup: (threadId: ThreadId): Effect.Effect<boolean | undefined> =>
-      Option.isNone(pullRequests) || Option.isNone(projections)
-        ? Effect.undefined
-        : projections.value.getThreadShell(threadId).pipe(
-            Effect.flatMap((thread) =>
-              thread === null
-                ? Effect.undefined
-                : pullRequests.value.servesProject(thread.projectId),
+  const issues = yield* Effect.serviceOption(IssueService.IssueService);
+  // Refresh discovery when a Git remote or issue tracker changes mid-thread.
+  const projectCapability = (
+    lookup: (projectId: ProjectId) => Effect.Effect<boolean | undefined>,
+  ) =>
+    Cache.make({
+      capacity: 1_000,
+      timeToLive: Duration.minutes(1),
+      lookup: (threadId: ThreadId) =>
+        Option.isNone(projections)
+          ? Effect.undefined
+          : projections.value.getThreadShell(threadId).pipe(
+              Effect.flatMap((thread) =>
+                thread === null ? Effect.undefined : lookup(thread.projectId),
+              ),
+              Effect.orElseSucceed(() => undefined),
             ),
-            Effect.orElseSucceed(() => undefined),
-          ),
-  });
+    });
+  const forgeOfThread = yield* projectCapability((projectId) =>
+    Option.isNone(pullRequests) ? Effect.undefined : pullRequests.value.servesProject(projectId),
+  );
+  const issueTrackerOfThread = yield* projectCapability((projectId) =>
+    Option.isNone(issues)
+      ? Effect.undefined
+      : issues.value.projectScope(projectId).pipe(
+          Effect.as(true),
+          Effect.catchTags({ IssueUnavailableError: () => Effect.succeed(false) }),
+          Effect.orElseSucceed(() => undefined),
+        ),
+  );
+  const canSubmitOutput = Effect.fn("McpHttpServer.canSubmitOutput")(
+    function* (threadId: ThreadId) {
+      if (Option.isNone(projections)) return undefined;
+      const thread = yield* projections.value.getThreadShell(threadId);
+      if (thread?.activeRunId == null) return undefined;
+      const run = yield* projections.value.getRun(threadId, thread.activeRunId);
+      // A later run can still owe structured output from an earlier turn.
+      return run === undefined || run.ordinal !== 1 || run.outputSchema !== undefined;
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
   const verifyGateSubagentAllowed = Effect.fn("McpHttpServer.verifyGateSubagentAllowed")(
     function* (scope: McpInvocationContext.McpInvocationScope) {
       if (scope.thread?.subagent !== true || Option.isNone(projections)) return false;
@@ -261,6 +289,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined
         ? undefined
         : yield* Cache.get(forgeOfThread, limited.thread.threadId);
+    const issueTracker =
+      limited.thread === undefined
+        ? undefined
+        : yield* Cache.get(issueTrackerOfThread, limited.thread.threadId);
+    const submitOutput =
+      limited.thread?.subagent !== true
+        ? undefined
+        : yield* canSubmitOutput(limited.thread.threadId);
     return {
       ...limited,
       linkedEnvironments,
@@ -269,6 +305,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ? { verifyGateSubagentAllowed: yield* verifyGateSubagentAllowed(limited) }
         : {}),
       ...(forge === undefined ? {} : { forge }),
+      ...(issueTracker === undefined ? {} : { issueTracker }),
+      ...(submitOutput === undefined ? {} : { submitOutput }),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
@@ -1218,6 +1256,8 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 
 /** Every toolkit registered on Hobotnica's MCP server (used to verify KNOWN_HOBOTNICA_TOOLS stays in sync). */
 export const SERVER_MCP_TOOLKITS = [
+  LegacyPreviewToolkit,
+  LegacyPullRequestsToolkit,
   AttachmentToolkit,
   HtmlPreviewToolkit,
   HtmlRenderToolkit,
@@ -1258,6 +1298,13 @@ export const layerTools = Layer.mergeAll(
   layerMessageToolkit,
 );
 
+export const layerLegacyAliases = Layer.mergeAll(
+  toolkitRegistration(LegacyPreviewToolkit, PreviewHandlers.layerLegacy),
+  toolkitRegistration(LegacyPullRequestsToolkit, PullRequestsHandlers.layerLegacy).pipe(
+    Layer.provide(PullRequestWatchService.layer),
+  ),
+);
+
 const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
@@ -1266,13 +1313,18 @@ const layerToolExposure = Layer.effect(
       () =>
         server.tools
           // Search finds only what this caller could list; these predicates read the request's scope.
-          .filter(({ annotations }) => {
+          .filter(({ annotations, tool }) => {
+            if (LEGACY_ALIAS_NAMES.has(tool.name)) return false;
             const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
             return (
               enabledWhen === undefined || enabledWhen({ protocolVersion: "", capabilities: {} })
             );
           })
-          .map(({ tool }) => ({ name: tool.name, description: tool.description ?? "" })),
+          .map(({ tool }) => ({
+            name: tool.name,
+            description: tool.description ?? "",
+            parameters: Object.keys(tool.inputSchema.properties ?? {}),
+          })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
   }),
@@ -1289,6 +1341,7 @@ const layerDeferredListing = McpServer.visibility(
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
+      if (LEGACY_ALIAS_NAMES.has(target)) return false;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
       const requestedExposure = headers[MCP_TOOL_EXPOSURE_HEADER] ?? headers["t3-tool-exposure"];
@@ -1307,4 +1360,6 @@ export const layerToolSearch = Layer.mergeAll(
   layerDeferredListing,
 ).pipe(Layer.provide(layerToolExposure));
 
-export const layer = layerMcpTransport(Layer.mergeAll(layerTools, layerToolSearch));
+export const layer = layerMcpTransport(
+  Layer.mergeAll(layerTools, layerLegacyAliases, layerToolSearch),
+);

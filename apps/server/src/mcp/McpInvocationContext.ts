@@ -1,3 +1,4 @@
+import type * as McpSchema from "effect/ai/McpSchema";
 import {
   type AgentFeedbackMode,
   type AuthMcpClientAccess,
@@ -23,7 +24,6 @@ export const ALL_MCP_CAPABILITIES = [
   "preview",
   "orchestration",
   "worktree",
-  "device",
   "pull-requests",
   "issues",
   "background-wait",
@@ -147,6 +147,8 @@ export interface McpInvocationScope {
   readonly origin?: string | undefined;
   /** False when the calling thread's project is on no forge Hobotnica reads; `/mcp` reads it per request. */
   readonly forge?: boolean;
+  readonly issueTracker?: boolean;
+  readonly submitOutput?: boolean;
   readonly verifyGateSubagentAllowed?: boolean;
 }
 
@@ -172,70 +174,48 @@ export class McpInvocationContext extends Context.Service<
   McpInvocationScope
 >()("hobotnica/mcp/McpInvocationContext") {}
 
-/**
- * `McpSchema.EnabledWhen` for tools a delegated child must not see or call.
- * EnabledWhen only receives the MCP client profile, so read the T3 caller from the request fiber.
- */
-export const hiddenFromSubagents = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.thread?.subagent !== true;
+type EnabledWhen = McpSchema.EnabledWhen["Service"];
+
+const threadOnly = new WeakSet<EnabledWhen>();
+
+const threadOnlyPredicate = (predicate: EnabledWhen) => {
+  threadOnly.add(predicate);
+  return predicate;
 };
 
-/**
- * `McpSchema.EnabledWhen` for tools that act as the calling thread: a client
- * from outside has none. Discovery only; `McpToolAccess` still refuses the
- * call, and `toLayer` requires this on every thread-bound declaration.
- */
-export const hiddenFromOutsideClients = (): boolean => {
+export const isThreadOnlyPredicate = (predicate: EnabledWhen | undefined) =>
+  predicate !== undefined && threadOnly.has(predicate);
+
+export const allEnabled = (...predicates: ReadonlyArray<EnabledWhen>): EnabledWhen => {
+  const enabled: EnabledWhen = (client) => predicates.every((predicate) => predicate(client));
+  return predicates.some(isThreadOnlyPredicate) ? threadOnlyPredicate(enabled) : enabled;
+};
+
+export const currentScope = () => {
   const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+};
+
+export const hiddenFromSubagents = () => currentScope()?.thread?.subagent !== true;
+
+export const hiddenFromOutsideClients = threadOnlyPredicate(() => {
+  const scope = currentScope();
   return scope === undefined || scope.thread !== undefined;
-};
+});
 
-/** `hiddenFromOutsideClients`, and hidden from a thread whose provider cannot hold for background work. */
-export const hiddenWithoutBackgroundWait = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return (
-    scope === undefined || (scope.thread !== undefined && scope.capabilities.has("background-wait"))
-  );
-};
+const needsThreadCapability = (capability: McpCapability) =>
+  allEnabled(hiddenFromOutsideClients, () => currentScope()?.capabilities.has(capability) ?? true);
 
-/** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
-export const hiddenFromThreads = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.thread === undefined;
-};
+export const hiddenWithoutBackgroundWait = needsThreadCapability("background-wait");
+export const hiddenWithoutPreview = needsThreadCapability("preview");
 
-/** `McpSchema.EnabledWhen` for tools that only serve links, hidden while the beta is off. */
-export const hiddenWhileLinksOff = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.linkedEnvironments !== false;
-};
-
-/** `McpSchema.EnabledWhen` for agent feedback tools, for every client including `t3 feedback`. */
-export const hiddenWhileFeedbackOff = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.agentFeedback !== undefined && scope.agentFeedback !== "off";
-};
-
-/** `McpSchema.EnabledWhen` for workflow event types: outside clients only, while Workflows is on. */
-export const hiddenUnlessWorkflowEvents = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope !== undefined && scope.thread === undefined && scope.workflows === true;
-};
-
-/** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */
-export const hiddenWithoutForge = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.forge !== false;
-};
+export const hiddenFromThreads = () => currentScope()?.thread === undefined;
+export const hiddenWithoutForge = () => currentScope()?.forge !== false;
+export const hiddenWithoutIssueTracker = () => currentScope()?.issueTracker !== false;
+export const submitOutputVisible = allEnabled(
+  hiddenFromOutsideClients,
+  () => currentScope()?.submitOutput !== false,
+);
 
 const localVerificationMode = (shell: OrchestrationV2ThreadShell | null) =>
   shell !== null &&
@@ -280,20 +260,19 @@ export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError
   : McpCapabilityUnavailableError;
 
-const missingCapability = (
-  invocation: McpInvocationScope,
-  capability: McpCapability,
-): PreviewAutomationUnavailableError | McpCapabilityUnavailableError => {
-  const fields = {
-    environmentId: invocation.environmentId,
-    ...(invocation.thread === undefined
-      ? {}
-      : {
-          threadId: invocation.thread.threadId,
-          providerSessionId: invocation.thread.providerSessionId,
-          providerInstanceId: invocation.thread.providerInstanceId,
-        }),
-  };
+const missingCapabilityFields = (invocation: McpInvocationScope) => ({
+  environmentId: invocation.environmentId,
+  ...(invocation.thread === undefined
+    ? {}
+    : {
+        threadId: invocation.thread.threadId,
+        providerSessionId: invocation.thread.providerSessionId,
+        providerInstanceId: invocation.thread.providerInstanceId,
+      }),
+});
+
+const missingCapability = (invocation: McpInvocationScope, capability: McpCapability) => {
+  const fields = missingCapabilityFields(invocation);
   return capability === "preview"
     ? new PreviewAutomationUnavailableError({ capability, ...fields })
     : new McpCapabilityUnavailableError({ capability, ...fields });
@@ -310,14 +289,16 @@ export const requireMcpCapability = <const C extends McpCapability>(
     Effect.withSpan("mcp.requireCapability"),
   );
 
-export const requireThreadMcpCapability = <const C extends "preview" | "device">(
-  capability: C,
-): Effect.Effect<McpThreadInvocationScope, McpCapabilityError<C>, McpInvocationContext> =>
+export const requireThreadMcpCapability = (capability: "preview") =>
   McpInvocationContext.pipe(
     Effect.filterOrFail(
       (invocation): invocation is McpThreadInvocationScope =>
         invocation.capabilities.has(capability) && invocation.thread !== undefined,
-      (invocation) => missingCapability(invocation, capability) as McpCapabilityError<C>,
+      (invocation) =>
+        new PreviewAutomationUnavailableError({
+          capability,
+          ...missingCapabilityFields(invocation),
+        }),
     ),
     Effect.withSpan("mcp.requireCapability"),
   );

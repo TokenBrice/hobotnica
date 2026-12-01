@@ -229,7 +229,10 @@ import {
   MCP_SERVER_ID,
   claudeHobotnicaMcpTool,
 } from "@hobotnica/shared/mcpIdentity";
-import { HOBOTNICA_ORCHESTRATION_INSTRUCTIONS } from "@hobotnica/provider-core/server/orchestrationInstructions";
+import {
+  HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS,
+  HOBOTNICA_ORCHESTRATION_INSTRUCTIONS,
+} from "@hobotnica/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
@@ -2427,9 +2430,17 @@ export function claudeQueryEnvironment(
 }
 
 // Claude Code's auto tool search sends every MCP schema in full while they fit under a share of the
-// context window, which T3's tools do on 1M models. auto:0 already means on and auto:100 off.
-export function claudeToolSearchOverride(value: string | undefined): "true" | undefined {
-  if (value === undefined) return undefined;
+// context window, which Hobotnica's tools do on 1M models. auto:0 already means on and auto:100 off.
+export function claudeToolSearchOverride(
+  value: string | undefined,
+  baseUrl?: string,
+  contextWindow?: number | null,
+): "true" | undefined {
+  if (value === undefined) {
+    return customClaudeApiEndpointHost(baseUrl) === undefined && (contextWindow ?? 0) >= 1_000_000
+      ? "true"
+      : undefined;
+  }
   if (value === "auto") return "true";
   if (!value.startsWith("auto:")) return undefined;
   const percent = parseClaudeInteger(value.slice("auto:".length));
@@ -2549,6 +2560,9 @@ export function makeClaudeQueryOptions(input: {
   readonly sdkSettings?: string | ClaudeSdkSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  readonly browserToolsAvailable?: boolean;
+  readonly forge?: boolean;
+  readonly subagent?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
@@ -2709,11 +2723,16 @@ export function makeClaudeQueryOptions(input: {
         buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,
+          forge: input.forge,
+          subagent: input.subagent,
+          pullRequestLinking: input.mcpServers !== undefined,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
           (input.mcpServers === undefined
             ? ""
             : HOBOTNICA_ORCHESTRATION_INSTRUCTIONS +
+              "\nNative Claude Agent children must use run_in_background:false. Use delegate_task for background work.\n" +
+              (input.browserToolsAvailable === true ? HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS : "") +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS),
         ...launchAppendSystemPrompt,
@@ -6298,13 +6317,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     }
     return adapterOptions.environment[name];
   });
-  const resolveToolSearchOverride = (
-    cwd: string | null,
-    launchArgSettings: ClaudeSdkSettings | undefined,
-  ) =>
-    resolveClaudeEnv(cwd, launchArgSettings, "ENABLE_TOOL_SEARCH").pipe(
-      Effect.map(claudeToolSearchOverride),
-    );
+  const resolveToolSearchOverride = Effect.fn("ClaudeAdapterV2.resolveToolSearchOverride")(
+    function* (
+      cwd: string | null,
+      launchArgSettings: ClaudeSdkSettings | undefined,
+      contextWindow: number | null,
+    ) {
+      const value = yield* resolveClaudeEnv(cwd, launchArgSettings, "ENABLE_TOOL_SEARCH");
+      const baseUrl =
+        value === undefined
+          ? yield* resolveClaudeEnv(cwd, launchArgSettings, "ANTHROPIC_BASE_URL")
+          : undefined;
+      return claudeToolSearchOverride(value, baseUrl, contextWindow);
+    },
+  );
 
   const resolveAutoCompactWindow = Effect.fn("ClaudeAdapterV2.resolveAutoCompactWindow")(function* (
     cwd: string | null,
@@ -14086,7 +14112,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 fileSystem,
                 path,
               }),
-              resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
+              resolveToolSearchOverride(
+                turnInput.runtimePolicy.cwd,
+                launchArgSettings,
+                resolveClaudeCatalogContextWindowTokens(catalog, turnInput.modelSelection) ??
+                  reportedContextWindows.get(compiledSelection.apiModelId) ??
+                  null,
+              ),
             ],
             { concurrency: "unbounded" },
           );
@@ -14111,6 +14143,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             resumeSessionAt !== undefined || openedWithResume || hasPersistedProviderTurn;
           const queryOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
+            browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
+            ...(mcpSession?.forge === undefined ? {} : { forge: mcpSession.forge }),
+            subagent: isDelegatedAppThread(turnInput.appThread),
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
             nativeThreadId,

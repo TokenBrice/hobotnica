@@ -1,3 +1,4 @@
+import type { PreviewAutomationHost } from "@hobotnica/contracts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { expect, it } from "@effect/vitest";
@@ -132,12 +133,20 @@ const snapshotResult = {
   },
 };
 
-const serveSnapshots = (clientId: string, result: unknown) =>
+const serveSnapshots = (
+  clientId: string,
+  result: unknown,
+  supportedOperations?: PreviewAutomationHost["supportedOperations"],
+) =>
   Effect.gen(function* () {
     const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
     const connected = yield* Deferred.make<void>();
     const inputs: Array<unknown> = [];
-    const events = yield* broker.connect({ clientId, environmentId });
+    const events = yield* broker.connect({
+      clientId,
+      environmentId,
+      ...(supportedOperations === undefined ? {} : { supportedOperations }),
+    });
     yield* Stream.runForEach(events, (event) => {
       if (event.type === "connected") return Deferred.succeed(connected, undefined);
       inputs.push(event.request.input);
@@ -560,6 +569,31 @@ it.effect("checks each preview_act action against that action's own input", () =
   ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("validates preview configuration before touching the browser", () =>
+  Effect.gen(function* () {
+    const inputs = yield* serveSnapshots(
+      "mcp-configure-client",
+      { tabId: "tab-preview", colorScheme: "dark" },
+      ["setColorScheme", "status"],
+    );
+    const badPreset = yield* callTool("preview_configure", { mode: "preset", preset: "invented" });
+    expect(badPreset.isError).toBe(true);
+    expect(badPreset.content[0]).toMatchObject({ text: expect.stringContaining("iphone-se") });
+    const ambiguous = yield* callTool("preview_configure", { mode: "fill", colorScheme: "dark" });
+    expect(ambiguous.isError).toBe(true);
+    expect(inputs).toEqual([]);
+
+    const appearance = yield* callTool("preview_configure", {
+      colorScheme: "dark",
+    });
+    expect(appearance.structuredContent, JSON.stringify(appearance.content)).toEqual({
+      tabId: "tab-preview",
+      colorScheme: "dark",
+    });
+    expect(inputs[0]).toEqual({ colorScheme: "dark" });
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("rejects a hand-registered tool's undeclared argument before asking the browser", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -584,12 +618,15 @@ it.effect("decodes null optional arguments the way it decodes omitted ones", () 
     yield* callTool("hobotnica_thread_read", { ...thread, afterPosition: null, view: null });
     yield* callTool("delegate_task", { task: "Inspect", target: {} });
     yield* callTool("delegate_task", { task: "Inspect", title: null, target: { model: null } });
-    yield* callTool("hobotnica_project_update", { projectId: "project-1", projectIcon: null });
+    yield* callTool("hobotnica_project_update", {
+      projectId: "project-1",
+      defaultModelSelection: null,
+    });
 
     expect(calls).toHaveLength(5);
     expect(calls[1]).toEqual(calls[0]);
     expect(calls[3]).toEqual(calls[2]);
-    expect(calls[4]).toStrictEqual({ projectId: "project-1", projectIcon: null });
+    expect(calls[4]).toStrictEqual({ projectId: "project-1", defaultModelSelection: null });
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
 
@@ -778,8 +815,7 @@ it.effect(
       const linkTool = server.tools.find(({ tool }) => tool.name === "link_pull_request");
       expect(linkTool?.tool.annotations?.idempotentHint).toBe(true);
       expect(linkTool?.tool.annotations?.openWorldHint).toBe(false);
-      expect(linkTool?.tool.description).toContain("Link a PR to this thread");
-      expect(linkTool?.tool.description).toContain("settles the thread on merge");
+      expect(linkTool?.tool.inputSchema.properties?.urls).toMatchObject({ type: "array" });
 
       const denied = yield* server
         .callTool({ name: "list_thread_pull_requests", arguments: {} })
@@ -1795,7 +1831,10 @@ it.effect("hides tools for links and refuses another environment while the beta 
           success: Schema.Struct({ links: Schema.Number }),
           failure: OrchestratorMcpFailure,
           failureMode: "return",
-        }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff),
+        }).annotate(
+          McpSchema.EnabledWhen,
+          () => McpInvocationContext.currentScope()?.linkedEnvironments !== false,
+        ),
         Tool.make("where", {
           description: "Says where it ran.",
           parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
@@ -1987,15 +2026,10 @@ it.effect(
         const parentTools = yield* listedTools("parentToken");
         const childTools = yield* listedTools("childToken");
         expect(parentTools).toEqual(
-          expect.arrayContaining([
-            "link_pull_request",
-            "watch_pull_request",
-            "unwatch_pull_request",
-          ]),
+          expect.arrayContaining(["link_pull_request", "watch_pull_request"]),
         );
         expect(childTools).toContain("link_pull_request");
         expect(childTools).not.toContain("watch_pull_request");
-        expect(childTools).not.toContain("unwatch_pull_request");
         expect(parentTools).toEqual(
           expect.arrayContaining([
             "pull_request_read",

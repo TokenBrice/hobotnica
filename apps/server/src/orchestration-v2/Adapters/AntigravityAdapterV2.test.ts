@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   ChatFileAttachment,
+  EnvironmentId,
   MessageId,
   NodeId,
   ProjectId,
@@ -3212,9 +3213,9 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
 });
 
 describe("AntigravityAdapterV2 session system prompt", () => {
-  it.effect.each(["1.5.1"])(
-    "carries PR linking once per turn on %s, which does not advertise a system prompt append",
-    (agentVersion) =>
+  it.effect.each([false, true])(
+    "delivers native rules with session append support %s, and keeps PR linking per turn",
+    (supportsAppend) =>
       Effect.gen(function* () {
         const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const fileSystem = yield* FileSystem.FileSystem;
@@ -3241,7 +3242,8 @@ describe("AntigravityAdapterV2 session system prompt", () => {
                 cwd: input.cwd,
                 env: {
                   T3_ACP_ANTIGRAVITY: "1",
-                  T3_ACP_AGENT_VERSION: agentVersion,
+                  T3_ACP_SYSTEM_PROMPT_APPEND: supportsAppend ? "1" : "0",
+                  T3_ACP_MCP_HTTP: "1",
                   T3_ACP_REQUEST_LOG_PATH: requestLog,
                   T3_ACP_HANG_PROMPT_FOREVER: "1",
                 },
@@ -3267,19 +3269,49 @@ describe("AntigravityAdapterV2 session system prompt", () => {
         });
         const threadId = ThreadId.make("thread-antigravity-system-prompt");
         const modelSelection = { instanceId, model: "gemini-test-low" } as const;
-        const session = yield* adapter.openSession({
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
           threadId,
-          providerSessionId: ProviderSessionId.make("provider-session-antigravity-system-prompt"),
-          modelSelection,
-          runtimePolicy,
+          providerInstanceId: instanceId,
+          providerSessionId: "antigravity-mcp",
+          environmentId: EnvironmentId.make("test"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test",
+          browserToolsAvailable: false,
         });
-        const providerThread = yield* session.ensureThread({
+        const createdThread = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const session = yield* adapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make(
+                "provider-session-antigravity-system-prompt",
+              ),
+              modelSelection,
+              runtimePolicy,
+            });
+            return yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+          }),
+        );
+        const nativeId = createdThread.nativeThreadRef?.nativeId;
+        if (!nativeId) return yield* Effect.die("Expected a native Antigravity session ID.");
+        const resumed = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(
+            "provider-session-antigravity-system-prompt-resumed",
+          ),
+          modelSelection,
+          runtimePolicy,
+          initialNativeThreadId: nativeId,
+          requireInitialNativeThread: true,
+        });
+        const providerThread = yield* resumed.resumeThread({
+          providerThread: createdThread,
           threadId,
           modelSelection,
           runtimePolicy,
+          requireExistingNativeThread: true,
         });
         const now = yield* DateTime.now;
-        yield* session
+        yield* resumed
           .startTurn({
             appThread: {
               createdBy: "user",
@@ -3323,16 +3355,29 @@ describe("AntigravityAdapterV2 session system prompt", () => {
           })
           .pipe(Effect.forkScoped);
         const sent = JSON.stringify((yield* Deferred.await(promptReceived)).prompt);
-        const sessionNew = (yield* fileSystem.readFileString(requestLog))
+        const setupRequests = (yield* fileSystem.readFileString(requestLog))
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line) as { method?: string; params?: { _meta?: unknown } })
-          .find((request) => request.method === "session/new");
-        const append = JSON.stringify(sessionNew?.params?._meta ?? null);
-        // Identity stays per turn either way.
+          .filter(
+            (request) => request.method === "session/new" || request.method === "session/resume",
+          );
+        assert.deepEqual(
+          setupRequests.map(({ method }) => method),
+          ["session/new", "session/resume"],
+        );
+        for (const request of setupRequests) {
+          const append = JSON.stringify(request.params?._meta ?? null);
+          if (supportsAppend) assert.include(append, "invoke_subagent");
+          else assert.notInclude(append, "systemPrompt");
+          assert.notInclude(append, "<pull_request_linking>");
+        }
+        if (supportsAppend) assert.notInclude(sent, "invoke_subagent");
+        else assert.include(sent, "invoke_subagent");
         assert.include(sent, "through the Antigravity harness, as gemini-test-low");
-        assert.notInclude(append, "systemPrompt");
         assert.include(sent, "<pull_request_linking>");
+        assert.notInclude(sent, "PowerShell");
+        assert.notInclude(sent, "## Hobotnica browser");
       }).pipe(Effect.provide(layerSession)),
   );
 });

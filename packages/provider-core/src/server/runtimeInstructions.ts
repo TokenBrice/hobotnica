@@ -9,11 +9,20 @@ export const AGENT_FEEDBACK_INSTRUCTIONS = {
   auto: "",
 } satisfies Record<AgentFeedbackMode, string>;
 
-/** Session-invariant; harnesses with a native system-prompt append can carry it once per session. */
-export const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
-Link each PR you create, take over, or push to: link_pull_request, or link_pull_requests for several, full URL, every stack layer, as your next call. Host tools don't link for you. If linking fails, say so. Skip PRs you only read or review and PRs named only as background. Call watch_pull_request when asked to monitor or babysit, or when work you were asked to do, such as a merge, still waits on checks or reviews, even after an earlier unwatch. Finish any needed branch update and push first, then watch and end your turn. Otherwise act now or hand back. Delegated children never watch, even if the brief says babysit. After PR work, a child's last line is: PR <full URL>, head <SHA>, checks and reviews <state>. Links and watches persist across pushes. For PR waits, no sleep, loops, gh --watch, Monitor or ScheduleWakeup. Before handback, call unwatch_pull_request on any PR you watch. When pull_request_* tools are listed, use them, not gh or cafe, to read, list, open, edit, review, reply on, close, or merge PRs, and ci_logs and ci_rerun for their checks. pull_request_create links for you.
-If available, call link_issue for each issue you take on or file, even via CLI; skip issues you only read.
+const PULL_REQUEST_LINKING =
+  "Link each PR you create, take over, or push to with link_pull_request (url or urls, every stack layer) as your next call. Report linking failures. Skip PRs only read, reviewed, or named as background. pull_request_create links automatically. Use the pull_request_* tools and ci_logs/ci_rerun when listed.";
+const PULL_REQUEST_WATCH =
+  'Watch when asked to monitor or babysit, or when requested work still waits on checks or reviews. Push needed updates first, then call watch_pull_request and end your turn. On wake, act or hand back without rewatching. Skip polling. Before handback, call watch_pull_request with action:"unwatch".';
+const CHILD_PULL_REQUEST_REPORT =
+  "Delegated children leave the last line: PR <full URL>, head <SHA>, checks and reviews <state>.";
+
+const pullRequestInstructions = (subagent: boolean) =>
+  `<pull_request_linking>
+${PULL_REQUEST_LINKING}
+${subagent ? CHILD_PULL_REQUEST_REPORT : PULL_REQUEST_WATCH}
 </pull_request_linking>`;
+
+export const PULL_REQUEST_LINKING_INSTRUCTIONS = pullRequestInstructions(false);
 
 /** Omit model and effort when the harness manages them dynamically. */
 export function buildRuntimeInstructions(runtime: {
@@ -22,8 +31,9 @@ export function buildRuntimeInstructions(runtime: {
   readonly model?: string | undefined;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
-  /** False when the session's system prompt already carries the linking instructions. */
   readonly pullRequestLinking?: boolean;
+  readonly forge?: boolean | undefined;
+  readonly subagent?: boolean | undefined;
   /** Adds the folder list of a multi-folder thread. */
   readonly runtimePolicy?: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace"> | undefined;
 }): string {
@@ -41,10 +51,14 @@ export function buildRuntimeInstructions(runtime: {
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
   const linked =
-    runtime.pullRequestLinking === false
+    runtime.pullRequestLinking === false || runtime.forge === false
       ? runtimeInfo
-      : `${runtimeInfo}\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
-  return [linked + feedback, ...(workspace === "" ? [] : [workspace])].join("\n\n");
+      : `${runtimeInfo}\n\n${runtime.subagent === true ? pullRequestInstructions(true) : PULL_REQUEST_LINKING_INSTRUCTIONS}`;
+  const issues =
+    runtime.pullRequestLinking === false
+      ? ""
+      : "\n\nIf listed, call link_issue for issues you take on or file. Skip issues you only read.";
+  return [linked + feedback + issues, ...(workspace === "" ? [] : [workspace])].join("\n\n");
 }
 
 function toSingleLine(value: string): string {

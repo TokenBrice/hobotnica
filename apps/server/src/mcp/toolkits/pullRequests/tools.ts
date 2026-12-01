@@ -56,18 +56,18 @@ export const PullRequestTargetInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: Schema.optional(
     ThreadId.annotate({
-      description: "Default: current thread.",
+      description: "Default: thread.",
     }),
   ),
   url: Schema.optional(TrimmedNonEmptyString),
   repository: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description: "With `number` if no URL.",
+      description: "With number.",
     }),
   ),
   number: Schema.optional(
     PositiveInt.annotate({
-      description: "With `repository` if no URL.",
+      description: "With repository.",
     }),
   ),
   host: Schema.optional(
@@ -305,9 +305,12 @@ export type ListThreadPullRequestsResult = typeof ListThreadPullRequestsResult.T
 
 const LinkPullRequestTool = Tool.make("link_pull_request", {
   description:
-    "Link a PR to this thread. Shows status and settles the thread on merge. Batch: `link_pull_requests`.",
-  parameters: PullRequestTargetInput,
-  success: LinkPullRequestResult,
+    "Link PRs by url, repository/number, or urls. Settles the thread on merge. Batch returns groups and invalidUrls.",
+  parameters: Schema.Struct({
+    ...PullRequestTargetInput.fields,
+    urls: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1))),
+  }),
+  success: Schema.Union([LinkPullRequestResult, LinkPullRequestsResult]),
   failure: PullRequestToolError,
   dependencies,
 })
@@ -335,9 +338,18 @@ const LinkPullRequestsTool = Tool.make("link_pull_requests", {
   .annotate(Tool.OpenWorld, false);
 
 const UnlinkPullRequestTool = Tool.make("unlink_pull_request", {
-  description: "Unlink a PR. Already absent succeeds with `wasLinked=false`.",
-  parameters: PullRequestTargetInput,
-  success: UnlinkPullRequestResult,
+  description:
+    "Unlink PRs by url, repository/number, urls, or last known states. Unknown states stay linked in state-based batches.",
+  parameters: Schema.Struct({
+    ...PullRequestTargetInput.fields,
+    urls: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1))),
+    states: Schema.optional(Schema.Array(PullRequestState).check(Schema.isMinLength(1))),
+  }),
+  success: Schema.Union([
+    UnlinkPullRequestResult,
+    UnlinkPullRequestsResult,
+    Schema.Struct({ unlinked: Schema.Array(UnlinkPullRequestResult) }),
+  ]),
   failure: PullRequestToolError,
   dependencies,
 })
@@ -369,7 +381,7 @@ const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
     "List linked PRs with last known state and bottom-up stack order. Not an end-of-work check.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    threadId: Schema.optional(ThreadId.annotate({ description: "Default: current thread." })),
+    threadId: Schema.optional(ThreadId.annotate({ description: "Default: thread." })),
     states: Schema.optional(Schema.Array(PullRequestState)),
     cursor: Schema.optional(Schema.String),
   }),
@@ -385,17 +397,17 @@ const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
 
 const WatchPullRequestInput = Schema.Struct({
   ...PullRequestTargetInput.fields,
+  action: Schema.optional(Schema.Literals(["watch", "unwatch"])),
   until: Schema.optional(
     PullRequestWatchUntil.annotate({
-      description:
-        'Working duration; omit to keep. "checks" (new default): until checks finish, for handoff. "merged": until merge, close, or unwatch, when you act yourself.',
+      description: "Default checks. Omit to keep.",
     }),
   ),
 });
 
 const WatchPullRequestTool = Tool.make("watch_pull_request", {
   description:
-    "Watch/link an open PR. Wakes on failed checks, required checks passing, new comments/reviews, conflicts, or once on merge/close unless you did it via CLI. Handle old comments first. End your turn. Don't rewatch on wake; check merge readiness.",
+    "Watch an open PR for checks, reviews, conflicts, or merge/close. Handle old comments first. End your turn. Unwatch keeps the link.",
   parameters: WatchPullRequestInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,
@@ -424,7 +436,7 @@ const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
 
 export const ThreadPullRequestInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
-  number: Schema.optional(PositiveInt.annotate({ description: "Defaults to branch PR." })),
+  number: Schema.optional(PositiveInt.annotate({ description: "Default: branch PR." })),
   repository: Schema.optional(TrimmedNonEmptyString),
 });
 export type ThreadPullRequestInput = typeof ThreadPullRequestInput.Type;
@@ -612,7 +624,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     base: Schema.optional(TrimmedNonEmptyString),
     draft: Schema.optional(Schema.Boolean),
     private: Schema.optional(Schema.Boolean).annotate({
-      description: "Writers only. No push to origin. Requires host support for private PRs.",
+      description: "Writers only. No push.",
     }),
   }),
   success: CreatePullRequestResult,
@@ -716,12 +728,12 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
     method: Schema.optional(PullRequestMergeMethod),
     auto: Schema.optional(
       Schema.Boolean.annotate({
-        description: "Merge on required checks passing, even after pushes.",
+        description: "Merge when checks pass.",
       }),
     ),
     stack: Schema.optional(
       Schema.Boolean.annotate({
-        description: "Merge this PR and all lower open stack layers together.",
+        description: "Include lower stack layers.",
       }),
     ),
   }),
@@ -803,12 +815,9 @@ const RerunChecksTool = Tool.make("ci_rerun", {
 
 export const PullRequestsToolkit = Toolkit.make(
   LinkPullRequestTool,
-  LinkPullRequestsTool,
   UnlinkPullRequestTool,
-  UnlinkPullRequestsTool,
   ListThreadPullRequestsTool,
   WatchPullRequestTool,
-  UnwatchPullRequestTool,
   ReadPullRequestTool,
   ListPullRequestsTool,
   CreatePullRequestTool,
@@ -818,4 +827,10 @@ export const PullRequestsToolkit = Toolkit.make(
   MergePullRequestTool,
   CheckLogsTool,
   RerunChecksTool,
+);
+
+export const LegacyPullRequestsToolkit = Toolkit.make(
+  LinkPullRequestsTool,
+  UnlinkPullRequestsTool,
+  UnwatchPullRequestTool,
 );

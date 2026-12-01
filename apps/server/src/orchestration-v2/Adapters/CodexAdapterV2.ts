@@ -928,6 +928,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly hasHobotnicaMcp?: boolean;
     readonly agentFeedback?: AgentFeedbackMode;
     readonly browserToolsAvailable?: boolean;
+    readonly forge?: boolean | undefined;
+    readonly subagent?: boolean;
     /** ChatGPT token sharing does not accept service tiers. */
     readonly omitServiceTier?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
@@ -986,9 +988,11 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
               model: input.modelSelection.model,
               reasoningEffort: effort ?? undefined,
               agentFeedback: input.agentFeedback ?? "off",
+              forge: input.forge,
+              subagent: input.subagent,
             },
             {
-              browser: input.browserToolsAvailable ?? true,
+              browser: input.browserToolsAvailable === true,
             },
           )
         : undefined;
@@ -8055,7 +8059,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             modelSelection: turnInput.modelSelection,
             hasHobotnicaMcp: mcpSession !== undefined,
             agentFeedback: turnInput.agentFeedback ?? "off",
-            browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
+            browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
+            forge: mcpSession?.forge,
+            subagent: isDelegatedAppThread(turnInput.appThread),
             omitServiceTier: adapterOptions.resolveRuntime !== undefined,
             ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
             ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),

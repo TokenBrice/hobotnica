@@ -24,15 +24,52 @@ export function hobotnicaAcpMcpEnvVar(suffix: string): string {
 export const THREAD_ID_ENV = hobotnicaEnvVar("THREAD_ID");
 export const ACP_MCP_ENDPOINT_ENV = hobotnicaAcpMcpEnvVar("ENDPOINT");
 export const ACP_MCP_AUTHORIZATION_ENV = hobotnicaAcpMcpEnvVar("AUTHORIZATION");
+export const ACP_MCP_TOOL_EXPOSURE_ENV = hobotnicaAcpMcpEnvVar("TOOL_EXPOSURE");
 export const ACP_MCP_NODE_ENV = hobotnicaAcpMcpEnvVar("NODE");
 export const ACP_MCP_ENTRYPOINT_ENV = hobotnicaAcpMcpEnvVar("ENTRYPOINT");
 export const ACP_MCP_CALL_ENV = hobotnicaAcpMcpEnvVar("CALL");
 
+export const LEGACY_ALIAS_NAMES: ReadonlySet<string> = new Set([
+  "link_pull_requests",
+  "unlink_pull_requests",
+  "unwatch_pull_request",
+  "preview_recording_start",
+  "preview_recording_stop",
+  "preview_resize",
+  "preview_set_appearance",
+]);
+
+export const HISTORICAL_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "create_threads",
+  "hobotnica_pending_request_list",
+  "hobotnica_pending_request_read",
+  "hobotnica_pending_request_respond",
+  "hobotnica_queue_cancel",
+  "hobotnica_queue_edit",
+  "hobotnica_queue_list",
+  "hobotnica_queue_promote_to_steer",
+  "hobotnica_queue_read",
+  "hobotnica_queue_reorder",
+  "hobotnica_thread_configuration",
+  "hobotnica_thread_fork",
+  "hobotnica_thread_merge_back",
+  "hobotnica_thread_transfers",
+  "preview_click",
+  "preview_drag",
+  "preview_hover",
+  "preview_press",
+  "preview_scroll",
+  "preview_select",
+  "preview_type",
+  "preview_upload",
+]);
+
 /**
- * Every kept MCP tool registered by Hobotnica's `McpHttpServer`.
+ * Every callable MCP tool registered by Hobotnica's `McpHttpServer`.
  * `mcpIdentityGate.test.ts` verifies this set matches the live toolkit inventory.
  */
 export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
+  ...LEGACY_ALIAS_NAMES,
   // attachment
   "hobotnica_attachment_prepare_upload",
   "hobotnica_attachment_discard",
@@ -60,7 +97,6 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "task_cancel",
   "hobotnica_background_wait",
   "request_secret",
-  "create_threads",
   "hobotnica_thread_list",
   "hobotnica_thread_read",
   "hobotnica_thread_update",
@@ -72,14 +108,12 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "preview_open",
   "preview_dialog",
   "preview_navigate",
-  "preview_resize",
-  "preview_set_appearance",
+  "preview_configure",
+  "preview_recording",
   "preview_snapshot",
   "preview_act",
   "preview_evaluate",
   "preview_wait_for",
-  "preview_recording_start",
-  "preview_recording_stop",
   // previewControls
   "hobotnica_preview_list",
   "hobotnica_preview_close",
@@ -93,12 +127,9 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "hobotnica_project_clone",
   // pullRequests
   "link_pull_request",
-  "link_pull_requests",
   "unlink_pull_request",
-  "unlink_pull_requests",
   "list_thread_pull_requests",
   "watch_pull_request",
-  "unwatch_pull_request",
   "pull_request_read",
   "pull_request_list",
   "pull_request_create",
@@ -123,6 +154,7 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "hobotnica_worktree_status",
   "hobotnica_worktree_list",
   "hobotnica_verify_gate",
+  "hobotnica_verify_gate_list",
 ]);
 
 /** Server names accepted across Claude, Codex, Codex Direct, and ACP adapters. */

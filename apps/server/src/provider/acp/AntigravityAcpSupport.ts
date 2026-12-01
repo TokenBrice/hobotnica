@@ -93,6 +93,9 @@ export const antigravityServesHobotnica = (version: string) => {
   return parsed === undefined || compareVersions(parsed, OPEN_MODEL_ACCESS_RELEASE) >= 0;
 };
 
+export const ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS =
+  "Use Antigravity invoke_subagent only for foreground work with the same provider, an offered model, and settings within yours. Use Hobotnica delegate_task for background or configured work and delegate_wave for waves or councils. Never use native swarm or schedule for Hobotnica work.";
+
 export const antigravityAppendsSystemPrompt = (
   initializeResult: EffectAcpSchema.InitializeResponse,
 ) => {

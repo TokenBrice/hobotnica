@@ -1,3 +1,5 @@
+import * as Schema from "effect/Schema";
+import * as SchemaAST from "effect/SchemaAST";
 import * as Predicate from "effect/Predicate";
 import { Tool } from "effect/ai";
 
@@ -101,6 +103,54 @@ const compact = (schema: Json, optional: boolean): Json => {
   return result;
 };
 
+const copyAst = <A extends SchemaAST.AST>(ast: A, changes: Partial<A>): A =>
+  Object.assign(Object.create(Object.getPrototypeOf(ast)) as A, ast, changes);
+
+// Effect emits the encoded schema, so carry explicit descriptions across encoding links.
+const restored = new WeakMap<SchemaAST.AST, SchemaAST.AST>();
+
+const preserveDescriptions = (ast: SchemaAST.AST, inherited?: string): SchemaAST.AST => {
+  const description = inherited ?? SchemaAST.resolveDescription(ast);
+  if (ast.encoding !== undefined) {
+    const [first, ...rest] = ast.encoding;
+    const asLink = (link: SchemaAST.Link) =>
+      new SchemaAST.Link(preserveDescriptions(link.to, description), link.transformation);
+    return copyAst(ast, { encoding: [asLink(first), ...rest.map(asLink)] });
+  }
+  const visit = (child: SchemaAST.AST) => {
+    const cached = restored.get(child);
+    if (cached !== undefined) return cached;
+    const restoredChild = preserveDescriptions(child);
+    restored.set(child, restoredChild);
+    return restoredChild;
+  };
+  let result = ast;
+  switch (ast._tag) {
+    case "Arrays":
+      result = copyAst(ast, { elements: ast.elements.map(visit), rest: ast.rest.map(visit) });
+      break;
+    case "Objects":
+      result = copyAst(ast, {
+        propertySignatures: ast.propertySignatures.map(
+          ({ name, type }) => new SchemaAST.PropertySignature(name, visit(type)),
+        ),
+        indexSignatures: ast.indexSignatures.map(
+          ({ parameter, type }) => new SchemaAST.IndexSignature(parameter, visit(type)),
+        ),
+      });
+      break;
+    case "Union":
+      result = copyAst(ast, { types: ast.types.map(visit) });
+      break;
+    case "Suspend":
+      result = copyAst(ast, { thunk: () => visit(ast.thunk()) });
+      break;
+  }
+  return inherited === undefined
+    ? result
+    : Schema.make<Schema.Top>(result).annotate({ description }).ast;
+};
+
 /**
  * The input schema T3 advertises for a tool. Drops JSON noise that every thread pays for:
  * `additionalProperties: true`, safe-integer bounds, nested `anyOf`, JSON-string fallbacks, and
@@ -108,4 +158,7 @@ const compact = (schema: Json, optional: boolean): Json => {
  * Decoding still uses the full schema, so each tag's own required fields still apply.
  */
 export const advertisedJsonSchema = (tool: Tool.Any) =>
-  compact(Tool.getJsonSchema(tool), false) as ReturnType<typeof Tool.getJsonSchema>;
+  compact(
+    Tool.getJsonSchemaFromSchema(Schema.make(preserveDescriptions(tool.parametersSchema.ast))),
+    false,
+  ) as ReturnType<typeof Tool.getJsonSchema>;

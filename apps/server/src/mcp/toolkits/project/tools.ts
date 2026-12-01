@@ -1,3 +1,4 @@
+import * as Struct from "effect/Struct";
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   clampedPositiveInt,
@@ -80,24 +81,28 @@ const ProjectReadTool = Tool.make("hobotnica_project_read", {
 const ProjectCreateTool = Tool.make("hobotnica_project_create", {
   ...shared,
   description:
-    "Register a folder (an already-registered folder is rejected). `createWorkspaceRootIfMissing` creates it. Without `workspaceRoot`, init repo from `title`: README, icon, first commit (project survives `commitError`). Clone via `hobotnica_project_clone` first if needed.",
+    "Register a folder once. Without workspaceRoot, initialize a repo from title. The project survives commitError.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    ...ProjectCreatePayload.fields,
+    ...Struct.omit(ProjectCreatePayload.fields, ["defaultModelSelection"]),
     workspaceRoot: Schema.optional(ProjectCreatePayload.fields.workspaceRoot),
   }),
   success: Schema.Struct({ ...Project.fields, commitError: Schema.optional(Schema.String) }),
   dependencies: [...shared.dependencies, ManagedProjectFolders.ManagedProjectFolders],
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 const ProjectUpdateTool = Tool.make("hobotnica_project_update", {
   ...shared,
   description: "Patch project settings.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
-    ...ProjectUpdatePayload.fields,
+    ...Struct.omit(ProjectUpdatePayload.fields, ["projectIcon", "faviconPath", "pinned"]),
   }),
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 const ProjectDeleteTool = Tool.make("hobotnica_project_delete", {
   ...shared,
   description: "Delete a project, retaining its folder. Nonempty needs `force:true`.",
@@ -111,11 +116,12 @@ const ProjectDeleteTool = Tool.make("hobotnica_project_delete", {
     ProjectCloneTracker.ProjectCloneTracker,
     ManagedProjectFolders.ManagedProjectFolders,
   ],
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 const ProjectCloneTool = Tool.make("hobotnica_project_clone", {
   ...shared,
-  description:
-    "Clone into new/empty `destinationPath`. Register via `hobotnica_project_create` with the same `environmentId`.",
+  description: "Clone into a new or empty folder. Register it with the same environmentId.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...SourceControlCloneRepositoryInput.fields,
@@ -127,7 +133,8 @@ const ProjectCloneTool = Tool.make("hobotnica_project_clone", {
   ],
 })
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
   ...shared,
   description:
@@ -137,7 +144,7 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     projectId: Schema.optional(ProjectId),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
-        description: "Scratch folder. Exclusive of project/worktree.",
+        description: "Scratch folder only.",
       }),
     ),
     title: TrimmedNonEmptyString,
@@ -148,7 +155,7 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "worktree: checkout at `baseRef` (default branch if omitted), `startFromOrigin:false` for local/stacked commits. existing_worktree: `worktreePath`. root: project checkout (default).",
+          "New worktree at baseRef, existing at worktreePath, or project root (default).",
       }),
     ),
     message: Schema.optional(
@@ -159,7 +166,7 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
     outputSchema: Schema.optional(
       Schema.Record(Schema.String, Schema.Json).annotate({
-        description: "As in `hobotnica_thread_send`; needs `message`.",
+        description: "Needs message.",
       }),
     ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),

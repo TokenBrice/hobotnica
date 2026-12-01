@@ -61,7 +61,7 @@ export const OrchestratorMcpClientRequestId = TrimmedNonEmptyString.check(Schema
         : "clientRequestId must contain valid paired Unicode surrogates.",
     ),
   )
-  .annotate({ description: "Reuse it to retry the same call. A new call gets a new key." });
+  .annotate({ description: "Retry key." });
 
 // OpenCode 1.15 serializes nested MCP union objects as JSON strings; decode that form at the boundary.
 const OrchestratorMcpScheduleFromJsonString = Schema.fromJsonString(
@@ -119,17 +119,17 @@ export const OrchestratorMcpTarget = Schema.Struct({
   model: Schema.optional(TrimmedNonEmptyString),
   options: Schema.optional(
     OrchestratorMcpTargetOptions.annotate({
-      description: "Override options from `orchestrator_capabilities`. [] or {} clears.",
+      description: "Use advertised options. [] clears.",
     }),
   ),
   environmentId: Schema.optional(
     EnvironmentId.annotate({
-      description: "Linked environment (default: your provider/model).",
+      description: "Target environment.",
     }),
   ),
   projectId: Schema.optional(
     ProjectId.annotate({
-      description: "Linked project. Defaults by repository.",
+      description: "Default: match repository.",
     }),
   ),
 });
@@ -423,7 +423,7 @@ export type OrchestratorMcpThreadStatus = typeof OrchestratorMcpThreadStatus.Typ
 
 const OrchestratorMcpProjectTarget = Schema.optional(
   ProjectId.annotate({
-    description: "Project to use. Default: your thread's project. Required outside a thread.",
+    description: "Outside a thread, required.",
   }),
 );
 
@@ -434,8 +434,7 @@ const OrchestratorMcpProjectTarget = Schema.optional(
  */
 export const OrchestratorMcpEnvironmentTarget = Schema.optional(
   EnvironmentId.annotate({
-    description:
-      "Linked environment to act in. Omit for this one. Ids are then that environment's.",
+    description: "Default: local.",
   }),
 );
 
@@ -744,7 +743,7 @@ export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   search: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
-      description: "Match model ids and labels. Replaces the short list.",
+      description: "Filter model IDs and names.",
     }),
   ),
 });
@@ -774,7 +773,6 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   quotaBlockedUntil: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   runtimeModes: Schema.optional(Schema.Array(RuntimeMode)),
   canRunChildTask: Schema.Boolean,
-  canRunCrossProviderChildTask: Schema.Boolean,
   constraints: Schema.Array(Schema.String),
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
@@ -831,13 +829,9 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   ),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
-    asyncPolling: Schema.Boolean,
     cancellation: Schema.Boolean,
-    batchThreadCreation: Schema.Boolean,
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
-    scheduledTasks: Schema.Boolean,
-    maxBatchThreads: Schema.Number,
   }),
 });
 export type OrchestratorMcpCapabilitiesResult = typeof OrchestratorMcpCapabilitiesResult.Type;
@@ -942,7 +936,7 @@ const RequestSecretFields = Schema.Array(
     label: TrimmedNonEmptyString,
     placeholder: Schema.optional(TrimmedNonEmptyString),
     secret: Schema.optional(Schema.Boolean).annotate({
-      description: "false shows the typed value, e.g. an email.",
+      description: "False shows the value.",
     }),
   }),
 )
@@ -957,10 +951,10 @@ const RequestSecretFields = Schema.Array(
 
 export const OrchestratorMcpRequestSecretInput = Schema.Struct({
   label: TrimmedNonEmptyString.annotate({
-    description: "Card title, such as 'GitHub webhook secret'.",
+    description: "Card title.",
   }),
   reason: TrimmedNonEmptyString.annotate({
-    description: "What it is for and where to get it. A link goes in `url`.",
+    description: "Purpose and where to get it.",
   }),
   url: Schema.optional(
     TrimmedNonEmptyString.check(

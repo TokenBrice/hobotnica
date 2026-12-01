@@ -61,6 +61,7 @@ import {
   PullRequestThreadRequiredError,
   PullRequestProjectNotFoundError,
   PullRequestsToolkit,
+  LegacyPullRequestsToolkit,
   type ThreadPullRequestEntry,
   alreadyEndedWatchNext,
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
@@ -718,161 +719,213 @@ const make = Effect.gen(function* () {
       .pipe(Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)));
   });
 
+  const linkOne = Effect.fn("PullRequestsToolkit.linkOne")(function* (
+    input: PullRequestTargetInput,
+  ) {
+    const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
+    const next =
+      thread.lineage.relationshipToParent === "subagent"
+        ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
+        : {};
+    const project = yield* projectOf(thread, PullRequestLinkFailedError);
+    const target = yield* resolveTarget(input, project);
+    const existing = threadPullRequestsOf(thread).find((link) =>
+      threadPullRequestKeysEqual(link, target),
+    );
+    if (existing && existing.source !== "stack-dismissed")
+      return { ...target, alreadyLinked: true, ...next };
+    const alreadyLinked = yield* engine
+      .dispatch({
+        type: "thread.pull-request.link",
+        commandId: yield* commandId("mcp-pr-link", thread.id),
+        threadId: thread.id,
+        host: target.host,
+        repository: target.repository,
+        number: target.number,
+        url: target.url,
+        source: "agent",
+      })
+      .pipe(
+        Effect.as(false),
+
+        Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)),
+      );
+    return { ...target, alreadyLinked, ...next };
+  });
+  const linkMany = Effect.fn("PullRequestsToolkit.linkMany")(function* (
+    input: typeof LegacyPullRequestsToolkit.tools.link_pull_requests.parametersSchema.Type,
+  ) {
+    const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
+    const targets: Array<ResolvedTarget> = [];
+    const invalidUrls: Array<string> = [];
+    for (const url of input.urls) {
+      const target = yield* resolveTarget({ url }, undefined).pipe(Effect.option);
+      if (Option.isNone(target)) invalidUrls.push(url);
+      else if (!targets.some((seen) => threadPullRequestKeysEqual(seen, target.value)))
+        targets.push(target.value);
+    }
+    const links = threadPullRequestsOf(thread);
+    const isLinked = (target: ResolvedTarget) =>
+      links.some(
+        (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
+      );
+    const fresh = targets.filter((target) => !isLinked(target));
+    const alreadyLinked = targets.filter(isLinked);
+    yield* Effect.forEach(fresh, (target) =>
+      Effect.gen(function* () {
+        yield* engine.dispatch({
+          type: "thread.pull-request.link",
+          commandId: yield* commandId("mcp-pr-link", thread.id),
+          threadId: thread.id,
+          host: target.host,
+          repository: target.repository,
+          number: target.number,
+          url: target.url,
+          source: "agent",
+        });
+      }).pipe(Effect.catchCause(dispatchFailure(PullRequestLinkFailedError))),
+    );
+    const byRepository = (prs: ReadonlyArray<ResolvedTarget>) =>
+      [...Map.groupBy(prs, (pr) => `${pr.host}/${pr.repository}`).values()].map((group) => ({
+        host: group[0]!.host,
+        repository: group[0]!.repository,
+        numbers: group.map((pr) => pr.number),
+      }));
+    return {
+      linked: byRepository(fresh),
+      alreadyLinked: byRepository(alreadyLinked),
+      linkedCount: targets.length,
+      ...(invalidUrls.length > 0 ? { invalidUrls } : {}),
+      ...(thread.lineage.relationshipToParent === "subagent"
+        ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
+        : {}),
+    };
+  });
+  const unlinkTarget = Effect.fn("PullRequestsToolkit.unlinkTarget")(function* (
+    thread: { readonly id: ThreadId },
+    links: ReturnType<typeof threadPullRequestsOf>,
+    target: ResolvedTarget,
+  ) {
+    if (
+      !links.some(
+        (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
+      )
+    )
+      return {
+        host: target.host,
+        repository: target.repository,
+        number: target.number,
+        wasLinked: false,
+      };
+    const wasLinked = yield* engine
+      .dispatch({
+        type: "thread.pull-request.unlink",
+        commandId: yield* commandId("mcp-pr-unlink", thread.id),
+        threadId: thread.id,
+        host: target.host,
+        repository: target.repository,
+        number: target.number,
+      })
+      .pipe(
+        Effect.as(true),
+
+        Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError)),
+      );
+    return {
+      host: target.host,
+      repository: target.repository,
+      number: target.number,
+      wasLinked,
+    };
+  });
+  const unlinkOne = Effect.fn("PullRequestsToolkit.unlinkOne")(function* (
+    input: PullRequestTargetInput,
+  ) {
+    const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
+    const project = yield* projectOf(thread, PullRequestUnlinkFailedError);
+    const target = yield* resolveTarget(input, project);
+    return yield* unlinkTarget(thread, threadPullRequestsOf(thread), target);
+  });
+  const unlinkByState = Effect.fn("PullRequestsToolkit.unlinkByState")(function* (
+    input: typeof LegacyPullRequestsToolkit.tools.unlink_pull_requests.parametersSchema.Type,
+  ) {
+    const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
+    const visible = visibleThreadPullRequests(threadPullRequestsOf(thread));
+    const matching = visible.flatMap((link) => {
+      const state = link.snapshot?.state;
+      return state !== undefined && input.states.includes(state)
+        ? [{ ...normalizeThreadPullRequestKey(link), state }]
+        : [];
+    });
+    yield* Effect.forEach(matching, ({ host, repository, number }) =>
+      Effect.gen(function* () {
+        yield* engine.dispatch({
+          type: "thread.pull-request.unlink",
+          commandId: yield* commandId("mcp-pr-unlink", thread.id),
+          threadId: thread.id,
+          host,
+          repository,
+          number,
+        });
+      }).pipe(Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError))),
+    );
+    // Numbers grouped by repository and state keep a large batch's result small.
+    const groups = Map.groupBy(matching, (pr) => `${pr.host}/${pr.repository}/${pr.state}`);
+    return {
+      unlinked: [...groups.values()].map((prs) => ({
+        host: prs[0]!.host,
+        repository: prs[0]!.repository,
+        state: prs[0]!.state,
+        numbers: prs.map((pr) => pr.number),
+      })),
+      unlinkedCount: matching.length,
+      remaining: visible.length - matching.length,
+    };
+  });
+
+  const ambiguousTarget = () =>
+    new PullRequestNothingToDoError({ detail: "Pass exactly one target form." });
+
   return {
     link_pull_request: writesThread((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
-        const next =
-          thread.lineage.relationshipToParent === "subagent"
-            ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
-            : {};
-        const project = yield* projectOf(thread, PullRequestLinkFailedError);
-        const target = yield* resolveTarget(input, project);
-        const existing = threadPullRequestsOf(thread).find((link) =>
-          threadPullRequestKeysEqual(link, target),
-        );
-        if (existing && existing.source !== "stack-dismissed")
-          return { ...target, alreadyLinked: true, ...next };
-        const alreadyLinked = yield* engine
-          .dispatch({
-            type: "thread.pull-request.link",
-            commandId: yield* commandId("mcp-pr-link", thread.id),
-            threadId: thread.id,
-            host: target.host,
-            repository: target.repository,
-            number: target.number,
-            url: target.url,
-            source: "agent",
-          })
-          .pipe(
-            Effect.as(false),
-
-            Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)),
-          );
-        return { ...target, alreadyLinked, ...next };
-      }),
-    ),
-    link_pull_requests: writesThread((input) =>
-      Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
-        const targets: Array<ResolvedTarget> = [];
-        const invalidUrls: Array<string> = [];
-        for (const url of input.urls) {
-          const target = yield* resolveTarget({ url }, undefined).pipe(Effect.option);
-          if (Option.isNone(target)) invalidUrls.push(url);
-          else if (!targets.some((seen) => threadPullRequestKeysEqual(seen, target.value)))
-            targets.push(target.value);
-        }
-        const links = threadPullRequestsOf(thread);
-        const isLinked = (target: ResolvedTarget) =>
-          links.some(
-            (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
-          );
-        const fresh = targets.filter((target) => !isLinked(target));
-        const alreadyLinked = targets.filter(isLinked);
-        yield* Effect.forEach(fresh, (target) =>
-          Effect.gen(function* () {
-            yield* engine.dispatch({
-              type: "thread.pull-request.link",
-              commandId: yield* commandId("mcp-pr-link", thread.id),
-              threadId: thread.id,
-              host: target.host,
-              repository: target.repository,
-              number: target.number,
-              url: target.url,
-              source: "agent",
-            });
-          }).pipe(Effect.catchCause(dispatchFailure(PullRequestLinkFailedError))),
-        );
-        const byRepository = (prs: ReadonlyArray<ResolvedTarget>) =>
-          [...Map.groupBy(prs, (pr) => `${pr.host}/${pr.repository}`).values()].map((group) => ({
-            host: group[0]!.host,
-            repository: group[0]!.repository,
-            numbers: group.map((pr) => pr.number),
-          }));
-        return {
-          linked: byRepository(fresh),
-          alreadyLinked: byRepository(alreadyLinked),
-          linkedCount: targets.length,
-          ...(invalidUrls.length > 0 ? { invalidUrls } : {}),
-          ...(thread.lineage.relationshipToParent === "subagent"
-            ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
-            : {}),
-        };
+        if (input.urls === undefined) return yield* linkOne(input);
+        if (
+          input.url !== undefined ||
+          input.repository !== undefined ||
+          input.number !== undefined ||
+          input.host !== undefined
+        )
+          return yield* ambiguousTarget();
+        return yield* linkMany({ ...input, urls: input.urls });
       }),
     ),
     unlink_pull_request: writesThread((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
-        const project = yield* projectOf(thread, PullRequestUnlinkFailedError);
-        const target = yield* resolveTarget(input, project);
+        const { urls, states, ...target } = input;
+        if (urls === undefined && states === undefined) return yield* unlinkOne(target);
         if (
-          !threadPullRequestsOf(thread).some(
-            (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
-          )
+          (urls !== undefined && states !== undefined) ||
+          target.url !== undefined ||
+          target.repository !== undefined ||
+          target.number !== undefined ||
+          target.host !== undefined
         )
-          return {
-            host: target.host,
-            repository: target.repository,
-            number: target.number,
-            wasLinked: false,
-          };
-        const wasLinked = yield* engine
-          .dispatch({
-            type: "thread.pull-request.unlink",
-            commandId: yield* commandId("mcp-pr-unlink", thread.id),
-            threadId: thread.id,
-            host: target.host,
-            repository: target.repository,
-            number: target.number,
-          })
-          .pipe(
-            Effect.as(true),
-
-            Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError)),
-          );
-        return {
-          host: target.host,
-          repository: target.repository,
-          number: target.number,
-          wasLinked,
-        };
-      }),
-    ),
-    unlink_pull_requests: writesThread((input) =>
-      Effect.gen(function* () {
+          return yield* ambiguousTarget();
+        if (states !== undefined) return yield* unlinkByState({ ...target, states });
         const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
-        const visible = visibleThreadPullRequests(threadPullRequestsOf(thread));
-        const matching = visible.flatMap((link) => {
-          const state = link.snapshot?.state;
-          return state !== undefined && input.states.includes(state)
-            ? [{ ...normalizeThreadPullRequestKey(link), state }]
-            : [];
-        });
-        yield* Effect.forEach(matching, ({ host, repository, number }) =>
-          Effect.gen(function* () {
-            yield* engine.dispatch({
-              type: "thread.pull-request.unlink",
-              commandId: yield* commandId("mcp-pr-unlink", thread.id),
-              threadId: thread.id,
-              host,
-              repository,
-              number,
-            });
-          }).pipe(Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError))),
+        const targets = yield* Effect.forEach(urls ?? [], (url) =>
+          resolveTarget({ url }, undefined),
         );
-        // Numbers grouped by repository and state keep a large batch's result small.
-        const groups = Map.groupBy(matching, (pr) => `${pr.host}/${pr.repository}/${pr.state}`);
-        return {
-          unlinked: [...groups.values()].map((prs) => ({
-            host: prs[0]!.host,
-            repository: prs[0]!.repository,
-            state: prs[0]!.state,
-            numbers: prs.map((pr) => pr.number),
-          })),
-          unlinkedCount: matching.length,
-          remaining: visible.length - matching.length,
-        };
+        const links = visibleThreadPullRequests(threadPullRequestsOf(thread));
+        const unlinked = yield* Effect.forEach(
+          targets.filter(
+            (target, index) =>
+              targets.findIndex((other) => threadPullRequestKeysEqual(other, target)) === index,
+          ),
+          (target) => unlinkTarget(thread, links, target),
+        );
+        return { unlinked };
       }),
     ),
     list_thread_pull_requests: McpToolAccess.reads((input) =>
@@ -880,8 +933,7 @@ const make = Effect.gen(function* () {
         Effect.map((thread) => listThreadPullRequests(thread, input.cursor, input.states)),
       ),
     ),
-    watch_pull_request: writesThread((input) => setWatching(input, true)),
-    unwatch_pull_request: writesThread((input) => setWatching(input, false)),
+    watch_pull_request: writesThread((input) => setWatching(input, input.action !== "unwatch")),
     pull_request_read: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const cursor =
@@ -1256,7 +1308,26 @@ const make = Effect.gen(function* () {
         return { ...identityOf(target), checks };
       }),
     ),
-  } satisfies McpToolAccess.Handlers<typeof PullRequestsToolkit.tools>;
+    link_pull_requests: writesThread(linkMany),
+    unlink_pull_requests: writesThread(unlinkByState),
+    unwatch_pull_request: writesThread((input) => setWatching(input, false)),
+  } satisfies McpToolAccess.Handlers<
+    typeof PullRequestsToolkit.tools & typeof LegacyPullRequestsToolkit.tools
+  >;
 });
 
-export const layer = McpToolAccess.toLayer(PullRequestsToolkit, make);
+const splitHandlers = make.pipe(
+  Effect.map(({ link_pull_requests, unlink_pull_requests, unwatch_pull_request, ...current }) => ({
+    current,
+    aliases: { link_pull_requests, unlink_pull_requests, unwatch_pull_request },
+  })),
+);
+
+export const layer = McpToolAccess.toLayer(
+  PullRequestsToolkit,
+  Effect.map(splitHandlers, (handlers) => handlers.current),
+);
+export const layerLegacy = McpToolAccess.toLayer(
+  LegacyPullRequestsToolkit,
+  Effect.map(splitHandlers, (handlers) => handlers.aliases),
+);

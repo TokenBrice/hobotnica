@@ -50,12 +50,10 @@ describe("Codex orchestration context", () => {
       .map(([, entry]) => entry.value)
       .join("\n");
 
-    NodeAssert.ok(orchestration.includes("use your native tool when the child uses your provider"));
-    NodeAssert.ok(orchestration.includes("`run_in_background:false`"));
-    NodeAssert.ok(orchestration.includes("A native type on another provider's model"));
-    NodeAssert.ok(
-      orchestration.includes("Background agent: `delegate_task`, never a background `Agent`."),
-    );
+    NodeAssert.ok(orchestration.includes("foreground native child only with your provider"));
+    NodeAssert.ok(orchestration.includes("use spawn_agent and wait"));
+    NodeAssert.ok(orchestration.includes("delegate_task is outside Code Mode ALL_TOOLS"));
+    NodeAssert.ok(!orchestration.includes("run_in_background"));
     NodeAssert.ok(
       orchestration.includes("Every new delegate review or re-check is a new `delegate_task`"),
     );

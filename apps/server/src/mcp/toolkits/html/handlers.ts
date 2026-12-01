@@ -1,3 +1,4 @@
+import { HTML_RENDER_LAYOUT_GUIDE, HTML_RENDER_THEME_GUIDE } from "@hobotnica/shared/htmlRender";
 import { OrchestratorMcpFailure } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 
@@ -95,6 +96,9 @@ const handlers = {
         .pipe(Effect.mapError(toFailure));
       return {
         ...preview,
+        themeReference:
+          `${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE} ` +
+          'Choices: data-hbt-choice="<id>" (optional data-hbt-label) or window.hobotnicaBoard.setSelection({items:[{id,state:"pick"|"reject"}]}).',
         screenshot: {
           mimeType: "image/png" as const,
           data: png,

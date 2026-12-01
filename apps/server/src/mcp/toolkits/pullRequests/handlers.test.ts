@@ -319,20 +319,26 @@ describe("pull request toolkit handlers", () => {
         repository: "group/project",
         number: 42,
       });
-      expect(result.url).toBe("https://github.example.test/group/project/pull/42");
-      expect(result.host).toBe("github.example.test");
+      expect("url" in result ? result.url : undefined).toBe(
+        "https://github.example.test/group/project/pull/42",
+      );
+      expect("host" in result ? result.host : undefined).toBe("github.example.test");
       const other = yield* harness.call("link_pull_request", {
         host: "ghe.example.test",
         repository: "team/repo",
         number: 7,
       });
-      expect(other.url).toBe("https://ghe.example.test/team/repo/pull/7");
+      expect("url" in other ? other.url : undefined).toBe(
+        "https://ghe.example.test/team/repo/pull/7",
+      );
       const onGitHub = yield* harness.call("link_pull_request", {
         host: "github.com",
         repository: "acme/web",
         number: 9,
       });
-      expect(onGitHub.url).toBe("https://github.com/acme/web/pull/9");
+      expect("url" in onGitHub ? onGitHub.url : undefined).toBe(
+        "https://github.com/acme/web/pull/9",
+      );
     }),
   );
 
@@ -418,7 +424,7 @@ describe("pull request toolkit handlers", () => {
       const missing = yield* harness.call("unlink_pull_request", {
         url: "https://github.com/t3tools/t3code/pull/9",
       });
-      expect(missing.wasLinked).toBe(false);
+      expect("wasLinked" in missing ? missing.wasLinked : undefined).toBe(false);
       expect(yield* Ref.get(harness.commands)).toMatchObject([
         { type: "thread.pull-request.unlink", number: 5 },
       ]);
@@ -434,7 +440,7 @@ describe("pull request toolkit handlers", () => {
         repository: "t3tools/t3code",
         number: 9,
       });
-      expect(result.wasLinked).toBe(false);
+      expect("wasLinked" in result ? result.wasLinked : undefined).toBe(false);
       expect(yield* Ref.get(harness.commands)).toEqual([]);
     }),
   );
@@ -445,7 +451,7 @@ describe("pull request toolkit handlers", () => {
         thread: makeThread([makeLink(1), { ...makeLink(2), source: "stack-dismissed" }]),
       });
       const url = (number: number) => `https://github.com/t3tools/t3code/pull/${number}`;
-      const result = yield* harness.call("link_pull_requests", {
+      const result = yield* harness.call("link_pull_request", {
         urls: [url(1), url(2), url(3), url(3), "https://example.com/not-a-pr"],
       });
       expect(result).toEqual({
@@ -476,7 +482,7 @@ describe("pull request toolkit handlers", () => {
           { ...withState(5, "merged"), source: "stack-dismissed" },
         ]),
       });
-      const result = yield* harness.call("unlink_pull_requests", {
+      const result = yield* harness.call("unlink_pull_request", {
         states: ["closed", "merged"],
       });
       expect(result).toEqual({

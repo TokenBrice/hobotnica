@@ -27,6 +27,8 @@ const toolInstructions = (availability: boolean | HobotnicaToolAvailability): st
 
 export interface CodexRuntimeInfo {
   readonly agentFeedback?: AgentFeedbackMode;
+  readonly forge?: boolean | undefined;
+  readonly subagent?: boolean | undefined;
   readonly model: string;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
@@ -43,7 +45,13 @@ export function buildCodexAdditionalContext(
     ...Object.fromEntries(
       HOBOTNICA_ORCHESTRATION_SECTIONS.map((section, index) => [
         `hobotnica_orchestration_${String(index + 1).padStart(2, "0")}`,
-        { kind: "application" as const, value: section },
+        {
+          kind: "application" as const,
+          value:
+            index === 0
+              ? `${section}\n- For native children, use spawn_agent and wait. delegate_task is outside Code Mode ALL_TOOLS.`
+              : section,
+        },
       ]),
     ),
     hobotnica_runtime: {

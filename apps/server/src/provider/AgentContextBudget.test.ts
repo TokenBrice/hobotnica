@@ -1,7 +1,21 @@
+import { LEGACY_ALIAS_NAMES } from "@hobotnica/shared/mcpIdentity";
+import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
+import { ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS } from "./acp/AntigravityAcpSupport.ts";
+import { hobotnicaAcpPromptWithInstructions } from "@hobotnica/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
+import {
+  EnvironmentId,
+  IssueUnavailableError,
+  IssueTrackerKind,
+  MessageId,
+  type OrchestrationV2Run,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+} from "@hobotnica/contracts";
 import { McpProviderSessions } from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -24,6 +38,8 @@ import {
   type McpInvocationScope,
   type McpThreadInvocationScope,
 } from "../mcp/McpInvocationContext.ts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
@@ -67,7 +83,10 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(TaskFolders)({}),
   Layer.mock(IssueService)({}),
   Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
-  Layer.mock(McpProviderSessions)({}),
+  Layer.mock(McpProviderSessions)({
+    toolResultEpoch: () => Effect.succeed(0),
+    recordToolResult: () => Effect.void,
+  }),
   Layer.mock(OrchestratorV2)({}),
   Layer.mock(PreviewAutomationBroker)({}),
   Layer.mock(PreviewBrowser)({}),
@@ -105,6 +124,7 @@ const claudeSystemAppend = () => {
     nativeThreadId: "context-budget",
     resume: false,
     cwd: null,
+    browserToolsAvailable: true,
     mcpServers: { hobotnica: { type: "http", url: "http://127.0.0.1/mcp" } },
   });
   return typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "";
@@ -125,6 +145,33 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provide(toolHandlerServices),
 );
 
+const acpInstructions = (harness: "ACP" | "Antigravity") => {
+  const fallback = harness === "Antigravity" ? "none" : "shell";
+  const prompt = hobotnicaAcpPromptWithInstructions({
+    prompt: "",
+    state: {
+      interactionMode: "default",
+      hasHobotnicaMcp: true,
+      browserToolsAvailable: true,
+      mcpFallback: fallback,
+    },
+  }).split("\n\n<user_request>")[0]!;
+  return [
+    prompt,
+    buildRuntimeInstructions({ harness }),
+    ...(harness === "Antigravity" ? [ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS] : []),
+  ].join("\n\n");
+};
+
+const toolListBytes = (
+  tools: ReadonlyArray<Pick<McpSchema.Tool, "name" | "description" | "inputSchema">>,
+) =>
+  utf8Bytes(
+    JSON.stringify(
+      tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+    ),
+  );
+
 // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
 it.effect("only request_secret and send_to_user ask Claude Code to load them up front", () =>
   Effect.gen(function* () {
@@ -143,16 +190,17 @@ it.effect("agent context stays within the committed budget", () =>
   Effect.gen(function* () {
     const mcp = yield* McpServer.McpServer;
     // The model sees these fields. outputSchema and annotations are protocol metadata.
-    const advertisedTools = mcp.tools.map(({ tool }) => ({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-    }));
+    const advertisedTools = mcp.tools.map(({ tool }) => tool);
+    expect(advertisedTools.some(({ name }) => LEGACY_ALIAS_NAMES.has(name))).toBe(false);
     const measured = {
       claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
       codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
-      mcpToolListJsonBytes: utf8Bytes(JSON.stringify(advertisedTools)),
+      antigravityInstructionsBytes: utf8Bytes(acpInstructions("Antigravity")),
+      acpInstructionsBytes: utf8Bytes(acpInstructions("ACP")),
     };
+    for (const key of Object.keys(measured) as ReadonlyArray<keyof typeof measured>) {
+      expect(measured[key], key).toBeLessThan(budget[key]);
+    }
     const wave = advertisedTools.find((tool) => tool.name === "delegate_wave");
     expect(wave).toBeDefined();
     expect(
@@ -160,14 +208,10 @@ it.effect("agent context stays within the committed budget", () =>
     ).toHaveLength(1);
     const verifyGate = advertisedTools.find((tool) => tool.name === "hobotnica_verify_gate");
     expect(verifyGate).toBeDefined();
-    expect(utf8Bytes(JSON.stringify(verifyGate))).toBeLessThanOrEqual(620);
-    expect(measured.claudeSystemAppendBytes).toBeLessThanOrEqual(budget.claudeSystemAppendBytes);
-    expect(measured.codexAdditionalContextBytes).toBeLessThanOrEqual(
-      budget.codexAdditionalContextBytes,
+    expect(toolListBytes(verifyGate === undefined ? [] : [verifyGate]) - 2).toBeLessThanOrEqual(
+      620,
     );
-    expect(measured.mcpToolListJsonBytes, JSON.stringify(measured)).toBeLessThanOrEqual(
-      budget.mcpToolListJsonBytes,
-    );
+    expect(toolListBytes(advertisedTools)).toBeLessThanOrEqual(budget.mcpToolListJsonBytes);
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 
@@ -185,11 +229,24 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
     } satisfies McpInvocationScope;
     const threadScope = (
       provider: string,
-      subagent: boolean,
-      forge: boolean,
-      backgroundWait = provider === CLAUDE_PROVIDER,
+      {
+        subagent = false,
+        forge = true,
+        preview = true,
+        deferred = false,
+        issueTracker = true,
+        outputSchema = false,
+      } = {},
     ) => {
-      const session = `${provider}-${subagent}-${forge}-${backgroundWait}`;
+      const session = [
+        provider,
+        subagent,
+        forge,
+        preview,
+        deferred,
+        issueTracker,
+        outputSchema,
+      ].join("-");
       return {
         ...outside,
         requestNamespace: session,
@@ -202,23 +259,83 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         client: undefined,
         capabilities: new Set([
           ...outside.capabilities,
-          "preview",
-          ...(backgroundWait ? (["background-wait"] as const) : []),
+          ...(preview ? (["preview"] as const) : []),
+          ...(provider === CLAUDE_PROVIDER ? (["background-wait"] as const) : []),
         ] as const),
         forge,
+        issueTracker,
+        ...(subagent ? { submitOutput: outputSchema } : {}),
       } satisfies McpThreadInvocationScope;
     };
+    const budgetScopes = {
+      topLevelFull: threadScope(CLAUDE_PROVIDER),
+      topLevelNoPreviewNoForge: threadScope("codex", {
+        forge: false,
+        preview: false,
+        issueTracker: false,
+      }),
+      subagent: threadScope("codex", { subagent: true }),
+      deferredFirstList: threadScope("codex", { deferred: true }),
+    };
     const threadScopes = [
-      ...[CLAUDE_PROVIDER, "codex", "antigravity", "acp"].map((provider) =>
-        threadScope(provider, false, true),
-      ),
-      threadScope("codex", true, true),
-      threadScope("codex", false, false),
-      threadScope("codex", true, false),
+      ...Object.values(budgetScopes),
+      ...["codex", "antigravity", "acp"].map((provider) => threadScope(provider)),
+      threadScope("codex", { forge: false, issueTracker: true }),
+      threadScope("codex", { subagent: true, issueTracker: false, outputSchema: true }),
     ];
     const credentials = new Map(threadScopes.map((scope) => [scope.requestNamespace, scope]));
+    const shellFor = (threadId: ThreadId) => ({
+      ...liveThreadShell(threadId),
+      providerInstanceId:
+        credentials.get(threadId)?.thread.providerInstanceId ?? ProviderInstanceId.make("codex"),
+      projectId: ProjectId.make(threadId),
+    });
+    const scopeForProject = (projectId: ProjectId) =>
+      threadScopes.find((scope) => String(scope.thread.threadId) === projectId);
+    const getThreadShell = (threadId: ThreadId) => Effect.succeed(shellFor(threadId));
     const services = Layer.mergeAll(
       toolHandlerServices,
+      Layer.mock(ProjectionStoreV2)({
+        getThreadShell,
+        getRun: (threadId, id) => {
+          const thread = shellFor(threadId);
+          return Effect.succeed({
+            id,
+            threadId,
+            ordinal: 1,
+            providerInstanceId: thread.providerInstanceId,
+            modelSelection: thread.modelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make("context-budget"),
+            rootNodeId: null,
+            activeAttemptId: null,
+            status: "running",
+            requestedAt: thread.createdAt,
+            startedAt: thread.createdAt,
+            completedAt: null,
+            contextHandoffId: null,
+            ...(credentials.get(threadId)?.submitOutput === true
+              ? { outputSchema: { type: "object" } }
+              : {}),
+          } satisfies OrchestrationV2Run);
+        },
+      }),
+      Layer.mock(ThreadManagementService)({ getThreadShell }),
+      Layer.mock(OrchestratorV2)({ getThreadShell }),
+      Layer.mock(PullRequestService)({
+        servesProject: (projectId) => Effect.succeed(scopeForProject(projectId)?.forge !== false),
+      }),
+      Layer.mock(IssueService)({
+        projectScope: (projectId) =>
+          scopeForProject(projectId)?.issueTracker === false
+            ? Effect.fail(new IssueUnavailableError({ reason: "tracker-unsupported" }))
+            : Effect.succeed({
+                projectId,
+                tracker: IssueTrackerKind.make("github"),
+                host: "github.com",
+                scope: "owner/repo",
+              }),
+      }),
       Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(environmentId) }),
       Layer.mock(LocalAuth)({
         verifyOwnerToken: (token) => Effect.succeed(token === outside.requestNamespace),
@@ -247,8 +364,13 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
     );
     const scopes: ReadonlyArray<McpInvocationScope> = [...threadScopes, outside];
     const version = "2026-07-28";
-    for (const scope of scopes) {
-      const response = yield* http.pipe(
+    const request = (
+      scope: McpInvocationScope,
+      deferred: boolean,
+      method: "tools/list" | "tools/call",
+      params: Readonly<Record<string, unknown>> = {},
+    ) =>
+      http.pipe(
         Effect.provideService(
           HttpServerRequest.HttpServerRequest,
           HttpServerRequest.fromWeb(
@@ -258,14 +380,19 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
                 accept: "application/json, text/event-stream",
                 authorization: `Bearer ${scope.requestNamespace}`,
                 "content-type": "application/json",
-                "mcp-method": "tools/list",
+                "mcp-method": method,
+                ...(method === "tools/call" && typeof params.name === "string"
+                  ? { "mcp-name": params.name }
+                  : {}),
+                ...(deferred ? { [MCP_TOOL_EXPOSURE_HEADER]: "deferred" } : {}),
                 "mcp-protocol-version": version,
               },
               body: JSON.stringify({
                 jsonrpc: "2.0",
                 id: 1,
-                method: "tools/list",
+                method,
                 params: {
+                  ...params,
                   _meta: {
                     "io.modelcontextprotocol/protocolVersion": version,
                     "io.modelcontextprotocol/clientCapabilities": {},
@@ -280,15 +407,82 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
           ),
         ),
       );
+
+    for (const scope of scopes) {
+      const deferred = scope === budgetScopes.deferredFirstList;
+      const response = yield* request(scope, deferred, "tools/list");
       expect(response.status, scope.requestNamespace).toBe(200);
       const { result } = yield* Effect.promise(() =>
         HttpServerResponse.toWeb(response).json(),
       ).pipe(Effect.flatMap(decodeList));
       const listed = new Set(result.tools.map(({ name }) => name));
-      expect(listed.has("tool_search")).toBe(false);
+      for (const alias of LEGACY_ALIAS_NAMES) {
+        expect(listed.has(alias), alias).toBe(false);
+        const results = yield* exposure
+          .search(scope.requestNamespace, alias)
+          .pipe(Effect.provideService(McpInvocationContext, scope));
+        expect(
+          results.some(({ name }) => name === alias),
+          alias,
+        ).toBe(false);
+      }
+      for (const [name, budgetScope] of Object.entries(budgetScopes)) {
+        if (scope === budgetScope) {
+          const measured = toolListBytes(result.tools);
+          expect(measured, name).toBeLessThanOrEqual(
+            budget.callerToolListJsonBytes[name as keyof typeof budgetScopes],
+          );
+        }
+      }
+      expect(listed.has("tool_search")).toBe(deferred);
+      if (deferred) {
+        expect([...listed].sort()).toEqual([
+          "delegate_task",
+          "delegate_wave",
+          "hobotnica_thread_wait",
+          "orchestrator_capabilities",
+          "request_secret",
+          "send_to_user",
+          "task_status",
+          "tool_search",
+        ]);
+        for (const alias of LEGACY_ALIAS_NAMES) {
+          const reply = yield* request(scope, true, "tools/call", {
+            name: "tool_search",
+            arguments: { query: alias },
+          });
+          const body = yield* Effect.promise(() => HttpServerResponse.toWeb(reply).json());
+          expect(body).toMatchObject({ result: { isError: false } });
+          expect(JSON.stringify(body)).not.toContain(`"name":"${alias}"`);
+        }
+        continue;
+      }
       expect(listed.has("watch_pull_request")).toBe(scope.thread?.subagent !== true);
       expect(listed.has("pull_request_read")).toBe(scope.forge !== false);
-      expect(listed.has("preview_status")).toBe(scope.thread !== undefined);
+      expect(listed.has("preview_status")).toBe(
+        scope.thread !== undefined && scope.capabilities.has("preview"),
+      );
+      expect(listed.has("list_issues")).toBe(scope.issueTracker !== false);
+      expect(listed.has("hobotnica_submit_output")).toBe(
+        scope.thread !== undefined && scope.submitOutput !== false,
+      );
+      for (const name of [
+        "hobotnica_project_create",
+        "hobotnica_project_update",
+        "hobotnica_project_delete",
+        "hobotnica_project_clone",
+        "hobotnica_thread_transfer",
+        "hobotnica_thread_organize",
+        "hobotnica_thread_configure",
+        "hobotnica_queue",
+      ]) {
+        expect(listed.has(name), name).toBe(scope.thread?.subagent !== true);
+      }
+      expect(listed.has("hobotnica_worktree_handoff")).toBe(
+        scope.thread !== undefined && !scope.thread.subagent,
+      );
+      expect(listed.has("hobotnica_attachment_prepare_upload")).toBe(true);
+      expect(listed.has("hobotnica_verify_gate_list")).toBe(scope.thread !== undefined);
       expect(listed.has("hobotnica_background_wait")).toBe(
         scope.thread !== undefined && scope.capabilities.has("background-wait"),
       );
@@ -309,5 +503,22 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       }
       expect(searched, scope.requestNamespace).toEqual(listed);
     }
+    const legacyBulk = yield* request(budgetScopes.topLevelFull, false, "tools/call", {
+      name: "link_pull_requests",
+      arguments: { urls: ["not-a-pr"] },
+    });
+    const legacyResult = yield* Effect.promise(() => HttpServerResponse.toWeb(legacyBulk).json());
+    expect(legacyResult, JSON.stringify(legacyResult)).toMatchObject({
+      result: { isError: false, structuredContent: { invalidUrls: ["not-a-pr"], linkedCount: 0 } },
+    });
+    const deniedWatch = yield* request(budgetScopes.subagent, false, "tools/call", {
+      name: "unwatch_pull_request",
+      arguments: { url: "https://github.com/owner/repo/pull/1" },
+    });
+    expect(yield* Effect.promise(() => HttpServerResponse.toWeb(deniedWatch).json())).toMatchObject(
+      {
+        error: { message: expect.stringContaining("unwatch_pull_request") },
+      },
+    );
   }),
 );

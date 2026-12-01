@@ -22,7 +22,6 @@ describe("Hobotnica orchestration instructions", () => {
       "Users create top-level threads; agents NEVER create top-level threads",
       'hobotnica_thread_transfer(action:"fork")',
       "never use `fork` to run parallel or delegated work",
-      "ALL_TOOLS",
       "hobotnica_thread_read",
       "hobotnica_thread_send",
       "hobotnica_thread_organize",
@@ -100,7 +99,11 @@ describe("Hobotnica orchestration instructions", () => {
   });
 
   it("delivers ACP instructions with HOBOTNICA_ACP_MCP_CALL fallback and deduplicates steady state", () => {
-    const state = { interactionMode: "default", hasHobotnicaMcp: true } as const;
+    const state = {
+      interactionMode: "default",
+      hasHobotnicaMcp: true,
+      mcpFallback: "powershell",
+    } as const;
     const first = hobotnicaAcpPromptWithInstructions({ prompt: "Hi.", state });
     assert.include(first, "<hobotnica_instructions>");
     assert.include(first, HOBOTNICA_ORCHESTRATION_INSTRUCTIONS.trim());
@@ -112,6 +115,13 @@ describe("Hobotnica orchestration instructions", () => {
       "Again.",
     );
 
+    const http = hobotnicaAcpPromptWithInstructions({
+      prompt: "Browser work.",
+      state: { ...state, browserToolsAvailable: true, mcpFallback: "none" },
+      previousState: state,
+    });
+    assert.include(http, HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS.trim());
+    assert.notInclude(http, "ACP fallback");
     const plan = hobotnicaAcpPromptWithInstructions({
       prompt: "Plan it.",
       state: { interactionMode: "plan", hasHobotnicaMcp: true },

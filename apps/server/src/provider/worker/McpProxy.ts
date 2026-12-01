@@ -1,3 +1,4 @@
+import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 // @effect-diagnostics nodeBuiltinImport:off -- The worker keeps the loopback MCP transport open across server restarts.
 import * as NodeHttp from "node:http";
 import * as NodeTimersPromises from "node:timers/promises";
@@ -105,7 +106,13 @@ export const makeWorkerMcpProxy = Effect.fn("ProviderWorker.McpProxy.make")(func
       if (invocationId !== undefined) headers.set(workerInvocationHeader, invocationId);
       const version = request.headers["mcp-protocol-version"];
       if (typeof version === "string") headers.set("mcp-protocol-version", version);
-      for (const key of ["mcp-method", "mcp-name", "mcp-tool-exposure", "t3-tool-exposure"]) {
+      for (const key of [
+        "mcp-method",
+        "mcp-name",
+        "mcp-tool-exposure",
+        MCP_TOOL_EXPOSURE_HEADER,
+        "t3-tool-exposure",
+      ]) {
         const value = request.headers[key];
         if (typeof value === "string") headers.set(key, value);
       }
