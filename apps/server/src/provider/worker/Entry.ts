@@ -32,7 +32,6 @@ import * as Stream from "effect/Stream";
 import { FetchHttpClient } from "effect/http";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Adapter from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as PortScanner from "../../preview/PortScanner.ts";
 import * as SecretStore from "../../security/ServerSecretStore.ts";
 import * as Broker from "../CodexManagedTokenBroker.ts";
 import { isWorkerToolRetryable } from "../../mcp/McpHttpServer.ts";
@@ -165,7 +164,6 @@ const program = Effect.fn("ProviderWorker.entry")(function* (
             Layer.provide(FetchHttpClient.layer),
           ),
         ).pipe(
-          Layer.provide(PortScanner.layer),
           Layer.provide(
             Layer.succeed(
               ProviderEventLoggers.ProviderEventLoggers,

@@ -3,8 +3,6 @@ import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
-import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
 
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -31,7 +29,6 @@ const launches = vi.hoisted(() => ({
   rm: vi.fn().mockResolvedValue(undefined),
 }));
 const launchChromium = chromium.launch.bind(chromium);
-const launchPersistentChromium = chromium.launchPersistentContext.bind(chromium);
 vi.spyOn(chromium, "launch").mockImplementation(launches.launch);
 vi.spyOn(chromium, "launchPersistentContext").mockImplementation(launches.persistent);
 vi.mock("node:fs/promises", () => ({ mkdir: launches.mkdir, rm: launches.rm }));
@@ -403,50 +400,6 @@ describe("ServerBrowserContexts", () => {
     await pool.close();
     expect(browser.close).toHaveBeenCalledTimes(1);
     expect(browser.created[0]?.close).toHaveBeenCalled();
-  });
-
-  it("uploads a file over 50 MB to a desktop tab, which shares the server's filesystem", async () => {
-    const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-upload-"));
-    const userDataDir = NodePath.join(directory, "profile");
-    const pool = new ServerBrowserContexts(options());
-    try {
-      // Chromium can write DevToolsActivePort after Playwright's launch resolves, so the port is chosen here.
-      const reserved = NodeHttp.createServer();
-      await new Promise<void>((resolve) => reserved.listen(0, "127.0.0.1", resolve));
-      const { port } = reserved.address() as NodeNet.AddressInfo;
-      await new Promise((resolve) => reserved.close(resolve));
-      const executablePath = localChromeExecutable();
-      const desktop = await launchPersistentChromium(userDataDir, {
-        ...(executablePath ? { executablePath } : {}),
-        headless: true,
-        args: [`--remote-debugging-port=${port}`],
-      });
-      try {
-        const { browser, page } = await pool.connectDesktopPage(`http://127.0.0.1:${port}`);
-        try {
-          const file = NodePath.join(directory, "large.bin");
-          NodeFS.writeFileSync(file, "");
-          NodeFS.truncateSync(file, 51 * 1024 * 1024);
-          await page.setContent(`<input type="file">`);
-          await page.locator("input").setInputFiles(file);
-          expect(
-            await page.$eval("input", (input) =>
-              Array.from(
-                (input as unknown as { files: ArrayLike<{ name: string; size: number }> }).files,
-                ({ name, size }) => ({ name, size }),
-              ),
-            ),
-          ).toEqual([{ name: "large.bin", size: 51 * 1024 * 1024 }]);
-        } finally {
-          await browser.close();
-        }
-      } finally {
-        await pool.close();
-        await desktop.close();
-      }
-    } finally {
-      NodeFS.rmSync(directory, { recursive: true, force: true });
-    }
   });
 
   const sendsOneChromeIdentity = async (host: {

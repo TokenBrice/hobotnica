@@ -86,7 +86,6 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { getModelSelectionStringOptionValue } from "@hobotnica/shared/model";
 import { SpawnExecutableResolution } from "@hobotnica/shared/shell";
 
-import * as PortScanner from "../../preview/PortScanner.ts";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import * as ServerConfig from "../../config.ts";
@@ -3089,7 +3088,6 @@ describe("ClaudeAdapterV2 native fork", () => {
       const realRunner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner.pipe(
         Effect.provide(
           ClaudeAdapterV2.layerQueryRunner.pipe(
-            Layer.provide(PortScanner.layerTest),
             Layer.provide(
               Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
                 native: undefined,
@@ -3369,7 +3367,7 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
         },
       });
     }).pipe(
-      Effect.provide(ClaudeAdapterV2.layerQueryRunner.pipe(Layer.provide(PortScanner.layerTest))),
+      Effect.provide(ClaudeAdapterV2.layerQueryRunner),
       Effect.provideService(ProviderEventLoggers.ProviderEventLoggers, {
         ...ProviderEventLoggers.NoOpProviderEventLoggers,
         native,

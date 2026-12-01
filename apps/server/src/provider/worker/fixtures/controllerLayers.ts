@@ -24,7 +24,6 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { layerWithRegistry } from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
-import * as PortScanner from "../../../preview/PortScanner.ts";
 import * as ServerSecretStore from "../../../security/ServerSecretStore.ts";
 import { layerWithScope, WorkerRegistry } from "../Registry.ts";
 import { WorkerScope } from "../Scope.ts";
@@ -61,7 +60,6 @@ export function controllerLayers(input: {
       Layer.mergeAll(
         Layer.mock(CodexAdapter.CodexAppServerClientFactory)({}),
         registryLayer,
-        PortScanner.layer,
         IdAllocator.layer,
         configService,
         nodeLayers,

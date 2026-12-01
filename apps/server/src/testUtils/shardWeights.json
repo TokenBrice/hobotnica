@@ -213,7 +213,6 @@
   "src/persistence/OrchestrationEventStore.test.ts": 0.741,
   "src/persistence/RepositoryErrorCorrelation.test.ts": 0.031,
   "src/persistence/Sqlite.test.ts": 0.568,
-  "src/preview/DesktopBrowserChannel.test.ts": 0.012,
   "src/preview/Manager.test.ts": 0.048,
   "src/preview/PdfDocumentNavigation.test.ts": 0.004,
   "src/preview/PreviewBrowser.test.ts": 0.029,

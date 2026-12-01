@@ -72,8 +72,7 @@ import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import * as Exit from "effect/Exit";
-import * as Scope from "effect/Scope";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type {
@@ -92,8 +91,6 @@ import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
-import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
-import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
@@ -117,7 +114,6 @@ const SCREENCAST_MOTION_FRAMES = 4;
 const SCREENCAST_MOTION_WINDOW_MS = 300;
 const SCREENCAST_MOTION_QUALITY = 50;
 const HOST_RECONNECT_DELAY = "1 second";
-const DESKTOP_ATTACH_TIMEOUT = "10 seconds";
 // A viewer still is best-effort; a capture Chromium never answers must not hold the capture lock.
 const VIEWER_STILL_TIMEOUT_MS = 2_000;
 const VIEWER_OUTPUT_LIMIT = 64;
@@ -127,20 +123,8 @@ const RECORDING_DOWNLOAD_TIMEOUT_MS = 5_000;
 const decodeViewportSetting = Schema.decodeUnknownSync(PreviewViewportSettingSchema);
 const AGENT_CURSOR_MOVE_MS = 160;
 const AGENT_CURSOR_CLICK_LEAD_MS = 40;
-/** A dialog blocks page script, so a desktop size read gives up after this. */
-const DESKTOP_VIEWPORT_READ_TIMEOUT = "1 second";
-/** A desktop page that keeps its size draws nothing on a resize, so the wait gives up. */
-const DESKTOP_RESIZE_WAIT_MS = 1000;
-/** Answered only once the guest paints a frame; one pixel keeps it cheap. */
-const DESKTOP_PAINT_CAPTURE = {
-  format: "jpeg",
-  quality: 1,
-  clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
-} as const;
 // A revealed tab's client opens the panel and attaches its stream a few round trips later, remote ones included.
 const REVEAL_VIEWER_WAIT_MS = 1000;
-// A desktop panel's shown report waits on the renderer's layout, which a busy machine can push past a second.
-const REVEAL_DESKTOP_SHOWN_WAIT_MS = 3000;
 
 const sleepUntil = (deadline: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now())));
@@ -474,13 +458,8 @@ interface ServerTab {
   readonly snippetRevisions: WeakMap<PreviewAutomationNetworkEntry, number>;
   readonly actionTimeline: Array<PreviewAutomationActionEvent>;
   readonly control: SessionControl;
-  agentOperating: boolean;
-  fileChooserIntercepted: boolean;
-  readonly onFileChooser: (chooser: FileChooser) => void;
-
   readonly isolatedContext: boolean;
 
-  readonly desktop: { readonly close: () => Promise<void> } | null;
   readonly profileId: string | undefined;
   readonly openerTabId: string | undefined;
 
@@ -495,19 +474,6 @@ interface ServerTab {
   setting: PreviewViewportSetting;
   colorScheme: PreviewAppearancePreference;
   zoomFactor: number;
-  /** Last usable CSS size measured on the desktop. */
-  desktopViewport: { readonly width: number; readonly height: number } | null;
-  desktopViewportRead: Promise<ServerTab["desktopViewport"]>;
-  /** A read queued behind `desktopViewportRead`, shared by every caller that waits for it. */
-  desktopViewportNext: Promise<ServerTab["desktopViewport"]> | null;
-  /** A page resize or load since the last read started; status measures again. */
-  desktopViewportStale: boolean;
-  /** Counts page resizes, loads and dialog closes, so a caller can tell one landed during a read. */
-  desktopViewportChanges: number;
-  /** Settles at the desktop page's next main-frame resize. */
-  desktopResize: PromiseWithResolvers<void>;
-  /** The last resize failed undrawn, so the tab's setting is a size the page never took. */
-  desktopResizeUndrawn: boolean;
   loading: boolean;
   loadError: PreviewAutomationLoadError | undefined;
   /** The renderer crash this page died of, or the one the page it replaced died of. */
@@ -733,8 +699,6 @@ const make = Effect.gen(function* () {
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
-  const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
-  const agentTurns = yield* (yield* PreviewAgentActivity.PreviewAgentActivity).changes;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   const runSyncExit = Effect.runSyncExitWith(yield* Effect.context<never>());
@@ -795,7 +759,6 @@ const make = Effect.gen(function* () {
 
   // Playwright cannot reload a crashed page, so a fresh page takes over its tab.
   const reopenCrashedTab = async (tab: ServerTab) => {
-    if (tab.desktop) return dropTab(tab, true);
     const key = tabKey(tab.threadId, tab.tabId);
     if (tabs.get(key) !== tab) return;
     const crash = {
@@ -847,17 +810,7 @@ const make = Effect.gen(function* () {
         }
       : null;
 
-  const updateFileChooserInterception = (tab: ServerTab) => {
-    // Only agents and streamed controllers can answer intercepted uploads; native desktop views use the OS picker.
-    const intercept = !tab.desktop || tab.agentOperating || tab.control.controller !== null;
-    if (intercept === tab.fileChooserIntercepted) return;
-    tab.fileChooserIntercepted = intercept;
-    if (intercept) tab.page.on("filechooser", tab.onFileChooser);
-    else tab.page.off("filechooser", tab.onFileChooser);
-  };
-
   const broadcastControl = (tab: ServerTab) => {
-    updateFileChooserInterception(tab);
     for (const viewer of tab.viewers)
       viewer.push({
         _tag: "control",
@@ -992,52 +945,7 @@ const make = Effect.gen(function* () {
     );
   };
 
-  // Desktop pages have no Playwright viewport; an isolated world keeps page script
-  // from overriding the CSS size. A failed read answers null and keeps the last usable size.
-  const readDesktopViewport = async (tab: ServerTab) => {
-    const readSize = async () => {
-      const { frameTree } = await tab.cdp.send("Page.getFrameTree");
-      const { executionContextId } = await tab.cdp.send("Page.createIsolatedWorld", {
-        frameId: frameTree.frame.id,
-        worldName: "t3-preview-viewport",
-      });
-      const { result } = await tab.cdp.send("Runtime.evaluate", {
-        expression: "({ width: innerWidth, height: innerHeight })",
-        contextId: executionContextId,
-        returnByValue: true,
-      });
-      return asRecord(result.value);
-    };
-    const size = await runPromise(
-      // A navigation can destroy the isolated world mid-read.
-      Effect.promise(() => readSize().catch(() => null)).pipe(
-        Effect.timeoutOption(DESKTOP_VIEWPORT_READ_TIMEOUT),
-        Effect.map(Option.getOrNull),
-      ),
-    );
-    const width = size?.width;
-    const height = size?.height;
-    if (typeof width === "number" && width > 0 && typeof height === "number" && height > 0)
-      return (tab.desktopViewport = { width, height });
-    tab.desktopViewportStale = true;
-    return null;
-  };
-
-  // Reads run one at a time, and callers that arrive during a read share the next one.
-  const measureDesktopViewport = (tab: ServerTab) =>
-    (tab.desktopViewportNext ??= tab.desktopViewportRead.then(() => {
-      tab.desktopViewportNext = null;
-      tab.desktopViewportStale = false;
-      return (tab.desktopViewportRead = readDesktopViewport(tab));
-    }));
-
   const layoutSize = async (tab: ServerTab) => {
-    // A dialog blocks page script; its close measures again.
-    if (tab.desktop) {
-      return tab.dialog
-        ? tab.desktopViewport
-        : ((await measureDesktopViewport(tab)) ?? tab.desktopViewport);
-    }
     const size = tab.page.viewportSize();
     if (!size) return size;
     return {
@@ -1046,17 +954,7 @@ const make = Effect.gen(function* () {
     };
   };
 
-  // Page resizes and loads mark the size stale; only then does status read the page. One
-  // during the read it waits for can leave that answer old, so it reads once more.
-  const desktopStatusViewport = async (tab: ServerTab) => {
-    const changes = tab.desktopViewportChanges;
-    await (tab.desktopViewportStale || tab.dialog ? layoutSize(tab) : tab.desktopViewportRead);
-    if (tab.desktopViewportChanges !== changes) await layoutSize(tab);
-    return tab.desktopViewport;
-  };
-
   const applyZoom = async (tab: ServerTab) => {
-    if (tab.desktop) return;
     const size = tab.page.viewportSize();
     if (!size) return;
     if (tab.zoomFactor === 1) {
@@ -1081,7 +979,6 @@ const make = Effect.gen(function* () {
   const applySetting = async (tab: ServerTab, setting: PreviewViewportSetting) => {
     tab.setting = setting;
 
-    if (tab.desktop) return;
     const size =
       fixedViewportSize(setting) ??
       [...tab.viewers]
@@ -1101,7 +998,7 @@ const make = Effect.gen(function* () {
       await tab.page.emulateMedia({ colorScheme: colorScheme === "system" ? null : colorScheme });
     }
     const zoomFactor = snapshot.zoomFactor ?? 1;
-    if (zoomFactor !== tab.zoomFactor && !tab.desktop) {
+    if (zoomFactor !== tab.zoomFactor) {
       tab.zoomFactor = zoomFactor;
       await applyZoom(tab);
       await broadcastViewport(tab);
@@ -1110,29 +1007,6 @@ const make = Effect.gen(function* () {
 
   const sessionOpen = (tab: ServerTab) => !closedSessions.has(tabKey(tab.threadId, tab.tabId));
 
-  // Closing the session makes the desktop destroy its webview, which drops an unload still in
-  // progress, and `runBeforeUnload` resolves before it runs. So wait for the page's `pagehide`.
-  const unloadDesktopPage = async (page: Page) => {
-    const unloaded = Promise.withResolvers<void>();
-    const timeout = setTimeout(unloaded.resolve, PAGE_CLOSE_GRACE_MS);
-    const binding = `__t3PreviewUnloaded${NodeCrypto.randomUUID().replaceAll("-", "")}`;
-    void (async () => {
-      await page.exposeFunction(binding, unloaded.resolve);
-      await page.evaluate((name) => {
-        const target = globalThis as unknown as {
-          addEventListener: (type: string, listener: () => void) => void;
-        };
-        target.addEventListener("pagehide", () =>
-          Reflect.apply(Reflect.get(target, name), target, []),
-        );
-      }, binding);
-      await page.close({ runBeforeUnload: true });
-    })().catch(unloaded.resolve);
-    await unloaded.promise;
-    clearTimeout(timeout);
-  };
-
-  const unloadingTabs = new WeakMap<ServerTab, Promise<void>>();
   yield* manager.registerBeforeClose((snapshots) =>
     Effect.promise(async () => {
       await Promise.all(
@@ -1150,13 +1024,6 @@ const make = Effect.gen(function* () {
             return settled.promise.finally(() => clearTimeout(timeout));
           }
           void tab.control.close().catch(constVoid);
-          if (!tab.desktop || tab.dialog !== null) return;
-          const pending = unloadingTabs.get(tab);
-          if (pending) return pending;
-          tab.closing = true;
-          const unloading = unloadDesktopPage(tab.page);
-          unloadingTabs.set(tab, unloading);
-          return unloading;
         }),
       );
     }),
@@ -1169,73 +1036,29 @@ const make = Effect.gen(function* () {
     tab.closing = true;
     tab.viewerAttached?.resolve();
     clearAbortedNavigation(tab);
-    // A desktop page outlives the connection unless its session closed with it.
-    const end =
-      (tab.desktop || reopening) && !closeSession && sessionOpen(tab) ? "reconnect" : "gone";
+    const end = reopening && !closeSession && sessionOpen(tab) ? "reconnect" : "gone";
     for (const viewer of tab.viewers) viewer.push({ _tag: end });
     void tab.control.close().catch(constVoid);
-    if (tab.desktop) void tab.desktop.close().catch(constVoid);
-    else {
-      const page = tab.page;
-      // `runBeforeUnload` returns before the page closes, so closing an isolated context
-      // must wait for it. A pending dialog would block `beforeunload` from running at all.
-      const closed = page.isClosed()
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => page.once("close", () => resolve()));
-      // A renderer that never finishes unloading would outlive its tab, so force it closed.
-      const forceClose = setTimeout(() => void page.close().catch(constVoid), PAGE_CLOSE_GRACE_MS);
-      void closed.then(() => clearTimeout(forceClose));
-      void page
-        // A crashed page never answers `beforeunload`, so that close would not finish.
-        .close({ runBeforeUnload: tab.dialog === null && tab.crash === undefined })
-        .catch(() => page.close())
-        .catch(constVoid);
-      if (tab.isolatedContext) void closed.then(() => page.context().close()).catch(constVoid);
-    }
+    const page = tab.page;
+    // `runBeforeUnload` returns before the page closes, so closing an isolated context
+    // must wait for it. A pending dialog would block `beforeunload` from running at all.
+    const closed = page.isClosed()
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => page.once("close", () => resolve()));
+    // A renderer that never finishes unloading would outlive its tab, so force it closed.
+    const forceClose = setTimeout(() => void page.close().catch(constVoid), PAGE_CLOSE_GRACE_MS);
+    void closed.then(() => clearTimeout(forceClose));
+    void page
+      // A crashed page never answers `beforeunload`, so that close would not finish.
+      .close({ runBeforeUnload: tab.dialog === null && tab.crash === undefined })
+      .catch(() => page.close())
+      .catch(constVoid);
+    if (tab.isolatedContext) void closed.then(() => page.context().close()).catch(constVoid);
     void tab.recording?.encoder.close().catch(constVoid);
     void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(constVoid);
     reportLiveTabs();
     if (closeSession) {
       runFork(manager.close({ threadId: tab.threadId, tabId: tab.tabId }).pipe(Effect.ignore));
-    }
-  };
-
-  const desktopRenders = (snapshot: PreviewSessionSnapshot) =>
-    desktopChannel.available && !snapshot.headless
-      ? runPromise(
-          Effect.gen(function* () {
-            const key = { threadId: snapshot.threadId, tabId: snapshot.tabId };
-            // A reloaded desktop mounts a thread's tabs again only once an event for it arrives,
-            // and a renderer still reloading misses events, so repeat it until the wait ends.
-            if (!(yield* desktopChannel.isAttached(key))) {
-              yield* manager
-                .announce({ threadId: ThreadId.make(key.threadId), tabId: key.tabId })
-                .pipe(Effect.ignore, Effect.repeat(Schedule.spaced("1 second")), Effect.forkScoped);
-            }
-            return yield* desktopChannel.awaitAttached(key, DESKTOP_ATTACH_TIMEOUT);
-          }).pipe(Effect.scoped),
-        )
-      : Promise.resolve(false);
-
-  const connectDesktop = async (snapshot: PreviewSessionSnapshot) => {
-    const scope = await runPromise(Scope.make());
-    try {
-      const endpoint = await runPromise(
-        desktopChannel
-          .endpoint({ threadId: snapshot.threadId, tabId: snapshot.tabId })
-          .pipe(Scope.provide(scope)),
-      );
-      const connected = await contexts.connectDesktopPage(endpoint);
-      return {
-        page: connected.page,
-        close: async () => {
-          await connected.browser.close().catch(constVoid);
-          await runPromise(Scope.close(scope, Exit.void));
-        },
-      };
-    } catch (cause) {
-      await runPromise(Scope.close(scope, Exit.void));
-      throw cause;
     }
   };
 
@@ -1260,44 +1083,31 @@ const make = Effect.gen(function* () {
   ): Promise<ServerTab> => {
     const adopted = adoptedPages.get(tabKey(snapshot.threadId, snapshot.tabId));
     adoptedPages.delete(tabKey(snapshot.threadId, snapshot.tabId));
-    const desktop =
-      adopted === undefined && (await desktopRenders(snapshot))
-        ? await connectDesktop(snapshot)
-        : null;
-    if (desktop) opened.push(desktop.close);
-    // Attaching over CDP emulates a light scheme; a tab on System follows the desktop's.
-    if (desktop) await desktop.page.emulateMedia({ colorScheme: null });
-    // Otherwise a desktop that attaches late, or has no channel to draw it, shows its own page.
-    if (!desktop) {
-      await runPromise(
-        manager
-          .markHeadless({ threadId: ThreadId.make(snapshot.threadId), tabId: snapshot.tabId })
-          .pipe(Effect.ignore),
-      );
-    }
+    await runPromise(
+      manager
+        .markHeadless({ threadId: ThreadId.make(snapshot.threadId), tabId: snapshot.tabId })
+        .pipe(Effect.ignore),
+    );
     const isolatedContext =
       adopted === undefined &&
-      desktop === null &&
       ((snapshot.automationOwner !== undefined && snapshot.profileId === undefined) ||
         snapshot.profileId === INCOGNITO_BROWSER_PROFILE_ID);
     const context =
       adopted?.page.context() ??
-      desktop?.page.context() ??
       (await contexts.contextFor(
         snapshot.profileId ?? "default",
         isolatedContext ? tabKey(snapshot.threadId, snapshot.tabId) : undefined,
       ));
     if (isolatedContext) opened.push(() => context.close());
     if (adopted?.page.isClosed()) throw new Error("The popup closed before it opened.");
-    if (!desktop) await prepareContext(context);
-    const page = adopted?.page ?? desktop?.page ?? (await context.newPage());
-    if (!desktop) opened.push(() => page.close());
+    await prepareContext(context);
+    const page = adopted?.page ?? (await context.newPage());
+    opened.push(() => page.close());
     const cdp = await context.newCDPSession(page);
     await installPdfDocumentNavigation(cdp);
-    // The desktop's page is already a normal browser. A popup's first request
-    // precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
-    if (!desktop) await presentAsChrome(cdp, host);
-    if (!desktop) await recordCopies(cdp);
+    // A popup's first request precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
+    await presentAsChrome(cdp, host);
+    await recordCopies(cdp);
     page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
     page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
     const control = new SessionControl(snapshot.automationOwner ?? null, () =>
@@ -1323,15 +1133,7 @@ const make = Effect.gen(function* () {
       networkEntries: [],
       actionTimeline: [],
       control,
-      agentOperating: false,
-      fileChooserIntercepted: false,
-      onFileChooser: (chooser) => {
-        pendingFileChooserOffer = pendingFileChooserOffer
-          .then(() => offerFileChooser(tab, chooser))
-          .catch(constVoid);
-      },
       isolatedContext,
-      desktop: desktop === null ? null : { close: desktop.close },
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId,
       downloads: [],
@@ -1340,18 +1142,11 @@ const make = Effect.gen(function* () {
       setting: snapshot.viewport ?? FILL_PREVIEW_VIEWPORT,
       colorScheme: "system",
       zoomFactor: 1,
-      desktopViewport: null,
-      desktopViewportRead: Promise.resolve(null),
-      desktopViewportNext: null,
-      desktopViewportStale: true,
-      desktopViewportChanges: 0,
-      desktopResize: Promise.withResolvers<void>(),
-      desktopResizeUndrawn: false,
       loading: false,
       loadError: undefined,
       // The page a crash left behind is blank; the session still names what crashed.
       crash:
-        !desktop && !adopted && snapshot.navStatus._tag === "LoadFailed"
+        !adopted && snapshot.navStatus._tag === "LoadFailed"
           ? {
               url: snapshot.navStatus.url,
               code: snapshot.navStatus.code,
@@ -1372,32 +1167,8 @@ const make = Effect.gen(function* () {
       captureLock: Promise.resolve(),
       capturing: 0,
     };
-    if (!desktop) {
-      await page.setViewportSize(fixedViewportSize(tab.setting) ?? UNATTACHED_FILL_VIEWPORT);
-    }
+    await page.setViewportSize(fixedViewportSize(tab.setting) ?? UNATTACHED_FILL_VIEWPORT);
     await applyRendering(tab, snapshot);
-    if (desktop) {
-      // The desktop resizes and zooms its webview itself; viewers map input with the new size.
-      const remeasure = () => {
-        tab.desktopViewportStale = true;
-        tab.desktopViewportChanges += 1;
-        if (tab.viewers.size > 0) return broadcastViewport(tab).catch(constVoid);
-      };
-      cdp.on("Page.frameResized", () => {
-        const drawn = tab.desktopResize;
-        tab.desktopResize = Promise.withResolvers();
-        drawn.resolve();
-        return remeasure();
-      });
-      // A read a navigation broke has a fresh page to measure.
-      cdp.on("Page.loadEventFired", remeasure);
-      // Closing a dialog resizes nothing, and the host can close it without us.
-      cdp.on("Page.javascriptDialogClosed", () => {
-        tab.dialog = null;
-        return remeasure();
-      });
-      await cdp.send("Page.enable");
-    }
     // Playwright's `request.frame()` throws for a request issued before its frame exists, and a
     // throw from a page listener is uncaught, so such a request is not a main-frame navigation.
     const isMainFrameNavigation = (request: {
@@ -1466,7 +1237,7 @@ const make = Effect.gen(function* () {
       }
       // Same-document navigations (SPA routes) fire no load event.
       if (frame === page.mainFrame() && !tab.loading) void reportLoaded(tab);
-      if (!desktop) void recordFrameCopies(tab, frame);
+      void recordFrameCopies(tab, frame);
     });
     // An adopted popup's frames may have loaded before the tab listened.
     if (adopted) for (const frame of page.frames()) void recordFrameCopies(tab, frame);
@@ -1585,17 +1356,17 @@ const make = Effect.gen(function* () {
       broadcastControl(tab);
     });
     page.on("download", (download) => void saveDownload(tab, download));
-    updateFileChooserInterception(tab);
+    page.on("filechooser", (chooser) => {
+      pendingFileChooserOffer = pendingFileChooserOffer
+        .then(() => offerFileChooser(tab, chooser))
+        .catch(constVoid);
+    });
     // Popups become tabs and keep `window.opener`, so sign-in popups can report back.
     page.on("popup", (popup) => {
       tab.popup = adoptPopup(tab, popup);
     });
     const key = tabKey(tab.threadId, tab.tabId);
     if (closedPendingTabs.delete(key)) {
-      if (desktop) {
-        tab.closing = true;
-        await unloadDesktopPage(page).catch(constVoid);
-      }
       await control.close().catch(constVoid);
       throw new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId });
     }
@@ -1603,12 +1374,10 @@ const make = Effect.gen(function* () {
     page.on("crash", () => reopenCrashedTab(tab));
     tabs.set(key, tab);
     reportLiveTabs();
-    // A desktop page navigates on its own and can finish loading before these listeners attach.
-    if (desktop) void page.waitForLoadState("load").then(() => reportLoaded(tab), constVoid);
-    // Existing desktop and popup PDFs can start loading before interception attaches.
+    // An adopted popup PDF can start loading before interception attaches.
     if (
       snapshot.navStatus._tag === "Loading" &&
-      ((!adopted && !desktop) || isPdfAssetUrl(snapshot.navStatus.url))
+      (!adopted || isPdfAssetUrl(snapshot.navStatus.url))
     ) {
       tab.loading = true;
       const initialUrl = URL.parse(snapshot.navStatus.url);
@@ -1616,7 +1385,7 @@ const make = Effect.gen(function* () {
       tab.pendingInitialRequestUrl = initialUrl?.href ?? null;
       const options = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
       tab.initialNavigation = (
-        (desktop || adopted) && page.url() === snapshot.navStatus.url
+        adopted && page.url() === snapshot.navStatus.url
           ? page.reload(options)
           : page.goto(snapshot.navStatus.url, options)
       ).then(constVoid, (cause: unknown) => {
@@ -2024,9 +1793,7 @@ const make = Effect.gen(function* () {
       });
   };
 
-  // The desktop draws its tabs in its own webview, so they never get a streamed viewer.
-  const isVisible = (tab: ServerTab) =>
-    tab.viewers.size > 0 || (tab.desktop !== null && desktopChannel.isShown(tab));
+  const isVisible = (tab: ServerTab) => tab.viewers.size > 0;
 
   const reclaimingTabs = new Set<ServerTab>();
   const idleAgentTabs = () => {
@@ -2040,9 +1807,7 @@ const make = Effect.gen(function* () {
     );
   };
 
-  // The desktop app renders every server tab, so idle desktop agent tabs would otherwise
-  // hold the server's budget forever. Hidden ones give up their slots, longest idle first,
-  // only when an agent needs one and has room for it.
+  // Reclaim the longest idle tab only when an agent needs a slot and has room for it.
   const freeIdleAgentSlot = async (agentSessionId: string) => {
     if (!serverAtTabLimit() || agentAtTabLimit(agentSessionId)) return;
     const longestIdle = idleAgentTabs().sort((left, right) => left.usedAt - right.usedAt)[0];
@@ -2116,10 +1881,8 @@ const make = Effect.gen(function* () {
     );
   }, Effect.uninterruptible);
 
-  // Desktop browsing bypasses streamed viewers and server input tracking,
-  // so these idle signals only apply to headless tabs.
   const closeIdleAgentTabs = () => {
-    for (const tab of idleAgentTabs()) if (tab.desktop === null) dropTab(tab, true);
+    for (const tab of idleAgentTabs()) dropTab(tab, true);
   };
 
   const latestThreadTab = (threadId: string, agentSessionId?: string) => {
@@ -2290,10 +2053,7 @@ const make = Effect.gen(function* () {
   const loadErrorOf = (tab: ServerTab): PreviewAutomationLoadError | undefined => {
     if (tab.crash) return tab.crash;
     if (!tab.page.url().startsWith("chrome-error://")) return undefined;
-    // A desktop failure from before CDP attached is superseded by any navigation we observe.
-    if (tab.loadError || !tab.desktop || tab.navigationGeneration > 0) return tab.loadError;
-    const reported = desktopChannel.loadFailure({ threadId: tab.threadId, tabId: tab.tabId });
-    return reported && { ...reported, url: ServerBrowserPage.withoutDataPayload(reported.url) };
+    return tab.loadError;
   };
 
   const assertNavigationSucceeded = (tab: ServerTab) => {
@@ -2359,18 +2119,14 @@ const make = Effect.gen(function* () {
     const url = ServerBrowserPage.withoutDataPayload(tab.page.url());
     const loadError = loadErrorOf(tab);
     const statusUrl = loadError?.url ?? (url === "about:blank" ? null : url);
-    const [viewport, title] = await Promise.all([
-      // A late measurement still lands in desktopViewport for the next status.
-      tab.desktop
-        ? withinStatusDeadline(desktopStatusViewport(tab), () => tab.desktopViewport)
-        : tab.page.viewportSize(),
+    const viewport = tab.page.viewportSize();
+    const title =
       statusUrl === null || tab.dialog
         ? null
-        : withinStatusDeadline(
+        : await withinStatusDeadline(
             tab.page.title().catch(() => ""),
             () => "",
-          ).then((title) => title || null),
-    ]);
+          ).then((title) => title || null);
     return {
       available: true,
       visible: isVisible(tab),
@@ -2673,18 +2429,11 @@ const make = Effect.gen(function* () {
     async ({ x, y }, phase) => {
       const encoder = tab.recording?.encoder;
 
-      if (tab.viewers.size === 0 && !encoder && !tab.desktop) return;
+      if (tab.viewers.size === 0 && !encoder) return;
       const show = (next: "move" | "click") => {
         const sequence = ++pointerSequence;
         for (const viewer of tab.viewers)
           viewer.push({ _tag: "pointer", phase: next, x, y, sequence });
-        if (tab.desktop)
-          runFork(
-            desktopChannel.pointer(
-              { threadId: tab.threadId, tabId: tab.tabId },
-              { phase: next, x, y },
-            ),
-          );
         void encoder
           ?.evaluate(
             ([px, py, click]) =>
@@ -2942,18 +2691,10 @@ const make = Effect.gen(function* () {
                   force: reveal === true,
                 }),
               );
-              // Only an explicit show is sure to reach a client; desktop tabs are visible without a viewer.
+              // Only an explicit show is sure to reach a client.
               const remainingMs = deadlineMs - performance.now();
-              if (reveal === true && tab.viewers.size === 0 && tab.desktop === null)
+              if (reveal === true && tab.viewers.size === 0)
                 shown = awaitViewer(tab, Math.min(REVEAL_VIEWER_WAIT_MS, remainingMs));
-              // A desktop panel reports the revealed tab shown a few hops after the reveal.
-              else if (reveal === true && !isVisible(tab))
-                shown = runPromise(
-                  desktopChannel.awaitShown(
-                    tab,
-                    Math.max(0, Math.min(REVEAL_DESKTOP_SHOWN_WAIT_MS, remainingMs)),
-                  ),
-                ).then(constVoid);
             }
             await shown;
             return statusWithTitle(tab, request.agentSessionId);
@@ -3050,8 +2791,6 @@ const make = Effect.gen(function* () {
             reason: "dialogPending",
           });
         const generation = tab.control.generation;
-        tab.agentOperating = !READ_OPERATIONS.has(request.operation);
-        updateFileChooserInterception(tab);
         try {
           const popup = tab.popup;
           const result = await executeTabOperation(tab, request, deadlineMs);
@@ -3069,8 +2808,6 @@ const make = Effect.gen(function* () {
             ...(newPopupTabId === undefined ? {} : { newPopupTabId }),
           };
         } finally {
-          tab.agentOperating = false;
-          updateFileChooserInterception(tab);
           if (generation !== tab.control.generation) ServerBrowserPage.invalidateRefs(tab.page);
         }
       },
@@ -3099,72 +2836,14 @@ const make = Effect.gen(function* () {
       }
       case "resize": {
         const setting = resolvePreviewViewport(input as PreviewAutomationResizeInput);
-        const from = fixedViewportSize(tab.setting);
-        const to = fixedViewportSize(setting);
-        const drawn = tab.desktopResize.promise;
         await runPromise(
           manager.resize({ threadId: tab.threadId, tabId: tab.tabId, viewport: setting }),
         );
         await applySetting(tab, setting);
-        if (!tab.desktop) {
-          return {
-            tabId: tab.tabId,
-            setting,
-            viewport: tab.page.viewportSize() ?? UNATTACHED_FILL_VIEWPORT,
-          };
-        }
-        const changed =
-          tab.desktopResizeUndrawn || from?.width !== to?.width || from?.height !== to?.height;
-        const remainingMs = () => Math.max(0, deadlineMs - performance.now());
-        const within = <A>(promise: Promise<A>, ms: number) =>
-          runPromise(
-            Effect.promise(() => promise).pipe(
-              Effect.timeoutOption(ms),
-              Effect.map(Option.getOrNull),
-            ),
-          );
-        // The desktop draws the new size after the session update; its page resize says it has.
-        // Half the time left keeps room for the read, which runs even if nothing was drawn,
-        // because a page can keep another size than the one asked for.
-        let undrawn = false;
-        if (changed) {
-          // Electron resizes no hidden guest it does not paint; a pending capture makes the desktop paint it.
-          let waiting = true;
-          void (async () => {
-            while (waiting && !tab.closing) {
-              await tab.cdp.send("Page.captureScreenshot", DESKTOP_PAINT_CAPTURE);
-            }
-          })().catch(constVoid);
-          try {
-            undrawn =
-              (await within(
-                drawn.then(() => true),
-                Math.min(DESKTOP_RESIZE_WAIT_MS, remainingMs() / 2),
-              )) === null;
-          } finally {
-            waiting = false;
-          }
-        }
-        const changes = tab.desktopViewportChanges;
-        const measured = await within(measureDesktopViewport(tab), remainingMs());
-        // A window that does not paint, such as a minimized one, never draws the new size.
-        // Fill asks for no size, so only a fixed one can be missed.
-        tab.desktopResizeUndrawn =
-          undrawn &&
-          to !== null &&
-          (measured?.width !== to.width || measured?.height !== to.height);
-        if (tab.desktopResizeUndrawn) {
-          throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: "PreviewAutomationExecutionError",
-            message:
-              "The desktop did not draw the page at the new size. Show or restore the Hobotnica window and try again.",
-          });
-        }
-        // Only a read after the draw, with no page resize or load during it, measures this resize.
         return {
           tabId: tab.tabId,
           setting,
-          ...(measured && tab.desktopViewportChanges === changes ? { viewport: measured } : {}),
+          viewport: tab.page.viewportSize() ?? UNATTACHED_FILL_VIEWPORT,
         };
       }
       case "setColorScheme": {
@@ -3186,9 +2865,8 @@ const make = Effect.gen(function* () {
           const actions = new Set(tab.actionTimeline);
           const rendering = {
             ...tab,
-            renderScale: tab.desktop ? "display" : RENDER_SCALE,
-            exactViewportSize:
-              !tab.desktop && tab.zoomFactor === 1 && tab.page.viewportSize() !== null,
+            renderScale: RENDER_SCALE,
+            exactViewportSize: tab.zoomFactor === 1 && tab.page.viewportSize() !== null,
             ...snapshotInput,
             consoleEntries: [...console].filter(
               (entry) => !snapshotInput?.sinceLastSnapshot || !previous?.console.has(entry),
@@ -3333,8 +3011,6 @@ const make = Effect.gen(function* () {
         return;
       }
       if (event.type === "resized") {
-        // Desktop tabs only record the setting, so status need not wait behind an agent action.
-        if (tab.desktop) tab.setting = event.snapshot.viewport ?? FILL_PREVIEW_VIEWPORT;
         await tab.control
           .system(async () => {
             if (
@@ -3510,8 +3186,7 @@ const make = Effect.gen(function* () {
           return;
         }
         const command = editingCommand(key, modifiers);
-        const copying =
-          !tab.desktop && (command?.commands[0] === "copy" || command?.commands[0] === "cut");
+        const copying = command?.commands[0] === "copy" || command?.commands[0] === "cut";
 
         // Copy keys get disjoint millisecond windows so each frame's copy belongs to one key.
         if (copying)
@@ -3551,7 +3226,7 @@ const make = Effect.gen(function* () {
         const height = Math.min(Math.round(num(message.height)), 2160);
         if (width < 100 || height < 100) return;
         viewer.requestedSize = { width, height, order: ++viewerResizeOrder };
-        if (tab.setting._tag !== "fill" || tab.desktop) return;
+        if (tab.setting._tag !== "fill") return;
         const current = tab.page.viewportSize();
         if (current?.width === width && current.height === height) return;
         await tab.page.setViewportSize({ width, height });
@@ -3914,34 +3589,6 @@ const make = Effect.gen(function* () {
     );
   }
 
-  yield* desktopChannel.detached.pipe(
-    Stream.runForEach((key) =>
-      Effect.sync(() => {
-        const tab = tabs.get(tabKey(key.threadId, key.tabId));
-        if (tab?.desktop) dropTab(tab, false);
-      }),
-    ),
-    Effect.forkScoped,
-  );
-  // The desktop keeps the tabs an agent uses focused until its turn ends, not just per command.
-  yield* Stream.fromSubscription(agentTurns).pipe(
-    Stream.runForEach((change) => desktopChannel.turn(change.threadId, change.active)),
-    Effect.forkScoped,
-  );
-  // Reconnect returned pages immediately so all clients keep receiving URL and title changes.
-  yield* desktopChannel.attached.pipe(
-    Stream.runForEach((key) =>
-      Effect.gen(function* () {
-        if (tabs.has(tabKey(key.threadId, key.tabId))) return;
-        const { sessions } = yield* manager.list({ threadId: ThreadId.make(key.threadId) });
-        const snapshot = sessions.find(
-          (session) => session.tabId === key.tabId && session.runtime === "server",
-        );
-        if (snapshot) yield* Effect.promise(() => ensureTab(snapshot).catch(constVoid));
-      }).pipe(Effect.ignore),
-    ),
-    Effect.forkScoped,
-  );
   yield* Effect.sync(closeIdleAgentTabs).pipe(
     Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)),
     Effect.forkScoped,

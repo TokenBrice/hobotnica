@@ -1230,9 +1230,6 @@ function acpMcpContext(
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
     processEnvironment: {
-      // The thread id every process the agent starts inherits, so a tool run
-      // from its shell can find its Hobotnica thread. Claude and Codex sessions set
-      // the same variable (PortScanner.AGENT_THREAD_ENV = THREAD_ID_ENV).
       [THREAD_ID_ENV]: session.threadId,
       [ACP_MCP_ENDPOINT_ENV]: session.endpoint,
       [ACP_MCP_AUTHORIZATION_ENV]: session.authorizationHeader,
