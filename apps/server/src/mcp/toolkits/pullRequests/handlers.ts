@@ -679,27 +679,51 @@ const make = Effect.gen(function* () {
     if (diffCursor !== undefined && diffCursor.targetKey !== targetKey) {
       return yield* new PullRequestCursorInvalidError({});
     }
-    const [detail, activity, diff] = yield* Effect.all(
+    const wantsDiff = wants("diff") || wants("files");
+    const readFreshDetail = () =>
+      pullRequests.detail({ ...ref, allowStale: false }, { bypassCache: wantsDiff });
+    const [beforeDetail, activity] = yield* Effect.all(
       [
         // Agents pin merges to this headSha, so it must not come from a stale snapshot.
-        pullRequests.detail(
-          { ...ref, allowStale: false },
-          { bypassCache: wants("diff") || wants("files") },
-        ),
+        readFreshDetail(),
         wants("threads") || wants("comments") ? pullRequests.activity(ref) : Effect.succeed(null),
-        wants("diff") || wants("files")
-          ? pullRequests
-              .diff({
-                ...ref,
-                fresh: true,
-                ...(path === null ? {} : { path }),
-                ...(sourcePage === null ? {} : { cursor: sourcePage }),
-              })
-              .pipe(Effect.asSome)
-          : Effect.succeedNone,
       ],
       { concurrency: "unbounded" },
     ).pipe(Effect.mapError(forgeFailure));
+    if (
+      diffCursor !== undefined &&
+      (diffCursor.headSha !== (beforeDetail.headSha ?? null) ||
+        diffCursor.baseBranch !== beforeDetail.baseBranch ||
+        diffCursor.baseSha !== (beforeDetail.baseSha ?? null) ||
+        diffCursor.diffPath !== path)
+    ) {
+      return yield* new PullRequestCursorInvalidError({});
+    }
+    const diff = wantsDiff
+      ? yield* pullRequests
+          .diff({
+            ...ref,
+            fresh: true,
+            ...(path === null ? {} : { path }),
+            ...(sourcePage === null ? {} : { cursor: sourcePage }),
+          })
+          .pipe(Effect.asSome, Effect.mapError(forgeFailure))
+      : Option.none();
+    const needsPostDiffRevisionCheck =
+      Option.isSome(diff) &&
+      ((diffCursor !== undefined && diffCursor.sliceFingerprint === null) ||
+        (diffCursor === undefined && diff.value.nextCursor !== null));
+    const detail = needsPostDiffRevisionCheck
+      ? yield* readFreshDetail().pipe(Effect.mapError(forgeFailure))
+      : beforeDetail;
+    if (
+      needsPostDiffRevisionCheck &&
+      ((detail.headSha ?? null) !== (beforeDetail.headSha ?? null) ||
+        detail.baseBranch !== beforeDetail.baseBranch ||
+        (detail.baseSha ?? null) !== (beforeDetail.baseSha ?? null))
+    ) {
+      return yield* new PullRequestCursorInvalidError({});
+    }
     const wantsThreads = wants("threads");
     const wantsComments = wants("comments");
     const page =

@@ -934,6 +934,64 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect("rejects a base or head change occurring during a cross-page diff read", () =>
+    Effect.gen(function* () {
+      let currentBaseSha = "base-1";
+      let currentHeadSha = detail.headSha;
+      let moveDuringPage1: "none" | "base" = "none";
+      let moveDuringPage2: "none" | "base" | "head" = "none";
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () =>
+            Effect.sync(() => ({
+              ...detail,
+              baseSha: currentBaseSha,
+              headSha: currentHeadSha,
+            })),
+          diff: ({ cursor }) =>
+            Effect.sync(() => {
+              const page = Number(cursor ?? 0);
+              if (page === 0 && moveDuringPage1 === "base") {
+                currentBaseSha = "base-moved-page-1";
+              } else if (page === 1 && moveDuringPage2 === "base") {
+                currentBaseSha = "base-2";
+              } else if (page === 1 && moveDuringPage2 === "head") {
+                currentHeadSha = "head-2";
+              }
+              return {
+                patch: page === 0 ? "page-1" : "page-2",
+                truncated: false,
+                nextCursor: page === 0 ? "1" : null,
+                sourceKind: page === 0 ? ("whole" as const) : ("filesPage" as const),
+              };
+            }),
+        },
+      });
+      moveDuringPage1 = "base";
+      const page1Moved = yield* harness
+        .call("pull_request_read", { include: ["diff"] })
+        .pipe(Effect.flip);
+      expect(page1Moved._tag).toBe("PullRequestCursorInvalidError");
+
+      currentBaseSha = "base-1";
+      moveDuringPage1 = "none";
+      const first = (yield* harness.call("pull_request_read", { include: ["diff"] })).diff!;
+      moveDuringPage2 = "base";
+      const baseMoved = yield* harness
+        .call("pull_request_read", { diffCursor: first.diffCursor! })
+        .pipe(Effect.flip);
+      expect(baseMoved._tag).toBe("PullRequestCursorInvalidError");
+
+      currentBaseSha = "base-1";
+      moveDuringPage2 = "head";
+      const headMoved = yield* harness
+        .call("pull_request_read", { diffCursor: first.diffCursor! })
+        .pipe(Effect.flip);
+      expect(headMoved._tag).toBe("PullRequestCursorInvalidError");
+    }),
+  );
+
   it.effect("asks for a number when the thread's branch has no PR", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();

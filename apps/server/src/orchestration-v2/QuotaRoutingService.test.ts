@@ -177,6 +177,62 @@ it("reports a Cursor-wide block only when neither split allowance has headroom",
   assert.isUndefined(blocked(20));
 });
 
+it("reports Cursor split allowances per model in capabilities", () => {
+  const split = (autoUsed: number, apiUsed: number) =>
+    provider(ProviderInstanceId.make("cursor"), 0, {
+      driver: ProviderDriverKind.make("cursor"),
+      usageLimits: {
+        checkedAt: start,
+        windows: [
+          {
+            id: "autoPercentUsed",
+            kind: "monthly",
+            label: "Cursor",
+            usedPercent: autoUsed,
+            resetsAt: reset,
+          },
+          {
+            id: "apiPercentUsed",
+            kind: "monthly",
+            label: "API",
+            usedPercent: apiUsed,
+            resetsAt: reset,
+          },
+        ],
+      },
+    });
+  assert.deepEqual(
+    capabilityQuotaHeadroom(
+      split(20, 100),
+      ["composer-1", "claude-sonnet-4-6"],
+      settings,
+      Date.parse(start),
+    ),
+    {
+      remainingPercent: 80,
+      modelBlocks: [{ model: "claude-sonnet-4-6", blockedUntil: reset }],
+    },
+  );
+  assert.deepEqual(
+    capabilityQuotaHeadroom(
+      split(100, 100),
+      ["composer-1", "claude-sonnet-4-6"],
+      settings,
+      Date.parse(start),
+    ),
+    { remainingPercent: 0 },
+  );
+  assert.deepEqual(
+    capabilityQuotaHeadroom(
+      split(100, 20),
+      ["composer-1", "claude-sonnet-4-6"],
+      settings,
+      Date.parse(start),
+    ),
+    { remainingPercent: 80 },
+  );
+});
+
 it.effect("only offers expired and failed quota observations for manual routing", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse(start));
