@@ -766,6 +766,7 @@ function commandThreadId(
     case "thread.tag.set":
     case "thread.visit":
     case "thread.mark-unread":
+    case "thread.worktree-cleanup.record":
     case "thread.metadata.update":
     case "thread.pull-request.link":
     case "thread.pull-request.unlink":
@@ -4895,6 +4896,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (
       command.type === "thread.metadata.update" &&
+      thread.worktreeCleanupState !== undefined &&
+      (command.worktreePath !== undefined || command.branch !== undefined)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This thread's worktree is fenced for cleanup.",
+      });
+    }
+    if (
+      command.type === "thread.metadata.update" &&
       command.expectedWorktreePath !== undefined &&
       command.expectedWorktreePath !== thread.worktreePath
     ) {
@@ -6356,6 +6368,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (
       command.workspaceOverride === undefined &&
+      sourceProjection.thread.worktreeCleanupState !== undefined
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The source worktree is fenced for cleanup.",
+      });
+    }
+    if (
+      command.workspaceOverride === undefined &&
       sourceProjection.thread.checkpointOperation != null &&
       !["completed", "failed"].includes(sourceProjection.thread.checkpointOperation.phase)
     ) {
@@ -7750,6 +7772,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    if (projection.thread.worktreeCleanupState !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This thread's worktree is fenced for cleanup.",
+      });
+    }
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
@@ -11226,6 +11255,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         child.thread.lineage.relationshipToParent !== "subagent"
       )
         return yield* reject("This thread no longer owns the delegated child.");
+      if (child.thread.worktreeCleanupState !== undefined)
+        return yield* reject("The delegated child workspace is fenced for cleanup.");
 
       const source = child.runs.find((run) => run.id === pause.sourceRunId);
       const startedModes =
@@ -14686,6 +14717,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       state === null ||
       state.run.workspacePreparation === undefined ||
+      projection.thread.worktreeCleanupState !== undefined ||
       failureItem === undefined ||
       projection.thread.archivedAt !== null ||
       projection.thread.deletedAt !== null
@@ -17918,6 +17950,106 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: "Checkpoint commands must use the checkpoint operation service.",
         });
+      case "thread.worktree-cleanup.record": {
+        const invalid = (cause: string) =>
+          new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          });
+        const owner = yield* appOwnedSubagentParentThreadId(command.threadId).pipe(
+          mapDispatchError(command),
+        );
+        if (owner !== command.parentThreadId)
+          return yield* invalid("The target is not this caller's app-owned child.");
+        const shell = yield* projectionStore
+          .getThreadShell(command.threadId)
+          .pipe(mapDispatchError(command));
+        if (
+          shell === null ||
+          shell.worktreePath !== command.expectedWorktreePath ||
+          shell.branch !== command.expectedBranch ||
+          shell.linkOrigin !== undefined ||
+          shell.delegatedFrom !== undefined
+        )
+          return yield* invalid("The child workspace changed.");
+        const { worktreeCleanupState: previous, checkpointOperation } = shell;
+        if (
+          (previous === undefined && command.state.status !== "pending") ||
+          previous?.status === "completed" ||
+          (previous !== undefined &&
+            (previous.root !== command.state.root ||
+              previous.deleteBranch !== command.state.deleteBranch))
+        ) {
+          return yield* invalid("The cleanup state changed.");
+        }
+        const { subagents: parentTasks } = yield* projectionStore
+          .getThreadRecords(command.parentThreadId, ["subagents"])
+          .pipe(mapDispatchError(command));
+        if (
+          parentTasks.some(
+            (task) =>
+              task.childThreadId === command.threadId &&
+              (task.workState === "paused" ||
+                task.status === "idle" ||
+                isOrchestrationV2WorkActive(task.status) ||
+                (task.cancelledRunId === undefined &&
+                  task.pause?.canContinueInSession === true &&
+                  task.pause.remainingContinuations > 0)),
+          )
+        )
+          return yield* invalid("The parent still has a paused or active task for this child.");
+        const records = yield* projectionStore
+          .getThreadRecords(command.threadId, [
+            "runs",
+            "runtimeRequests",
+            "subagents",
+            "providerSessions",
+          ])
+          .pipe(mapDispatchError(command));
+        if (
+          shell.activeRunId !== null ||
+          (shell.activityRunStatus ?? null) !== null ||
+          (shell.pendingOperatorActionCount ?? 0) > 0 ||
+          (shell.pendingGuestMessageCount ?? 0) > 0 ||
+          (shell.pendingBackgroundTasks?.length ?? 0) > 0 ||
+          shell.pendingRuntimeRequest !== null ||
+          (checkpointOperation != null &&
+            checkpointOperation.phase !== "completed" &&
+            checkpointOperation.phase !== "failed") ||
+          records.runs.some(
+            ({ status }) =>
+              status === "queued" ||
+              status === "preparing" ||
+              status === "starting" ||
+              status === "running" ||
+              status === "waiting",
+          ) ||
+          records.runtimeRequests.some(({ status }) => status === "pending") ||
+          records.subagents.some(
+            ({ status, workState }) =>
+              workState === "paused" || isOrchestrationV2WorkActive(status),
+          ) ||
+          (yield* effectOutbox
+            .hasUnsettledWork(command.threadId)
+            .pipe(mapDispatchError(command))) ||
+          (yield* worktreeSetupTracker.workspaceIsHeld(command.threadId)) ||
+          (yield* Effect.filter(records.providerSessions, ({ id }) => providerSessions.isLive(id)))
+            .length > 0
+        ) {
+          return yield* invalid("The child still has active or pending work.");
+        }
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.worktree-cleanup.updated",
+          threadId: command.threadId,
+          occurredAt: yield* DateTime.now,
+          payload: { worktreeCleanupState: command.state },
+        });
+        break;
+      }
       case "thread.create": {
         yield* dispatchThreadCreate(command, events);
         const initialMessage = threadCreateInitialMessage(command);
@@ -18605,6 +18737,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "thread.quota.switch"
     ) {
       const thread = yield* findThread(command.threadId);
+      if (command.type === "thread.delete" && thread?.worktreeCleanupState?.status === "pending") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Finish worktree cleanup before deleting the thread.",
+        });
+      }
       const checkpoint = thread?.checkpointOperation;
       if (checkpoint != null && checkpoint.phase !== "completed" && checkpoint.phase !== "failed") {
         return yield* new OrchestratorDispatchError({
@@ -18646,8 +18785,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
-          // Maintenance can retry the same receipt after a transient planning failure.
-          if (command.idleCompactionSource !== undefined) return yield* cause;
+          // Maintenance and cleanup progress/completion can retry the same receipt after a transient failure.
+          if (
+            command.idleCompactionSource !== undefined ||
+            command.type === "thread.worktree-cleanup.record"
+          )
+            return yield* cause;
           // Refusals depend on modes the user can change; a recorded rejection would block the retry.
           if (
             command.type === "thread.quota.switch" ||
@@ -19040,6 +19183,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* skipsSourceLock
         ? dispatch
         : threadDispatch.withLock(command.sourceThreadId, dispatch);
+    }
+    if (
+      command.type === "thread.worktree-cleanup.record" &&
+      command.parentThreadId !== command.threadId
+    ) {
+      return yield* threadDispatch.withLock(command.parentThreadId, dispatch);
     }
     if (command.type === "thread.delegatedTask.resume") {
       return yield* threadDispatch.withLock(

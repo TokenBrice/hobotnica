@@ -3577,6 +3577,33 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
+  it.live("keeps the checkout while explicit post-merge cleanup has a pending fence", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, setThreads, setPolicy } = yield* cleanupFixture();
+        setPolicy("tracked-changes");
+        setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: worktree,
+            archivedAt: at(-DAY_MS),
+            worktreeCleanupState: {
+              status: "pending",
+              root: worktree,
+              deleteBranch: false,
+              checkouts: [],
+              branches: [],
+            },
+          }),
+        ]);
+        yield* fs.writeFileString(`${worktree}/notes.txt`, "keep during cleanup\n");
+        const report = yield* service.runNow;
+        expect(report.entries.find((entry) => entry.path === worktree)?.outcome).toBe("kept");
+        expect(yield* fs.exists(worktree)).toBe(true);
+      }),
+    ),
+  );
+
   it.live.each([
     ["any-local-files", ".env", "kept"],
     ["uncommitted-changes", ".env", "removed"],

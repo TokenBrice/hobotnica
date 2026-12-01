@@ -57,6 +57,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -114,7 +115,11 @@ const harness = ProviderReplayHarness.layerWithRegistry(
 );
 const storage = Layer.mergeAll(
   SubagentActivityHub.layer.pipe(Layer.provideMerge(harness)),
-  Layer.merge(ProjectionMaintenance.layer, ProjectionStore.layer).pipe(Layer.provide(database)),
+  Layer.mergeAll(
+    CommandReceiptStore.layer,
+    ProjectionMaintenance.layer,
+    ProjectionStore.layer,
+  ).pipe(Layer.provide(database)),
   database,
 );
 const layerTest = ProviderRuntimeRecoveryService.layer.pipe(
@@ -1566,6 +1571,58 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }),
   );
 
+  it.effect.each(["pending", "completed"] as const)(
+    "rejects resuming an otherwise continuable task when cleanup is %s",
+    (status) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const parent = yield* seed(`resume-fenced-${status}`);
+        const { wave } = yield* orchestrator.dispatch(request(parent, "fenced", "all_settled", 1));
+        const child = childId(yield* launch(parent.threadId, wave!.waveId, 0));
+        const run = yield* capRun(child, "Partial report");
+        const {
+          subagents: [task],
+        } = yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]);
+        assert.equal(task?.workState, "paused");
+        assert.isTrue(task?.pause?.canContinueInSession);
+        yield* sink.write({
+          commandId: CommandId.make(`command:resume-fenced:${status}:state`),
+          events: [
+            {
+              id: EventId.make(`event:resume-fenced:${status}:state`),
+              type: "thread.worktree-cleanup.updated",
+              threadId: child,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                worktreeCleanupState: {
+                  status,
+                  root: "/managed/fenced",
+                  deleteBranch: false,
+                  checkouts: [],
+                  branches: [],
+                },
+              },
+            },
+          ],
+        });
+        const rejected = yield* orchestrator
+          .dispatch({
+            type: "thread.delegatedTask.resume",
+            commandId: CommandId.make(`command:resume-fenced:${status}:resume`),
+            threadId: parent.threadId,
+            taskId: task!.id,
+            expectedSourceRunId: run.id,
+          })
+          .pipe(Effect.flip);
+        assert.match(
+          String("cause" in rejected ? rejected.cause : rejected.message),
+          /workspace is fenced for cleanup/,
+        );
+        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+      }),
+  );
+
   it.effect(
     "keeps a capped seat outstanding, makes resume idempotent, and permits a retry after startup failure",
     () =>
@@ -1669,7 +1726,63 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             })
             .pipe(Effect.flip),
         );
-        const resumed = yield* orchestrator.dispatch(command);
+        const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        const childRecords = yield* orchestrator.getThreadRecords(child, ["runs"]);
+        assert.equal(childRecords.runs.find(({ id }) => id === source.id)?.status, "failed");
+        const worktreePath = "/managed/capped-seat";
+        const branch = "capped-seat";
+        yield* sink.write({
+          commandId: CommandId.make("command:manual-turn-cap:workspace"),
+          events: [
+            {
+              id: EventId.make("event:manual-turn-cap:workspace"),
+              type: "thread.metadata-updated",
+              threadId: child,
+              occurredAt: yield* DateTime.now,
+              payload: { ...childRecords.thread, worktreePath, branch },
+            },
+          ],
+        });
+        const pending = {
+          status: "pending",
+          root: worktreePath,
+          deleteBranch: false,
+          checkouts: [],
+          branches: [],
+        } as const;
+        const { cleanup, resume } = yield* executor.withLock(
+          parent.threadId,
+          Effect.gen(function* () {
+            const cleanup = yield* orchestrator
+              .dispatch({
+                type: "thread.worktree-cleanup.record",
+                commandId: CommandId.make("command:manual-turn-cap:cleanup"),
+                parentThreadId: parent.threadId,
+                threadId: child,
+                expectedWorktreePath: worktreePath,
+                expectedBranch: branch,
+                state: pending,
+              })
+              .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+            assert.notInclude(yield* executor.activeKeys, child);
+            const resume = yield* orchestrator
+              .dispatch(command)
+              .pipe(Effect.forkChild({ startImmediately: true }));
+            return { cleanup, resume };
+          }),
+        );
+        const rejected = yield* Fiber.join(cleanup);
+        assert.match(
+          String("cause" in rejected ? rejected.cause : rejected.message),
+          /parent still has a paused or active task/,
+        );
+        const receiptStore = yield* CommandReceiptStore.CommandReceiptStoreV2;
+        assert.isTrue(
+          Option.isNone(
+            yield* receiptStore.getByCommandId(CommandId.make("command:manual-turn-cap:cleanup")),
+          ),
+        );
+        const resumed = yield* Fiber.join(resume);
         const repeated = yield* orchestrator.dispatch(command);
         assert.isTrue(repeated.replayed);
         assert.equal(resumed.sequence, repeated.sequence);

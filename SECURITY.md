@@ -292,6 +292,33 @@ the open descriptor. External clients can still prepare and discard uploads they
   deleted, and fenced threads are excluded. PR comments are always flagged as
   untrusted external draft content for review before submission.
 
+## Managed worktree mutations
+
+`hobotnica_worktree_cleanup` requires a live local Full access / Default caller with the
+worktree capability and an app-owned child. Cleanup requires an exclusive managed
+checkout, an idle child, and clean, unlocked Git worktrees with verified administrative
+back-pointers. A paused or active task on the parent prevents cleanup of that child.
+Cleanup checks same-UID process working directories through Linux `/proc` and keeps
+the checkout when process quiescence is unavailable or cannot be verified.
+It resolves each repository's independent integration ref and checks ancestry before
+any removal. Squash and rebase merges can leave the checkout in place.
+Cleanup skips project teardown commands. Optional branch deletion requires a recorded
+creation proof and compares the inspected commit when deleting the ref.
+
+Cleanup records a durable pending fence before touching disk. Send, provider startup,
+and launch preparation read the fence under their workspace reservation before
+recreating anything. Cleanup retains the task-folder record until removals are
+reconciled, so an interrupted cleanup can resume using the original checkout records.
+A completed request ID replays the stored result, including a refusal to remove a checkout.
+
+`hobotnica_worktree_add_repo` and the local owner `workspace.addTaskFolderRepository`
+WebSocket method use a project-scoped opaque `folderId` for an explicitly registered
+Git folder. The service resolves that ID again under the layout reservation and
+refuses an active turn or an unowned branch. MCP `localPaths` can read named, recorded
+checkouts belonging to the caller's task folder. The folder must still match its stored
+canonical root within the managed worktrees directory. Both the named and resolved
+file path must stay within an allowed checkout, and other managed worktrees remain excluded.
+
 ## Verification gates
 
 Operator gate runs and checkout status reads require a local owner WebSocket

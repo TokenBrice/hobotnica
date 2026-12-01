@@ -151,6 +151,7 @@ export interface CreateWorktreeProgress {
    * For new-branch calls on Git supporting add --reason, cancellation before the claim removes what it made.
    */
   readonly onWorktreeClaimed?: (path: string) => Effect.Effect<void, never>;
+  readonly onBranchCreated?: (commit: string) => Effect.Effect<void>;
   readonly onCheckoutProgress?: (input: {
     percent: number;
     completed: number;

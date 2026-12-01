@@ -70,7 +70,10 @@ import { projectTurnItemForDetail } from "./WireProjection.ts";
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
+import {
+  ThreadWorktreeRestore,
+  WorktreeRecreateError,
+} from "../workspace/restoreMissingWorktree.ts";
 import {
   checkOutput,
   delegatedOutputTooLarge,
@@ -467,6 +470,7 @@ export interface ThreadManagementServiceShape {
   /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
   readonly replayDelegatedTaskRequest: Orchestrator.OrchestratorV2Shape["replayDelegatedTaskRequest"];
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
+  readonly hasAcceptedReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   readonly waitForThread: (
     input: ThreadManagementWaitInput,
   ) => Effect.Effect<ThreadManagementWaitResult, ThreadManagementError>;
@@ -649,6 +653,12 @@ const make = Effect.gen(function* () {
     receipts.getByCommandId(commandId).pipe(
       Effect.orElseSucceed(() => Option.none()),
       Effect.map(Option.isSome),
+    );
+
+  const hasAcceptedReceipt: ThreadManagementServiceShape["hasAcceptedReceipt"] = (commandId) =>
+    receipts.getByCommandId(commandId).pipe(
+      Effect.orElseSucceed(() => Option.none()),
+      Effect.map((receipt) => Option.isSome(receipt) && receipt.value.status === "accepted"),
     );
 
   // Full-thread exports can otherwise hold every SQLite reader and stall ordinary thread opens.
@@ -854,7 +864,19 @@ const make = Effect.gen(function* () {
         checkpointPhase === "failed")
     ) {
       yield* worktreeRestore
-        .restore(target.thread)
+        .restore(
+          target.thread,
+          orchestrator.getThreadShell(input.threadId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new WorktreeRecreateError({
+                  worktreePath: target.thread.worktreePath ?? "",
+                  branch: target.thread.branch ?? "",
+                  cause,
+                }),
+            ),
+          ),
+        )
         .pipe(
           Effect.catch((cause) =>
             hasReceipt(input.commandId).pipe(
@@ -1905,6 +1927,7 @@ const make = Effect.gen(function* () {
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,
     hasReceipt,
+    hasAcceptedReceipt,
     replayDelegatedTaskRequest: orchestrator.replayDelegatedTaskRequest,
     waitForThread,
     settleAfterRun,

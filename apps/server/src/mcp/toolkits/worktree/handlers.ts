@@ -12,6 +12,18 @@ import { TurnCheckpointService } from "../../../orchestration-v2/TurnCheckpointS
 import { WorktreeToolkit } from "./tools.ts";
 
 const handlers = {
+  hobotnica_worktree_cleanup: McpToolAccess.writesEnvironment((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      return yield* (yield* WorktreeMcpService.WorktreeMcpService).cleanup(scope, input);
+    }),
+  ),
+  hobotnica_worktree_add_repo: McpToolAccess.writesEnvironment((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      return yield* (yield* WorktreeMcpService.WorktreeMcpService).addRepository(scope, input);
+    }),
+  ),
   hobotnica_checkpoint_diff: McpToolAccess.readsAsCaller(({ target, ...input }) =>
     Effect.gen(function* () {
       const { caller } = yield* readCaller();

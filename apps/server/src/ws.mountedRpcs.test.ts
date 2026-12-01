@@ -150,6 +150,7 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "threads.verifyGateStatus",
   "vcs.listRefs",
   "vcs.removeWorktree",
+  "workspace.addTaskFolderRepository",
 ] as const;
 
 const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
@@ -204,12 +205,12 @@ function makeMockHandle() {
 }
 
 describe("mounted WS RPC surface", () => {
-  it("mounts the exact set of 58 WS RPC tags", () => {
+  it("mounts the exact set of 59 WS RPC tags", () => {
     const serverTags = [...ServerWsRpcGroup.requests.keys()].toSorted();
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(58);
+    expect(serverTags).toHaveLength(59);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
@@ -567,6 +568,7 @@ describe("server.refreshProviders", () => {
     readonly providerInstanceMutator?: Layer.Layer<ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator>;
     readonly threadLaunch?: Layer.Layer<ThreadLaunchService.ThreadLaunchService>;
     readonly startup?: Layer.Layer<ServerRuntimeStartup.ServerRuntimeStartup>;
+    readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
     readonly serverSettings?: Layer.Layer<ServerSettings.ServerSettingsService>;
   }) =>
     Layer.mergeAll(
@@ -595,7 +597,7 @@ describe("server.refreshProviders", () => {
       Layer.mock(ThreadSearch.ThreadSearch)({}),
       Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
       Layer.mock(WorkspaceEntries.WorkspaceEntries)({}),
-      Layer.mock(TaskFolders.TaskFolders)({}),
+      options.taskFolders ?? Layer.mock(TaskFolders.TaskFolders)({}),
       Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({}),
       Layer.mock(ExternalLauncher.ExternalLauncher)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -618,6 +620,69 @@ describe("server.refreshProviders", () => {
       ),
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
+
+  it.effect.each(["local-owner", "local-browser", "limited"] as const)(
+    "authorizes task-folder attachment only for local owner sessions (%s)",
+    (subject) =>
+      Effect.gen(function* () {
+        let called = false;
+        const rpc = WsRpcGroup.requests.get(WS_METHODS.workspaceAddTaskFolderRepository)!;
+        const workspace = {
+          root: "/test/task",
+          projectId: ProjectId.make("project"),
+          projectRoot: "/test/project",
+          projectPath: "/test/task/project",
+          anchor: "/test",
+          projectIsWorktree: true,
+          repositories: [],
+        };
+        const services = makeUnusedWsServices({
+          providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+          taskFolders: Layer.mock(TaskFolders.TaskFolders)({
+            addRepository: ({ folderId, startFromOrigin }) =>
+              Effect.sync(() => {
+                expect(folderId).toBe("repository-id");
+                expect(startFromOrigin).toBe(false);
+                called = true;
+                return workspace;
+              }),
+          }),
+        });
+        const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+        const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(rpc), {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+        }).pipe(
+          Effect.provide(
+            layerWsRpc(
+              {
+                sessionId: AuthSessionId.make("attach-repo"),
+                subject,
+                method: "browser-session-cookie",
+                scopes: [],
+              },
+              { secretReferences: true },
+            ).pipe(Layer.provide(services)),
+          ),
+        );
+        yield* server.write(0, {
+          _tag: "Request",
+          id: RpcMessage.RequestId(1),
+          tag: WS_METHODS.workspaceAddTaskFolderRepository,
+          payload: {
+            threadId: ThreadId.make("thread"),
+            folderId: "repository-id",
+            startFromOrigin: false,
+          },
+          headers: Headers.empty,
+        });
+        const result = yield* Queue.take(exits);
+        expect(called).toBe(subject !== "limited");
+        expect(Exit.isSuccess(result)).toBe(subject !== "limited");
+      }),
+  );
 
   it.effect(
     "passes default, explicit, and legacy selection sources through the WebSocket launch",

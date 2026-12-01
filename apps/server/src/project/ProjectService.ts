@@ -15,6 +15,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as KeyedLock from "@hobotnica/shared/KeyedLock";
 import * as Clock from "effect/Clock";
 import { isWslSharePath } from "@hobotnica/shared/path";
+import { projectFolderId } from "@hobotnica/shared/git";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -225,7 +226,11 @@ export const make = Effect.gen(function* () {
     autoPull: row.autoPull,
     projectIcon: row.projectIcon,
     scripts: row.scripts,
-    trackedFolders: row.trackedFolders,
+    trackedFolders: row.trackedFolders.map((folder) =>
+      folder.discovered === true
+        ? folder
+        : { ...folder, folderId: projectFolderId(row.projectId, folder.path) },
+    ),
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,

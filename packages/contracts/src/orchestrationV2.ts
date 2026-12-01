@@ -561,7 +561,28 @@ const DelegatedContextPin = Schema.Struct({
   runIds: Schema.Array(RunId),
 });
 
+export const WorktreeCleanupOutcome = Schema.Struct({
+  path: Schema.String,
+  status: Schema.Literals(["removed", "already_removed", "kept"]),
+  reason: Schema.optionalKey(Schema.String),
+});
+export type WorktreeCleanupOutcome = typeof WorktreeCleanupOutcome.Type;
+
+export const WorktreeCleanupState = Schema.Struct({
+  status: Schema.Literals(["pending", "completed"]),
+  root: Schema.String,
+  deleteBranch: Schema.Boolean,
+  checkouts: Schema.Array(WorktreeCleanupOutcome),
+  branches: Schema.Array(WorktreeCleanupOutcome),
+  reconciled: Schema.optionalKey(Schema.Boolean),
+  checkoutPathsToRemove: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type WorktreeCleanupState = typeof WorktreeCleanupState.Type;
+
+const WorktreeCleanupUpdated = Schema.Struct({ worktreeCleanupState: WorktreeCleanupState });
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  worktreeCleanupState: Schema.optionalKey(WorktreeCleanupState),
   checkpointOperation: Schema.optional(Schema.NullOr(CheckpointOperation)),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -2500,6 +2521,11 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("thread.worktree-cleanup.updated"),
+    payload: WorktreeCleanupUpdated,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("thread.checkpoint-operation.updated"),
     payload: ThreadCheckpointOperationUpdated,
   }),
@@ -2696,6 +2722,7 @@ export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
+  worktreeCleanupState: OrchestrationV2AppThread.fields.worktreeCleanupState,
   checkpointOperation: OrchestrationV2AppThread.fields.checkpointOperation,
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -3538,6 +3565,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("thread.worktree-cleanup.updated"),
+    payload: WorktreeCleanupUpdated,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("thread.checkpoint-operation.updated"),
     payload: ThreadCheckpointOperationUpdated,
   }),
@@ -4142,6 +4174,15 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
   }),
   ThreadMetadataUpdateCommand,
+  Schema.Struct({
+    type: Schema.Literal("thread.worktree-cleanup.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    parentThreadId: ThreadId,
+    expectedWorktreePath: TrimmedNonEmptyString,
+    expectedBranch: GitRefName,
+    state: WorktreeCleanupState,
+  }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.link"),
     commandId: CommandId,

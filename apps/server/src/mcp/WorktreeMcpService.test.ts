@@ -3,6 +3,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  NodeId,
+  type OrchestrationV2ServerCommand,
   EnvironmentId,
   type OrchestrationV2ThreadProjection,
   type Project,
@@ -23,6 +25,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitManager from "../git/GitManager.ts";
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
@@ -40,11 +43,17 @@ import {
   OrchestratorProjectionError,
 } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
+import {
+  layerTaskFoldersWithGit,
+  taskFoldersTestProjectId,
+  type TaskFoldersTestState,
+} from "../workspace/TaskFolders.testkit.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 
@@ -83,6 +92,7 @@ const makeProjection = (overrides: ThreadFixture = {}): OrchestrationV2ThreadPro
       title: "Worktree test thread",
       runtimeMode: "full-access",
       interactionMode: "default",
+      lineage: { parentThreadId: null, rootThreadId: threadId, relationshipToParent: null },
       branch: null,
       worktreePath: null,
       archivedAt: null,
@@ -139,13 +149,18 @@ interface HarnessOptions {
   readonly deleteLocalBranchFails?: boolean;
   readonly createWorktreeGate?: Effect.Effect<void>;
   readonly existsFails?: boolean;
+  readonly cleanupChild?: () => OrchestrationV2ThreadProjection;
+  readonly cleanupRecord?: (
+    command: Extract<OrchestrationV2ServerCommand, { type: "thread.worktree-cleanup.record" }>,
+  ) => Effect.Effect<void, OrchestratorDispatchError>;
 }
 
 const makeHarness = (options: HarnessOptions = {}) => {
   const thread = options.thread === undefined ? {} : options.thread;
   const scope = makeScope(options.capabilities ?? new Set(["preview", "worktree"]));
   let setupHasStarted = false;
-  const dispatch = vi.fn((_: unknown) =>
+  const receipts = new Set<CommandId>();
+  const dispatch = vi.fn((command: OrchestrationV2ServerCommand) =>
     (options.dispatchGate ?? Effect.void).pipe(
       Effect.andThen(
         options.dispatchInterrupts
@@ -155,6 +170,17 @@ const makeHarness = (options: HarnessOptions = {}) => {
             : options.dispatchFails
               ? (Effect.fail("simulated dispatch failure") as never)
               : Effect.succeed({ sequence: 1, storedEvents: [] }),
+      ),
+      Effect.tap(() =>
+        command.type === "thread.worktree-cleanup.record"
+          ? (options.cleanupRecord?.(command) ?? Effect.void).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  receipts.add(command.commandId);
+                }),
+              ),
+            )
+          : Effect.void,
       ),
     ),
   );
@@ -166,6 +192,8 @@ const makeHarness = (options: HarnessOptions = {}) => {
     ),
   );
   const getThreadRecords = vi.fn((id: ThreadId) => {
+    const child = options.cleanupChild?.();
+    if (child?.thread.id === id) return Effect.succeed(child);
     if (options.threadReadError === "dispatch") {
       return Effect.fail(
         new OrchestratorDispatchError({
@@ -325,7 +353,11 @@ const makeHarness = (options: HarnessOptions = {}) => {
       Layer.mergeAll(
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           dispatch,
+          hasReceipt: (id) => Effect.sync(() => receipts.has(id)),
+          hasAcceptedReceipt: (id) => Effect.sync(() => receipts.has(id)),
           getThreadRecords,
+          getThreadShell: () =>
+            Effect.succeed(thread === null ? null : (makeProjection(thread).thread as never)),
         } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
         Layer.mock(ProjectService.ProjectService)({
           getById,
@@ -363,7 +395,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
           runForThread,
           cancel: cancelSetup,
-          isActive: () => Effect.succeed(true),
+          isActive: () => Effect.succeed(options.cleanupChild === undefined),
         } satisfies Partial<WorktreeSetupRunner.WorktreeSetupRunner["Service"]>),
         Layer.mock(TaskFolders.TaskFolders)({
           plan: () => Effect.succeed(null),
@@ -375,6 +407,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         } satisfies Partial<VcsStatusBroadcaster.VcsStatusBroadcaster["Service"]>),
         NodeServices.layer,
         NodeCrypto.layer,
+        SqlitePersistence.layerMemory.pipe(Layer.orDie),
         options.existsFails
           ? FileSystem.layerNoop({
               exists: (path) =>
@@ -968,7 +1001,12 @@ describe("t3_worktree_handoff", () => {
   it.effect("runs the setup script even when interrupted during the binding dispatch", () =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>();
-      const harness = makeHarness({ dispatchGate: Deferred.await(gate) });
+      const dispatchEntered = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        dispatchGate: Deferred.succeed(dispatchEntered, undefined).pipe(
+          Effect.andThen(Deferred.await(gate)),
+        ),
+      });
 
       const fiber = yield* Effect.forkChild(
         runHandoff(harness, {
@@ -976,9 +1014,10 @@ describe("t3_worktree_handoff", () => {
           continuationPrompt: "Keep going in the worktree.",
         }),
       );
-      yield* Effect.yieldNow;
-      const interruption = yield* Effect.forkChild(Fiber.interrupt(fiber));
-      yield* Effect.yieldNow;
+      yield* Deferred.await(dispatchEntered);
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(fiber), {
+        startImmediately: true,
+      });
       yield* Deferred.succeed(gate, undefined);
       yield* Fiber.await(fiber);
       yield* Fiber.join(interruption);
@@ -1114,3 +1153,267 @@ describe("t3_worktree_list", () => {
     });
   });
 });
+
+it.effect("rejects cleanup across caller and child ownership boundaries", () => {
+  const harness = makeHarness({ thread: { worktreePath: "/managed/worktree", branch: "feature" } });
+  return Effect.gen(function* () {
+    const service = yield* WorktreeMcpService.WorktreeMcpService;
+    const input = { threadId };
+    const scope = makeScope(new Set(["worktree"]));
+    const external = yield* service
+      .cleanup({ ...scope, thread: undefined }, input)
+      .pipe(Effect.flip);
+    expect(external.code).toBe("thread_credential_required");
+    const child = yield* service
+      .cleanup({ ...scope, thread: { ...scope.thread!, subagent: true } }, input)
+      .pipe(Effect.flip);
+    expect(child.code).toBe("capability_denied");
+    const self = yield* service.cleanup(scope, input).pipe(Effect.flip);
+    expect(self.code).toBe("invalid_request");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.live.each(["fresh", "same", "new"] as const)(
+  "replays terminal cleanup receipts for a real Git worktree (%s request)",
+  (retry) => {
+    const state: TaskFoldersTestState = {
+      workspaceRoot: "/unset",
+      trackedFolders: [],
+      thread: null,
+    };
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const folders = yield* TaskFolders.TaskFolders;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cleanup-receipt-" });
+      const run = (...args: ReadonlyArray<string>) => git.execute({ cwd, operation: "test", args });
+      yield* run("init", "-b", "main");
+      yield* run(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Initial",
+      );
+      state.workspaceRoot = cwd;
+      const plan = (yield* folders.plan({
+        projectId: taskFoldersTestProjectId,
+        forceTaskFolder: true,
+      }))!;
+      const {
+        taskFolder: { projectPath: worktreePath },
+      } = yield* folders.create({
+        plan,
+        branch: "merged",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+      });
+      const childId = ThreadId.make("receipt-child");
+      state.thread = { worktreePath, branch: "merged" };
+      let interruptProgress = retry !== "fresh";
+      const harness = makeHarness({
+        cleanupChild: () => ({
+          ...makeProjection(state.thread!),
+          thread: {
+            ...makeProjection(state.thread!).thread,
+            id: childId,
+            projectId: taskFoldersTestProjectId,
+            lineage: {
+              parentThreadId: threadId,
+              rootThreadId: threadId,
+              relationshipToParent: "subagent",
+            },
+            forkedFrom: { type: "node", nodeId: NodeId.make("node:child") },
+          },
+        }),
+        cleanupRecord: (command) =>
+          Effect.suspend(() => {
+            const worktreeCleanupState = command.state;
+            if (
+              interruptProgress &&
+              worktreeCleanupState.checkouts.some(({ status }) => status === "removed")
+            ) {
+              interruptProgress = false;
+              return Effect.fail(
+                new OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: "Progress receipt unavailable.",
+                }),
+              );
+            }
+            state.thread = { ...state.thread!, worktreeCleanupState };
+            return Effect.void;
+          }),
+        taskFolders: folders,
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
+        const dirty = path.join(worktreePath, "dirty.txt");
+        yield* fs.writeFileString(dirty, "untracked");
+        const cleanup = (clientRequestId: string, deleteBranch = false) =>
+          service.cleanup(harness.scope, { threadId: childId, clientRequestId, deleteBranch });
+        const kept = yield* cleanup("req-1");
+        expect(kept.checkouts[0]).toMatchObject({
+          status: "kept",
+          reason: expect.stringContaining("untracked"),
+        });
+        yield* fs.remove(dirty);
+        expect(yield* cleanup("req-1")).toEqual(kept);
+        expect((yield* cleanup("req-1", true).pipe(Effect.flip)).code).toBe("invalid_request");
+        expect(
+          (yield* service
+            .cleanup(harness.scope, { threadId, clientRequestId: "req-1" })
+            .pipe(Effect.flip)).code,
+        ).toBe("invalid_request");
+        expect(yield* fs.exists(worktreePath)).toBe(true);
+
+        const removed = yield* cleanup("req-2");
+        expect(removed.checkouts[0]?.status).toBe("removed");
+        expect(yield* fs.exists(worktreePath)).toBe(false);
+        if (retry === "fresh") {
+          expect(yield* cleanup("req-2")).toEqual(removed);
+        } else {
+          expect(removed.reconciliationPending).toBe(true);
+          const next = retry === "same" ? "req-2" : "req-3";
+          const finished = yield* cleanup(next);
+          expect(finished.checkouts[0]?.status).toBe("already_removed");
+          expect(finished.reconciliationPending).toBeUndefined();
+          expect(yield* cleanup(next)).toEqual(finished);
+        }
+        expect((yield* cleanup("req-4")).checkouts[0]?.status).toBe("already_removed");
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(
+      Effect.provide(
+        layerTaskFoldersWithGit(state).pipe(
+          Layer.provideMerge(GitVcsDriver.layer),
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-cleanup-receipt-" }),
+          ),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    );
+  },
+);
+
+it.live(
+  "fails instead of acknowledging a pre-mutation kept refusal if its receipt update fails",
+  () => {
+    const state: TaskFoldersTestState = {
+      workspaceRoot: "/unset",
+      trackedFolders: [],
+      thread: null,
+    };
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const folders = yield* TaskFolders.TaskFolders;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cleanup-receipt-fail-" });
+      const run = (...args: ReadonlyArray<string>) => git.execute({ cwd, operation: "test", args });
+      yield* run("init", "-b", "main");
+      yield* run(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Initial",
+      );
+      state.workspaceRoot = cwd;
+      const plan = (yield* folders.plan({
+        projectId: taskFoldersTestProjectId,
+        forceTaskFolder: true,
+      }))!;
+      const {
+        taskFolder: { projectPath: worktreePath },
+      } = yield* folders.create({
+        plan,
+        branch: "merged",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+      });
+      const childId = ThreadId.make("receipt-fail-child");
+      state.thread = { worktreePath, branch: "merged" };
+      const sqlLayer = SqlitePersistence.layerMemory.pipe(Layer.orDie);
+      const childProjection = () => ({
+        ...makeProjection(state.thread!),
+        thread: {
+          ...makeProjection(state.thread!).thread,
+          id: childId,
+          projectId: taskFoldersTestProjectId,
+          lineage: {
+            parentThreadId: threadId,
+            rootThreadId: threadId,
+            relationshipToParent: "subagent" as const,
+          },
+          forkedFrom: { type: "node" as const, nodeId: NodeId.make("node:child") },
+        },
+      });
+      const scope = makeScope(new Set(["preview", "worktree"]));
+      const layer = WorktreeMcpService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+              hasReceipt: () => Effect.succeed(false),
+              hasAcceptedReceipt: () => Effect.succeed(false),
+              getThreadRecords: () => Effect.succeed(childProjection()),
+              getThreadShell: () => Effect.succeed(makeProjection({}).thread as never),
+            }),
+            Layer.mock(ProjectService.ProjectService)({}),
+            ServerSettings.layerTest(),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+            Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
+              isActive: () => Effect.succeed(false),
+            }),
+            Layer.succeed(TaskFolders.TaskFolders, folders),
+            Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
+            NodeServices.layer,
+            NodeCrypto.layer,
+            sqlLayer,
+          ),
+        ),
+        Layer.provideMerge(sqlLayer),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
+        yield* fs.writeFileString(path.join(worktreePath, "dirty.txt"), "untracked");
+        yield* sql`
+        CREATE TRIGGER block_cleanup_receipt_update
+        BEFORE UPDATE ON worktree_cleanup_requests
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated receipt update failure');
+        END
+      `;
+        const error = yield* service
+          .cleanup(scope, { threadId: childId, clientRequestId: "req-fail" })
+          .pipe(Effect.flip);
+        expect(error.code).toBe("operation_failed");
+        expect(error.message).toContain("Unable to save cleanup receipt");
+        expect(yield* fs.exists(worktreePath)).toBe(true);
+      }).pipe(Effect.provide(layer));
+    }).pipe(
+      Effect.provide(
+        layerTaskFoldersWithGit(state).pipe(
+          Layer.provideMerge(GitVcsDriver.layer),
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-cleanup-receipt-fail-" }),
+          ),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    );
+  },
+);

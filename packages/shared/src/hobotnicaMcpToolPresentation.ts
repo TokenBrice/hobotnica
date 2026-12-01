@@ -43,6 +43,8 @@ export type HobotnicaMcpToolSummaryAction =
   | "question-read"
   | "question-respond"
   | "secret-request"
+  | "worktree-cleanup"
+  | "worktree-add-repo"
   | "worktree-handoff"
   | "worktree-list"
   | "worktree-status"
@@ -217,6 +219,14 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
   hobotnica_worktree_handoff: tool(
     ["Hand off", "Handing off", "Handed off", "thread to a git worktree"],
     "worktree-handoff",
+  ),
+  hobotnica_worktree_cleanup: tool(
+    ["Clean up", "Cleaning up", "Cleaned up", "a merged worktree"],
+    "worktree-cleanup",
+  ),
+  hobotnica_worktree_add_repo: tool(
+    ["Attach", "Attaching", "Attached", "a worktree repository"],
+    "worktree-add-repo",
   ),
   hobotnica_worktree_status: tool(
     ["Get", "Getting", "Got", "thread worktree status"],

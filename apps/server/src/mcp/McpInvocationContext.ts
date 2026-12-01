@@ -210,6 +210,7 @@ export const hiddenFromOutsideClients = threadOnlyPredicate(() => {
 const needsThreadCapability = (capability: McpCapability) =>
   allEnabled(hiddenFromOutsideClients, () => currentScope()?.capabilities.has(capability) ?? true);
 
+export const hiddenWithoutWorktree = needsThreadCapability("worktree");
 export const hiddenWithoutBackgroundWait = needsThreadCapability("background-wait");
 export const hiddenWithoutPreview = needsThreadCapability("preview");
 

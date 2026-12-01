@@ -8,6 +8,7 @@ import {
   AssetCreateUrlInput,
   AssetPreviewTypeValidationError,
   AssetCreateMarkdownMediaUrlsInput,
+  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
@@ -26,6 +27,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClientRequest, HttpClientResponse, HttpServerResponse } from "effect/http";
 import { vi } from "vite-plus/test";
@@ -34,6 +36,16 @@ import * as AssetSigner from "./AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as AttachmentHandlers from "../mcp/toolkits/attachment/handlers.ts";
+import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { emptyProjection } from "../orchestration-v2/ProjectionStore.ts";
@@ -2327,3 +2339,144 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 });
+
+it.effect("confines local attachments to the caller's named repository roots", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    const root = path.join(config.worktreesDir, "project");
+    const caller = path.join(root, "caller");
+    const primary = path.join(caller, "api");
+    const attached = path.join(caller, "web");
+    const sibling = path.join(root, "other", "web");
+    for (const folder of [primary, attached, sibling]) {
+      yield* fs.makeDirectory(folder, { recursive: true });
+      yield* fs.writeFileString(path.join(folder, "report.txt"), "content");
+    }
+    const artifacts = config.browserArtifactsDir;
+    const ids: string[] = [];
+    const canonical = yield* fs.realPath(attached);
+    const stage = (file: string) =>
+      AttachmentHandlers.stageLocalAttachment(
+        file,
+        primary,
+        path.join(artifacts, "caller"),
+        artifacts,
+        ids,
+        [{ named: attached, canonical }],
+      );
+    expect(yield* stage(path.join(attached, "report.txt"))).toMatchObject({ name: "report.txt" });
+    expect((yield* stage(path.join(sibling, "report.txt")).pipe(Effect.flip)).code).toBe(
+      "invalid_request",
+    );
+    if (symlinksSupported) {
+      const alias = path.join(attached, "escape.txt");
+      yield* fs.symlink(path.join(sibling, "report.txt"), alias);
+      expect((yield* stage(alias).pipe(Effect.flip)).code).toBe("invalid_request");
+    }
+    expect(ids).toHaveLength(1);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        layerTest,
+        ServerSettings.layerTest(),
+        DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
+      ),
+    ),
+  ),
+);
+
+it.effect.runIf(symlinksSupported)(
+  "rejects localPaths when the recorded task folder is redirected",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const store = yield* TaskFolderStore.TaskFolderStore;
+      const root = path.join(config.worktreesDir, "project", "caller");
+      const primary = path.join(root, "api");
+      const tracked = path.join(root, "web");
+      for (const folder of [primary, tracked]) {
+        yield* fs.makeDirectory(folder, { recursive: true });
+      }
+      const caller = { ...liveThreadShell(ThreadId.make("caller")), worktreePath: primary };
+      yield* store.put({
+        root,
+        projectId: caller.projectId,
+        anchor: "/project",
+        projectRoot: "/project/api",
+        projectPath: primary,
+        projectIsWorktree: true,
+        repositories: [{ name: "web", repositoryPath: "/project/web", worktreePath: tracked }],
+      });
+      const recorded = (yield* store.findContaining(root))!;
+      const external = yield* fs.makeTempDirectoryScoped({ prefix: "t3-attachment-redirect-" });
+      yield* fs.makeDirectory(path.join(external, "api"));
+      yield* fs.makeDirectory(path.join(external, "web"));
+      yield* fs.writeFileString(path.join(external, "web", "report.txt"), "external");
+      yield* fs.writeFileString(path.join(external, "api", "report.txt"), "external");
+      yield* fs.remove(root, { recursive: true });
+      yield* fs.symlink(external, root);
+      yield* store.put(recorded);
+      expect((yield* store.findContaining(root))?.realRoot).toBe(recorded.realRoot);
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("test"),
+        requestNamespace: "attachment",
+        thread: {
+          threadId: caller.id,
+          providerSessionId: "test",
+          providerInstanceId: caller.providerInstanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      };
+      const toolkit = yield* AttachmentToolkit.pipe(
+        Effect.provide(McpToolAccess.HandlersLayer.layer(AttachmentHandlers.layer)),
+      );
+      const sendToThread = vi.fn(() =>
+        Effect.die("Redirected attachments must be rejected before send."),
+      );
+      for (const checkout of [tracked, primary]) {
+        const results = yield* toolkit
+          .handle("hobotnica_thread_send_attachments", {
+            threadId: caller.id,
+            localPaths: [path.join(checkout, "report.txt")],
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
+                Layer.mock(ThreadManagement.ThreadManagementService)({
+                  getThreadShell: () => Effect.succeed(caller),
+                  getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(caller)),
+                  sendToThread,
+                }),
+              ),
+            ),
+          );
+        expect(results.at(-1)?.result).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("Local attachments must be regular"),
+        });
+      }
+      expect(sendToThread).not.toHaveBeenCalled();
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerTest,
+          ServerSettings.layerTest(),
+          TaskFolderStore.layer.pipe(
+            Layer.provide(SqlitePersistence.layerMemory),
+            Layer.provide(NodeServices.layer),
+          ),
+          Layer.mock(ProjectService.ProjectService)({}),
+          DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
+        ),
+      ),
+    ),
+);

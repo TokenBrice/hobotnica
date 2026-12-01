@@ -1,5 +1,9 @@
 import {
   WorktreeMcpFailure,
+  WorktreeMcpCleanupInput,
+  WorktreeMcpCleanupResult,
+  WorkspaceAddTaskFolderRepositoryInput,
+  TaskFolder,
   VerifyGateFailure,
   VerifyGateName,
   VerifyGateListResult,
@@ -37,6 +41,39 @@ const dependencies = [
 ];
 
 const WorktreeToolFailure = Schema.Union([WorktreeMcpFailure, OrchestratorMcpFailure]);
+
+const worktreeWritesVisible = McpInvocationContext.allEnabled(
+  McpInvocationContext.hiddenFromOutsideClients,
+  McpInvocationContext.hiddenFromSubagents,
+  McpInvocationContext.hiddenWithoutWorktree,
+);
+
+const WorktreeCleanupTool = Tool.make("hobotnica_worktree_cleanup", {
+  description: "Remove a merged, clean child worktree. Optionally delete branches created for it.",
+  parameters: WorktreeMcpCleanupInput,
+  success: WorktreeMcpCleanupResult,
+  failure: WorktreeToolFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, worktreeWritesVisible);
+
+const WorktreeAddRepoTool = Tool.make("hobotnica_worktree_add_repo", {
+  description: "Attach a project repository by folderId from worktree status or project read.",
+  parameters: Schema.Struct({
+    ...WorkspaceAddTaskFolderRepositoryInput.fields,
+    threadId: Schema.optionalKey(ThreadId),
+  }),
+  success: TaskFolder,
+  failure: WorktreeToolFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, worktreeWritesVisible);
 
 const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
   description:
@@ -179,6 +216,8 @@ const CheckpointDiffTool = Tool.make("hobotnica_checkpoint_diff", {
 export const WorktreeToolkit = Toolkit.make(
   CheckpointDiffTool,
   WorktreeHandoffTool,
+  WorktreeCleanupTool,
+  WorktreeAddRepoTool,
   WorktreeStatusTool,
   WorktreeListTool,
   VerifyGateTool,

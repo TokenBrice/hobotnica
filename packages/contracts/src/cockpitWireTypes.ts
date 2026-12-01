@@ -741,6 +741,7 @@ export interface WireProjectScript {
 type WireProjectScriptInput = Omit<WireProjectScript, "icon">;
 
 export interface WireProjectTrackedFolder {
+  readonly folderId?: string;
   readonly path: string;
   readonly name: string;
   readonly discovered?: boolean;
@@ -1509,6 +1510,22 @@ export interface WireOrchestrationV2ProviderGoal {
   readonly lastCheck?: string;
 }
 
+export interface WireWorktreeCleanupOutcome {
+  readonly path: string;
+  readonly status: "removed" | "already_removed" | "kept";
+  readonly reason?: string;
+}
+
+export interface WireWorktreeCleanupState {
+  readonly status: "pending" | "completed";
+  readonly root: string;
+  readonly deleteBranch: boolean;
+  readonly checkouts: ReadonlyArray<WireWorktreeCleanupOutcome>;
+  readonly branches: ReadonlyArray<WireWorktreeCleanupOutcome>;
+  readonly reconciled?: boolean;
+  readonly checkoutPathsToRemove?: ReadonlyArray<string>;
+}
+
 export interface WireCheckpointOperation {
   readonly requestId: string;
   readonly kind: "rollback" | "restore" | "rewind" | "fork" | "restore_green";
@@ -1529,6 +1546,7 @@ export interface WireCheckpointOperation {
 }
 
 export interface WireOrchestrationV2ThreadShell {
+  readonly worktreeCleanupState?: WireWorktreeCleanupState;
   readonly checkpointOperation?: WireCheckpointOperation | null;
   readonly createdBy: WireOrchestrationV2Actor;
   readonly creationSource: WireOrchestrationV2CreationSource;
@@ -1672,6 +1690,7 @@ export type WireOrchestrationV2ShellStreamItem =
     };
 
 export interface WireOrchestrationV2AppThread {
+  readonly worktreeCleanupState?: WireWorktreeCleanupState;
   readonly checkpointOperation?: WireCheckpointOperation | null;
   readonly createdBy: WireOrchestrationV2Actor;
   readonly creationSource: WireOrchestrationV2CreationSource;
@@ -3264,6 +3283,10 @@ export type WireOrchestrationV2DomainEvent =
   | (WireOrchestrationV2DomainEventBase & {
       readonly type: "run.workspace-artifact.updated";
       readonly payload: { readonly runId: string; readonly workspace: WireChildWorkspaceArtifact };
+    })
+  | (WireOrchestrationV2DomainEventBase & {
+      readonly type: "thread.worktree-cleanup.updated";
+      readonly payload: { readonly worktreeCleanupState: WireWorktreeCleanupState };
     })
   | (WireOrchestrationV2DomainEventBase & {
       readonly type: "thread.checkpoint-operation.updated";
@@ -5767,6 +5790,27 @@ export interface WireWsUnaryRpcMap {
   readonly "shell.openExternal": {
     readonly payload: WireOpenExternalUrlInput;
     readonly response: void;
+    readonly stream: false;
+  };
+  readonly "workspace.addTaskFolderRepository": {
+    readonly payload: {
+      readonly threadId: string;
+      readonly folderId: string;
+      readonly startFromOrigin?: boolean;
+    };
+    readonly response: {
+      readonly root: string;
+      readonly projectId: string;
+      readonly projectRoot: string;
+      readonly anchor: string;
+      readonly projectPath: string;
+      readonly projectIsWorktree: boolean;
+      readonly repositories: ReadonlyArray<{
+        readonly repositoryPath: string;
+        readonly worktreePath: string;
+        readonly name: string;
+      }>;
+    };
     readonly stream: false;
   };
   readonly "filesystem.browse": {

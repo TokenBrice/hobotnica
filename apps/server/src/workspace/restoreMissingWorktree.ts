@@ -3,6 +3,8 @@ import {
   type OrchestrationV2LinkOrigin,
   type Project,
   type ProjectId,
+  type TaskFolder,
+  type WorktreeCleanupState,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -20,8 +22,8 @@ import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import {
   canonicalWorkspacePath,
   taskFolderWorkspaceRoots,
-  withWorkspaceCleanupReservation,
   withWorkspaceLease,
+  withFreshCleanupReservation,
   type WorkspaceCheckpointFenceError,
 } from "./workspaceLease.ts";
 import * as TaskFolders from "./TaskFolders.ts";
@@ -61,6 +63,7 @@ interface WorktreeThread {
   readonly projectId: ProjectId;
   readonly worktreePath: string | null;
   readonly branch: string | null;
+  readonly worktreeCleanupState?: WorktreeCleanupState;
   readonly linkOrigin?: OrchestrationV2LinkOrigin | undefined;
 }
 
@@ -199,21 +202,39 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
   return Effect.fn("restoreMissingWorktree")(function* (
     thread: WorktreeThread,
     reserveMutation = false,
+    readLive?: Effect.Effect<WorktreeThread | null, WorktreeRecreateError>,
   ) {
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return;
     // A task folder can miss one repository's worktree while the thread's own folder is there.
-    const taskFolder =
+    const readFolder =
       branch === null
-        ? null
-        : yield* taskFolders
+        ? Effect.succeed(null)
+        : taskFolders
             .find(worktreePath)
             .pipe(
               Effect.mapError(
                 (cause) => new WorktreeRecreateError({ worktreePath, branch, cause }),
               ),
             );
-    const recreate = Effect.gen(function* () {
+    const recreate = Effect.fn("restoreMissingWorktree.recreateGuarded")(function* (
+      taskFolder: TaskFolder | null,
+    ) {
+      if (readLive !== undefined) {
+        const live = yield* readLive;
+        if (
+          live === null ||
+          live.worktreeCleanupState !== undefined ||
+          live.worktreePath !== worktreePath ||
+          live.branch !== branch
+        ) {
+          return yield* new WorktreeRecreateError({
+            worktreePath,
+            branch: branch ?? "",
+            cause: "Thread workspace changed or is fenced for cleanup.",
+          });
+        }
+      }
       if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
       if (taskFolder !== null) {
         return yield* taskFolders
@@ -273,19 +294,18 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
       );
       return { project, worktreePath };
     });
-    if (!reserveMutation) return yield* recreate;
-    const roots =
-      taskFolder === null
-        ? [worktreePath]
-        : [worktreePath, ...taskFolderWorkspaceRoots(taskFolder)];
-    return yield* withWorkspaceCleanupReservation(
+    if (!reserveMutation) return yield* recreate(yield* readFolder);
+    const key = yield* canonicalWorkspacePath(fileSystem, path, path.resolve(worktreePath));
+    return yield* withFreshCleanupReservation(
       fileSystem,
       path,
-      roots,
-      withWorkspaceLease(
-        yield* canonicalWorkspacePath(fileSystem, path, path.resolve(worktreePath)),
-        recreate,
+      readFolder.pipe(
+        Effect.map((folder) => ({
+          folder,
+          roots: folder === null ? [worktreePath] : taskFolderWorkspaceRoots(folder),
+        })),
       ),
+      ({ folder }) => withWorkspaceLease(key, recreate(folder)),
     );
   });
 });
@@ -295,6 +315,7 @@ export class ThreadWorktreeRestore extends Context.Service<
   {
     readonly restore: (
       thread: WorktreeThread,
+      readLive?: Effect.Effect<WorktreeThread | null, WorktreeRecreateError>,
     ) => Effect.Effect<
       void,
       WorktreeRecreateError | WorktreeRecreateNoBaseError | WorkspaceCheckpointFenceError
@@ -312,8 +333,11 @@ export const layerThreadWorktreeRestore = Layer.effect(
     // Sends restore before dispatch, so turn start finds the checkout present and runs setup from here.
     const recreated = new Map<ThreadId, RecreatedWorktree>();
     return {
-      restore: Effect.fn("ThreadWorktreeRestore.restore")(function* (thread: WorktreeThread) {
-        const result = yield* restore(thread, true);
+      restore: Effect.fn("ThreadWorktreeRestore.restore")(function* (
+        thread: WorktreeThread,
+        readLive?: Effect.Effect<WorktreeThread | null, WorktreeRecreateError>,
+      ) {
+        const result = yield* restore(thread, true, readLive);
         if (result !== undefined) recreated.set(thread.id, result);
       }),
       takeRecreated: Effect.fn("ThreadWorktreeRestore.takeRecreated")((threadId: ThreadId) =>

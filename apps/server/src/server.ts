@@ -279,6 +279,7 @@ const layerVerificationOracle = VerificationOracleService.layer.pipe(
       ThreadCommandExecutor.layer,
       ProjectionStoreV2.layer,
       ProjectStore.layer,
+      TaskFolderStore.layer,
     ),
   ),
 );
@@ -606,6 +607,7 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(TaskFolderStore.layer),
   ),
 ).pipe(
   Layer.provide(ProjectionStoreV2.layer),

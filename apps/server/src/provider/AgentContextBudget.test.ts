@@ -548,6 +548,13 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       ]) {
         expect(listed.has(name), name).toBe(scope.thread?.subagent !== true);
       }
+      for (const name of ["hobotnica_worktree_cleanup", "hobotnica_worktree_add_repo"]) {
+        expect(listed.has(name), name).toBe(
+          scope.thread !== undefined &&
+            !scope.thread.subagent &&
+            scope.capabilities.has("worktree"),
+        );
+      }
       expect(listed.has("hobotnica_worktree_handoff")).toBe(
         scope.thread !== undefined && !scope.thread.subagent,
       );
@@ -577,6 +584,18 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         }
       }
       expect(searched, scope.requestNamespace).toEqual(listed);
+    }
+    for (const name of ["hobotnica_worktree_cleanup", "hobotnica_worktree_add_repo"]) {
+      const found = yield* exposure
+        .search(name)
+        .pipe(Effect.provideService(McpInvocationContext, budgetScopes.deferredFirstList));
+      expect(found[0]?.name).toBe(name);
+      for (const scope of [budgetScopes.subagent, outside]) {
+        const denied = yield* request(scope, false, "tools/call", { name, arguments: {} });
+        expect(yield* Effect.promise(() => HttpServerResponse.toWeb(denied).json())).toMatchObject({
+          error: { message: `Tool '${name}' not found` },
+        });
+      }
     }
     for (const scope of [tracked, trackerless]) {
       const response = yield* request(scope, false, "tools/call", {

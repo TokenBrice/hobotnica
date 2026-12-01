@@ -13,6 +13,7 @@ import {
   ProviderInstanceId,
 } from "@hobotnica/contracts";
 import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
+import { projectFolderId } from "@hobotnica/shared/git";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -391,8 +392,12 @@ it.layer(layerTest)("ProjectService", (it) => {
         );
       }
       const tracked = [folder(path.join(work, "api")), folder(path.join(work, "app/packages/web"))];
+      const advertised = tracked.map((entry) => ({
+        ...entry,
+        folderId: projectFolderId(projectId, entry.path),
+      }));
       const created = yield* create("valid", [folder(`${work}/api/`), tracked[1]!]);
-      assert.deepEqual(created.trackedFolders, tracked);
+      assert.deepEqual(created.trackedFolders, advertised);
 
       for (const [key, trackedFolders] of invalid) {
         assert.equal(
@@ -405,26 +410,26 @@ it.layer(layerTest)("ProjectService", (it) => {
         (yield* update("move-onto", { workspaceRoot: `${work}/api` }).pipe(Effect.flip))._tag,
         "ProjectInvalidError",
       );
-      assert.deepEqual((yield* update("rename", { title: "Renamed" })).trackedFolders, tracked);
+      assert.deepEqual((yield* update("rename", { title: "Renamed" })).trackedFolders, advertised);
       assert.deepEqual(
         Option.getOrThrow(yield* service.getById(projectId)).trackedFolders,
-        tracked,
+        advertised,
       );
       // One folder out or in applies to the list the project has, not to one a client read.
       assert.deepEqual(
         (yield* update("untrack", { untrackFolders: [`${work}/api/`] })).trackedFolders,
-        tracked.slice(1),
+        advertised.slice(1),
       );
       assert.deepEqual(
         (yield* update("track", { trackFolders: tracked })).trackedFolders,
-        tracked.toReversed(),
+        advertised.toReversed(),
       );
       yield* update("reorder", { trackedFolders: tracked });
       // A folder already tracked may go missing; only one being added has to be there.
       yield* fileSystem.remove(`${work}/api`, { recursive: true });
       assert.deepEqual(
         (yield* update("gone", { trackedFolders: tracked })).trackedFolders,
-        tracked,
+        advertised,
       );
       assert.deepEqual((yield* update("clear", { trackedFolders: [] })).trackedFolders, []);
 
@@ -1218,7 +1223,7 @@ it.effect("keeps a folder added while a scan of the project folder waited to com
     yield* Deferred.await(synced);
     assert.deepEqual(Option.getOrThrow(yield* service.getById(projectId)).trackedFolders, [
       { path: path.join(root, "api"), name: "api", discovered: true },
-      added,
+      { ...added, folderId: projectFolderId(projectId, added.path) },
     ]);
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
@@ -1402,7 +1407,9 @@ it.effect("refuses stock ~/.t3 home paths on create, update, bootstrap, and trac
 
       const unchanged = Option.getOrThrow(yield* service.getById(projectId));
       assert.equal(unchanged.workspaceRoot, validRoot);
-      assert.deepEqual(unchanged.trackedFolders, [{ path: validTracked, name: "Lib" }]);
+      assert.deepEqual(unchanged.trackedFolders, [
+        { path: validTracked, name: "Lib", folderId: projectFolderId(projectId, validTracked) },
+      ]);
     }).pipe(
       Effect.provide(layerRealWorkspacePaths),
       Effect.provideService(HostProcess.HomeDirectory, fakeHome),

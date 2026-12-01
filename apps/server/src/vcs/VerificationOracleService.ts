@@ -50,7 +50,12 @@ import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { ThreadCommandExecutor } from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { sanitizeWorktreeScriptEnv } from "../project/WorktreeSetupRunner.ts";
 import { unavailable } from "../mcp/threadAccess.ts";
-import { withVerificationReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { TaskFolderStore } from "../workspace/TaskFolderStore.ts";
+import {
+  taskFolderWorkspaceRoots,
+  withFreshVerificationReservation,
+  withWorkspaceLease,
+} from "../workspace/workspaceLease.ts";
 import * as VerificationGit from "./verificationGit.ts";
 import { VcsDriver } from "./VcsDriver.ts";
 
@@ -82,6 +87,7 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettingsService;
   const projects = yield* ProjectStoreV2;
   const projection = yield* ProjectionStoreV2;
+  const folders = Option.getOrUndefined(yield* Effect.serviceOption(TaskFolderStore));
   const events = yield* EventSinkV2;
   const threadCommands = yield* ThreadCommandExecutor;
   const processRunner = yield* ProcessRunner;
@@ -697,7 +703,7 @@ const make = Effect.gen(function* () {
     return { ...(yield* evaluate(thread, approvals, cwd, eligibility, proposedGates)), ...log };
   });
 
-  const run = Effect.fn("VerificationOracleService.run")(function* <R>(
+  const runLocked = Effect.fn("VerificationOracleService.runLocked")(function* <R>(
     threadId: OrchestrationV2ThreadShell["id"],
     gate: string,
     check: Effect.Effect<OrchestrationV2ThreadShell, OrchestratorMcpFailure, R>,
@@ -1009,6 +1015,31 @@ const make = Effect.gen(function* () {
     return thread;
   });
 
+  const run = Effect.fn("VerificationOracleService.run")(function* <R>(
+    threadId: ThreadId,
+    gate: string,
+    check: Effect.Effect<OrchestrationV2ThreadShell, OrchestratorMcpFailure, R>,
+    trigger: "agent" | "operator" | "pre_pr" = "agent",
+    operator = trigger === "operator",
+  ) {
+    const read = Effect.gen(function* () {
+      const thread = yield* readThread(threadId);
+      if (thread.worktreeCleanupState !== undefined)
+        return yield* invalidRequest("The worktree is fenced for cleanup.");
+      const cwd = yield* workspace(thread).pipe(Effect.mapError(unavailable));
+      const folder =
+        folders === undefined || thread.worktreePath === null
+          ? null
+          : yield* folders.findContaining(thread.worktreePath).pipe(Effect.mapError(unavailable));
+      return { cwd, roots: folder === null ? [cwd] : [cwd, ...taskFolderWorkspaceRoots(folder)] };
+    });
+    return yield* withFreshVerificationReservation(fs, path, read, ({ cwd }) =>
+      operator
+        ? withWorkspaceLease(cwd, runLocked(threadId, gate, check, trigger, operator))
+        : runLocked(threadId, gate, check, trigger, operator),
+    );
+  });
+
   const busyCheckout = Effect.fn("VerificationOracleService.busyCheckout")(function* (cwd: string) {
     const { threads, archivedThreads } = yield* projection
       .getShellSnapshot()
@@ -1045,12 +1076,7 @@ const make = Effect.gen(function* () {
       }
       return live;
     });
-    return yield* withVerificationReservation(
-      fs,
-      path,
-      cwd,
-      withWorkspaceLease(cwd, run(threadId, gate, check, trigger, true)),
-    );
+    return yield* run(threadId, gate, check, trigger, true);
   });
 
   const status = Effect.fn("VerificationOracleService.status")(function* (id: ThreadId) {

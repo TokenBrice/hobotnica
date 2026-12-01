@@ -28,6 +28,7 @@ import {
   ThreadId,
   TurnItemId,
   type ThreadPullRequestLink,
+  type WorktreeCleanupState,
   isLiveSubagentShell,
   isListedThreadLineage,
 } from "@hobotnica/contracts";
@@ -13154,3 +13155,43 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }),
   );
 });
+
+it.effect("preserves a completed worktree cleanup across stale full-thread metadata", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* addRolledBackRecoveryCandidate("cleanup-fence");
+    const snapshot = yield* store.getThreadProjection(threadId);
+    const { thread } = snapshot;
+    const pending: WorktreeCleanupState = {
+      status: "pending",
+      root: "/managed/child",
+      deleteBranch: false,
+      checkouts: [],
+      branches: [],
+    };
+    const completed: WorktreeCleanupState = { ...pending, status: "completed", reconciled: true };
+    const complete = {
+      id: EventId.make("event:cleanup-fence:complete"),
+      threadId,
+      occurredAt: thread.updatedAt,
+      type: "thread.worktree-cleanup.updated",
+      payload: { worktreeCleanupState: completed },
+    } as const;
+    const stale = {
+      id: EventId.make("event:cleanup-fence:stale"),
+      threadId,
+      occurredAt: thread.updatedAt,
+      type: "thread.metadata-updated",
+      payload: { ...thread, title: "Updated title", worktreeCleanupState: pending },
+    } as const;
+    const reduced = ProjectionStore.applyToProjection(
+      ProjectionStore.applyToProjection(snapshot, complete),
+      stale,
+    );
+    assert.deepEqual(reduced.thread.worktreeCleanupState, completed);
+    yield* store.apply(complete);
+    yield* store.apply(stale);
+    assert.deepEqual((yield* store.getThread(threadId)).worktreeCleanupState, completed);
+    assert.deepEqual((yield* store.getThreadShell(threadId))?.worktreeCleanupState, completed);
+  }).pipe(Effect.provide(layerTest)),
+);

@@ -45,7 +45,7 @@ import { TaskFolderStore } from "../workspace/TaskFolderStore.ts";
 import {
   canonicalWorkspacePath,
   taskFolderWorkspaceRoots,
-  withTurnStartReservation,
+  withFreshTurnStartReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -56,6 +56,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
+  WorktreeRecreateError,
 } from "../workspace/restoreMissingWorktree.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
@@ -923,7 +924,23 @@ export const layer: Layer.Layer<
           return;
         }
       }
-      const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
+      const recreateResult = yield* Effect.result(
+        restoreMissingWorktree(
+          projection.thread,
+          false,
+          projectionStore.getThreadRecords(projection.thread.id, []).pipe(
+            Effect.map(({ thread }) => thread),
+            Effect.mapError(
+              (cause) =>
+                new WorktreeRecreateError({
+                  worktreePath: projection.thread.worktreePath ?? "",
+                  branch: projection.thread.branch ?? "",
+                  cause,
+                }),
+            ),
+          ),
+        ),
+      );
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
         yield* settleStartFailure({
@@ -2882,27 +2899,30 @@ export const layer: Layer.Layer<
         return yield* Effect.gen(function* () {
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
-          const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
-          const project =
-            thread.worktreePath !== null && taskFolders === undefined
-              ? undefined
-              : Option.getOrUndefined(
-                  yield* projects.getById(thread.projectId, { includeDeleted: true }),
-                );
-          const cwd = thread.worktreePath ?? project?.workspaceRoot;
-          const taskFolder =
-            cwd === undefined || thread.worktreePath === null || taskFolders === undefined
-              ? null
-              : yield* taskFolders.findContaining(cwd);
-          const roots =
-            cwd === undefined
-              ? []
-              : [
-                  path.resolve(cwd),
-                  ...(taskFolder === null
-                    ? (project?.trackedFolders?.map(({ path }) => path) ?? [])
-                    : taskFolderWorkspaceRoots(taskFolder)),
-                ];
+          const readWorkspace = Effect.gen(function* () {
+            const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
+            const project =
+              thread.worktreePath !== null && taskFolders === undefined
+                ? undefined
+                : Option.getOrUndefined(
+                    yield* projects.getById(thread.projectId, { includeDeleted: true }),
+                  );
+            const cwd = thread.worktreePath ?? project?.workspaceRoot;
+            const taskFolder =
+              cwd === undefined || thread.worktreePath === null || taskFolders === undefined
+                ? null
+                : yield* taskFolders.findContaining(cwd);
+            const roots =
+              cwd === undefined
+                ? []
+                : [
+                    path.resolve(cwd),
+                    ...(taskFolder === null
+                      ? (project?.trackedFolders?.map(({ path }) => path) ?? [])
+                      : taskFolderWorkspaceRoots(taskFolder)),
+                  ];
+            return { thread, cwd, roots };
+          });
           // Settling a turn a restart cut off changes what a start reads, so it starts once more.
           const startSettled = start(input, captureStartingRun).pipe(
             Effect.filterOrElse(
@@ -2911,23 +2931,17 @@ export const layer: Layer.Layer<
             ),
             Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
           );
-          const providerTurn = yield* cwd === undefined
-            ? startSettled
-            : withTurnStartReservation(
-                fileSystem,
-                path,
-                roots,
-                thread.worktreePath === null
-                  ? startSettled
-                  : withWorkspaceLease(
-                      yield* canonicalWorkspacePath(
-                        fileSystem,
-                        path,
-                        path.resolve(thread.worktreePath),
-                      ),
-                      startSettled,
-                    ),
-              );
+          const providerTurn = yield* withFreshTurnStartReservation(
+            fileSystem,
+            path,
+            readWorkspace,
+            ({ thread }) =>
+              thread.worktreePath === null
+                ? startSettled
+                : canonicalWorkspacePath(fileSystem, path, path.resolve(thread.worktreePath)).pipe(
+                    Effect.flatMap((cwd) => withWorkspaceLease(cwd, startSettled)),
+                  ),
+          );
           if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
             yield* providerTurn.worktreeSetup;
           } else if (providerTurn !== undefined) {

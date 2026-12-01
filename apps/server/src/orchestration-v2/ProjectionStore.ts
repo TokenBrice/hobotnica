@@ -1090,6 +1090,11 @@ function upsertProviderTurn(
   });
 }
 
+const recordedWorktreeCleanup = (thread: OrchestrationV2AppThread) =>
+  thread.worktreeCleanupState === undefined
+    ? {}
+    : { worktreeCleanupState: thread.worktreeCleanupState };
+
 const recordedCheckpointOperation = (thread: OrchestrationV2AppThread) =>
   thread.checkpointOperation === undefined
     ? {}
@@ -1182,6 +1187,7 @@ export function applyToProjection(
     case "wave.stopping":
     case "wave.settled":
       return projection;
+    case "thread.worktree-cleanup.updated":
     case "thread.checkpoint-operation.updated":
       return {
         ...projection,
@@ -1226,7 +1232,11 @@ export function applyToProjection(
     case "thread.guest-share-updated":
       return {
         ...base,
-        thread: { ...event.payload, ...recordedCheckpointOperation(projection.thread) },
+        thread: {
+          ...event.payload,
+          ...recordedCheckpointOperation(projection.thread),
+          ...recordedWorktreeCleanup(projection.thread),
+        },
       };
     // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
@@ -1235,14 +1245,22 @@ export function applyToProjection(
     case "thread.issue-synced":
       return {
         ...base,
-        thread: { ...event.payload, ...recordedCheckpointOperation(projection.thread) },
+        thread: {
+          ...event.payload,
+          ...recordedCheckpointOperation(projection.thread),
+          ...recordedWorktreeCleanup(projection.thread),
+        },
         updatedAt: event.payload.updatedAt,
       };
     case "thread.visited":
     case "thread.marked-unread":
       return {
         ...projection,
-        thread: { ...event.payload, ...recordedCheckpointOperation(projection.thread) },
+        thread: {
+          ...event.payload,
+          ...recordedCheckpointOperation(projection.thread),
+          ...recordedWorktreeCleanup(projection.thread),
+        },
       };
     case "thread.visit-recorded":
       return {
@@ -1541,6 +1559,10 @@ const encodeThreadPayload = Schema.encodeEffect(
 const encodeThreadUpdatedAt = Schema.encodeEffect(
   OrchestrationV2AppThreadJsonSchema.fields.updatedAt,
 );
+const encodeWorktreeCleanupState = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema.fields.worktreeCleanupState.schema),
+);
+
 const encodeCheckpointOperation = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema.fields.checkpointOperation),
 );
@@ -2364,6 +2386,7 @@ export function threadShellFromProjection(
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
     limitRecovery: projection.thread.limitRecovery ?? null,
     ...recordedCheckpointOperation(projection.thread),
+    ...recordedWorktreeCleanup(projection.thread),
     deletedAt: projection.thread.deletedAt,
   };
 }
@@ -2681,6 +2704,7 @@ function shellFromState(input: {
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
     ...recordedCheckpointOperation(input.state.thread),
+    ...recordedWorktreeCleanup(input.state.thread),
     deletedAt: input.state.thread.deletedAt,
   };
 }
@@ -2889,6 +2913,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           }
           yield* wakeGroups.apply(event);
           switch (event.type) {
+            case "thread.worktree-cleanup.updated": {
+              const state = yield* encodeWorktreeCleanupState(event.payload.worktreeCleanupState);
+              yield* sql`
+                UPDATE orchestration_v2_projection_threads
+                SET payload_json = json_set(payload_json, '$.worktreeCleanupState',
+                  json(${state}))
+                WHERE thread_id = ${event.threadId}
+              `;
+              break;
+            }
             case "thread.checkpoint-operation.updated": {
               const operation = yield* encodeCheckpointOperation(event.payload.checkpointOperation);
               yield* sql`
@@ -3008,12 +3042,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = CASE
+                payload_json = json_patch(CASE
                   WHEN json_type(orchestration_v2_projection_threads.payload_json, '$.checkpointOperation') IS NULL
-                  THEN excluded.payload_json
-                  ELSE json_set(excluded.payload_json, '$.checkpointOperation',
+                  THEN json_remove(excluded.payload_json, '$.worktreeCleanupState')
+                  ELSE json_set(json_remove(excluded.payload_json, '$.worktreeCleanupState'), '$.checkpointOperation',
                     orchestration_v2_projection_threads.payload_json -> '$.checkpointOperation')
-                END
+                END, CASE
+                  WHEN json_type(orchestration_v2_projection_threads.payload_json, '$.worktreeCleanupState') IS NULL
+                  THEN '{}'
+                  ELSE json_object('worktreeCleanupState',
+                    orchestration_v2_projection_threads.payload_json -> '$.worktreeCleanupState')
+                END)
             `;
               if (wasSubagent !== subagent) {
                 yield* reconcileSubagentSearch(sql, event.payload.id, subagent);
@@ -3838,6 +3877,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             event.type !== "thread.issue-synced" &&
             event.type !== "thread.pull-request-link-updated" &&
             event.type !== "thread.checkpoint-operation.updated" &&
+            event.type !== "thread.worktree-cleanup.updated" &&
             event.type !== "run.checkpoint.updated" &&
             event.type !== "run.workspace-artifact.updated" &&
             event.type !== "thread.runtime-mode-updated" &&

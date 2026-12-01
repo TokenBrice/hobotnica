@@ -367,6 +367,62 @@ effectIt.effect("restores a missing worktree before a send only under the worksp
   }).pipe(Effect.provide(layerRestoreLeaseTest)),
 );
 
+effectIt.effect("a send holding a stale thread read cannot recreate a cleaned checkout", () =>
+  Effect.gen(function* () {
+    const thread = {
+      id: ThreadId.make("stale-send"),
+      projectId: ProjectId.make("project"),
+      worktreePath: `${managedWorktreesDir}/project/feature-restore`,
+      branch: "feature/restore",
+    };
+    const allowRestore = yield* Deferred.make<void>();
+    const initialRead = yield* Deferred.make<void>();
+    const { restore } = yield* ThreadWorktreeRestore;
+    const state = {
+      current: thread as typeof thread & {
+        worktreeCleanupState?: {
+          status: "completed";
+          root: string;
+          deleteBranch: boolean;
+          checkouts: [];
+          branches: [];
+        };
+      },
+    };
+    const before = restoreLeaseCreateWorktree.mock.calls.length;
+    const sending = yield* Deferred.succeed(initialRead, undefined).pipe(
+      Effect.andThen(Deferred.await(allowRestore)),
+      Effect.andThen(
+        restore(
+          thread,
+          Effect.sync(() => state.current),
+        ),
+      ),
+      Effect.result,
+      Effect.forkChild,
+    );
+    yield* Deferred.await(initialRead);
+    yield* withWorkspaceLease(
+      thread.worktreePath,
+      Effect.sync(() => {
+        state.current = {
+          ...thread,
+          worktreeCleanupState: {
+            status: "completed",
+            root: thread.worktreePath,
+            deleteBranch: false,
+            checkouts: [],
+            branches: [],
+          },
+        };
+      }),
+    );
+    yield* Deferred.succeed(allowRestore, undefined);
+    expect((yield* Fiber.join(sending))._tag).toBe("Failure");
+    expect(restoreLeaseCreateWorktree.mock.calls.length).toBe(before);
+  }).pipe(Effect.provide(layerRestoreLeaseTest)),
+);
+
 effectIt.effect("restores into a leftover worktree folder that cannot itself be removed", () => {
   const worktreePath = `${managedWorktreesDir}/project/feature-restore`;
   // Windows refuses to remove a folder that is still some process's cwd.

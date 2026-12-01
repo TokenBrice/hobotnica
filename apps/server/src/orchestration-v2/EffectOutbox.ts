@@ -279,6 +279,7 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
     runId: RunId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly hasUnsettledWork: (threadId: ThreadId) => Effect.Effect<boolean, EffectOutboxError>;
   readonly hasUnsettledSteer: (threadId: ThreadId) => Effect.Effect<boolean, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
     readonly threadId: ThreadId;
@@ -737,6 +738,17 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           Effect.map((rows) => rows.length > 0),
           Effect.mapError(
             (cause) => new EffectOutboxError({ operation: "find-unclaimed-provider-start", cause }),
+          ),
+        ),
+      hasUnsettledWork: (threadId) =>
+        sql`
+          SELECT 1 FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
+          LIMIT 1
+        `.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(
+            (cause) => new EffectOutboxError({ operation: "has-unsettled-work", cause }),
           ),
         ),
       hasUnsettledSteer: (threadId) =>

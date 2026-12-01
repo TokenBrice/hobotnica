@@ -57,6 +57,7 @@ export const PROJECT_TRACKED_FOLDERS_MAX = 128;
 export const ProjectTrackedFolder = Schema.Struct({
   path: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  folderId: Schema.optionalKey(TrimmedNonEmptyString),
   /**
    * The server found this repository inside the project folder and keeps the entry in step with
    * the disk. Absent on a folder someone added.
@@ -67,7 +68,7 @@ export type ProjectTrackedFolder = typeof ProjectTrackedFolder.Type;
 
 /** The folders a caller adds to a project. Which repositories sit inside it is the server's to say. */
 export const ProjectAddedFolders = Schema.Array(
-  ProjectTrackedFolder.mapFields(Struct.omit(["discovered"])),
+  ProjectTrackedFolder.mapFields(Struct.omit(["discovered", "folderId"])),
 ).check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX));
 
 export const ProjectTrackedFolders = Schema.Array(ProjectTrackedFolder).check(

@@ -1,7 +1,11 @@
 import {
   CommandId,
   type GitCommandError,
-  type TaskFolderError,
+  TaskFolderError,
+  type ThreadId,
+  type WorkspaceAddTaskFolderRepositoryInput,
+  type WorktreeMcpCleanupInput,
+  WorktreeMcpCleanupResult,
   type TaskFolder,
   MessageId,
   type ProjectId,
@@ -17,6 +21,7 @@ import {
 import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
 import { resolveProjectScripts } from "@hobotnica/shared/projectScripts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
+import * as KeyedLock from "@hobotnica/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -25,6 +30,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -39,13 +46,30 @@ import {
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
-import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
+import {
+  hasVerificationAuthority,
+  type McpInvocationScope,
+  type McpThreadInvocationScope,
+} from "./McpInvocationContext.ts";
 
 const BLOCKING_SETUP_TIMEOUT = "10 minutes";
+
+const cleanupKey = (...parts: ReadonlyArray<string>) =>
+  parts.map((part) => `${part.length}:${part}`).join("");
 
 export class WorktreeMcpService extends Context.Service<
   WorktreeMcpService,
   {
+    readonly cleanup: (
+      scope: McpInvocationScope,
+      input: WorktreeMcpCleanupInput,
+    ) => Effect.Effect<WorktreeMcpCleanupResult, WorktreeMcpFailure>;
+    readonly addRepository: (
+      scope: McpInvocationScope,
+      input: Omit<WorkspaceAddTaskFolderRepositoryInput, "threadId"> & {
+        readonly threadId?: ThreadId;
+      },
+    ) => Effect.Effect<TaskFolder, WorktreeMcpFailure>;
     readonly handoff: (
       scope: McpInvocationScope,
       input: WorktreeMcpHandoffInput,
@@ -80,6 +104,8 @@ const asOperationFailed = (prefix: string) =>
   );
 
 const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cleanupRequests = yield* KeyedLock.make<string>();
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -740,6 +766,8 @@ const make = Effect.gen(function* () {
             : yield* taskFolders
                 .find(projection.thread.worktreePath)
                 .pipe(asOperationFailed("Unable to read task folder")),
+        trackedFolders:
+          project.trackedFolders?.filter((folder) => folder.folderId !== undefined) ?? [],
         scripts: resolveProjectScripts(saved, project),
         verifyGates: {
           approved: (saved.projectSettingsOverrides[project.id]?.verifyGates ?? []).map(
@@ -776,7 +804,202 @@ const make = Effect.gen(function* () {
     return yield* gitWorkflow.listRefs({ ...refs, cwd });
   });
 
-  return WorktreeMcpService.of({ handoff, status, listRefs });
+  const requireWrite = Effect.fn("WorktreeMcpService.requireWrite")(function* (
+    scope: McpInvocationScope,
+  ) {
+    yield* requireCapability(scope);
+    const callerScope = yield* requireThreadScope(scope);
+    const caller = yield* threadManagement
+      .getThreadShell(callerScope.thread.threadId)
+      .pipe(asOperationFailed("Unable to read caller"));
+    if (
+      callerScope.thread.subagent === true ||
+      (maxRuntimeMode !== undefined && maxRuntimeMode !== "full-access") ||
+      !(yield* hasVerificationAuthority(scope, caller, threadManagement.getThreadShell).pipe(
+        asOperationFailed("Unable to verify caller"),
+      ))
+    ) {
+      return yield* failure(
+        "capability_denied",
+        "This action requires a local Full access / Default thread.",
+      );
+    }
+    return callerScope.thread.threadId;
+  });
+  const taskError = (operation: "remove" | "add-repository") => (error: { message: string }) =>
+    new TaskFolderError({
+      operation,
+      detail: "cause" in error && typeof error.cause === "string" ? error.cause : error.message,
+    });
+
+  const runCleanup = Effect.fnUntraced(function* (
+    scope: McpInvocationScope,
+    callerId: ThreadId,
+    input: WorktreeMcpCleanupInput,
+  ): Effect.fn.Return<WorktreeMcpCleanupResult, WorktreeMcpFailure> {
+    const { thread } = yield* threadManagement
+      .getThreadRecords(input.threadId, [])
+      .pipe(asOperationFailed("Unable to read child"));
+    if (
+      thread.lineage.parentThreadId !== callerId ||
+      thread.lineage.relationshipToParent !== "subagent" ||
+      thread.forkedFrom?.type !== "node" ||
+      thread.worktreePath === null ||
+      thread.branch === null ||
+      thread.deletedAt !== null
+    ) {
+      return yield* failure("invalid_request", "Choose an app-owned child with a worktree.");
+    }
+    const { id, worktreePath, branch } = thread;
+    const completionCommandId =
+      input.clientRequestId === undefined
+        ? undefined
+        : CommandId.make(
+            `worktree-cleanup:completed:${cleanupKey(callerId, id, input.clientRequestId)}`,
+          );
+    const previous = thread.worktreeCleanupState;
+    if (previous?.status === "pending" && previous.deleteBranch !== (input.deleteBranch ?? false))
+      return yield* failure(
+        "invalid_request",
+        "Pending cleanup uses a different deleteBranch setting.",
+      );
+    // The thread can commit completion before the MCP request stores its reply.
+    if (
+      previous?.status === "completed" &&
+      completionCommandId !== undefined &&
+      (yield* threadManagement.hasAcceptedReceipt(completionCommandId))
+    )
+      return { checkouts: previous.checkouts, branches: previous.branches };
+    const requestId = yield* random.uuidV4().pipe(Effect.orDie);
+    let revision = 0;
+    return yield* taskFolders
+      .cleanupMerged({
+        threadId: id,
+        worktreePath,
+        branch,
+        projectId: thread.projectId,
+        deleteBranch: input.deleteBranch ?? false,
+        ...(thread.worktreeCleanupState === undefined
+          ? {}
+          : { previous: thread.worktreeCleanupState }),
+        authorize: Effect.gen(function* () {
+          yield* requireWrite(scope);
+          if (yield* setupScriptRunner.isActive?.(id) ?? Effect.succeed(false))
+            return yield* failure("operation_failed", "A project script is still active.");
+        }).pipe(Effect.mapError(taskError("remove"))),
+        record: (state) =>
+          threadManagement
+            .dispatch({
+              type: "thread.worktree-cleanup.record",
+              commandId:
+                state.status === "completed" && completionCommandId !== undefined
+                  ? completionCommandId
+                  : CommandId.make(`worktree-cleanup:${requestId}:${revision++}`),
+              threadId: id,
+              parentThreadId: callerId,
+              expectedWorktreePath: worktreePath,
+              expectedBranch: branch,
+              state,
+            })
+            .pipe(Effect.asVoid, Effect.mapError(taskError("remove"))),
+      })
+      .pipe(asOperationFailed("Unable to clean up worktree"));
+  });
+
+  const cleanupResultJson = Schema.fromJsonString(WorktreeMcpCleanupResult);
+  const cleanup: WorktreeMcpService["Service"]["cleanup"] = Effect.fn("WorktreeMcpService.cleanup")(
+    function* (scope, input) {
+      const callerId = yield* requireWrite(scope);
+      const { clientRequestId, threadId } = input;
+      if (clientRequestId === undefined) return yield* runCleanup(scope, callerId, input);
+      const deleteBranch = input.deleteBranch === true ? 1 : 0;
+      const receiptKey = sql`caller_thread_id = ${callerId} AND client_request_id = ${clientRequestId}`;
+      const receiptError = asOperationFailed("Unable to save or read cleanup request");
+      return yield* cleanupRequests.withLock(
+        cleanupKey(callerId, clientRequestId),
+        Effect.gen(function* () {
+          yield* sql`
+            INSERT INTO worktree_cleanup_requests (
+              caller_thread_id, client_request_id, target_thread_id, delete_branch
+            ) VALUES (${callerId}, ${clientRequestId}, ${threadId}, ${deleteBranch})
+            ON CONFLICT (caller_thread_id, client_request_id) DO NOTHING
+          `.pipe(receiptError);
+          const [receipt] = yield* sql<{
+            target_thread_id: string;
+            delete_branch: number;
+            result_json: string | null;
+          }>`SELECT target_thread_id, delete_branch, result_json
+             FROM worktree_cleanup_requests WHERE ${receiptKey}`.pipe(receiptError);
+          if (receipt === undefined)
+            return yield* failure("operation_failed", "The cleanup request record is missing.");
+          if (receipt.target_thread_id !== threadId || receipt.delete_branch !== deleteBranch)
+            return yield* failure(
+              "invalid_request",
+              "This clientRequestId already binds a different cleanup request.",
+            );
+          if (receipt.result_json !== null)
+            return yield* Schema.decodeEffect(cleanupResultJson)(receipt.result_json).pipe(
+              receiptError,
+            );
+          const result = yield* runCleanup(scope, callerId, input);
+          if (result.reconciliationPending === true) return result;
+          const encoded = yield* Schema.encodeEffect(cleanupResultJson)(result).pipe(receiptError);
+          const hasMutation =
+            result.checkouts.some((outcome) => outcome.status !== "kept") ||
+            result.branches.some((outcome) => outcome.status !== "kept");
+          // Refuse to acknowledge a pre-mutation `kept` result until its replay receipt is durable.
+          return yield* sql`UPDATE worktree_cleanup_requests SET result_json = ${encoded} WHERE ${receiptKey}`.pipe(
+            Effect.as(result),
+            Effect.catch((error) =>
+              hasMutation
+                ? Effect.succeed({
+                    ...result,
+                    reconciliationPending: true as const,
+                    reconciliationReason: error.message,
+                  })
+                : Effect.fail(
+                    failure("operation_failed", `Unable to save cleanup receipt: ${error.message}`),
+                  ),
+            ),
+          );
+        }),
+      );
+    },
+  );
+
+  const addRepository: WorktreeMcpService["Service"]["addRepository"] = Effect.fn(
+    "WorktreeMcpService.addRepository",
+  )(function* (scope, input) {
+    const callerId = yield* requireWrite(scope);
+    const threadId = input.threadId ?? callerId;
+    const authorize = Effect.gen(function* () {
+      yield* requireWrite(scope);
+      if (threadId === callerId) return;
+      const { thread } = yield* threadManagement
+        .getThreadRecords(threadId, [])
+        .pipe(asOperationFailed("Unable to read child"));
+      if (
+        thread.lineage.parentThreadId !== callerId ||
+        thread.lineage.relationshipToParent !== "subagent" ||
+        thread.forkedFrom?.type !== "node" ||
+        thread.linkOrigin !== undefined ||
+        thread.delegatedFrom !== undefined
+      )
+        return yield* failure(
+          "invalid_request",
+          "Choose this thread or one of its app-owned children.",
+        );
+    });
+    return yield* taskFolders
+      .addRepository({
+        ...input,
+        threadId,
+        authorize: authorize.pipe(Effect.mapError(taskError("add-repository"))),
+      })
+      .pipe(asOperationFailed("Unable to attach repository"));
+  });
+
+  return WorktreeMcpService.of({ handoff, status, listRefs, cleanup, addRepository });
 });
 
 export const layer: Layer.Layer<
@@ -792,4 +1015,5 @@ export const layer: Layer.Layer<
   | WorktreeSetupRunner.WorktreeSetupRunner
   | VcsStatusBroadcaster.VcsStatusBroadcaster
   | TaskFolders.TaskFolders
+  | SqlClient.SqlClient
 > = Layer.effect(WorktreeMcpService, make);

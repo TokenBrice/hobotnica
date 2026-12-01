@@ -96,8 +96,8 @@ export type WorkspaceTaskFolderResult = typeof WorkspaceTaskFolderResult.Type;
 
 export const WorkspaceAddTaskFolderRepositoryInput = Schema.Struct({
   threadId: ThreadId,
-  /** One of the project's tracked Git folders. */
-  repositoryPath: TrimmedNonEmptyString,
+  folderId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  startFromOrigin: Schema.optionalKey(Schema.Boolean),
 });
 export type WorkspaceAddTaskFolderRepositoryInput =
   typeof WorkspaceAddTaskFolderRepositoryInput.Type;

@@ -533,7 +533,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
           yield* taskFolders.findContaining(
             path.join(realWorktrees, "x", "feature-0123", "app", "src"),
           ),
-          taskFolder,
+          { ...taskFolder, realRoot: path.join(realWorktrees, "x", "feature-0123") },
         );
         // A single worktree beside it is no task folder.
         assert.deepEqual(

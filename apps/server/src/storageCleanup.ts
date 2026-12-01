@@ -183,6 +183,7 @@ function threadIdle(
   settings: LimitRecoverySettings,
 ): boolean {
   return (
+    thread.worktreeCleanupState === undefined &&
     thread.activeRunId === null &&
     (thread.status === "idle" ||
       thread.status === "completed" ||

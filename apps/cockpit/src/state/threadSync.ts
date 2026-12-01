@@ -153,6 +153,7 @@ const KNOWN_DOMAIN_EVENT_TYPES = {
   "run.checkpoint.updated": true,
   "run.workspace-artifact.updated": true,
   "thread.checkpoint-operation.updated": true,
+  "thread.worktree-cleanup.updated": true,
   "run.background-work-cancelled": true,
   "run.output-submitted": true,
   "run-attempt.created": true,

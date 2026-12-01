@@ -1,3 +1,4 @@
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { isNetworkPath } from "@hobotnica/shared/path";
 import { imageMimeType } from "@hobotnica/shared/image";
 import * as FileSystem from "effect/FileSystem";
@@ -7,7 +8,12 @@ import * as Mime from "effect/http/Mime";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ServerConfig from "../../../config.ts";
 import { makeIsServerInternalPath } from "../../../security/serverInternalPaths.ts";
-import { makeManagedWorktreeFileExclusion } from "../../../worktreesDirectory.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
+import {
+  isFilesystemRoot,
+  makeManagedWorktreeFileExclusion,
+  managedWorktreesDirectories,
+} from "../../../worktreesDirectory.ts";
 import { isWithinRoot } from "../../../workspace/KnownWorkspaces.ts";
 import { browserArtifactThreadDirectoryName } from "../../../assets/browserArtifactPaths.ts";
 import {
@@ -28,6 +34,7 @@ import {
   OrchestratorMcpFailure,
 } from "@hobotnica/contracts";
 import * as Clock from "effect/Clock";
+import { TaskFolderStore } from "../../../workspace/TaskFolderStore.ts";
 import * as Effect from "effect/Effect";
 import * as AssetSigner from "../../../assets/AssetSigner.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -76,6 +83,7 @@ export const stageLocalAttachment = Effect.fn("AttachmentToolkit.stageLocal")(fu
   artifactRoot: string,
   artifactParent: string,
   pendingIds: string[],
+  additionalRoots: ReadonlyArray<{ readonly named: string; readonly canonical: string }> = [],
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -110,15 +118,25 @@ export const stageLocalAttachment = Effect.fn("AttachmentToolkit.stageLocal")(fu
     )
       return yield* denied;
   } else {
-    const root = workspaceRoot === null ? null : yield* realPath(workspaceRoot);
     const excludesWorktree = yield* Effect.flatten(makeManagedWorktreeFileExclusion);
-    if (
-      root === null ||
-      !(isWithinRoot(path, named, workspaceRoot!) || isWithinRoot(path, named, root)) ||
-      !isWithinRoot(path, real, root) ||
-      excludesWorktree(real, root)
-    )
-      return yield* denied;
+    const matching = yield* Effect.filter(
+      [
+        ...(workspaceRoot === null ? [] : [{ named: workspaceRoot, canonical: null }]),
+        ...additionalRoots,
+      ],
+      ({ named: lexical, canonical }) =>
+        Effect.gen(function* () {
+          const root = yield* realPath(lexical);
+          return (
+            root !== null &&
+            (canonical === null || root === canonical) &&
+            (isWithinRoot(path, named, lexical) || isWithinRoot(path, named, root)) &&
+            isWithinRoot(path, real, root) &&
+            !excludesWorktree(real, root)
+          );
+        }),
+    );
+    if (matching.length === 0) return yield* denied;
   }
   const file = yield* openMediaFile(real, undefined, true).pipe(Effect.mapError(() => denied));
   if (file === null) return yield* denied;
@@ -281,8 +299,74 @@ export const layer = McpToolAccess.toLayer(
                 artifactParent,
                 browserArtifactThreadDirectoryName(caller.id),
               );
+              const folders = Option.getOrUndefined(yield* Effect.serviceOption(TaskFolderStore));
+              const folder =
+                folders === undefined || caller.worktreePath === null
+                  ? null
+                  : yield* folders
+                      .findContaining(caller.worktreePath)
+                      .pipe(Effect.mapError(unavailable));
+              const additionalRoots = yield* Effect.gen(function* () {
+                if (
+                  folder === null ||
+                  folder.projectId !== caller.projectId ||
+                  folder.projectPath !== caller.worktreePath
+                )
+                  return [];
+                const fs = yield* FileSystem.FileSystem;
+                const isRecordedDirectory = Effect.fnUntraced(
+                  function* (named: string, canonical: string) {
+                    const stat = yield* fs.lstat(named);
+                    return stat.type === "Directory" && (yield* fs.realPath(named)) === canonical;
+                  },
+                  Effect.orElseSucceed(() => false),
+                );
+                if (!(yield* isRecordedDirectory(folder.root, folder.realRoot))) return [];
+                const settings = yield* ServerSettings.ServerSettingsService;
+                const saved = yield* settings.getSettings.pipe(Effect.option);
+                if (Option.isNone(saved)) return [];
+                const managedRoots = yield* Effect.forEach(
+                  managedWorktreesDirectories(
+                    saved.value,
+                    config.worktreesDir,
+                    path,
+                    yield* HostProcess.HomeDirectory,
+                  ),
+                  (directory) => fs.realPath(directory).pipe(Effect.option),
+                );
+                if (
+                  !managedRoots.some(
+                    (managed) =>
+                      Option.isSome(managed) &&
+                      !isFilesystemRoot(managed.value, path) &&
+                      folder.realRoot !== managed.value &&
+                      isWithinRoot(path, folder.realRoot, managed.value),
+                  )
+                )
+                  return [];
+                const checkouts = [
+                  folder.projectPath,
+                  ...folder.repositories.map(({ worktreePath }) => worktreePath),
+                ];
+                return yield* Effect.filter(
+                  checkouts
+                    .filter((named) => isWithinRoot(path, named, folder.root))
+                    .map((named) => ({
+                      named,
+                      canonical: path.resolve(folder.realRoot, path.relative(folder.root, named)),
+                    })),
+                  ({ named, canonical }) => isRecordedDirectory(named, canonical),
+                );
+              });
               const local = yield* Effect.forEach(localPaths, (file) =>
-                stageLocalAttachment(file, workspace, artifactRoot, artifactParent, pendingIds),
+                stageLocalAttachment(
+                  file,
+                  folder === null ? workspace : null,
+                  artifactRoot,
+                  artifactParent,
+                  pendingIds,
+                  additionalRoots,
+                ),
               );
               return yield* ThreadMessageIntake.sendToThread({
                 ...send,

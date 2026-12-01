@@ -13,7 +13,24 @@ import * as SqlSchema from "effect/sql/SqlSchema";
  * The record of each task folder. Reads live here so the services that only need to know where a
  * thread works do not depend on Git; `TaskFolders` owns every change.
  */
-type StoredTaskFolder = TaskFolder & { readonly reservedBranch?: string | null };
+const CheckoutProof = Schema.Struct({
+  integrationRef: Schema.optionalKey(Schema.String),
+  createdBranch: Schema.optionalKey(Schema.Struct({ name: Schema.String, oid: Schema.String })),
+});
+export type CheckoutProof = typeof CheckoutProof.Type;
+
+const RepositoryEnvelope = Schema.Struct({
+  entries: Schema.Array(TaskFolderRepository),
+  primary: Schema.optionalKey(CheckoutProof),
+  tracked: Schema.optionalKey(Schema.Record(Schema.String, CheckoutProof)),
+});
+
+export type StoredTaskFolder = TaskFolder & {
+  readonly realRoot?: string;
+  readonly reservedBranch?: string | null;
+  readonly primary?: CheckoutProof;
+  readonly tracked?: Readonly<Record<string, CheckoutProof>>;
+};
 
 export class TaskFolderStore extends Context.Service<
   TaskFolderStore,
@@ -21,7 +38,7 @@ export class TaskFolderStore extends Context.Service<
     /** The task folder that is, or contains, `target`. */
     readonly findContaining: (
       target: string,
-    ) => Effect.Effect<StoredTaskFolder | null, TaskFolderError>;
+    ) => Effect.Effect<(StoredTaskFolder & { readonly realRoot: string }) | null, TaskFolderError>;
     readonly list: Effect.Effect<ReadonlyArray<TaskFolder>, TaskFolderError>;
     readonly put: (taskFolder: StoredTaskFolder) => Effect.Effect<void, TaskFolderError>;
     readonly remove: (root: string) => Effect.Effect<void, TaskFolderError>;
@@ -30,13 +47,16 @@ export class TaskFolderStore extends Context.Service<
 
 const TaskFolderRow = Schema.Struct({
   root: Schema.String,
+  realRoot: Schema.String,
   projectId: ProjectId,
   projectRoot: Schema.String,
   anchor: Schema.String,
   projectPath: Schema.String,
   projectIsWorktree: Schema.BooleanFromBit,
   reservedBranch: Schema.NullOr(Schema.String),
-  repositories: Schema.fromJsonString(Schema.Array(TaskFolderRepository)),
+  repositories: Schema.fromJsonString(
+    Schema.Union([RepositoryEnvelope, Schema.Array(TaskFolderRepository)]),
+  ),
 });
 
 const make = Effect.gen(function* () {
@@ -67,6 +87,7 @@ const make = Effect.gen(function* () {
 
   const selectColumns = sql`
     root,
+    real_root AS "realRoot",
     project_id AS "projectId",
     project_root AS "projectRoot",
     anchor,
@@ -95,12 +116,20 @@ const make = Effect.gen(function* () {
     execute: () => sql`SELECT ${selectColumns} FROM task_folders ORDER BY root`,
   });
 
-  const encodeRepositories = Schema.encodeEffect(
-    Schema.fromJsonString(Schema.Array(TaskFolderRepository)),
-  );
+  const encodeRepositories = Schema.encodeEffect(Schema.fromJsonString(RepositoryEnvelope));
 
-  const fromRow = ({ reservedBranch, ...folder }: typeof TaskFolderRow.Type) =>
-    reservedBranch === null ? folder : { ...folder, reservedBranch };
+  const fromRow = ({ reservedBranch, repositories, ...folder }: typeof TaskFolderRow.Type) => {
+    const { entries, ...proofs } =
+      "entries" in repositories && !Array.isArray(repositories)
+        ? (repositories as typeof RepositoryEnvelope.Type)
+        : { entries: repositories as ReadonlyArray<TaskFolderRepository> };
+    return {
+      ...folder,
+      ...proofs,
+      repositories: entries,
+      ...(reservedBranch === null ? {} : { reservedBranch }),
+    };
+  };
 
   const findContaining: TaskFolderStore["Service"]["findContaining"] = Effect.fn(
     "TaskFolderStore.findContaining",
@@ -117,7 +146,12 @@ const make = Effect.gen(function* () {
   const put: TaskFolderStore["Service"]["put"] = Effect.fn("TaskFolderStore.put")(function* (
     taskFolder,
   ) {
-    const repositories = yield* encodeRepositories(taskFolder.repositories);
+    const { primary, tracked } = taskFolder;
+    const repositories = yield* encodeRepositories({
+      entries: taskFolder.repositories,
+      ...(primary === undefined ? {} : { primary }),
+      ...(tracked === undefined ? {} : { tracked }),
+    });
     const realRoot = yield* realLocation(taskFolder.root);
     const createdAt = DateTime.formatIso(yield* DateTime.now);
     yield* sql`
@@ -130,7 +164,6 @@ const make = Effect.gen(function* () {
           ${taskFolder.projectIsWorktree ? 1 : 0}, ${repositories}, ${createdAt}, ${taskFolder.reservedBranch ?? null}
         )
         ON CONFLICT (root) DO UPDATE SET
-          real_root = excluded.real_root,
           project_path = excluded.project_path,
           project_is_worktree = excluded.project_is_worktree,
           repositories_json = excluded.repositories_json
@@ -140,7 +173,12 @@ const make = Effect.gen(function* () {
   return TaskFolderStore.of({
     findContaining,
     list: listRows(undefined).pipe(
-      Effect.map((rows) => rows.map(fromRow)),
+      Effect.map((rows) =>
+        rows.map((row) => {
+          const { realRoot: _realRoot, ...folder } = fromRow(row);
+          return folder;
+        }),
+      ),
       Effect.mapError(failed),
     ),
     put,

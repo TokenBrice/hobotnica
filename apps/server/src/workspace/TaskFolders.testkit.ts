@@ -5,8 +5,10 @@ import {
   type ProjectTrackedFolder,
   type TaskFolderError,
 } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
@@ -28,7 +30,10 @@ export const taskFoldersTestProjectId = ProjectId.make("project:task-folders");
 export interface TaskFoldersTestState {
   workspaceRoot: string;
   trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
-  thread: { worktreePath: string | null; branch: string | null } | null;
+  thread:
+    | (Pick<OrchestrationV2ThreadShell, "worktreePath" | "branch"> &
+        Partial<Pick<OrchestrationV2ThreadShell, "worktreeCleanupState" | "activeRunId">>)
+    | null;
   /** Runs after each read of an approval, in the fiber that asked. */
   onApprovalRead?: Effect.Effect<void>;
   /** Runs after each listing of a repository's branches, in the fiber that asked. */
@@ -46,6 +51,12 @@ export interface TaskFoldersTestState {
 export const layerTaskFoldersWithGit = (
   state: TaskFoldersTestState,
   _policy?: ManagedPolicyDocument,
+  options?: {
+    readonly persistence?: ReturnType<typeof SqlitePersistence.layerFromPath>;
+    readonly liveProjections?: boolean;
+    readonly platform?: (typeof HostProcess.Platform)["Service"];
+    readonly fileSystem?: (fs: FileSystem.FileSystem) => FileSystem.FileSystem;
+  },
 ) => {
   const layerWorkflow = Layer.unwrap(
     Effect.gen(function* () {
@@ -65,6 +76,7 @@ export const layerTaskFoldersWithGit = (
         pruneWorktrees: git.pruneWorktrees,
         renameBranch: git.renameBranch,
         fetchWorktreeBaseCommit: git.fetchWorktreeBaseCommit,
+        resolvePrimaryRemoteName: git.resolvePrimaryRemoteName,
         hasCommit: ({ cwd, refName }) =>
           succeeds(cwd, ["rev-parse", "--verify", "--quiet", `${refName}^{commit}`]).pipe(
             Effect.map((commit) => commit !== null),
@@ -92,6 +104,44 @@ export const layerTaskFoldersWithGit = (
     trackedFolders: state.trackedFolders,
   });
   return TaskFolders.layer.pipe(
+    Layer.provide(
+      options?.platform === undefined
+        ? Layer.empty
+        : Layer.succeed(HostProcess.Platform, options.platform),
+    ),
+    Layer.provideMerge(
+      options?.liveProjections === true
+        ? ProjectionStore.layer
+        : Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadWorktreePaths: () => Effect.succeed([]),
+            getShellSnapshot: () =>
+              Effect.succeed({ threads: [], archivedThreads: [], projects: [] } as never),
+            getThreadShell: () =>
+              Effect.succeed(
+                state.thread === null
+                  ? null
+                  : ({
+                      projectId: taskFoldersTestProjectId,
+                      ...state.thread,
+                    } as OrchestrationV2ThreadShell),
+              ),
+          }),
+    ),
+    Layer.provide(
+      Layer.effect(
+        FileSystem.FileSystem,
+        Effect.map(
+          FileSystem.FileSystem,
+          options?.fileSystem ??
+            ((fs) =>
+              FileSystem.FileSystem.of({
+                ...fs,
+                readDirectory: (target, options) =>
+                  target === "/proc" ? Effect.succeed([]) : fs.readDirectory(target, options),
+              })),
+        ),
+      ),
+    ),
     Layer.provideMerge(
       Layer.effect(
         TaskFolderStore.TaskFolderStore,
@@ -127,24 +177,13 @@ export const layerTaskFoldersWithGit = (
       Layer.mergeAll(
         Layer.mock(ProjectStore.ProjectStoreV2)({
           get: () => Effect.succeedSome(project()),
+          listShells: () => Effect.succeed([{ ...project(), id: taskFoldersTestProjectId }]),
           findActiveByWorkspaceRoot: (workspaceRoot) =>
             Effect.succeed(
               workspaceRoot === state.workspaceRoot ? Option.some(project()) : Option.none(),
             ),
         }),
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadShell: () =>
-            Effect.succeed(
-              state.thread === null
-                ? null
-                : ({
-                    projectId: taskFoldersTestProjectId,
-                    ...state.thread,
-                  } as OrchestrationV2ThreadShell),
-            ),
-        }),
         ServerSettings.layerTest(),
-        SqlitePersistence.layerMemory,
         Layer.effect(
           VcsProcess.VcsProcess,
           Effect.map(VcsProcess.VcsProcess, (processes) =>
@@ -160,6 +199,7 @@ export const layerTaskFoldersWithGit = (
         ).pipe(Layer.provide(VcsProcess.layer.pipe(Layer.provide(NodeServices.layer)))),
       ),
     ),
+    Layer.provideMerge((options?.persistence ?? SqlitePersistence.layerMemory).pipe(Layer.orDie)),
   );
 };
 

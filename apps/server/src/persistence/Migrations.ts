@@ -31,6 +31,8 @@ import Migration0011 from "./Migrations/011_ExtendedSearchIndex.ts";
 import Migration0012 from "./Migrations/012_WakeGroupsAndTimeouts.ts";
 import Migration0013 from "./Migrations/013_DelegatedHistoryMetadata.ts";
 
+import Migration0014 from "./Migrations/014_WorktreeCleanupRequests.ts";
+
 const migrationEntries = [
   [1, "HobotnicaInitial", Migration0001],
   [2, "ActiveShellIndexDelegatedAndWorkflowStep", Migration0002],
@@ -45,6 +47,7 @@ const migrationEntries = [
   [11, "ExtendedSearchIndex", Migration0011],
   [12, "WakeGroupsAndTimeouts", Migration0012],
   [13, "DelegatedHistoryMetadata", Migration0013],
+  [14, "WorktreeCleanupRequests", Migration0014],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

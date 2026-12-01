@@ -42,7 +42,8 @@ import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 import {
   canonicalWorkspacePath,
   setCheckpointFence,
-  withCheckpointRestoreReservation,
+  taskFolderWorkspaceRoots,
+  withFreshCheckpointReservation,
   withWorkspaceLease,
   workspaceRootsOverlap,
 } from "../workspace/workspaceLease.ts";
@@ -408,6 +409,46 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const currentRoots = Effect.fn("CheckpointOperations.currentRoots")(function* (
+    threadId: ThreadId,
+  ) {
+    const thread = yield* projections.getThread(threadId);
+    if (thread.worktreeCleanupState !== undefined)
+      return yield* error("conflict", "The worktree is fenced for cleanup.");
+    const folder =
+      folders === undefined || thread.worktreePath === null
+        ? null
+        : yield* folders.findContaining(thread.worktreePath);
+    return {
+      folder,
+      roots:
+        folder === null
+          ? thread.worktreePath === null
+            ? []
+            : [thread.worktreePath]
+          : taskFolderWorkspaceRoots(folder),
+    };
+  });
+
+  const requireRecordedLayout = Effect.fn("CheckpointOperations.requireRecordedLayout")(function* (
+    folder: TaskFolder | null,
+    journal: Journal,
+  ) {
+    if (folder === null) return;
+    const recorded = new Set(journal.repositories.map(({ checkout }) => checkout.cwd));
+    const retained = [
+      ...(folder.projectIsWorktree ? [folder.projectPath] : []),
+      ...folder.repositories.map(({ worktreePath }) => worktreePath),
+    ];
+    for (const root of retained) {
+      if (!recorded.has(yield* canonicalWorkspacePath(fs, path, root)))
+        return yield* error(
+          "conflict",
+          "The task folder's repositories changed since this checkpoint.",
+        );
+    }
+  });
+
   const request = Effect.fn("TurnCheckpointService.request")(
     function* ({ threadId, commandId, operation }: ApplyCheckpointInput) {
       const requestId = operation.type === "resume" ? operation.requestId : commandId;
@@ -430,6 +471,7 @@ const make = Effect.gen(function* () {
       const journal = operation.type === "resume" ? saved : yield* plan(threadId, operation);
       if (journal === undefined)
         return yield* error("conflict", "This checkpoint does not require repair.");
+      yield* requireRecordedLayout((yield* currentRoots(threadId)).folder, journal);
       const phase = operation.type === "resume" ? saved?.repairFrom : "requested";
       if (phase === undefined || terminal(phase) || phase === "repair_required") {
         return yield* error("conflict", "This checkpoint cannot resume.");
@@ -513,15 +555,15 @@ const make = Effect.gen(function* () {
       return { requestId, sequence: committed.receipt.resultSequence };
     },
     (effect, { threadId }) =>
-      threadLocks
-        .withLock(threadId, effect)
-        .pipe(
-          Effect.mapError((cause) =>
-            isApplyError(cause)
-              ? cause
-              : error("unavailable", "Could not record the checkpoint operation."),
-          ),
+      withFreshCheckpointReservation(fs, path, currentRoots(threadId), () =>
+        threadLocks.withLock(threadId, effect),
+      ).pipe(
+        Effect.mapError((cause) =>
+          isApplyError(cause)
+            ? cause
+            : error("unavailable", "Could not record the checkpoint operation."),
         ),
+      ),
   );
 
   const advance = Effect.fn("TurnCheckpointService.advance")(function* (
@@ -1166,14 +1208,17 @@ const make = Effect.gen(function* () {
       .filter((directory) => !keys.includes(directory))
       .toSorted();
     const useWorkspace = <A, E>(effect: Effect.Effect<A, E>) =>
-      withCheckpointRestoreReservation(
+      withFreshCheckpointReservation(
         fs,
         path,
-        journal.roots,
-        [...keys, ...commonDirs].reduceRight(
-          (operation, key) => withWorkspaceLease(key, operation),
-          effect,
+        currentRoots(row.thread_id).pipe(
+          Effect.map(({ roots, folder }) => ({ roots: [...journal.roots, ...roots], folder })),
         ),
+        ({ folder }) =>
+          [...keys, ...commonDirs].reduceRight(
+            (operation, key) => withWorkspaceLease(key, operation),
+            requireRecordedLayout(folder, journal).pipe(Effect.andThen(effect)),
+          ),
       );
     yield* Effect.gen(function* () {
       const preparedFork = yield* useWorkspace(locked);

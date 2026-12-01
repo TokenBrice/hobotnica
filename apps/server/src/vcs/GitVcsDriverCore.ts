@@ -6894,6 +6894,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             createdBranch = true;
           },
         );
+        if (expectedCommit !== undefined)
+          yield* progress?.onBranchCreated?.(expectedCommit) ?? Effect.void;
       }
     }
     const stockCheckout = executeGitWithStableDiagnostics(

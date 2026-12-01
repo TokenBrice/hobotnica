@@ -73,6 +73,7 @@ import {
   type FilesystemBrowseFailure,
   FilesystemBrowseError,
   AssetWorkspaceContextNotFoundError,
+  TaskFolderError,
   AssetWorkspaceContextResolutionError,
   SOURCE_CONTROL_MEDIA_ASSET,
   type ThreadId,
@@ -1569,6 +1570,15 @@ export const layerWsRpc = (
               : verification.diff(input),
         [WS_METHODS.systemRequestDrainAndRestart]: (input) =>
           ownerDrain((service) => service.request(input)),
+        [WS_METHODS.workspaceAddTaskFolderRepository]: (input) =>
+          localOwner
+            ? taskFolders.addRepository(input)
+            : Effect.fail(
+                new TaskFolderError({
+                  operation: "add-repository",
+                  detail: "A local owner session is required.",
+                }),
+              ),
         [WS_METHODS.systemCancelDrain]: () => ownerDrain((service) => service.cancel),
         [ORCHESTRATION_V2_WS_METHODS.getQuotaSwitchOffer]: ({ threadId }) =>
           !localOwner

@@ -3,7 +3,9 @@ import * as Schema from "effect/Schema";
 import { GitRefName, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { RepositoryIdentity } from "./environment.ts";
 import { ThreadIssueLink } from "./issue.ts";
-import { ProjectScript } from "./project.ts";
+import { OrchestratorMcpClientRequestId } from "./orchestratorMcp.ts";
+import { WorktreeCleanupOutcome } from "./orchestrationV2.ts";
+import { ProjectTrackedFolder, ProjectScript } from "./project.ts";
 import { ThreadPullRequestLink } from "./threadPullRequest.ts";
 import { TaskFolder } from "./workspaceFolders.ts";
 import { ProposedVerifyGate, VerifyGateName } from "./verifyGate.ts";
@@ -81,12 +83,28 @@ export const WorktreeMcpHandoffResult = Schema.Struct({
 });
 export type WorktreeMcpHandoffResult = typeof WorktreeMcpHandoffResult.Type;
 
+export const WorktreeMcpCleanupInput = Schema.Struct({
+  threadId: ThreadId,
+  clientRequestId: Schema.optionalKey(OrchestratorMcpClientRequestId),
+  deleteBranch: Schema.optionalKey(Schema.Boolean),
+});
+export type WorktreeMcpCleanupInput = typeof WorktreeMcpCleanupInput.Type;
+
+export const WorktreeMcpCleanupResult = Schema.Struct({
+  checkouts: Schema.Array(WorktreeCleanupOutcome),
+  branches: Schema.Array(WorktreeCleanupOutcome),
+  reconciliationPending: Schema.optionalKey(Schema.Literal(true)),
+  reconciliationReason: Schema.optionalKey(Schema.String),
+});
+export type WorktreeMcpCleanupResult = typeof WorktreeMcpCleanupResult.Type;
+
 export const WorktreeMcpStatusResult = Schema.Struct({
   projectId: ProjectId,
   threadId: ThreadId,
   defaultBranch: Schema.NullOr(Schema.String),
   repositoryIdentity: Schema.NullOr(RepositoryIdentity),
   taskFolder: Schema.NullOr(TaskFolder),
+  trackedFolders: Schema.Array(ProjectTrackedFolder),
   scripts: Schema.Array(ProjectScript),
   verifyGates: Schema.Struct({
     approved: Schema.Array(VerifyGateName),

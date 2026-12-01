@@ -148,6 +148,8 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "tool_search",
   // worktree
   "hobotnica_worktree_handoff",
+  "hobotnica_worktree_cleanup",
+  "hobotnica_worktree_add_repo",
   "hobotnica_worktree_status",
   "hobotnica_worktree_list",
   "hobotnica_verify_gate",

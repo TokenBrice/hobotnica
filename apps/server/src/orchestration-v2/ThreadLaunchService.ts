@@ -76,6 +76,11 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import { selectQuotaFailoverCandidates } from "./QuotaRoutingService.ts";
 import { providerRuntimeMode } from "./RuntimePolicy.ts";
+import {
+  taskFolderWorkspaceRoots,
+  withFreshLayoutReservation,
+  WorkspaceCheckpointFenceError,
+} from "../workspace/workspaceLease.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
@@ -165,6 +170,8 @@ export interface ThreadLaunchResult {
   readonly resumed: boolean;
   readonly sequence?: number;
 }
+
+const isWorkspaceCheckpointFenceError = Schema.is(WorkspaceCheckpointFenceError);
 
 export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
   "ThreadLaunchError",
@@ -478,6 +485,41 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const withLaunchWorkspace = <A, E, R>(
+    input: PreparationInput,
+    threadId: ThreadId,
+    effect: Effect.Effect<A, E, R>,
+  ) => {
+    const mapFailure = mapError(input, "provision-worktree", threadId);
+    const read = Effect.gen(function* () {
+      const { thread } = yield* threads.getThreadRecords(threadId, []);
+      const folder =
+        thread.worktreePath === null ? null : yield* taskFolders.find(thread.worktreePath);
+      return {
+        thread,
+        roots:
+          folder !== null
+            ? taskFolderWorkspaceRoots(folder)
+            : thread.worktreePath === null
+              ? []
+              : [thread.worktreePath],
+      };
+    }).pipe(Effect.mapError(mapFailure));
+    return withFreshLayoutReservation(
+      fileSystem,
+      path,
+      read,
+      ({ thread }): Effect.Effect<A, E | ThreadLaunchError, R> =>
+        thread.worktreeCleanupState === undefined
+          ? effect
+          : Effect.fail(mapFailure("The thread's worktree is fenced for cleanup.")),
+    ).pipe(
+      Effect.mapError((cause) =>
+        isWorkspaceCheckpointFenceError(cause) ? mapFailure(cause) : cause,
+      ),
+    );
+  };
+
   const validateReusableThread = Effect.fn("ThreadLaunchService.validateReusableThread")(function* (
     input: ThreadLaunchInput,
     threadId: ThreadId,
@@ -486,6 +528,7 @@ const make = Effect.gen(function* () {
       .getThreadRecords(threadId, ["runs"])
       .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
     if (
+      projection.thread.worktreeCleanupState !== undefined ||
       projection.thread.projectId !== input.projectId ||
       projection.thread.archivedAt !== null ||
       projection.thread.deletedAt !== null ||
@@ -726,7 +769,7 @@ const make = Effect.gen(function* () {
       });
     }
     const projectCommandsNow = projectCommandsFor(input, threadId);
-    yield* Effect.gen(function* () {
+    return yield* Effect.gen(function* () {
       const initialMessage = input.initialMessage;
       const generateBranchNameFor = Effect.fn("ThreadLaunchService.generateBranchNameFor")(
         function* (cwd: string, message: ThreadLaunchInitialMessage) {
@@ -1303,9 +1346,22 @@ const make = Effect.gen(function* () {
         workspaceReleased = true;
         yield* releaseWorkspace;
       }).pipe(Effect.uninterruptible);
-      yield* setupTracker.stageStatus(threadId, "agent", "done");
-      yield* awaitAsyncSetup;
-      yield* setupTracker.finish(threadId, "done");
+      return setupTracker.stageStatus(threadId, "agent", "done").pipe(
+        Effect.andThen(awaitAsyncSetup),
+        Effect.andThen(setupTracker.finish(threadId, "done")),
+        Effect.onInterrupt(() =>
+          setupTracker
+            .finish(threadId, "cancelled")
+            .pipe(
+              Effect.andThen(
+                setupTerminalId === null
+                  ? Effect.void
+                  : setupScripts.cancel(threadId).pipe(Effect.ignore),
+              ),
+            ),
+        ),
+        Effect.asVoid,
+      );
     }).pipe(
       Effect.onError((cause) =>
         Effect.gen(function* () {
@@ -1508,7 +1564,12 @@ const make = Effect.gen(function* () {
         input.workspaceStrategy.type === "worktree"
           ? setupTracker.holdWorkspace(threadId)
           : Effect.succeed(Effect.void),
-        (release) => prepareInBackground(input, threadId, runId, release),
+        (release) =>
+          withLaunchWorkspace(
+            input,
+            threadId,
+            prepareInBackground(input, threadId, runId, release),
+          ).pipe(Effect.flatten),
         (release) => release,
       );
       if (
@@ -1640,16 +1701,19 @@ const make = Effect.gen(function* () {
           yield* validateReusableThread(input, candidateThreadId);
         }
 
+        const allocateFolder = managedFolders
+          .folderForThread({
+            projectId: input.projectId,
+            threadId: candidateThreadId,
+            text: input.initialMessage?.text ?? input.title,
+          })
+          .pipe(Effect.mapError(mapError(input, "provision-worktree", candidateThreadId)));
         const workspaceStrategy: ThreadLaunchWorkspaceStrategy =
           input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
             ? Option.match(
-                yield* managedFolders
-                  .folderForThread({
-                    projectId: input.projectId,
-                    threadId: candidateThreadId,
-                    text: input.initialMessage?.text ?? input.title,
-                  })
-                  .pipe(Effect.mapError(mapError(input, "provision-worktree", candidateThreadId))),
+                yield* input.reuseExistingThread === true
+                  ? withLaunchWorkspace(input, candidateThreadId, allocateFolder)
+                  : allocateFolder,
                 {
                   onNone: () => input.workspaceStrategy,
                   onSome: (worktreePath) => ({ type: "existing_worktree", worktreePath }),

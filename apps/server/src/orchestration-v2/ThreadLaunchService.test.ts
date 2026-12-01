@@ -20,6 +20,7 @@ import {
   ComposerContextId,
   type ChatAttachment,
   CommandId,
+  EventId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitCommandError,
@@ -273,7 +274,10 @@ function makeHarness(options: HarnessOptions = {}) {
     layerServerSettings,
     ProviderRegistryMock.layer(options.providers, options.runtimeModeLimits),
     options.taskFolders ??
-      Layer.mock(TaskFolders.TaskFolders)({ plan: () => Effect.succeed(null) }),
+      Layer.mock(TaskFolders.TaskFolders)({
+        plan: () => Effect.succeed(null),
+        find: () => Effect.succeed(null),
+      }),
     options.managedFolders ??
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
         namedProjectsRoot: "/projects",
@@ -356,6 +360,7 @@ function makeHarness(options: HarnessOptions = {}) {
       layerReceipts,
       layerTitleRegeneration,
       layerOutbox,
+      ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
       layerDatabase,
       layerExternalServices,
     ),
@@ -3285,6 +3290,31 @@ it.live(
           Stream.take(2),
           Stream.runDrain,
         );
+        assert.equal(yield* ran, "");
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        yield* store.apply({
+          id: EventId.make("event:cleanup-before-launch-retry"),
+          threadId: limited.thread.id,
+          occurredAt: limited.thread.updatedAt,
+          type: "thread.worktree-cleanup.updated",
+          payload: {
+            worktreeCleanupState: {
+              status: "completed",
+              root: "/removed",
+              deleteBranch: false,
+              checkouts: [],
+              branches: [],
+            },
+          },
+        });
+        const fencedRetry = yield* launches
+          .retryPreparation({
+            commandId: CommandId.make("launch:limited:fenced-retry"),
+            threadId: limited.thread.id,
+            runId: limited.runs[0]!.id,
+          })
+          .pipe(Effect.result);
+        assert.equal(fencedRetry._tag, "Failure");
         assert.equal(yield* ran, "");
 
         // A first message sent into an empty thread the link started names no link; the

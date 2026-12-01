@@ -389,6 +389,7 @@ export function applyOrchestrationV2ProjectionEvent(
         },
       };
     }
+    case "thread.worktree-cleanup.updated":
     case "thread.checkpoint-operation.updated":
       return { ...projection, thread: { ...projection.thread, ...event.payload } };
     case "run.workspace-artifact.updated":
