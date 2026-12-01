@@ -16,7 +16,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
 import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   EnvironmentId,
   OrchestratorMcpFailure,
@@ -136,6 +136,110 @@ const normalizeMcpHttpResponse = (
   return response.status === 200 && bodyIsEmpty
     ? HttpServerResponse.setStatus(response, 202)
     : response;
+};
+
+const sseEncoder = new TextEncoder();
+const listChangedFrame = sseEncoder.encode(
+  'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n',
+);
+
+const acceptsEventStream = (accept: string | undefined) =>
+  accept?.split(",").some((range) => {
+    const [type, ...params] = range.toLowerCase().split(";");
+    if (type?.trim() !== "text/event-stream") return false;
+    const quality = params.map((param) => param.trim()).find((param) => param.startsWith("q="));
+    const weight = quality === undefined ? 1 : Number(quality.slice(2));
+    return weight > 0 && weight <= 1;
+  }) === true;
+
+interface ToolActivation {
+  readonly id: string | number;
+  readonly exposure: NonNullable<McpInvocationContext.McpInvocationScope["toolExposure"]>;
+  names?: ReadonlyArray<string>;
+}
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+const commitToolActivation = (activation: ToolActivation, data: string) => {
+  const names = activation.names;
+  if (names === undefined) return false;
+  const message = Option.getOrUndefined(decodeJson(data));
+  if (
+    !Predicate.isReadonlyObject(message) ||
+    message.jsonrpc !== "2.0" ||
+    message.id !== activation.id ||
+    "method" in message
+  ) {
+    return false;
+  }
+  delete activation.names;
+  return (
+    !("error" in message) &&
+    Predicate.isReadonlyObject(message.result) &&
+    message.result.isError !== true &&
+    McpToolExposure.activate(activation.exposure, names)
+  );
+};
+
+const withToolListChanged = (
+  response: HttpServerResponse.HttpServerResponse,
+  activation: ToolActivation,
+) => {
+  const { body } = response;
+  if (response.status !== 200) return response;
+  if (body._tag !== "Stream" && body._tag !== "Uint8Array") return response;
+  if (body.contentType !== "text/event-stream") {
+    if (body._tag !== "Uint8Array") return response;
+    const data = new TextDecoder().decode(body.body).trimEnd();
+    if (!commitToolActivation(activation, data)) return response;
+    const frame = sseEncoder.encode(`${data.replace(/^/gmu, "data: ")}\n\n`);
+    return HttpServerResponse.setBody(
+      response,
+      HttpBody.stream(Stream.fromIterable([listChangedFrame, frame]), "text/event-stream"),
+    );
+  }
+
+  const upstream = body._tag === "Stream" ? body.stream : Stream.make(body.body);
+  const events = Stream.suspend(() => {
+    let pending = "";
+    let scanFrom = 0;
+    const frames = (chunk: string, ended = false) => {
+      pending += chunk;
+      const separator = ended ? /(?:\r\n|\r(?!\n)|\n){2}/gu : /(?:\r\n|\r(?!\n|$)|\n){2}/gu;
+      separator.lastIndex = scanFrom;
+      const output: Array<{ frame: string; dataEnd?: number }> = [];
+      let start = 0;
+      for (const match of pending.matchAll(separator)) {
+        const end = match.index + match[0].length;
+        output.push({ frame: pending.slice(start, end), dataEnd: match.index - start });
+        start = end;
+      }
+      pending = pending.slice(start);
+      // A trailing CR can become CRLF in the next chunk.
+      scanFrom = Math.max(0, pending.length - 3);
+      if (ended && pending.length > 0) output.push({ frame: pending });
+      return Stream.fromIterable(output);
+    };
+    return upstream.pipe(
+      Stream.decodeText(),
+      Stream.flatMap((chunk) => frames(chunk)),
+      Stream.concat(Stream.suspend(() => frames("", true))),
+      Stream.flatMap(({ frame, dataEnd }) => {
+        const bytes = sseEncoder.encode(frame);
+        if (dataEnd === undefined || activation.names === undefined) return Stream.make(bytes);
+        const data = frame
+          .slice(0, dataEnd)
+          .split(/\r\n|\r|\n/u)
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).replace(/^ /u, ""))
+          .join("\n");
+        return commitToolActivation(activation, data)
+          ? Stream.make(listChangedFrame, bytes)
+          : Stream.make(bytes);
+      }),
+    );
+  });
+  return HttpServerResponse.setBody(response, HttpBody.stream(events, "text/event-stream"));
 };
 
 // The first protocol is the fallback for clients that offer an unknown version.
@@ -352,14 +456,50 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         claim(tool, payload, annotations, invocationId);
     }
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
+    const exposureHeader =
+      request.headers[MCP_TOOL_EXPOSURE_HEADER] ?? request.headers["t3-tool-exposure"];
+    const exposure = admitted.toolExposure;
+    const deferTools =
+      workerRunId === undefined &&
+      exposure?.revoked === false &&
+      exposureHeader === "deferred" &&
+      acceptsEventStream(request.headers.accept);
+    const envelope =
+      deferTools && request.method === "POST"
+        ? yield* Effect.orElseSucceed(request.json, () => undefined)
+        : undefined;
+    const activation: ToolActivation | undefined =
+      exposure !== undefined &&
+      Predicate.isReadonlyObject(envelope) &&
+      envelope.jsonrpc === "2.0" &&
+      envelope.method === "tools/call" &&
+      Predicate.isReadonlyObject(envelope.params) &&
+      envelope.params.name === McpToolExposure.TOOL_SEARCH &&
+      (typeof envelope.id === "number" || typeof envelope.id === "string")
+        ? { id: envelope.id, exposure }
+        : undefined;
+    const scope: McpInvocationContext.McpInvocationScope = {
+      ...admitted,
+      ...(deferTools ? { deferredTools: true } : {}),
+      ...(activation === undefined
+        ? {}
+        : {
+            stageToolActivation: (names) => {
+              activation.names = names;
+            },
+          }),
+    };
     return yield* httpEffect.pipe(
-      Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
       Effect.provideService(WorkerToolCallGuard, workerToolGuard),
       Effect.provideService(
         WorkerRetry,
         workerRunId !== undefined && request.headers["x-hobotnica-worker-retry"] === "1",
       ),
-      Effect.map(normalizeMcpHttpResponse),
+      Effect.map((response) => {
+        const normalized = normalizeMcpHttpResponse(response);
+        return activation !== undefined ? withToolListChanged(normalized, activation) : normalized;
+      }),
     );
   }) satisfies McpAuthMiddleware;
 }).pipe(Effect.withSpan("McpHttpServer.makeAuthMiddleware"));
@@ -1306,54 +1446,39 @@ const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    return McpToolExposure.make(
-      () => {
-        const scope = McpInvocationContext.currentScope();
-        return (
-          server.tools
-            // Search finds only what this caller could list; these predicates read the request's scope.
-            .filter(({ annotations, tool }) => {
-              if (!discoverableTool(tool.name, scope)) return false;
-              const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-              return (
-                enabledWhen === undefined || enabledWhen({ protocolVersion: "", capabilities: {} })
-              );
-            })
-            .map(({ tool }) => ({
-              name: tool.name,
-              description: tool.description ?? "",
-              parameters: Object.keys(tool.inputSchema.properties ?? {}),
-            }))
-        );
-      },
-      () => server.notifications["notifications/tools/list_changed"]({}),
+    return McpToolExposure.make((scope, profile) =>
+      server.tools
+        .filter(({ annotations, tool }) => {
+          if (!discoverableTool(tool.name, scope)) return false;
+          const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+          return enabledWhen === undefined || enabledWhen(profile);
+        })
+        .map(({ tool }) => ({
+          name: tool.name,
+          description: tool.description ?? "",
+          parameters: Object.keys(tool.inputSchema.properties ?? {}),
+        })),
     );
   }),
 );
 
-/**
- * A provider session that sends `MCP_TOOL_EXPOSURE_HEADER: deferred` lists only
- * the direct tools and what its `tool_search` calls loaded. Calls are never
- * gated, and every other client lists everything but `tool_search`.
- */
+// Calls keep their own access checks. Listing also applies Effect's EnabledWhen on each request.
 const layerDeferredListing = McpServer.visibility(
-  Effect.gen(function* () {
-    const exposure = yield* McpToolExposure.McpToolExposure;
-    // Untraced: it runs once per tool on every list request.
-    return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
+  // Untraced: it runs once per tool on every list request.
+  Effect.succeed(
+    Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = Option.getOrUndefined(
         yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
       );
       if (!discoverableTool(target, scope)) return false;
-      const providerSessionId = scope?.thread?.providerSessionId;
-      const requestedExposure = headers[MCP_TOOL_EXPOSURE_HEADER] ?? headers["t3-tool-exposure"];
-      if (requestedExposure !== "deferred" || providerSessionId === undefined) {
-        return target !== McpToolExposure.TOOL_SEARCH;
-      }
-      return exposure.isListed(providerSessionId, target);
-    });
-  }),
+      const exposure = scope?.toolExposure;
+      if (exposure?.revoked === true) return false;
+      return scope?.deferredTools !== true || exposure === undefined
+        ? target !== McpToolExposure.TOOL_SEARCH
+        : McpToolExposure.isListed(target, exposure.activated);
+    }),
+  ),
   { global: true },
 );
 
@@ -1364,3 +1489,5 @@ export const layerToolSearch = Layer.mergeAll(
 ).pipe(Layer.provide(layerToolExposure));
 
 export const layer = layerMcpTransport(Layer.merge(layerTools, layerToolSearch));
+
+export const __testing = { withToolListChanged };

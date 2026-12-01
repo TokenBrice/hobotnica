@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import {
@@ -51,6 +52,7 @@ interface JsonRpcEnvelope {
 }
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
+const STDIO_CLEANUP_TIMEOUT = "5 seconds";
 
 export interface AcpMcpStdioBridgeOptions {
   readonly endpoint: string;
@@ -247,30 +249,105 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
         error: { code, message },
       });
 
+    const recoveryPermit = yield* Semaphore.make(1);
+    let initializeMessage: JsonRpcEnvelope | undefined;
+    const sessionHeaders = () => ({
+      authorization: options.authorization,
+      ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
+      ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
+    });
+    const post = (line: string, headers = sessionHeaders()) =>
+      Effect.tryPromise({
+        try: (signal) =>
+          fetchImplementation(options.endpoint, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              ...headers,
+              ...(options.toolExposure === undefined
+                ? {}
+                : { [MCP_TOOL_EXPOSURE_HEADER]: options.toolExposure }),
+            },
+            body: line,
+            signal,
+          }),
+        catch: bridgeError,
+      });
+
+    const terminateSession = (headers: ReturnType<typeof sessionHeaders>) =>
+      Effect.tryPromise({
+        try: (signal) =>
+          fetchImplementation(options.endpoint, { method: "DELETE", headers, signal }),
+        catch: bridgeError,
+      }).pipe(
+        Effect.flatMap(discardResponseBody),
+        Effect.ignore,
+        Effect.timeoutOption(STDIO_CLEANUP_TIMEOUT),
+        Effect.interruptible,
+      );
+
+    const recover = Effect.fn("AcpMcpStdioBridge.recover")(function* (staleSessionId: string) {
+      if (sessionId !== staleSessionId || initializeMessage === undefined) return;
+      const id = "hobotnica-stdio-reinitialize";
+      const response = yield* post(JSON.stringify({ ...initializeMessage, id }), {
+        authorization: options.authorization,
+      });
+      const recoveredId = response.headers.get("mcp-session-id");
+      if (!response.ok || recoveredId === null) {
+        yield* discardResponseBody(response);
+        return yield* new AcpMcpBridgeError({ message: "Failed to reinitialize MCP session." });
+      }
+      const headers = { authorization: options.authorization, "mcp-session-id": recoveredId };
+      const version = yield* Effect.gen(function* () {
+        const result = yield* responsePayloads(response, bridgeError).pipe(
+          Stream.filter((entry) => asEnvelope(entry)?.id === id),
+          Stream.runHead,
+        );
+        const version = protocolVersionOf(Option.getOrUndefined(result));
+        if (version === null) {
+          return yield* new AcpMcpBridgeError({ message: "Invalid MCP reinitialize response." });
+        }
+        const initialized = yield* post('{"jsonrpc":"2.0","method":"notifications/initialized"}', {
+          ...headers,
+          "mcp-protocol-version": version,
+        });
+        yield* discardResponseBody(initialized);
+        if (!initialized.ok) {
+          return yield* new AcpMcpBridgeError({
+            message: "MCP session rejected reinitialization.",
+          });
+        }
+        return version;
+      }).pipe(Effect.onError(() => terminateSession(headers)));
+      sessionId = recoveredId;
+      protocolVersion = version;
+    });
+
     const forward: (line: string, envelope: JsonRpcEnvelope) => Effect.Effect<void> = Effect.fn(
       "AcpMcpStdioBridge.forward",
     )(
       function* (line: string, envelope: JsonRpcEnvelope) {
-        const response = yield* Effect.tryPromise({
-          try: (signal) =>
-            fetchImplementation(options.endpoint, {
-              method: "POST",
-              headers: {
-                "content-type": "application/json",
-                accept: "application/json, text/event-stream",
-                authorization: options.authorization,
-                ...(options.toolExposure === undefined
-                  ? {}
-                  : { [MCP_TOOL_EXPOSURE_HEADER]: options.toolExposure }),
-                ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
-                ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
-              },
-              body: line,
-              signal,
-            }),
-          catch: bridgeError,
-        });
-        sessionId = response.headers.get("mcp-session-id") ?? sessionId;
+        const initialize = envelope.method === "initialize";
+        if (initialize) initializeMessage = envelope;
+        const sentSessionId = sessionId;
+        let response = yield* post(
+          line,
+          initialize ? { authorization: options.authorization } : sessionHeaders(),
+        );
+        if (
+          response.status === 404 &&
+          sentSessionId !== null &&
+          initializeMessage !== undefined &&
+          !initialize &&
+          envelope.id !== undefined &&
+          typeof envelope.method === "string"
+        ) {
+          yield* discardResponseBody(response);
+          yield* recoveryPermit.withPermit(recover(sentSessionId));
+          response = yield* post(line);
+        }
+        if (initialize && response.ok) sessionId = response.headers.get("mcp-session-id");
         if (!response.ok) {
           if (envelope.id !== undefined) {
             yield* respondWithError(
@@ -356,15 +433,24 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       return yield* launch(task);
     });
 
+    const terminate = Effect.suspend(() =>
+      sessionId === null ? Effect.void : terminateSession(sessionHeaders()),
+    );
+
     // node:readline also splits on U+2028/U+2029, which JSON.stringify leaves raw inside strings.
     yield* Stream.fromAsyncIterable(options.input, bridgeError).pipe(
       Stream.map((chunk) => (typeof chunk === "string" ? Buffer.from(chunk) : chunk)),
       Stream.decodeText(),
       Stream.splitLines,
       Stream.runForEach(dispatch),
-      Effect.ignoreCause,
+      Effect.ignore,
+      Effect.andThen(
+        Effect.suspend(() =>
+          Fiber.awaitAll(running).pipe(Effect.timeoutOption(STDIO_CLEANUP_TIMEOUT)),
+        ),
+      ),
+      Effect.ensuring(Fiber.interruptAll(running).pipe(Effect.andThen(terminate))),
     );
-    yield* Fiber.awaitAll(running);
   });
 }
 

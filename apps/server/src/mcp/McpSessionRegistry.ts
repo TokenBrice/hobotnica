@@ -274,6 +274,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
         ]),
         issuedAt: issuedAlive.wallMs,
+        ...(request.workerRunId === undefined
+          ? { toolExposure: { activated: new Set<string>(), revoked: false } }
+          : {}),
       };
       const persistent = request.workerRunId !== undefined;
       if (persistent && persistence === undefined) {
@@ -355,6 +358,11 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       for (const [tokenHash, record] of current.records) {
         if (!predicate(record)) continue;
         records.delete(tokenHash);
+        const exposure = record.scope.toolExposure;
+        if (exposure !== undefined) {
+          exposure.revoked = true;
+          exposure.activated.clear();
+        }
         if (record.scope.thread.workerRunId !== undefined) revoked.add(tokenHash);
       }
       const next = { records, revoked };

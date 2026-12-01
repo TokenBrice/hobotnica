@@ -493,8 +493,6 @@ export interface AcpAdapterV2Flavor {
     EffectAcpSchema.InitializeRequest["clientCapabilities"]
   >["_meta"];
   readonly mcpOverHttp?: boolean;
-  /** The agent has no tool search of its own, so T3 lists optional tools on demand. */
-  readonly deferMcpTools?: boolean;
   readonly normalizeSessionUpdate?: (
     notification: EffectAcpSchema.SessionNotification,
   ) => EffectAcpSchema.SessionNotification;
@@ -1146,8 +1144,11 @@ interface AcpMcpContext {
   readonly acpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly processEnvironment?: NodeJS.ProcessEnv;
-  readonly endpoint?: string;
-  readonly authorization?: string;
+  readonly native?: {
+    readonly serverId: string;
+    readonly threadId: ThreadId;
+    readonly credentialId: string;
+  };
 }
 
 // A GUI-subsystem executable (packaged Windows desktop) does not hold the console, so PowerShell
@@ -1187,12 +1188,12 @@ function acpMcpContext(
   session: McpProviderSession.McpProviderSessionConfig | undefined,
   self: SelfInvocation,
   mcpOverHttp: boolean | undefined,
-  deferMcpTools: boolean | undefined,
   callLauncher: string | undefined,
 ): AcpMcpContext {
   if (session === undefined) {
     return { servers: [], acpServers: [], httpServers: [] };
   }
+  const serverId = `${MCP_SERVER_ID}:${session.providerSessionId}`;
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
     servers: [
@@ -1204,13 +1205,11 @@ function acpMcpContext(
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
           { name: ACP_MCP_ENDPOINT_ENV, value: session.endpoint },
           { name: ACP_MCP_AUTHORIZATION_ENV, value: session.authorizationHeader },
-          ...(deferMcpTools === true
-            ? [{ name: ACP_MCP_TOOL_EXPOSURE_ENV, value: "deferred" }]
-            : []),
+          { name: ACP_MCP_TOOL_EXPOSURE_ENV, value: "eager" },
         ],
       },
     ],
-    acpServers: [{ type: "acp", name: MCP_SERVER_ID, serverId: MCP_SERVER_ID }],
+    acpServers: [{ type: "acp", name: MCP_SERVER_ID, serverId }],
     httpServers:
       mcpOverHttp === true
         ? [
@@ -1218,22 +1217,15 @@ function acpMcpContext(
               type: "http",
               name: MCP_SERVER_ID,
               url: session.endpoint,
-              headers: [
-                { name: "Authorization", value: session.authorizationHeader },
-                ...(deferMcpTools === true
-                  ? [{ name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: "deferred" }]
-                  : []),
-              ],
+              headers: [{ name: "Authorization", value: session.authorizationHeader }],
             },
           ]
         : [],
-    endpoint: session.endpoint,
-    authorization: session.authorizationHeader,
+    native: { serverId, threadId: session.threadId, credentialId: session.providerSessionId },
     processEnvironment: {
       [THREAD_ID_ENV]: session.threadId,
       [ACP_MCP_ENDPOINT_ENV]: session.endpoint,
       [ACP_MCP_AUTHORIZATION_ENV]: session.authorizationHeader,
-      ...(deferMcpTools === true ? { [ACP_MCP_TOOL_EXPOSURE_ENV]: "deferred" } : {}),
       [ACP_MCP_NODE_ENV]: self.command,
       ...(self.entrypoint === undefined ? {} : { [ACP_MCP_ENTRYPOINT_ENV]: self.entrypoint }),
       ...(callLauncher === undefined ? {} : { [ACP_MCP_CALL_ENV]: callLauncher }),
@@ -2430,15 +2422,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const isWindows = yield* HostProcess.isWindows;
   const readMcpContext = (threadId: ThreadId | null) =>
     threadId === null
-      ? Effect.succeed(
-          acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
-        )
+      ? Effect.succeed(acpMcpContext(undefined, self, flavor.mcpOverHttp, callLauncher))
       : mcpSessions
           .read(threadId)
           .pipe(
-            Effect.map((session) =>
-              acpMcpContext(session, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
-            ),
+            Effect.map((session) => acpMcpContext(session, self, flavor.mcpOverHttp, callLauncher)),
           );
   const driver = flavor.driver;
   const continuationRequests = options.continuationRequests;
@@ -3375,6 +3363,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           runtimeGeneration: number,
           agentRequests: Set<string>,
           mcpContext: AcpMcpContext,
+          mcpBridge: AcpMcpOverAcpBridge | undefined,
           resumeSessionId?: string,
           onTermination: AcpAdapterV2RuntimeInput["onTermination"] = () =>
             handleRuntimeTerminationAtGeneration(runtimeGeneration),
@@ -3406,7 +3395,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             },
             clientInfo: { name: MCP_SERVER_ID, version: "0.0.0" },
             onTermination: (error) =>
-              Effect.sync(() => agentRequests.clear()).pipe(Effect.andThen(onTermination(error))),
+              Effect.sync(() => agentRequests.clear()).pipe(
+                Effect.andThen(mcpBridge?.stopCalls ?? Effect.void),
+                Effect.andThen(onTermination(error)),
+              ),
             ...(promptInactivityTimeoutMillis === undefined
               ? {}
               : {
@@ -8170,7 +8162,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }),
           );
           yield* targetRuntime.handleMcpConnect((request) =>
-            mcpBridge.connect(request).pipe(mapMcpBridgeError),
+            Effect.flatMap(
+              targetRuntime.nativeMcpToolExposure ?? Effect.undefined,
+              (toolExposure) =>
+                mcpBridge.connect(request, {
+                  toolExposure,
+                  notify: (message) => targetRuntime.notify("mcp/message", message),
+                }),
+            ).pipe(mapMcpBridgeError),
           );
           yield* targetRuntime.handleMcpMessage((request) =>
             mcpBridge.message(request).pipe(mapMcpBridgeError),
@@ -8715,18 +8714,41 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         });
 
+        const registerRuntimeMcpContext = (
+          mcpBridge: AcpMcpOverAcpBridge | undefined,
+          { native }: AcpMcpContext,
+        ) =>
+          mcpBridge === undefined || native === undefined
+            ? Effect.void
+            : mcpBridge.registerServer(
+                native.threadId,
+                native.serverId,
+                mcpSessions
+                  .read(native.threadId)
+                  .pipe(
+                    Effect.map((session) =>
+                      session?.providerSessionId === native.credentialId
+                        ? { endpoint: session.endpoint, authorization: session.authorizationHeader }
+                        : undefined,
+                    ),
+                  ),
+                (invalidate) =>
+                  mcpSessions.watchCredential(native.threadId, native.credentialId, invalidate),
+              );
+
+        const activateMcpContext = (mcpContext: AcpMcpContext) =>
+          registerRuntimeMcpContext(runtimeMcpBridge, mcpContext).pipe(
+            Effect.as(acpMcpActivation(mcpContext)),
+          );
+
         const makeRuntimeMcpBridge = Effect.fnUntraced(function* (
           mcpContext: AcpMcpContext,
           scope: Scope.Scope,
         ) {
-          if (mcpContext.endpoint === undefined || mcpContext.authorization === undefined) {
-            return undefined;
-          }
           const mcpBridge = yield* makeAcpMcpOverAcpBridge({
-            endpoint: mcpContext.endpoint,
-            authorization: mcpContext.authorization,
             allocateConnectionId: random.uuidV4(),
           });
+          yield* registerRuntimeMcpContext(mcpBridge, mcpContext);
           yield* Scope.addFinalizer(scope, mcpBridge.dispose);
           return mcpBridge;
         });
@@ -8745,7 +8767,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           openAgentRequests = new Set();
           runtime = yield* flavor
             .makeRuntime(
-              makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
+              makeRuntimeInput(
+                runtimeGeneration,
+                openAgentRequests,
+                mcpContext,
+                runtimeMcpBridge,
+                resumeSessionId,
+              ),
             )
             .pipe(
               Effect.provideService(Scope.Scope, runtimeScope),
@@ -8827,6 +8855,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   replacementGeneration,
                   replacementAgentRequests,
                   mcpContext,
+                  replacementMcpBridge,
                   undefined,
                   handleCandidateTermination,
                 ),
@@ -9052,7 +9081,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             return yield* initialFailure;
           }
           const mcpContext = yield* readMcpContext(threadId);
-          const activationOptions = acpMcpActivation(mcpContext);
+          const activationOptions = yield* activateMcpContext(mcpContext);
           prepareTerminalEnvironment(mcpContext, sessionId);
           yield* Ref.set(loadingSessionId, sessionId);
           const activated = yield* Effect.gen(function* () {
@@ -11925,7 +11954,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     prepareTerminalEnvironment(mcpContext, sessionId);
                     yield* Ref.set(loadingSessionId, sessionId);
                     const activated = yield* runtime
-                      .loadSession(sessionId, acpMcpActivation(mcpContext))
+                      .loadSession(sessionId, yield* activateMcpContext(mcpContext))
                       .pipe(Effect.onError(() => Ref.set(loadingSessionId, null)));
                     rememberTerminalEnvironment(
                       activated.sessionId,
@@ -12063,7 +12092,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   prepareTerminalEnvironment(mcpContext);
                   const forked = yield* runtime.forkSession(
                     sourceSessionId,
-                    acpMcpActivation(mcpContext),
+                    yield* activateMcpContext(mcpContext),
                     forkMeta,
                   );
                   rememberTerminalEnvironment(

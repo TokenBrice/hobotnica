@@ -18,6 +18,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
@@ -25,7 +26,14 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
-import { HttpBody, HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/http";
+import {
+  HttpBody,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServer,
+  HttpServerResponse,
+} from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ProjectService from "../project/ProjectService.ts";
@@ -2068,25 +2076,119 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("inserts list_changed only at the matching complete SSE event", () =>
+  Effect.gen(function* () {
+    const canFinish = yield* Deferred.make<void>();
+    const bytes = new TextEncoder();
+    const decoder = new TextDecoder();
+    const earlier = 'data: {"jsonrpc":"2.0","id":1,"result":{}}\r\n\r\n';
+    const result = 'data: {"jsonrpc":"2.0","id":2,"result":{"text":"café"}}\n\n';
+    const resultBytes = bytes.encode(result);
+    const split = resultBytes.indexOf(0xc3) + 1;
+    const exposure = { activated: new Set<string>(), revoked: false };
+    const activation: { id: number; exposure: typeof exposure; names?: ReadonlyArray<string> } = {
+      id: 2,
+      exposure,
+    };
+    const upstream = HttpServerResponse.stream(
+      Stream.concat(
+        Stream.make(bytes.encode(earlier.slice(0, -1))),
+        Stream.fromEffect(
+          Effect.sync(() => {
+            activation.names = ["preview_open"];
+            return bytes.encode(earlier.slice(-1));
+          }),
+        ),
+      ).pipe(
+        Stream.concat(Stream.make(resultBytes.slice(0, split))),
+        Stream.concat(
+          Stream.fromEffect(Deferred.await(canFinish).pipe(Effect.as(resultBytes.slice(split)))),
+        ),
+      ),
+      { contentType: "text/event-stream", headers: { "mcp-session-id": "a" } },
+    );
+    const response = McpHttpServer.__testing.withToolListChanged(upstream, activation);
+    expect(response.headers["mcp-session-id"]).toBe("a");
+    if (response.body._tag !== "Stream") return yield* Effect.die("Expected SSE stream");
+    const chunks: string[] = [];
+    yield* response.body.stream.pipe(
+      Stream.runForEach((chunk) => {
+        chunks.push(decoder.decode(chunk));
+        if (chunks.length !== 1) return Effect.void;
+        expect(exposure.activated.size).toBe(0);
+        return Deferred.succeed(canFinish, undefined);
+      }),
+      Effect.orDie,
+    );
+    expect(chunks).toEqual([
+      earlier,
+      'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n',
+      result,
+    ]);
+    expect(exposure.activated).toEqual(new Set(["preview_open"]));
+  }),
+);
+
+it.effect.each([
+  ["JSON-RPC error", { error: { code: -32603, message: "failed" } }, 200],
+  ["tool result error", { result: { isError: true, content: [] } }, 200],
+  ["HTTP error", { result: {} }, 500],
+] as const)("leaves exposure unchanged on a %s", ([, payload, status]) =>
+  Effect.gen(function* () {
+    const json = JSON.stringify({ jsonrpc: "2.0", id: "search", ...payload });
+    const sse = `data: ${json}\n\n`;
+    for (const [upstream, expected] of [
+      [HttpServerResponse.text(json, { status, contentType: "application/json" }), json],
+      [
+        HttpServerResponse.stream(Stream.make(new TextEncoder().encode(sse)), {
+          status,
+          contentType: "text/event-stream",
+        }),
+        sse,
+      ],
+    ] as const) {
+      const exposure = { activated: new Set<string>(), revoked: false };
+      const response = McpHttpServer.__testing.withToolListChanged(upstream, {
+        id: "search",
+        exposure,
+        names: ["preview_open"],
+      });
+      const body = yield* Effect.promise(() => HttpServerResponse.toWeb(response).text());
+      expect(body).toBe(expected);
+      expect(exposure.activated.size).toBe(0);
+    }
+  }),
+);
+
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const scopeFor = (token: string): McpInvocationContext.McpThreadInvocationScope => ({
-        environmentId,
-        requestNamespace: token,
-        thread: {
-          threadId: ThreadId.make(`thread-${token}`),
-          providerSessionId: token,
-          providerInstanceId: ProviderInstanceId.make("copilot"),
-        },
-        client: undefined,
-        capabilities: new Set(["orchestration"]),
-        issuedAt: 1,
-      });
-      const scopes = new Map([
-        ["deferringToken", scopeFor("deferringToken")],
-        ["otherToken", scopeFor("otherToken")],
-      ]);
+      const registry = yield* McpSessionRegistry.__testing.make().pipe(
+        Effect.provideService(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(environmentId),
+          getDescriptor: Effect.die("unused"),
+        }),
+      );
+      const issue = (id: ThreadId) =>
+        registry.issue({ threadId: id, providerInstanceId: ProviderInstanceId.make("copilot") });
+      const deferringCredential = yield* issue(threadId);
+      const otherCredential = yield* issue(ThreadId.make("other"));
+      const listAdmitted = yield* Deferred.make<void>();
+      const resumeList = yield* Deferred.make<void>();
+      let pauseListing = false;
+      const barrier = McpServer.middleware<{ provides: never }>()(
+        Effect.succeed((effect, { method }) =>
+          Effect.suspend(() =>
+            pauseListing && method === "tools/list"
+              ? Deferred.succeed(listAdmitted, undefined).pipe(
+                  Effect.andThen(Deferred.await(resumeList)),
+                  Effect.andThen(effect),
+                )
+              : effect,
+          ),
+        ),
+        { global: true },
+      );
       const tool = (name: string, description: string) =>
         Tool.make(name, {
           description,
@@ -2111,25 +2213,22 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
             }),
           ),
           McpHttpServer.layerToolSearch,
+          barrier,
         ),
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
-        Layer.provide(
-          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            resolve: (token) => Effect.succeed(scopes.get(token)),
-          }),
-        ),
+        Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
       );
       yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
         Layer.build,
       );
       const httpClient = yield* HttpClient.HttpClient;
-      const session = (token: string, exposure: Record<string, string> = {}) =>
+      const session = (authorization: string, exposure: Record<string, string> = {}) =>
         Effect.gen(function* () {
           const headers = {
             accept: "application/json, text/event-stream",
-            authorization: `Bearer ${token}`,
+            authorization,
             ...exposure,
           };
           const initialize = yield* httpClient.post("/mcp", {
@@ -2178,13 +2277,25 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           };
         });
 
-      const deferring = yield* session("deferringToken", { "hobotnica-tool-exposure": "deferred" });
-      const legacy = yield* session("otherToken", { "t3-tool-exposure": "deferred" });
-      const preferred = yield* session("otherToken", {
+      const deferring = yield* session(deferringCredential.config.authorizationHeader, {
+        "hobotnica-tool-exposure": "deferred",
+      });
+      const otherAuthorization = otherCredential.config.authorizationHeader;
+      const legacy = yield* session(otherAuthorization, { "t3-tool-exposure": "deferred" });
+      const preferred = yield* session(otherAuthorization, {
         "hobotnica-tool-exposure": "eager",
         "t3-tool-exposure": "deferred",
       });
-      const other = yield* session("otherToken");
+      const refusesSse = yield* httpClient.post("/mcp", {
+        headers: {
+          authorization: otherAuthorization,
+          "hobotnica-tool-exposure": "deferred",
+          accept: "application/json, text/event-stream;q=0",
+        },
+        body: HttpBody.text("{}", "application/json"),
+      });
+      expect(refusesSse.status).toBe(406);
+      const other = yield* session(otherAuthorization);
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
       expect(yield* legacy.listed).toEqual(["delegate_task", "tool_search"]);
       expect(yield* preferred.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
@@ -2197,8 +2308,15 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ).toEqual({ tools: [{ name: "preview_open", description: "Opens a browser preview." }] });
       expect(yield* deferring.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
       expect(yield* other.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
+
+      pauseListing = true;
+      const inFlight = yield* deferring.listed.pipe(Effect.forkChild);
+      yield* Deferred.await(listAdmitted);
+      yield* registry.revokeThread(threadId);
+      yield* Deferred.succeed(resumeList, undefined);
+      expect(yield* Fiber.join(inFlight)).toEqual([]);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect(

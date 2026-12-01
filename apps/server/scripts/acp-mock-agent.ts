@@ -14,6 +14,7 @@ import * as AcpError from "effect-acp/errors";
 import * as AcpSchema from "effect-acp/schema";
 import type * as AcpCompat from "effect-acp/compat";
 
+import { makeMockMcp } from "./acpMockMcp.ts";
 import { beginAcpMockPrompt } from "./acpMockCancellationState.ts";
 
 const requestLogPath = process.env.T3_ACP_REQUEST_LOG_PATH;
@@ -114,6 +115,7 @@ const promptResponseText = process.env.T3_ACP_PROMPT_RESPONSE_TEXT;
 const promptDelayMs = Number(process.env.T3_ACP_PROMPT_DELAY_MS ?? "0");
 const terminalOutputBytes = Number(process.env.T3_ACP_EMIT_TERMINAL_OUTPUT_BYTES ?? "0");
 const supportsSessionLifecycle = process.env.T3_ACP_SESSION_LIFECYCLE === "1";
+const mockMcpMode = process.env.T3_ACP_MCP_REGISTRY;
 const supportsAcpMcp = process.env.T3_ACP_MCP_ACP === "1";
 const supportsHttpMcp = process.env.T3_ACP_MCP_HTTP === "1";
 const supportsV2Management = process.env.T3_ACP_V2_MANAGEMENT === "1";
@@ -548,6 +550,8 @@ function emitGrokKillTaskScenario(
 
 const program = Effect.gen(function* () {
   const agent = yield* EffectAcpAgent.AcpAgent;
+  const mockMcp =
+    mockMcpMode === undefined ? undefined : yield* makeMockMcp(agent, mockMcpMode === "cache-only");
   const nativeCancelRequested = yield* Deferred.make<void>();
   const nativeCancelRelease = yield* Deferred.make<void>();
   const delayedLoadReplied = yield* Deferred.make<void>();
@@ -669,12 +673,13 @@ const program = Effect.gen(function* () {
     }
   });
 
-  yield* agent.handleCreateSession(() =>
+  yield* agent.handleCreateSession((request) =>
     Effect.gen(function* () {
       yield* requireAuthentication();
       if (newSessionErrorData !== undefined) {
         return yield* AcpError.AcpRequestError.internalError("Internal error", newSessionErrorData);
       }
+      yield* mockMcp?.setup(sessionId, request.mcpServers) ?? Effect.void;
       if (antigravityProfile) {
         yield* publishAntigravityCommands(sessionId);
       }
@@ -700,6 +705,7 @@ const program = Effect.gen(function* () {
   yield* agent.handleResumeSession((request) =>
     Effect.gen(function* () {
       yield* requireAuthentication();
+      yield* mockMcp?.setup(request.sessionId, request.mcpServers) ?? Effect.void;
       yield* agent.client.sessionUpdate({
         sessionId: request.sessionId,
         update: {
@@ -749,6 +755,7 @@ const program = Effect.gen(function* () {
     Effect.gen(function* () {
       const requestedSessionId = String(request.sessionId ?? sessionId);
       sessionsLoading.add(requestedSessionId);
+      yield* mockMcp?.setup(requestedSessionId, request.mcpServers) ?? Effect.void;
       if (loadedCommandNames !== undefined) {
         const publishLoadedCommands = agent.client.sessionUpdate({
           sessionId: requestedSessionId,
@@ -858,19 +865,22 @@ const program = Effect.gen(function* () {
   yield* agent.handleForkSession((request) =>
     Effect.gen(function* () {
       yield* requireAuthentication();
+      const forkedSessionId = `${request.sessionId}-fork`;
+      yield* mockMcp?.setup(forkedSessionId, request.mcpServers) ?? Effect.void;
       return {
-        sessionId: `${request.sessionId}-fork`,
+        sessionId: forkedSessionId,
         configOptions: configOptions(),
       };
     }),
   );
 
-  yield* agent.handleCloseSession(() =>
+  yield* agent.handleCloseSession((request) =>
     Effect.gen(function* () {
       yield* requireAuthentication();
       if (hangCloseSession) {
         return yield* Effect.never;
       }
+      yield* mockMcp?.close(request.sessionId) ?? Effect.void;
       return {};
     }),
   );
@@ -984,6 +994,11 @@ const program = Effect.gen(function* () {
   yield* agent.handlePrompt((request) =>
     Effect.gen(function* () {
       const requestedSessionId = String(request.sessionId ?? sessionId);
+      const command = request.prompt[0];
+      if (mockMcp !== undefined && command?.type === "text" && typeof command.text === "string") {
+        const mockMcpResult = yield* mockMcp.request(requestedSessionId, command.text);
+        return yield* finishPrompt(requestedSessionId, "end_turn", { mockMcpResult });
+      }
       if (rejectPromptUntilLoaded && sessionsLoading.has(requestedSessionId)) {
         return yield* new AcpError.AcpRequestError({
           code: -32002,

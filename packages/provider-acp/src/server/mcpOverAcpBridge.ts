@@ -1,13 +1,15 @@
 // @effect-diagnostics globalJsonInEffect:off
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type * as AcpSchema from "effect-acp/compat";
 
-import { MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
-import { responsePayloads } from "@hobotnica/shared/mcpResponsePayloads";
+import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
+import { discardResponseBody, responsePayloads } from "@hobotnica/shared/mcpResponsePayloads";
 
 const MAX_CONNECTIONS = 16;
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
@@ -17,12 +19,28 @@ const DISCONNECT_TIMEOUT = "5 seconds";
 interface JsonRpcEnvelope {
   readonly id?: unknown;
   readonly method?: unknown;
+  readonly params?: unknown;
   readonly error?: unknown;
   readonly result?: unknown;
 }
 
+interface OutgoingMessage {
+  readonly jsonrpc: "2.0";
+  readonly id?: number;
+  readonly method: string;
+  readonly params?: unknown;
+}
+
+interface ServerBinding {
+  readonly endpoint: string;
+  readonly authorization: string;
+}
+
 interface Connection {
+  readonly server: ServerBinding;
   readonly mutex: Semaphore.Semaphore;
+  readonly closed: Deferred.Deferred<void>;
+  readonly transport: ConnectionTransport | undefined;
   sessionId: string | null;
   protocolVersion: string | null;
   nextRequestId: number;
@@ -66,15 +84,29 @@ function errorMessage(error: unknown): string {
 }
 
 export interface AcpMcpOverAcpBridgeOptions {
-  readonly endpoint: string;
-  readonly authorization: string;
   readonly allocateConnectionId: Effect.Effect<string>;
   readonly fetchImplementation?: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
+interface ConnectionTransport {
+  readonly toolExposure: "deferred" | undefined;
+  readonly notify: (message: {
+    readonly connectionId: string;
+    readonly method: string;
+    readonly params?: unknown;
+  }) => Effect.Effect<void, Error>;
+}
+
 export interface AcpMcpOverAcpBridge {
+  readonly registerServer: (
+    threadId: string,
+    serverId: string,
+    resolve: Effect.Effect<ServerBinding | undefined>,
+    watchCredential?: (onInvalidated: () => void) => (() => void) | undefined,
+  ) => Effect.Effect<void>;
   readonly connect: (
     request: AcpSchema.ConnectMcpRequest,
+    transport?: ConnectionTransport,
   ) => Effect.Effect<AcpSchema.ConnectMcpResponse, AcpMcpOverAcpError>;
   readonly message: (
     request: AcpSchema.MessageMcpRequest,
@@ -94,7 +126,13 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
   options: AcpMcpOverAcpBridgeOptions,
 ): Effect.fn.Return<AcpMcpOverAcpBridge> {
   const fetchImplementation = options.fetchImplementation ?? fetch;
-  const connections = yield* Effect.sync(() => new Map<string, Connection>());
+  const connections = new Map<string, Connection>();
+  const servers = new Map<
+    string,
+    { readonly resolve: Effect.Effect<ServerBinding | undefined>; readonly remove: () => void }
+  >();
+  const serverIdsByThread = new Map<string, string>();
+  let disposed = false;
   let callsStopped = yield* Deferred.make<void>();
 
   const connectionFor = (connectionId: string): Effect.Effect<Connection, AcpMcpOverAcpError> =>
@@ -116,9 +154,10 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
     );
 
   const sendNow = (
+    connectionId: string,
     connection: Connection,
-    message: unknown,
-  ): Effect.Effect<ReadonlyArray<unknown>, AcpMcpOverAcpError> =>
+    message: OutgoingMessage,
+  ): Effect.Effect<JsonRpcEnvelope | undefined, AcpMcpOverAcpError> =>
     untilNegotiated(
       connection,
       Effect.gen(function* () {
@@ -128,13 +167,16 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
         }
         const response = yield* Effect.tryPromise({
           try: (signal) =>
-            fetchImplementation(options.endpoint, {
+            fetchImplementation(connection.server.endpoint, {
               method: "POST",
               signal,
               headers: {
                 "content-type": "application/json",
                 accept: "application/json, text/event-stream",
-                authorization: options.authorization,
+                authorization: connection.server.authorization,
+                ...(connection.transport?.toolExposure === "deferred"
+                  ? { [MCP_TOOL_EXPOSURE_HEADER]: "deferred" }
+                  : {}),
                 ...(connection.sessionId === null
                   ? {}
                   : { "mcp-session-id": connection.sessionId }),
@@ -148,29 +190,51 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
         });
         connection.sessionId = response.headers.get("mcp-session-id") ?? connection.sessionId;
         if (!response.ok) {
-          yield* Effect.promise(
-            () => response.body?.cancel().catch(() => undefined) ?? Promise.resolve(),
-          );
+          yield* discardResponseBody(response);
           return yield* new AcpMcpOverAcpError({
             message: `Hobotnica MCP endpoint responded with HTTP ${response.status}.`,
           });
         }
-        const payloads = [...(yield* Stream.runCollect(responsePayloads(response, bridgeError)))];
-        for (const payload of payloads) {
-          connection.protocolVersion = protocolVersionOf(payload) ?? connection.protocolVersion;
-        }
-        return payloads;
+        const envelopes = responsePayloads(response, bridgeError).pipe(
+          Stream.flatMap((payload) =>
+            Stream.fromIterable(Array.isArray(payload) ? payload : [payload]),
+          ),
+          Stream.filterMapEffect((payload) => {
+            const envelope = asEnvelope(payload);
+            if (envelope === null) return Effect.succeed(Result.fail(undefined));
+            if (envelope.id === undefined && typeof envelope.method === "string") {
+              return (
+                connection.transport?.notify({
+                  connectionId,
+                  method: envelope.method,
+                  ...(envelope.params === undefined ? {} : { params: envelope.params }),
+                }) ?? Effect.void
+              ).pipe(Effect.as(Result.fail(undefined)));
+            }
+            if (
+              message.id === undefined ||
+              envelope.id !== message.id ||
+              envelope.method !== undefined
+            ) {
+              return Effect.succeed(Result.fail(undefined));
+            }
+            connection.protocolVersion = protocolVersionOf(envelope) ?? connection.protocolVersion;
+            return Effect.succeed(Result.succeed(envelope));
+          }),
+        );
+        return Option.getOrUndefined(yield* Stream.runHead(envelopes));
       }).pipe(Effect.mapError(bridgeError)),
     );
 
   const send = (
+    connectionId: string,
     connection: Connection,
-    message: unknown,
-  ): Effect.Effect<ReadonlyArray<unknown>, AcpMcpOverAcpError> =>
+    message: OutgoingMessage,
+  ): Effect.Effect<JsonRpcEnvelope | undefined, AcpMcpOverAcpError> =>
     Effect.suspend(() =>
       Effect.raceFirst(
-        sendNow(connection, message),
-        Deferred.await(callsStopped).pipe(
+        sendNow(connectionId, connection, message),
+        Effect.raceFirst(Deferred.await(connection.closed), Deferred.await(callsStopped)).pipe(
           Effect.andThen(
             Effect.fail(new AcpMcpOverAcpError({ message: "The MCP call was stopped." })),
           ),
@@ -183,16 +247,17 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
   ): Effect.fn.Return<AcpSchema.DisconnectMcpResponse, AcpMcpOverAcpError> {
     const connection = yield* connectionFor(request.connectionId);
     connections.delete(request.connectionId);
+    yield* Deferred.succeed(connection.closed, undefined);
     const sessionId = connection.sessionId;
     if (sessionId !== null) {
       yield* Effect.gen(function* () {
         const response = yield* Effect.tryPromise({
           try: (signal) =>
-            fetchImplementation(options.endpoint, {
+            fetchImplementation(connection.server.endpoint, {
               method: "DELETE",
               signal,
               headers: {
-                authorization: options.authorization,
+                authorization: connection.server.authorization,
                 "mcp-session-id": sessionId,
                 ...(connection.protocolVersion === null
                   ? {}
@@ -201,14 +266,12 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
             }),
           catch: bridgeError,
         });
-        if (!response.ok && response.status !== 404) {
+        yield* discardResponseBody(response);
+        if (!response.ok && response.status !== 404 && response.status !== 401) {
           return yield* new AcpMcpOverAcpError({
             message: `Hobotnica MCP endpoint rejected disconnect with HTTP ${response.status}.`,
           });
         }
-        yield* Effect.promise(
-          () => response.body?.cancel().catch(() => undefined) ?? Promise.resolve(),
-        );
       }).pipe(
         Effect.timeoutOrElse({
           duration: DISCONNECT_TIMEOUT,
@@ -227,8 +290,26 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
   });
 
   return {
-    connect: Effect.fn("mcpOverAcpBridge.connect")(function* (request) {
-      if (request.serverId !== MCP_SERVER_ID) {
+    registerServer: (threadId, serverId, resolve, watchCredential) =>
+      Effect.sync(() => {
+        const previous = serverIdsByThread.get(threadId);
+        if (disposed || servers.has(serverId)) return;
+        const remove = () => {
+          unwatch?.();
+          servers.delete(serverId);
+          serverIdsByThread.delete(threadId);
+        };
+        const unwatch = watchCredential?.(remove);
+        if (watchCredential !== undefined && unwatch === undefined) return;
+        if (previous !== undefined) servers.get(previous)?.remove();
+        serverIdsByThread.set(threadId, serverId);
+        servers.set(serverId, { resolve, remove });
+      }),
+    connect: Effect.fn("mcpOverAcpBridge.connect")(function* (request, transport) {
+      const registration = servers.get(request.serverId);
+      const server = yield* registration?.resolve ?? Effect.undefined;
+      const connectionId = yield* options.allocateConnectionId;
+      if (server === undefined || servers.get(request.serverId) !== registration) {
         return yield* new AcpMcpOverAcpError({
           message: `Unknown ACP MCP server "${request.serverId}".`,
         });
@@ -236,9 +317,11 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
       if (connections.size >= MAX_CONNECTIONS) {
         return yield* new AcpMcpOverAcpError({ message: "Too many MCP-over-ACP connections." });
       }
-      const connectionId = yield* options.allocateConnectionId;
       connections.set(connectionId, {
-        mutex: yield* Semaphore.make(1),
+        server,
+        mutex: Semaphore.makeUnsafe(1),
+        closed: Deferred.makeUnsafe(),
+        transport,
         sessionId: null,
         protocolVersion: null,
         nextRequestId: 0,
@@ -248,15 +331,13 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
     message: Effect.fn("mcpOverAcpBridge.message")(function* (request) {
       const connection = yield* connectionFor(request.connectionId);
       const id = ++connection.nextRequestId;
-      const payloads = yield* send(connection, {
+      const envelope = yield* send(request.connectionId, connection, {
         jsonrpc: "2.0",
         id,
         method: request.method,
         ...(request.params == null ? {} : { params: request.params }),
       });
-      const response = payloads.find((payload) => asEnvelope(payload)?.id === id);
-      const envelope = asEnvelope(response);
-      if (envelope === null) {
+      if (envelope === undefined) {
         return yield* new AcpMcpOverAcpError({
           message: "MCP server did not return a matching response.",
         });
@@ -268,7 +349,7 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
     }),
     notification: Effect.fn("mcpOverAcpBridge.notification")(function* (request) {
       const connection = yield* connectionFor(request.connectionId);
-      yield* send(connection, {
+      yield* send(request.connectionId, connection, {
         jsonrpc: "2.0",
         method: request.method,
         ...(request.params == null ? {} : { params: request.params }),
@@ -280,12 +361,14 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
       callsStopped = Deferred.makeUnsafe();
       return Deferred.succeed(stopped, undefined);
     }).pipe(Effect.asVoid),
-    dispose: Effect.suspend(() =>
-      Effect.forEach(
+    dispose: Effect.suspend(() => {
+      disposed = true;
+      for (const server of servers.values()) server.remove();
+      return Effect.forEach(
         [...connections.keys()],
         (connectionId) => disconnect({ connectionId }).pipe(Effect.ignore),
         { concurrency: "unbounded", discard: true },
-      ),
-    ),
+      );
+    }),
   };
 });

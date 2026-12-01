@@ -107,6 +107,14 @@ changing workspace files. Restore Green uses the same fence and repair journal.
 It requires an idle linked worktree and verifies the root and populated
 submodule pins against the selected verification receipt.
 
+## Deferred ACP MCP discovery
+
+Search activation lives in the authenticated provider credential and is cleared when that
+credential is revoked. A new credential starts with a fresh list, including after restart.
+The server checks discovery permissions on each list and checks tool permissions on each call.
+List-change notifications are sent only on the authenticated search response that grew the list.
+ACP clients default to eager discovery unless their selected transport is certified for live reload.
+
 ## Codex provider worker pilot safeguards
 
 The Linux pilot is off by default. An exact `codex` entry in

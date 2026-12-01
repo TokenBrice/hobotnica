@@ -109,3 +109,26 @@ Traps that have broken multiple adapters:
   available) rather than generic failures.
 - **Symlinked workspaces.** Test symlinked paths (such as `/tmp` symlinks); providers that compare
   canonical paths break if cwd handling disagrees.
+
+## Deferred MCP discovery over ACP
+
+The adapter selects MCP transport after ACP initialize. It prefers native ACP, then HTTP
+when the flavor opts in and the agent advertises HTTP, then stdio. Deferral additionally
+requires a certification entry for the resolved executable and the selected transport.
+
+| ACP flavor or binary | Native ACP | HTTP  | Stdio |
+| -------------------- | ---------- | ----- | ----- |
+| Antigravity          | false      | false | false |
+| OpenCode             | false      | false | false |
+| Gemini CLI           | false      | false | false |
+| Grok Build           | false      | false | false |
+| Generic ACP          | false      | false | false |
+
+All rows are pending live certification. Mock-agent coverage establishes the wire behavior.
+A live smoke needs an isolated working directory, provider home and Hobotnica state, plus
+explicit authorization for any credentials and model usage. Record the executable, version,
+and selected transport. Verify that the model's initial list omits a deferred read-only
+tool, a search result identifies it, the wire sends `notifications/tools/list_changed`
+before the search result, the client relists and receives its `inputSchema`, and the model
+calls it in the same session. Certify only that executable and transport. Repeat after a
+provider upgrade that changes the discovery path.

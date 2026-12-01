@@ -2381,7 +2381,7 @@ describe("AcpAdapterV2", () => {
         const firstDefault = yield* runTurn(2, defaultPolicy, "First default request.");
         assert.equal(firstDefault.textBlockCount, 2);
         assert.include(firstDefault.prompt, "Hobotnica interaction mode: Default");
-        assert.include(firstDefault.prompt, "## Hobotnica browser");
+        assert.notInclude(firstDefault.prompt, "## Hobotnica browser");
         assert.include(firstDefault.prompt, "Hobotnica orchestration");
         assert.include(firstDefault.prompt, "<runtime_info>");
         assert.notInclude(
@@ -5482,6 +5482,7 @@ describe("AcpAdapterV2", () => {
               { name: "ELECTRON_RUN_AS_NODE", value: "1" },
               { name: "HOBOTNICA_ACP_MCP_ENDPOINT", value: "http://127.0.0.1:43123/mcp" },
               { name: "HOBOTNICA_ACP_MCP_AUTHORIZATION", value: "Bearer target-thread-token" },
+              { name: "HOBOTNICA_ACP_MCP_TOOL_EXPOSURE", value: "eager" },
             ],
           },
         ],
@@ -5872,7 +5873,7 @@ describe("AcpAdapterV2", () => {
         return yield* Effect.die("ACP runtime must register MCP-over-ACP handlers");
       }
       const { connectionId } = yield* mcpConnect(
-        { serverId: "hobotnica" },
+        { serverId: "hobotnica:mcp-session-acp-stop-mcp-call" },
         { requestId: "stop-mcp-connect", method: "mcp/connect" },
       );
       const call = yield* mcpMessage(

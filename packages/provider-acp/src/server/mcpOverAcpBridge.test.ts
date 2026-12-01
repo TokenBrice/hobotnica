@@ -1,4 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
+import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
@@ -7,7 +10,99 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { makeAcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
 
+const makeTestBridge = (options: Parameters<typeof makeAcpMcpOverAcpBridge>[0]) =>
+  makeAcpMcpOverAcpBridge(options).pipe(
+    Effect.tap((bridge) =>
+      bridge.registerServer(
+        "thread",
+        "hobotnica",
+        Effect.succeed({
+          endpoint: "http://127.0.0.1:1/mcp",
+          authorization: "Bearer bridge-test",
+        }),
+      ),
+    ),
+  );
+
 describe("AcpMcpOverAcpBridge", () => {
+  it.effect("releases rotated and torn down thread registrations while keeping a sibling", () =>
+    Effect.gen(function* () {
+      const credentials = yield* McpProviderSessions.McpProviderSessions;
+      let connectionCount = 0;
+      const resolved: string[] = [];
+      const bridge = yield* makeAcpMcpOverAcpBridge({
+        allocateConnectionId: Effect.sync(() => String(++connectionCount)),
+        fetchImplementation: async (_url, request) => {
+          const { id } = JSON.parse(String(request?.body)) as { id: number };
+          return Response.json({
+            jsonrpc: "2.0",
+            id,
+            result: { authorization: new Headers(request?.headers).get("authorization") },
+          });
+        },
+      });
+      const parent = ThreadId.make("parent");
+      const sibling = ThreadId.make("fork");
+      const register = Effect.fnUntraced(function* (threadId: ThreadId, credentialId: string) {
+        const serverId = `hobotnica:${credentialId}`;
+        const endpoint = "http://127.0.0.1:1/mcp";
+        const authorization = `Bearer ${credentialId}`;
+        yield* credentials.set({
+          threadId,
+          providerSessionId: credentialId,
+          environmentId: EnvironmentId.make("test"),
+          providerInstanceId: ProviderInstanceId.make("acp"),
+          endpoint,
+          authorizationHeader: authorization,
+          browserToolsAvailable: false,
+        });
+        yield* bridge.registerServer(
+          threadId,
+          serverId,
+          Effect.sync(() => {
+            resolved.push(serverId);
+            return { endpoint, authorization };
+          }),
+          (invalidate) => credentials.watchCredential(threadId, credentialId, invalidate),
+        );
+        return serverId;
+      });
+      const call = (serverId: string) =>
+        bridge
+          .connect({ serverId })
+          .pipe(
+            Effect.flatMap(({ connectionId }) =>
+              bridge
+                .message({ connectionId, method: "tools/list" })
+                .pipe(Effect.ensuring(bridge.disconnect({ connectionId }).pipe(Effect.orDie))),
+            ),
+          );
+      const fork = yield* register(sibling, "fork");
+      let obsolete = yield* register(parent, "first");
+      for (const credential of ["second", "third", "fourth"]) {
+        const active = yield* register(parent, credential);
+        expect((yield* bridge.connect({ serverId: obsolete }).pipe(Effect.flip)).message).toContain(
+          "Unknown ACP MCP server",
+        );
+        expect(resolved).not.toContain(obsolete);
+        expect(yield* call(active)).toEqual({ authorization: `Bearer ${credential}` });
+        expect(yield* call(fork)).toEqual({ authorization: "Bearer fork" });
+        resolved.length = 0;
+        obsolete = active;
+      }
+      yield* credentials.clear(parent);
+      expect((yield* bridge.connect({ serverId: obsolete }).pipe(Effect.flip)).message).toContain(
+        "Unknown ACP MCP server",
+      );
+      expect(resolved).not.toContain(obsolete);
+      expect(yield* call(fork)).toEqual({ authorization: "Bearer fork" });
+      yield* bridge.dispose;
+      expect((yield* bridge.connect({ serverId: fork }).pipe(Effect.flip)).message).toContain(
+        "Unknown ACP MCP server",
+      );
+    }).pipe(Effect.provide(McpProviderSessions.layer)),
+  );
+
   it.effect("forwards authenticated MCP requests and closes the negotiated session", () =>
     Effect.gen(function* () {
       const initializeStarted = Promise.withResolvers<void>();
@@ -21,9 +116,7 @@ describe("AcpMcpOverAcpBridge", () => {
         readonly body: unknown;
       }> = [];
       let deletes = 0;
-      const bridge = yield* makeAcpMcpOverAcpBridge({
-        endpoint: "http://127.0.0.1:1/mcp",
-        authorization: "Bearer bridge-test",
+      const bridge = yield* makeTestBridge({
         allocateConnectionId: Effect.succeed("connection-1"),
         fetchImplementation: async (_url, init) => {
           const method = init?.method ?? "GET";
@@ -107,9 +200,7 @@ describe("AcpMcpOverAcpBridge", () => {
   it.effect("aborts an in-flight HTTP request when the ACP call is interrupted", () =>
     Effect.gen(function* () {
       const started = Promise.withResolvers<AbortSignal>();
-      const bridge = yield* makeAcpMcpOverAcpBridge({
-        endpoint: "http://127.0.0.1:1/mcp",
-        authorization: "Bearer bridge-test",
+      const bridge = yield* makeTestBridge({
         allocateConnectionId: Effect.succeed("connection-1"),
         fetchImplementation: (_url, init) => {
           if (!init?.signal) throw new Error("Missing cancellation signal");
@@ -135,9 +226,7 @@ describe("AcpMcpOverAcpBridge", () => {
         new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), {
           headers: { "content-type": "application/json", "mcp-session-id": "session-42" },
         });
-      const bridge = yield* makeAcpMcpOverAcpBridge({
-        endpoint: "http://127.0.0.1:1/mcp",
-        authorization: "Bearer bridge-test",
+      const bridge = yield* makeTestBridge({
         allocateConnectionId: Effect.succeed("connection-1"),
         fetchImplementation: (_url, init) => {
           const request = JSON.parse(String(init?.body)) as {
@@ -168,15 +257,94 @@ describe("AcpMcpOverAcpBridge", () => {
     }),
   );
 
+  it.effect("relays notifications on the originating connection and closes active readers", () =>
+    Effect.gen(function* () {
+      const notified = yield* Deferred.make<void>();
+      const pendingOpened = yield* Deferred.make<void>();
+      const pendingCancelled = yield* Deferred.make<void>();
+      const notifications: Array<{ method: string; connectionId: string }> = [];
+      let connectionCount = 0;
+      let searchResponse: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const encoder = new TextEncoder();
+      const bridge = yield* makeTestBridge({
+        allocateConnectionId: Effect.sync(() => `connection-${++connectionCount}`),
+        fetchImplementation: async (_url, init) => {
+          if (init?.method === "DELETE") return new Response(null, { status: 204 });
+          const { id, method } = JSON.parse(String(init?.body)) as { id: number; method: string };
+          if (method === "initialize") {
+            return Response.json(
+              { id, result: { protocolVersion: "2025-06-18" } },
+              {
+                headers: { "mcp-session-id": `http-session-${connectionCount}` },
+              },
+            );
+          }
+          if (method === "tools/list") return Response.json({ id, result: { tools: [] } });
+          expect(new Headers(init?.headers).get("hobotnica-tool-exposure")).toBe("deferred");
+          const body = new ReadableStream<Uint8Array>(
+            {
+              start(controller) {
+                if (method === "tools/call") {
+                  searchResponse = controller;
+                  controller.enqueue(
+                    encoder.encode(
+                      'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n',
+                    ),
+                  );
+                }
+              },
+              pull() {
+                if (method === "ping") Deferred.doneUnsafe(pendingOpened, Effect.void);
+              },
+              cancel() {
+                if (method === "ping") Deferred.doneUnsafe(pendingCancelled, Effect.void);
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return new Response(body, { headers: { "content-type": "text/event-stream" } });
+        },
+      });
+      const transport = {
+        toolExposure: "deferred" as const,
+        notify: (message: { method: string; connectionId: string }) =>
+          Effect.sync(() => {
+            notifications.push(message);
+            Deferred.doneUnsafe(notified, Effect.void);
+          }),
+      };
+      const first = yield* bridge.connect({ serverId: "hobotnica" }, transport);
+      yield* bridge.message({ ...first, method: "initialize" });
+      const second = yield* bridge.connect({ serverId: "hobotnica" }, transport);
+      yield* bridge.message({ ...second, method: "initialize" });
+
+      const search = yield* bridge
+        .message({ ...first, method: "tools/call" })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(notified);
+      expect(notifications).toEqual([{ ...first, method: "notifications/tools/list_changed" }]);
+      expect(yield* bridge.message({ ...first, method: "tools/list" })).toEqual({ tools: [] });
+      searchResponse?.enqueue(encoder.encode('data: {"jsonrpc":"2.0","id":2,"result":{}}\n\n'));
+      expect(yield* Fiber.join(search)).toEqual({});
+
+      const pending = yield* bridge
+        .message({ ...second, method: "ping" })
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(pendingOpened);
+      yield* bridge.disconnect(second);
+      yield* Deferred.await(pendingCancelled);
+      expect((yield* Fiber.join(pending)).message).toContain("stopped");
+      yield* bridge.disconnect(first);
+    }),
+  );
+
   it.effect("closes all MCP sessions within one disconnect timeout during runtime cleanup", () =>
     Effect.gen(function* () {
       const deleteStarted = Promise.withResolvers<void>();
       const deleteResponse = Promise.withResolvers<Response>();
       const deleteSignals: AbortSignal[] = [];
       let nextConnectionId = 0;
-      const bridge = yield* makeAcpMcpOverAcpBridge({
-        endpoint: "http://127.0.0.1:1/mcp",
-        authorization: "Bearer bridge-test",
+      const bridge = yield* makeTestBridge({
         allocateConnectionId: Effect.sync(() => `connection-${++nextConnectionId}`),
         fetchImplementation: (_url, init) => {
           if (init?.method === "DELETE") {
@@ -229,9 +397,7 @@ describe("AcpMcpOverAcpBridge", () => {
 
   it.effect("rejects unknown servers, connections, and oversized messages", () =>
     Effect.gen(function* () {
-      const bridge = yield* makeAcpMcpOverAcpBridge({
-        endpoint: "http://127.0.0.1:1/mcp",
-        authorization: "Bearer bridge-test",
+      const bridge = yield* makeTestBridge({
         allocateConnectionId: Effect.succeed("connection-1"),
         fetchImplementation: () => Promise.resolve(new Response(null, { status: 202 })),
       });

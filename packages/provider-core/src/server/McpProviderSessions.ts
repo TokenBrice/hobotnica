@@ -73,6 +73,12 @@ export class McpProviderSessions extends Context.Service<
     readonly set: (config: McpProviderSessionConfig) => Effect.Effect<void>;
     readonly read: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig | undefined>;
     readonly clear: (threadId: ThreadId) => Effect.Effect<void>;
+    /** Returns an unsubscribe function if that credential is still current. */
+    readonly watchCredential: (
+      threadId: ThreadId,
+      credentialId: string,
+      onInvalidated: () => void,
+    ) => (() => void) | undefined;
     readonly recordHtmlRender: (
       threadId: ThreadId,
       input: {
@@ -230,6 +236,13 @@ const clearThreadToolResults = (state: ToolResultState, threadId: ThreadId): Too
 
 const make = Effect.gen(function* () {
   const sessions = yield* Ref.make(new Map<ThreadId, McpProviderSessionConfig>());
+  const credentialWatchers = new Map<ThreadId, Set<() => void>>();
+  const invalidateCredential = (threadId: ThreadId) => {
+    const watchers = credentialWatchers.get(threadId);
+    if (watchers === undefined) return;
+    credentialWatchers.delete(threadId);
+    for (const invalidate of watchers) invalidate();
+  };
   const htmlRenders = yield* Ref.make(new Map<ThreadId, ReadonlyArray<KeptHtmlRender>>());
   const toolResultState = yield* Ref.make<ToolResultState>({
     entries: new Map(),
@@ -267,13 +280,19 @@ const make = Effect.gen(function* () {
         );
         yield* Ref.update(approvalRequests, (kept) => withoutThread(kept, config.threadId));
       }
-      yield* Ref.update(sessions, (current) => new Map(current).set(config.threadId, config));
+      yield* Ref.update(sessions, (current) => {
+        if (current.get(config.threadId)?.providerSessionId !== config.providerSessionId) {
+          invalidateCredential(config.threadId);
+        }
+        return new Map(current).set(config.threadId, config);
+      });
     }),
     read: Effect.fn("McpProviderSessions.read")(function (threadId) {
       return Ref.get(sessions).pipe(Effect.map((current) => current.get(threadId)));
     }),
     clear: Effect.fn("McpProviderSessions.clear")(function (threadId) {
       return Ref.update(sessions, (current) => {
+        invalidateCredential(threadId);
         const next = new Map(current);
         next.delete(threadId);
         return next;
@@ -291,6 +310,20 @@ const make = Effect.gen(function* () {
         Effect.andThen(Ref.update(approvalRequests, (kept) => withoutThread(kept, threadId))),
       );
     }),
+    watchCredential: (threadId, credentialId, onInvalidated) => {
+      if (Ref.getUnsafe(sessions).get(threadId)?.providerSessionId !== credentialId) {
+        return undefined;
+      }
+      const watchers = credentialWatchers.get(threadId) ?? new Set();
+      watchers.add(onInvalidated);
+      credentialWatchers.set(threadId, watchers);
+      return () => {
+        watchers.delete(onInvalidated);
+        if (watchers.size === 0 && credentialWatchers.get(threadId) === watchers) {
+          credentialWatchers.delete(threadId);
+        }
+      };
+    },
     recordHtmlRender: Effect.fn("McpProviderSessions.recordHtmlRender")(
       function (threadId, input, reference) {
         return Ref.update(htmlRenders, (current) =>

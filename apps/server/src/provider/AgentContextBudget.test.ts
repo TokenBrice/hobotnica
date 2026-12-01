@@ -86,6 +86,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(IssueService)({}),
   Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
   Layer.mock(McpProviderSessions)({
+    watchCredential: () => undefined,
     toolResultEpoch: () => Effect.succeed(0),
     recordToolResult: () => Effect.void,
   }),
@@ -419,7 +420,17 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         verifyOwnerToken: (token) => Effect.succeed(token === outside.requestNamespace),
       }),
       Layer.mock(McpSessionRegistry)({
-        resolve: (token) => Effect.succeed(credentials.get(token)),
+        resolve: (token) => {
+          const scope = credentials.get(token);
+          return Effect.succeed(
+            scope === undefined
+              ? undefined
+              : {
+                  ...scope,
+                  toolExposure: { activated: new Set<string>(), revoked: false },
+                },
+          );
+        },
       }),
     );
     // Outside callers cannot call tool_search. Capture the production search service for that scope too.
@@ -553,7 +564,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       const searched = new Set<string>();
       for (const name of toolNames) {
         const results = yield* exposure
-          .search(scope.requestNamespace, name)
+          .search(name)
           .pipe(Effect.provideService(McpInvocationContext, scope));
         for (const tool of results) {
           expect(

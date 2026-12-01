@@ -28,6 +28,10 @@ import * as EffectAcpClient from "effect-acp/client";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpProtocol from "effect-acp/protocol";
+import * as AcpSchema from "effect-acp/schema";
+import * as AcpSchemaV1 from "effect-acp/schema-v1";
+import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
+import { ACP_MCP_TOOL_EXPOSURE_ENV, MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
 import { resolveSpawnCommand } from "@hobotnica/shared/shell";
 import { AgentScope, AgentScopeThreadId, RAISE_OOM_SCORE_LINE } from "@hobotnica/shared/AgentScope";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -53,6 +57,14 @@ import {
   type AcpSessionModeState,
   type AcpToolCallState,
 } from "./runtimeModel.ts";
+
+type AcpMcpTransport = "acp" | "http" | "stdio";
+
+// Exact executable paths and transports require a successful live reload smoke.
+const certifiedDeferredMcpTransports: ReadonlyMap<string, ReadonlySet<AcpMcpTransport>> = new Map();
+
+const isStdioMcpServer = Schema.is(AcpSchema.McpServerStdio);
+const isHttpMcpServer = Schema.is(AcpSchemaV1.McpServerHttp);
 
 const MAX_SHOWN_TOOL_CALL_IDS = 256;
 
@@ -1128,6 +1140,7 @@ export class AcpSessionRuntime extends Context.Service<
     readonly handleMcpConnect: EffectAcpClient.AcpClient["Service"]["handleMcpConnect"];
     readonly handleMcpMessage: EffectAcpClient.AcpClient["Service"]["handleMcpMessage"];
     readonly handleMcpDisconnect: EffectAcpClient.AcpClient["Service"]["handleMcpDisconnect"];
+    readonly nativeMcpToolExposure?: Effect.Effect<"deferred" | undefined>;
     readonly handleMcpNotification: EffectAcpClient.AcpClient["Service"]["handleMcpNotification"];
     readonly handleReadTextFile: EffectAcpClient.AcpClient["Service"]["handleReadTextFile"];
     readonly handleWriteTextFile: EffectAcpClient.AcpClient["Service"]["handleWriteTextFile"];
@@ -1277,8 +1290,9 @@ interface AcpActivePrompt {
 const awaitPromptQueued = (prompt: AcpActivePrompt) =>
   Effect.raceFirst(Deferred.await(prompt.queued), Fiber.await(prompt.fiber).pipe(Effect.asVoid));
 
-export const make = Effect.fn("AcpSessionRuntime.make")(function* (
+const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
   options: AcpSessionRuntimeOptions,
+  certifiedTransports: ReadonlyMap<string, ReadonlySet<AcpMcpTransport>>,
 ): Effect.fn.Return<
   AcpSessionRuntime["Service"],
   EffectAcpErrors.AcpError,
@@ -2382,20 +2396,54 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     return yield* effect;
   });
 
+  let nativeMcpToolExposure: "deferred" | undefined;
   const sessionMcpServers = (
     initializeResult: EffectAcpSchema.InitializeResponse,
     activationOptions?: AcpSessionActivationOptions,
   ): ReadonlyArray<EffectAcpSchema.McpServer> => {
     const mcpCapabilities = initializeResult.agentCapabilities?.mcpCapabilities;
     const acpServers = activationOptions?.acpMcpServers ?? options.acpMcpServers ?? [];
-    if (mcpCapabilities?.acp === true && acpServers.length > 0) {
-      return acpServers;
-    }
     const httpServers = activationOptions?.httpMcpServers ?? options.httpMcpServers ?? [];
-    if (mcpCapabilities?.http === true && httpServers.length > 0) {
-      return httpServers;
-    }
-    return activationOptions?.mcpServers ?? options.mcpServers ?? [];
+    const transport: AcpMcpTransport =
+      mcpCapabilities?.acp === true && acpServers.length > 0
+        ? "acp"
+        : mcpCapabilities?.http === true && httpServers.length > 0
+          ? "http"
+          : "stdio";
+    const deferred =
+      spawnCommand.shell === false &&
+      NodePath.isAbsolute(spawnCommand.command) &&
+      certifiedTransports.get(spawnCommand.command)?.has(transport) === true;
+    nativeMcpToolExposure = deferred && transport === "acp" ? "deferred" : undefined;
+    if (transport === "acp") return acpServers;
+    const servers =
+      transport === "http"
+        ? httpServers
+        : (activationOptions?.mcpServers ?? options.mcpServers ?? []);
+    return servers.map((server) => {
+      if (server.name !== MCP_SERVER_ID) return server;
+      if (transport === "stdio" && isStdioMcpServer(server)) {
+        return {
+          ...server,
+          env: [
+            ...(server.env ?? []).filter(({ name }) => name !== ACP_MCP_TOOL_EXPOSURE_ENV),
+            { name: ACP_MCP_TOOL_EXPOSURE_ENV, value: deferred ? "deferred" : "eager" },
+          ],
+        };
+      }
+      return transport === "http" && isHttpMcpServer(server)
+        ? {
+            ...server,
+            headers: [
+              ...server.headers.filter(({ name }) => {
+                const header = name.toLowerCase();
+                return header !== MCP_TOOL_EXPOSURE_HEADER && header !== "t3-tool-exposure";
+              }),
+              ...(deferred ? [{ name: MCP_TOOL_EXPOSURE_HEADER, value: "deferred" }] : []),
+            ],
+          }
+        : server;
+    });
   };
 
   const sessionSetupFields = (initializeResult: EffectAcpSchema.InitializeResponse) => {
@@ -2693,6 +2741,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     handleMcpMessage: acp.handleMcpMessage,
     handleMcpDisconnect: acp.handleMcpDisconnect,
     handleMcpNotification: acp.handleMcpNotification,
+    nativeMcpToolExposure: Effect.sync(() => nativeMcpToolExposure),
     handleReadTextFile: acp.handleReadTextFile,
     handleWriteTextFile: acp.handleWriteTextFile,
     handleCreateTerminal: acp.handleCreateTerminal,
@@ -3032,6 +3081,17 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ensureConnected.pipe(Effect.andThen(acp.raw.notify(method, payload))),
   } satisfies AcpSessionRuntime["Service"];
 });
+
+export const make = (options: AcpSessionRuntimeOptions) =>
+  makeRuntime(options, certifiedDeferredMcpTransports);
+
+export const __testing = {
+  makeWithCertifiedTransport: (
+    options: AcpSessionRuntimeOptions,
+    executable: string,
+    transport: AcpMcpTransport,
+  ) => makeRuntime(options, new Map([[executable, new Set([transport])]])),
+};
 
 export const layer = (
   options: AcpSessionRuntimeOptions,

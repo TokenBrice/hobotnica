@@ -133,6 +133,9 @@ export interface McpInvocationScope {
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
   readonly verifiedOwner?: true;
+  readonly toolExposure?: { readonly activated: Set<string>; revoked: boolean };
+  readonly deferredTools?: true;
+  readonly stageToolActivation?: (names: ReadonlyArray<string>) => void;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
   /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */

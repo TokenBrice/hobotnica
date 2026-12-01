@@ -243,20 +243,11 @@ describe("AcpMcpStdioBridge", () => {
     }),
   );
 
-  it.effect("forwards SSE messages before the HTTP response closes", () =>
+  it.effect("relists tools while the search SSE response is still open", () =>
     Effect.gen(function* () {
-      let resolveResponseController!: (
-        controller: ReadableStreamDefaultController<Uint8Array>,
-      ) => void;
-      const responseControllerReady = new Promise<ReadableStreamDefaultController<Uint8Array>>(
-        (resolve) => {
-          resolveResponseController = resolve;
-        },
-      );
-      let firstWrite: (() => void) | undefined;
-      const firstWritten = new Promise<void>((resolve) => {
-        firstWrite = resolve;
-      });
+      const notificationWritten = yield* Deferred.make<void>();
+      const listWritten = yield* Deferred.make<void>();
+      let responseController: ReadableStreamDefaultController<Uint8Array> | undefined;
       const input = new NodeStream.PassThrough();
       const written: Array<string> = [];
       const fiber = yield* Effect.forkChild(
@@ -267,38 +258,47 @@ describe("AcpMcpStdioBridge", () => {
           output: {
             write: (chunk) => {
               written.push(chunk);
-              firstWrite?.();
+              const message = JSON.parse(chunk) as { method?: string; id?: number };
+              if (message.method === "notifications/tools/list_changed") {
+                Deferred.doneUnsafe(notificationWritten, Effect.void);
+              }
+              if (message.id === 8) Deferred.doneUnsafe(listWritten, Effect.void);
             },
           },
-          fetchImplementation: async () =>
-            new Response(
+          fetchImplementation: async (_url, init) => {
+            const call = JSON.parse(String(init?.body)) as { method: string };
+            if (call.method === "tools/list") {
+              return Response.json({ jsonrpc: "2.0", id: 8, result: { tools: [] } });
+            }
+            return new Response(
               new ReadableStream<Uint8Array>({
-                start: (controller) => {
-                  resolveResponseController(controller);
+                start(controller) {
+                  responseController = controller;
+                  controller.enqueue(
+                    new TextEncoder().encode(
+                      'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n',
+                    ),
+                  );
                 },
               }),
               { headers: { "content-type": "text/event-stream" } },
-            ),
+            );
+          },
         }),
       );
 
-      input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call" })}\n`);
-      const responseController = yield* Effect.promise(() => responseControllerReady);
-      responseController.enqueue(
-        new TextEncoder().encode(
-          'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\n',
-        ),
-      );
-      yield* Effect.promise(() => firstWritten);
-      expect(JSON.parse(written[0]!)).toMatchObject({ method: "notifications/progress" });
-
-      responseController.enqueue(
+      input.write('{"jsonrpc":"2.0","id":7,"method":"tools/call"}\n');
+      yield* Deferred.await(notificationWritten);
+      input.write('{"jsonrpc":"2.0","id":8,"method":"tools/list"}\n');
+      yield* Deferred.await(listWritten);
+      expect(written.map((line) => JSON.parse(line).id)).toEqual([undefined, 8]);
+      responseController?.enqueue(
         new TextEncoder().encode('data: {"jsonrpc":"2.0","id":7,"result":{}}\n\n'),
       );
-      responseController.close();
+      responseController?.close();
       input.end();
       yield* Fiber.join(fiber);
-      expect(written).toHaveLength(2);
+      expect(written.map((line) => JSON.parse(line).id)).toEqual([undefined, 8, 7]);
     }),
   );
 
@@ -417,6 +417,54 @@ describe("AcpMcpStdioBridge", () => {
 
       expect(methods).toEqual(["tools/call", "notifications/cancelled"]);
       expect(JSON.parse(written[0]!)).toMatchObject({ id: 7, result: {} });
+    }),
+  );
+
+  it.effect("reinitializes a stale HTTP session and retries the rejected request once", () =>
+    Effect.gen(function* () {
+      const replayed = yield* Deferred.make<void>();
+      let connections = 0;
+      const { input, written, requests, bridge } = makeHarness(async (request) => {
+        const session = request.headers.get("mcp-session-id");
+        if (request.method === "DELETE") return new Response(null, { status: 204 });
+        const { method, id } = (await request.json()) as { method: string; id?: number };
+        if (method === "initialize") {
+          expect(session).toBeNull();
+          return Response.json(
+            {
+              jsonrpc: "2.0",
+              id,
+              result: { protocolVersion: "2025-06-18" },
+            },
+            { headers: { "mcp-session-id": `session-${++connections}` } },
+          );
+        }
+        if (method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (session === "session-1") return new Response(null, { status: 404 });
+        expect(session).toBe("session-2");
+        Deferred.doneUnsafe(replayed, Effect.void);
+        return Response.json({ jsonrpc: "2.0", id, result: { tools: [] } });
+      });
+
+      const fiber = yield* Effect.forkChild(bridge);
+      input.write('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n');
+      input.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+      input.write('{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n');
+      yield* Deferred.await(replayed);
+      input.end();
+      yield* Fiber.join(fiber);
+
+      expect(connections).toBe(2);
+      expect(requests.map(({ headers }) => headers.get("mcp-session-id"))).toEqual([
+        null,
+        "session-1",
+        "session-1",
+        null,
+        "session-2",
+        "session-2",
+        "session-2",
+      ]);
+      expect(written.map((text) => JSON.parse(text).id)).toEqual([1, 2]);
     }),
   );
 

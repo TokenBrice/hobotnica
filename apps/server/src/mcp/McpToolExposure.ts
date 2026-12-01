@@ -1,5 +1,9 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { McpSchema } from "effect/ai";
+
+import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 export const TOOL_SEARCH = "tool_search";
 
@@ -16,8 +20,6 @@ const DIRECT_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const MAX_RESULTS = 10;
-// Sessions that ended are never reported here, so keep only the newest.
-const MAX_SESSIONS = 256;
 
 interface ListedTool {
   readonly name: string;
@@ -29,12 +31,10 @@ type SearchableTool = ListedTool & { readonly parameters: ReadonlyArray<string> 
 export class McpToolExposure extends Context.Service<
   McpToolExposure,
   {
-    /** Finds tools for the query and lists them to the session from now on. */
+    /** Finds tools for the query and stages them for listing on success. */
     readonly search: (
-      providerSessionId: string,
       query: string,
-    ) => Effect.Effect<ReadonlyArray<ListedTool>>;
-    readonly isListed: (providerSessionId: string, tool: string) => boolean;
+    ) => Effect.Effect<ReadonlyArray<ListedTool>, never, McpInvocationContext.McpInvocationContext>;
   }
 >()("hobotnica/mcp/McpToolExposure") {}
 
@@ -59,42 +59,47 @@ const score = (tool: SearchableTool, query: string, terms: ReadonlyArray<string>
   return total;
 };
 
-export const make = (
-  tools: () => ReadonlyArray<SearchableTool>,
-  announceListChanged: () => Effect.Effect<void>,
+export const isListed = (tool: string, activated: ReadonlySet<string>) =>
+  DIRECT_TOOLS.has(tool) || activated.has(tool);
+
+export const activate = (
+  exposure: NonNullable<McpInvocationContext.McpInvocationScope["toolExposure"]>,
+  names: ReadonlyArray<string>,
 ) => {
-  const loaded = new Map<string, Set<string>>();
-  const load = (providerSessionId: string, names: ReadonlyArray<string>) => {
-    const listed = loaded.get(providerSessionId) ?? new Set<string>();
-    loaded.delete(providerSessionId);
-    loaded.set(providerSessionId, listed);
-    for (const name of names) listed.add(name);
-    for (const oldest of loaded.keys()) {
-      if (loaded.size <= MAX_SESSIONS) break;
-      loaded.delete(oldest);
-    }
-  };
-  return McpToolExposure.of({
-    search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query) {
+  if (exposure.revoked) return false;
+  const sizeBefore = exposure.activated.size;
+  for (const name of names) {
+    if (!DIRECT_TOOLS.has(name)) exposure.activated.add(name);
+  }
+  return exposure.activated.size > sizeBefore;
+};
+
+export const make = (
+  tools: (
+    scope: McpInvocationContext.McpInvocationScope,
+    profile: { protocolVersion: string; capabilities: McpSchema.ClientCapabilities },
+  ) => ReadonlyArray<SearchableTool>,
+) =>
+  McpToolExposure.of({
+    search: Effect.fn("McpToolExposure.search")(function* (query) {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const request = Option.getOrUndefined(
+        yield* Effect.serviceOption(McpSchema.McpRequestContext),
+      );
       const normalized = query.trim().toLowerCase();
       const terms = [...new Set(termsOf(query))];
-      const found = tools()
+      const found = tools(scope, {
+        protocolVersion: request?.protocolVersion ?? "2026-07-28",
+        capabilities: request?.clientCapabilities ?? new McpSchema.ClientCapabilities({}),
+      })
         .filter((tool) => tool.name !== TOOL_SEARCH)
         .map((tool) => ({ tool, score: score(tool, normalized, terms) }))
         .filter((match) => match.score > 0)
         .sort((a, b) => b.score - a.score)
         .slice(0, MAX_RESULTS)
         .map(({ tool: { name, description } }) => ({ name, description }));
-      if (found.length > 0) {
-        load(
-          providerSessionId,
-          found.map((tool) => tool.name),
-        );
-        yield* announceListChanged();
-      }
+
+      scope.stageToolActivation?.(found.map(({ name }) => name));
       return found;
     }),
-    isListed: (providerSessionId, tool) =>
-      DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
   });
-};
