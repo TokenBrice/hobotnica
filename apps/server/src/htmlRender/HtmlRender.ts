@@ -39,6 +39,7 @@ import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
+import * as WarmChromePool from "./warmChromePool.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 
@@ -202,6 +203,7 @@ export class HtmlRender extends Context.Service<
     >;
     readonly preview: (
       input: HtmlRenderSource & {
+        readonly threadId?: ThreadId | undefined;
         readonly width?: number | undefined;
         readonly appearance?: ThemeAppearance | undefined;
       },
@@ -463,7 +465,7 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
 
 const MIN_PREVIEW_WIDTH = 240;
 const MAX_PREVIEW_WIDTH = 1_600;
-const MAX_CONCURRENT_BROWSERS = 2;
+const MAX_CONCURRENT_CAPTURES = 2;
 const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -475,7 +477,8 @@ const make = Effect.gen(function* () {
   const services = yield* Effect.context<
     FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
   >();
-  const browsers = yield* Semaphore.make(MAX_CONCURRENT_BROWSERS);
+  const captures = yield* Semaphore.make(MAX_CONCURRENT_CAPTURES);
+  const pool = yield* WarmChromePool.make();
   // Keep Chrome sandboxed unless explicitly disabled; root must opt out to run.
   const noSandbox = PreviewBrowserHost.sandboxDisabled(yield* HostProcess.Environment);
   // sudo resets the environment, so the command has to name this server's home.
@@ -486,10 +489,10 @@ const make = Effect.gen(function* () {
 
   const launching = <A>(
     executable: string,
-    run: (noSandbox: boolean) => Effect.Effect<A, HeadlessChrome.HtmlRenderBrowserError>,
+    run: Effect.Effect<A, HeadlessChrome.HtmlRenderBrowserError>,
   ) =>
-    browsers.withPermits(1)(
-      run(noSandbox).pipe(
+    captures.withPermit(
+      run.pipe(
         Effect.catchTags({
           HtmlRenderBrowserError: (error) =>
             error.output === undefined
@@ -508,8 +511,17 @@ const make = Effect.gen(function* () {
 
   const previewHeights = new Map<string, number>();
   const digest = yield* Digest.Digest;
-  const previewKey = (html: string) =>
-    digest.digestHex(Digest.sha256, new TextEncoder().encode(html)).pipe(Effect.orDie);
+  const previewKey = Effect.fn("HtmlRender.previewKey")(function* (
+    threadId: ThreadId,
+    html: string,
+    width: number,
+    appearance: ThemeAppearance,
+  ) {
+    const hash = yield* digest
+      .digestHex(Digest.sha256, new TextEncoder().encode(html))
+      .pipe(Effect.orDie);
+    return `${threadId}:${hash}:${width}:${appearance}`;
+  });
 
   const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (
     filePath: string,
@@ -623,7 +635,11 @@ const make = Effect.gen(function* () {
       attachmentId,
       title: input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
       height: clampHtmlRenderHeight(
-        input.height ?? previewHeights.get(yield* previewKey(html)) ?? 360,
+        input.height ??
+          previewHeights.get(
+            yield* previewKey(input.threadId, html, HTML_RENDER_COLUMN_WIDTH, "dark"),
+          ) ??
+          360,
       ),
     };
     return yield* fileSystem.writeFileString(filePath, html).pipe(
@@ -657,6 +673,7 @@ const make = Effect.gen(function* () {
 
   const preview = Effect.fn("HtmlRender.preview")(function* (
     input: HtmlRenderSource & {
+      readonly threadId?: ThreadId | undefined;
       readonly width?: number | undefined;
       readonly appearance?: ThemeAppearance | undefined;
     },
@@ -675,22 +692,25 @@ const make = Effect.gen(function* () {
       appearance,
       HTML_RENDER_MEASURE_FONTS,
     );
-    const screenshot = yield* launching(executable, (noSandbox) =>
-      HeadlessChrome.captureHtmlScreenshot({
-        executable,
-        noSandbox,
-        html: inlined.html,
-        width,
-        urlFragment: htmlRenderThemeFragment(theme),
-        appearance,
-      }).pipe(Effect.provideContext(services)),
+    const screenshot = yield* launching(
+      executable,
+      pool.withBrowser({ executable, noSandbox }, (browser) =>
+        HeadlessChrome.captureHtmlScreenshot(browser, {
+          html: inlined.html,
+          width,
+          urlFragment: htmlRenderThemeFragment(theme),
+          appearance,
+        }),
+      ),
     );
-    const key = yield* previewKey(inlined.html);
-    previewHeights.delete(key);
-    previewHeights.set(key, screenshot.contentHeight);
-    if (previewHeights.size > 32) {
-      const oldest = previewHeights.keys().next();
-      if (!oldest.done) previewHeights.delete(oldest.value);
+    if (input.threadId !== undefined) {
+      const key = yield* previewKey(input.threadId, inlined.html, width, appearance);
+      previewHeights.delete(key);
+      previewHeights.set(key, screenshot.contentHeight);
+      if (previewHeights.size > 32) {
+        const oldest = previewHeights.keys().next();
+        if (!oldest.done) previewHeights.delete(oldest.value);
+      }
     }
     return {
       ...screenshot,

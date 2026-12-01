@@ -6,6 +6,10 @@ import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contract
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Base64 from "effect/encoding/Base64";
@@ -14,19 +18,55 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeDgram from "node:dgram";
+import type * as NodeDns from "node:dns";
+import * as NodeDnsPromises from "node:dns/promises";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 import * as NodeURL from "node:url";
+import { vi } from "vite-plus/test";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "./HtmlRender.ts";
-import { captureHtmlScreenshot, HtmlRenderBrowserError } from "./headlessChrome.ts";
+import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
+import {
+  captureHtmlScreenshot,
+  hasLiveLinuxProcessGroupMember,
+  HtmlRenderBrowserError,
+  launchBrowser,
+  ProcessGroupAlive,
+} from "./headlessChrome.ts";
+import * as WarmChromePool from "./warmChromePool.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
+
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeDnsPromises>();
+  const fixtures: Record<string, string> = {
+    "rebind.preview.test": "127.0.0.1",
+    "private.preview.test": "10.1.2.3",
+    "fake-ip.preview.test": "198.18.0.1",
+  };
+  return {
+    ...actual,
+    lookup: vi.fn((host: string, options: NodeDns.LookupAllOptions) => {
+      const address = fixtures[host];
+      return address === undefined
+        ? actual.lookup(host, options)
+        : Promise.resolve([{ address, family: 4 }]);
+    }),
+  };
+});
 
 const TEST_BROWSER_ENV = "HOBOTNICA_TEST_HEADLESS_SHELL";
 const testBrowserExecutable = HostProcess.Environment.pipe(
@@ -38,8 +78,12 @@ const layerHtmlRender = (
   installed: Effect.Effect<Option.Option<string>> = Effect.succeed(
     Option.fromUndefinedOr(executable),
   ),
+  browserLayer:
+    | Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>
+    | Layer.Layer<never> = Layer.empty,
 ) =>
   HtmlRender.layer.pipe(
+    Layer.provide(browserLayer),
     Layer.provide(
       Layer.succeed(
         PreviewBrowser.PreviewBrowser,
@@ -65,6 +109,7 @@ const writeFakeBrowser = Effect.fn("HtmlRender.test.writeFakeBrowser")(function*
   executable: string,
   exitRecord: string,
   stallRecord?: string,
+  descendantProbePort?: number,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const node = yield* HostProcess.ExecutablePath;
@@ -74,7 +119,8 @@ const writeFakeBrowser = Effect.fn("HtmlRender.test.writeFakeBrowser")(function*
 const fs = require("node:fs");
 const stallRecord = ${JSON.stringify(stallRecord ?? null)};
 process.on("SIGTERM", () => {});
-const quit = () => { fs.writeFileSync(${JSON.stringify(exitRecord)}, "asked to close"); process.exit(0); };
+const exitRecord = ${JSON.stringify(exitRecord)};
+const quit = () => { fs.writeFileSync(exitRecord, "asked to close"); process.exit(0); };
 const reply = (message) => fs.writeSync(4, JSON.stringify(message) + "\\0");
 const results = {
   "Target.createBrowserContext": { browserContextId: "context" },
@@ -89,6 +135,22 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
   buffered = messages.pop();
   for (const { id, method, sessionId } of messages.map((raw) => JSON.parse(raw))) {
     if (method === "Browser.close") quit();
+    ${
+      descendantProbePort === undefined
+        ? ""
+        : `if (method === "Target.createTarget" && !fs.existsSync(exitRecord)) {
+      const code = ${JSON.stringify(
+        `process.on("SIGTERM", () => {});
+         ${processProbeSource(descendantProbePort)}
+         probe.once("connect", () => process.stdout.write("ready"));`,
+      )};
+      const descendant = require("node:child_process").spawn(
+        process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "ignore"] }
+      );
+      descendant.stdout.once("data", () => reply({ id, sessionId, result: results[method] }));
+      continue;
+    }`
+    }
     if (method === "Runtime.evaluate" && stallRecord) {
       fs.writeFileSync(stallRecord, "evaluating");
       continue;
@@ -104,6 +166,587 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
 });
 `,
     { mode: 0o755 },
+  );
+});
+
+const decodeCommand = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      id: Schema.Number,
+      method: Schema.String,
+      sessionId: Schema.optional(Schema.String),
+      params: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    }),
+  ),
+);
+const encodeReply = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const fakeCdp = Effect.fn("HtmlRender.test.fakeCdp")(function* (
+  options: {
+    readonly holdStartup?: ReadonlyArray<number>;
+    readonly holdLoad?: ReadonlyArray<number>;
+    readonly holdRetirement?: ReadonlyArray<number>;
+  } = {},
+) {
+  const fakeBrowser = Effect.fnUntraced(function* (pid: number) {
+    const ready = Deferred.makeUnsafe();
+    const starting = Deferred.makeUnsafe();
+    const loading = Deferred.makeUnsafe();
+    const retiring = Deferred.makeUnsafe();
+    const disposed = Deferred.makeUnsafe();
+    const loadGate = Deferred.makeUnsafe();
+    const retirementGate = Deferred.makeUnsafe();
+    const output = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+    const exited = Deferred.makeUnsafe<ChildProcessSpawner.ExitCode>();
+    const exit = (code: number) =>
+      Deferred.succeed(exited, ChildProcessSpawner.ExitCode(code)).pipe(
+        Effect.andThen(Queue.end(output)),
+        Effect.asVoid,
+      );
+    return {
+      pid,
+      ready,
+      starting,
+      loading,
+      retiring,
+      disposed,
+      loadGate,
+      retirementGate,
+      output,
+      exited,
+      exit,
+    };
+  });
+
+  const spawned = yield* Queue.unbounded<Effect.Success<ReturnType<typeof fakeBrowser>>>();
+  const loads = yield* Queue.unbounded<Effect.Success<ReturnType<typeof fakeBrowser>>>();
+  const live = new Set<number>();
+  let peak = 0;
+  let count = 0;
+  const spawner = ChildProcessSpawner.make((command) =>
+    Effect.gen(function* () {
+      assert(command._tag === "StandardCommand");
+      const input = command.options.additionalFds?.fd3;
+      assert(input?.type === "input" && input.stream);
+      const child = yield* fakeBrowser(++count);
+      live.add(child.pid);
+      peak = Math.max(peak, live.size);
+      yield* Effect.addFinalizer(() =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(child.retiring, undefined);
+          if (options.holdRetirement?.includes(child.pid))
+            yield* Deferred.await(child.retirementGate);
+          live.delete(child.pid);
+          yield* Deferred.succeed(child.disposed, undefined);
+        }),
+      );
+      yield* Queue.offer(spawned, child);
+
+      const reply = (message: unknown) =>
+        Queue.offer(child.output, new TextEncoder().encode(encodeReply(message) + "\0"));
+      const results: Record<string, unknown> = {
+        "Target.createBrowserContext": { browserContextId: "context" },
+        "Target.createTarget": { targetId: "target" },
+        "Target.attachToTarget": { sessionId: "session" },
+        "Runtime.evaluate": { result: { value: 100 + child.pid } },
+        "Page.captureScreenshot": { data: "iVBORw0KGgo=" },
+      };
+      yield* input.stream.pipe(
+        Stream.decodeText(),
+        Stream.runForEach(
+          Effect.fnUntraced(function* (chunk) {
+            const { id, method, sessionId, params } = decodeCommand(chunk.slice(0, -1));
+            if (method === "Browser.close") return yield* child.exit(0);
+            const warming = method === "Target.createTarget" && !params?.browserContextId;
+            if (warming) {
+              yield* Deferred.succeed(child.starting, undefined);
+              if (options.holdStartup?.includes(child.pid)) return;
+            }
+            yield* reply({ id, sessionId, result: results[method] ?? {} });
+            if (warming) yield* Deferred.succeed(child.ready, undefined);
+            if (method === "Page.navigate") {
+              yield* Deferred.succeed(child.loading, undefined);
+              yield* Queue.offer(loads, child);
+              const loaded = reply({ sessionId, method: "Page.loadEventFired" });
+              if (options.holdLoad?.includes(child.pid)) {
+                yield* Deferred.await(child.loadGate).pipe(
+                  Effect.andThen(loaded),
+                  Effect.forkScoped,
+                );
+              } else {
+                yield* loaded;
+              }
+            }
+          }),
+        ),
+        Effect.orDie,
+        Effect.forkScoped,
+      );
+      return ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(child.pid),
+        exitCode: Deferred.await(child.exited),
+        isRunning: Deferred.isDone(child.exited).pipe(Effect.map((done) => !done)),
+        kill: () => child.exit(1),
+        unref: Effect.succeed(Effect.void),
+        stdin: Sink.drain,
+        stdout: Stream.empty,
+        stderr: Stream.empty,
+        all: Stream.empty,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.fromQueue(child.output),
+      });
+    }),
+  );
+  return { spawner, live, spawned, loads, count: () => count, peak: () => peak };
+});
+
+const createTestPool = Effect.fn("HtmlRender.test.createPool")(function* (
+  cdp: Effect.Success<ReturnType<typeof fakeCdp>>,
+  options: {
+    readonly ttlMs?: string;
+    readonly rss?: boolean;
+    readonly timerInterrupted?: Deferred.Deferred<void>;
+    readonly proc?: Pick<FileSystem.FileSystem, "readDirectory" | "readFileString">;
+    readonly processGroupAlive?: (pid: number) => Effect.Effect<boolean>;
+  } = {},
+) {
+  const scope = yield* Scope.make();
+  const shutdown = Scope.close(scope, Exit.void);
+  yield* Effect.addFinalizer(() => shutdown);
+  const fs = yield* FileSystem.FileSystem;
+  const clock = yield* Clock.Clock;
+  const timerInterrupted = options.timerInterrupted;
+  const pool = yield* WarmChromePool.make().pipe(
+    Effect.provideService(Clock.Clock, {
+      ...clock,
+      sleep: (duration) =>
+        clock
+          .sleep(duration)
+          .pipe(
+            Effect.onInterrupt(() =>
+              timerInterrupted && Duration.toMillis(duration) === Number(options.ttlMs)
+                ? Deferred.succeed(timerInterrupted, undefined)
+                : Effect.void,
+            ),
+          ),
+    }),
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, cdp.spawner),
+    Effect.provideService(FileSystem.FileSystem, { ...fs, ...options.proc }),
+    Effect.provideService(HostProcess.Platform, options.rss ? "linux" : "darwin"),
+    Effect.provideService(
+      ProcessGroupAlive,
+      options.processGroupAlive ?? (() => Effect.succeed(false)),
+    ),
+    Effect.provideService(HostProcess.Environment, {
+      HOBOTNICA_HTML_PREVIEW_IDLE_TTL_MS: options.ttlMs,
+      HOBOTNICA_HTML_PREVIEW_IDLE_RSS_MIB: "1",
+    }),
+    Scope.provide(scope),
+  );
+  const preview = pool.withBrowser({ executable: "fake-chromium", noSandbox: false }, (browser) =>
+    captureHtmlScreenshot(browser, {
+      html: "<p>Hi</p>",
+      width: 728,
+      appearance: "dark",
+      urlFragment: "",
+    }).pipe(Effect.as(browser.pid)),
+  );
+  const next = Queue.take(cdp.spawned);
+  const spare = Effect.gen(function* () {
+    const browser = yield* next;
+    yield* Deferred.await(browser.ready);
+    yield* TestClock.adjust(0);
+    return browser;
+  });
+  return { preview, next, spare, shutdown };
+});
+
+const procSample = Effect.fn("HtmlRender.test.procSample")(function* () {
+  const reads = yield* Queue.unbounded<void>();
+  const interrupted = yield* Deferred.make<void>();
+  const includeGrandchild = yield* Queue.unbounded<boolean>();
+  const proc = FileSystem.makeNoop({
+    readDirectory: () => Effect.succeed(["2", "20", "21", "self"]),
+    readFileString: (path) => {
+      if (path === "/proc/2/status") return Effect.succeed("PPid:\t1\nVmRSS:\t256 kB\n");
+      if (path === "/proc/20/status") return Effect.succeed("PPid:\t2\nVmRSS:\t256 kB\n");
+      return Queue.offer(reads, undefined).pipe(
+        Effect.andThen(Queue.take(includeGrandchild)),
+        Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+        Effect.map((complete) => `PPid:\t20\n${complete ? "VmRSS:\t600 kB\n" : ""}`),
+      );
+    },
+  });
+  return {
+    proc: { readDirectory: proc.readDirectory, readFileString: proc.readFileString },
+    reads,
+    includeGrandchild,
+    interrupted,
+  };
+});
+
+describe("HTML preview Chromium pool", () => {
+  it.effect("starts lazily and retires each claimed spare after one capture", () =>
+    Effect.gen(function* () {
+      const cdp = yield* fakeCdp();
+      const { preview, next, spare, shutdown } = yield* createTestPool(cdp);
+      expect(cdp.count()).toBe(0);
+      expect(yield* preview).toBe(1);
+      const cold = yield* next;
+      const warm = yield* spare;
+      expect(yield* Deferred.isDone(cold.disposed)).toBe(true);
+      expect(yield* Deferred.isDone(warm.loading)).toBe(false);
+      expect(yield* preview).toBe(warm.pid);
+      expect(yield* Deferred.isDone(warm.disposed)).toBe(true);
+
+      const replacement = yield* spare;
+      expect(replacement.pid).toBe(3);
+      yield* shutdown;
+      expect(yield* Deferred.isDone(replacement.disposed)).toBe(true);
+      expect(cdp.live.size).toBe(0);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "holds allocation during idle TTL retirement and wakes queued captures on shutdown",
+    () =>
+      Effect.gen(function* () {
+        const cdp = yield* fakeCdp({
+          holdRetirement: [2, 4],
+          holdLoad: [5, 6],
+          holdStartup: [7],
+        });
+        const { preview, next, spare, shutdown } = yield* createTestPool(cdp, { ttlMs: "1000" });
+        const retiringBrowsers = [];
+        for (const pid of [1, 3]) {
+          expect(yield* preview).toBe(pid);
+          yield* next;
+          const idle = yield* spare;
+          yield* TestClock.adjust("1 second");
+          yield* Deferred.await(idle.retiring);
+          retiringBrowsers.push(idle);
+        }
+        const first = yield* preview.pipe(Effect.forkScoped({ startImmediately: true }));
+        const fifth = yield* next;
+        yield* Deferred.await(fifth.loading);
+        const second = yield* preview.pipe(
+          Effect.flip,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        expect(cdp.count()).toBe(5);
+        expect([...cdp.live]).toEqual([2, 4, 5]);
+        // Process 2 has already exited, but its scope still owns a slot.
+        const [firstRetiring, secondRetiring] = retiringBrowsers;
+        assert(firstRetiring && secondRetiring);
+        yield* Deferred.succeed(firstRetiring.retirementGate, undefined);
+        const sixth = yield* next;
+        yield* Deferred.await(sixth.loading);
+        expect([...cdp.live]).toEqual([4, 5, 6]);
+
+        yield* Deferred.succeed(fifth.loadGate, undefined);
+        expect(yield* Fiber.join(first)).toBe(5);
+        const seventh = yield* next;
+        yield* Deferred.await(seventh.starting);
+        const queued = yield* preview.pipe(
+          Effect.flip,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        expect(cdp.count()).toBe(7);
+        const closing = yield* shutdown.pipe(Effect.forkScoped({ startImmediately: true }));
+        expect(yield* Fiber.join(queued)).toMatchObject({
+          reason: "the preview service shut down",
+        });
+        expect(yield* Fiber.join(second)).toMatchObject({
+          reason: "the preview service shut down",
+        });
+        yield* Deferred.succeed(secondRetiring.retirementGate, undefined);
+        yield* Fiber.join(closing);
+        expect(cdp.live.size).toBe(0);
+        expect(cdp.peak()).toBe(3);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("cancels an active load and an in-progress replacement without leaking", () =>
+    Effect.gen(function* () {
+      const cdp = yield* fakeCdp({ holdLoad: [2], holdStartup: [3] });
+      const { preview, next, spare, shutdown } = yield* createTestPool(cdp);
+      yield* preview;
+      yield* next;
+      const warm = yield* spare;
+
+      const running = yield* preview.pipe(Effect.forkScoped);
+      yield* Deferred.await(warm.loading);
+      const replacement = yield* next;
+      yield* Deferred.await(replacement.starting);
+      yield* Fiber.interrupt(running);
+      expect(yield* Deferred.isDone(warm.disposed)).toBe(true);
+      yield* shutdown;
+      expect(yield* Deferred.isDone(replacement.disposed)).toBe(true);
+      expect(cdp.live.size).toBe(0);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("retires a disconnected spare immediately and falls back to cold", () =>
+    Effect.gen(function* () {
+      const cdp = yield* fakeCdp();
+      const { preview, next, spare } = yield* createTestPool(cdp);
+      yield* preview;
+      yield* next;
+      const warm = yield* spare;
+      yield* warm.exit(1);
+      yield* Deferred.await(warm.disposed);
+      expect(yield* preview).toBe(3);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  // Linux /proc distinguishes a killed descendant awaiting reaping from a live one.
+  describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("on Linux", () => {
+    it.effect(
+      "kills an early-exiting leader's surviving descendant before releasing its allocation",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const directory = yield* fs.makeTempDirectoryScoped({
+            prefix: "hobotnica-orphan-browser-",
+          });
+          const executable = path.join(directory, "chrome-headless-shell");
+          const probe = yield* makeProcessProbe;
+          yield* writeFakeBrowser(
+            executable,
+            path.join(directory, "exited"),
+            undefined,
+            probe.port,
+          );
+
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const pool = yield* WarmChromePool.make().pipe(
+            Effect.provideService(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make((command) =>
+                // Bypass the installed spawner's own scope cleanup to exercise retirement itself.
+                spawner.spawn(command).pipe(Effect.tap((child) => child.unref)),
+              ),
+            ),
+          );
+          const capture = yield* pool
+            .withBrowser({ executable, noSandbox: false }, () => Effect.void)
+            .pipe(Effect.forkScoped);
+          const pid = yield* probe.started;
+          yield* Fiber.join(capture);
+          const status = yield* fs.readFileString(`/proc/${pid}/status`).pipe(Effect.option);
+          expect(Option.getOrElse(status, () => "State:\tZ")).toMatch(/^State:\s+Z/m);
+          yield* probe.exited;
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+  });
+
+  it.effect("skips incomplete RSS snapshots and drains an oversized idle process tree", () =>
+    Effect.gen(function* () {
+      const cdp = yield* fakeCdp();
+      const { proc, reads, includeGrandchild } = yield* procSample();
+      const { preview, next, spare } = yield* createTestPool(cdp, { rss: true, proc });
+      yield* preview;
+      yield* next;
+      const warm = yield* spare;
+      yield* TestClock.adjust("10 seconds");
+      yield* Queue.take(reads);
+      yield* Queue.offer(includeGrandchild, false);
+      yield* TestClock.adjust("10 seconds");
+      yield* Queue.take(reads);
+      expect(yield* Deferred.isDone(warm.retiring)).toBe(false);
+      yield* Queue.offer(includeGrandchild, true);
+      yield* Deferred.await(warm.disposed);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("interrupts an in-flight RSS scan and clears the spare timer on claim", () =>
+    Effect.gen(function* () {
+      const cdp = yield* fakeCdp({ holdLoad: [2] });
+      const { proc, reads, interrupted } = yield* procSample();
+      const timerInterrupted = yield* Deferred.make<void>();
+      const { preview, next, spare } = yield* createTestPool(cdp, {
+        ttlMs: "11000",
+        rss: true,
+        proc,
+        timerInterrupted,
+      });
+      yield* preview;
+      yield* next;
+      const warm = yield* spare;
+      yield* TestClock.adjust("10 seconds");
+      yield* Queue.take(reads);
+      const capture = yield* preview.pipe(Effect.forkScoped);
+      yield* Deferred.await(warm.loading);
+      yield* TestClock.adjust(0);
+      expect(yield* Deferred.isDone(interrupted)).toBe(true);
+      expect(yield* Deferred.isDone(timerInterrupted)).toBe(true);
+      yield* TestClock.adjust("1 second");
+      expect(capture.pollUnsafe()).toBeUndefined();
+      expect(yield* Deferred.isDone(warm.retiring)).toBe(false);
+      yield* Deferred.succeed(warm.loadGate, undefined);
+      expect(yield* Fiber.join(capture)).toBe(warm.pid);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+  it.effect(
+    "keeps a browser allocation reserved until POSIX confirms no live group members remain",
+    () =>
+      Effect.gen(function* () {
+        const cdp = yield* fakeCdp({ holdLoad: [2, 3] });
+        let stuckAlive = true;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            stuckAlive = false;
+          }),
+        );
+        const { preview } = yield* createTestPool(cdp, {
+          processGroupAlive: (pid) => Effect.sync(() => pid === 1 && stuckAlive),
+        });
+
+        const first = yield* preview.pipe(Effect.forkScoped);
+        const firstLoad = yield* Queue.take(cdp.loads);
+        expect(firstLoad.pid).toBe(1);
+        yield* TestClock.adjust(0);
+        // Capture 1 finished its page work, but retirement stays held while group 1 has a live member.
+        const second = yield* preview.pipe(Effect.forkScoped);
+        const secondLoad = yield* Queue.take(cdp.loads);
+        expect(secondLoad.pid).toBe(2);
+        const third = yield* preview.pipe(Effect.forkScoped);
+        const thirdLoad = yield* Queue.take(cdp.loads);
+        expect(thirdLoad.pid).toBe(3);
+        const fourth = yield* preview.pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* TestClock.adjust("100 millis");
+        expect(cdp.count()).toBe(3);
+        expect(yield* Queue.size(cdp.loads)).toBe(0);
+        expect(yield* Fiber.join(first).pipe(Effect.timeoutOption(0))).toEqual(Option.none());
+
+        stuckAlive = false;
+        yield* TestClock.adjust("50 millis");
+        expect(yield* Fiber.join(first)).toBe(1);
+        const fourthLoad = yield* Queue.take(cdp.loads);
+        expect(fourthLoad.pid).toBe(4);
+        yield* Deferred.succeed(secondLoad.loadGate, undefined);
+        yield* Deferred.succeed(thirdLoad.loadGate, undefined);
+        expect(yield* Fiber.join(second)).toBe(2);
+        expect(yield* Fiber.join(third)).toBe(3);
+        expect(yield* Fiber.join(fourth)).toBe(4);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "treats Linux process-group zombies as exited while keeping uninterruptible members live",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stats: Record<string, string> = {
+          "/proc/42/stat": "42 (chrome) Z 1 42 42 0 -1 0",
+          "/proc/99/stat": "99 (chrome (gpu) 2) D 1 42 42 0 -1 0",
+          "/proc/100/stat": "100 (other) S 1 100 100 0 -1 0",
+        };
+        const mockProc = (entries: ReadonlyArray<string>) =>
+          ({
+            ...fs,
+            readDirectory: () => Effect.succeed([...entries]),
+            readFileString: (file: string) =>
+              stats[file] === undefined
+                ? Effect.fail(new Error("ENOENT") as never)
+                : Effect.succeed(stats[file]!),
+          }) as FileSystem.FileSystem;
+
+        expect(
+          yield* hasLiveLinuxProcessGroupMember(42).pipe(
+            Effect.provideService(FileSystem.FileSystem, mockProc(["42", "99", "100"])),
+          ),
+        ).toBe(true);
+        expect(
+          yield* hasLiveLinuxProcessGroupMember(42).pipe(
+            Effect.provideService(FileSystem.FileSystem, mockProc(["42", "100"])),
+          ),
+        ).toBe(false);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("HTML preview capture concurrency", () => {
+  it.effect("queues a third preview until one of two active captures finishes", () =>
+    Effect.gen(function* () {
+      const cdp = yield* fakeCdp({ holdLoad: [1, 2, 3, 4] });
+      const browserLayer = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, cdp.spawner);
+      yield* Effect.gen(function* () {
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const preview = htmlRender.preview({ html: "<p>Hi</p>" });
+        const first = yield* preview.pipe(Effect.forkScoped);
+        const firstLoad = yield* Queue.take(cdp.loads);
+        const second = yield* preview.pipe(Effect.forkScoped);
+        const secondLoad = yield* Queue.take(cdp.loads);
+        const third = yield* preview.pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* TestClock.adjust(0);
+        expect(cdp.count()).toBe(2);
+        expect(yield* Queue.size(cdp.loads)).toBe(0);
+
+        yield* Deferred.succeed(firstLoad.loadGate, undefined);
+        expect((yield* Fiber.join(first)).contentHeight).toBe(101);
+        const thirdLoad = yield* Queue.take(cdp.loads);
+        expect(cdp.peak()).toBeLessThanOrEqual(3);
+        yield* Deferred.succeed(secondLoad.loadGate, undefined);
+        yield* Deferred.succeed(thirdLoad.loadGate, undefined);
+        expect((yield* Fiber.join(second)).contentHeight).toBe(102);
+        expect((yield* Fiber.join(third)).contentHeight).toBe(100 + thirdLoad.pid);
+      }).pipe(
+        Effect.provide(layerHtmlRender("fake-chromium", undefined, browserLayer)),
+        Effect.provideService(ProcessGroupAlive, () => Effect.succeed(false)),
+      );
+    }),
+  );
+
+  it.effect.each(["starting", "ready"] as const)(
+    "captures two simultaneous previews while the spare is %s",
+    (state) =>
+      Effect.gen(function* () {
+        const cdp = yield* fakeCdp({
+          holdStartup: state === "starting" ? [2] : [],
+          holdLoad: [2, 3, 4],
+        });
+        const browserLayer = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, cdp.spawner);
+        yield* Effect.gen(function* () {
+          const htmlRender = yield* HtmlRender.HtmlRender;
+          const preview = htmlRender.preview({ html: "<p>Hi</p>" });
+          expect((yield* preview).contentHeight).toBe(101);
+          yield* Queue.take(cdp.loads);
+          yield* Queue.take(cdp.spawned);
+          const spare = yield* Queue.take(cdp.spawned);
+          yield* Deferred.await(state === "starting" ? spare.starting : spare.ready);
+          yield* TestClock.adjust(0);
+
+          const gate = yield* Deferred.make<void>();
+          const both = yield* Effect.forEach(
+            [preview, preview],
+            (request) => Deferred.await(gate).pipe(Effect.andThen(request)),
+            { concurrency: "unbounded" },
+          ).pipe(Effect.forkScoped);
+          yield* Deferred.succeed(gate, undefined);
+          const first = yield* Queue.take(cdp.loads);
+          const second = yield* Queue.take(cdp.loads);
+          const captures = [first.pid, second.pid].sort((a, b) => a - b);
+          if (state === "starting") {
+            expect(captures).toEqual([3, 4]);
+          } else {
+            expect(captures[0]).toBe(2);
+            expect(captures[1]).toBeGreaterThan(2);
+          }
+          yield* Deferred.succeed(first.loadGate, undefined);
+          yield* Deferred.succeed(second.loadGate, undefined);
+          expect((yield* Fiber.join(both)).map((result) => result.contentHeight).sort()).toEqual(
+            captures.map((pid) => 100 + pid),
+          );
+          expect(yield* Deferred.isDone(spare.disposed)).toBe(state === "ready");
+          expect(cdp.peak()).toBe(3);
+        }).pipe(
+          Effect.provide(layerHtmlRender("fake-chromium", undefined, browserLayer)),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(ProcessGroupAlive, () => Effect.succeed(false)),
+        );
+      }),
   );
 });
 
@@ -559,6 +1202,41 @@ describe("HtmlRender", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("uses only the calling thread's 728 px dark preview for default publish height", () =>
+    Effect.gen(function* () {
+      const cdp = yield* fakeCdp();
+      const browserLayer = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, cdp.spawner);
+      yield* Effect.gen(function* () {
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const html = "<p>Same page in both threads</p>";
+        const first = ThreadId.make("thread-first");
+        const second = ThreadId.make("thread-second");
+        const publish = (threadId: ThreadId, height?: number) =>
+          htmlRender
+            .publish({ threadId, title: "Report", html, height })
+            .pipe(Effect.map((ref) => ref.height));
+
+        yield* htmlRender.preview({ html });
+        yield* htmlRender.preview({ html, threadId: first, width: 600 });
+        yield* htmlRender.preview({ html, threadId: first, appearance: "light" });
+        expect(yield* publish(first)).toBe(360);
+
+        const canonical = yield* htmlRender.preview({ html, threadId: first });
+        expect(yield* publish(first)).toBe(canonical.contentHeight);
+        expect(yield* publish(second)).toBe(360);
+        yield* htmlRender.preview({ html, threadId: first, width: 600 });
+        const other = yield* htmlRender.preview({ html, threadId: second });
+        expect(other.contentHeight).not.toBe(canonical.contentHeight);
+        expect(yield* publish(first)).toBe(canonical.contentHeight);
+        expect(yield* publish(second)).toBe(other.contentHeight);
+        expect(yield* publish(first, 500)).toBe(500);
+      }).pipe(
+        Effect.provide(layerHtmlRender("fake-chromium", undefined, browserLayer)),
+        Effect.provideService(ProcessGroupAlive, () => Effect.succeed(false)),
+      );
+    }),
+  );
+
   it.live("fits tall previews at live height and crops captures at 4000px", (ctx) =>
     Effect.gen(function* () {
       const executable = yield* testBrowserExecutable;
@@ -568,7 +1246,7 @@ describe("HtmlRender", () => {
         const threadId = ThreadId.make("thread-tall-html");
         for (const height of [3_000, 4_250]) {
           const html = `<style>html,body{margin:0;padding:0}</style><div style="height:${height}px">Report</div>`;
-          const preview = yield* htmlRender.preview({ html });
+          const preview = yield* htmlRender.preview({ html, threadId });
           expect(preview.contentHeight).toBe(height);
           expect(preview.capturedHeight).toBe(Math.min(height, 4_000));
           const reference = yield* htmlRender.publish({ threadId, title: "Report", html });
@@ -647,14 +1325,9 @@ describe("HtmlRender", () => {
           const stallRecord = path.join(directory, "evaluating");
           yield* writeFakeBrowser(executable, path.join(directory, "exited"), stallRecord);
 
-          const rendering = yield* captureHtmlScreenshot({
-            executable,
-            noSandbox: false,
-            html: "<p>x</p>",
-            width: 800,
-            urlFragment: "",
-            appearance: "light",
-          }).pipe(Effect.flip, Effect.forkScoped);
+          const rendering = yield* HtmlRender.HtmlRender.use((htmlRender) =>
+            htmlRender.preview({ html: "<p>x</p>", width: 800, appearance: "light" }),
+          ).pipe(Effect.provide(layerHtmlRender(executable)), Effect.flip, Effect.forkScoped);
 
           yield* Effect.callback<void>((resume) => {
             const ready = () => {
@@ -671,7 +1344,7 @@ describe("HtmlRender", () => {
 
           const error = yield* Fiber.join(rendering);
           expect(error).toBeInstanceOf(HtmlRenderBrowserError);
-          expect(error.reason).toBe("the page did not settle");
+          expect(error).toMatchObject({ reason: "the page did not settle" });
         }).pipe(Effect.provide(NodeServices.layer)),
       );
 
@@ -787,6 +1460,66 @@ describe("HtmlRender", () => {
     }),
   );
 
+  it.live(
+    "opens a SOCKS listener only for the capture and checks the context's destinations",
+    (ctx) =>
+      Effect.gen(function* () {
+        const executable = yield* testBrowserExecutable;
+        if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
+        const listen = yield* Effect.acquireRelease(
+          Effect.sync(() => vi.spyOn(NodeNet.Server.prototype, "listen")),
+          (spy) => Effect.sync(() => spy.mockRestore()),
+        );
+        const browser = yield* launchBrowser({
+          executable,
+          noSandbox: PreviewBrowserHost.sandboxDisabled(yield* HostProcess.Environment),
+        });
+        expect(listen).not.toHaveBeenCalled();
+        const screenshot = yield* captureHtmlScreenshot(browser, {
+          html: [
+            `<img src="https://www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png" onload="console.log('public loaded')">`,
+            ...[
+              "127.0.0.1",
+              "10.1.2.3",
+              "198.18.0.1",
+              "rebind.preview.test",
+              "private.preview.test",
+              "fake-ip.preview.test",
+            ].map(
+              (host) =>
+                `<img src="http://${host}/image.png" onerror="console.log('blocked ${host}')">`,
+            ),
+          ].join(""),
+          appearance: "dark",
+          width: 728,
+          urlFragment: "",
+        });
+        expect(listen).toHaveBeenCalledExactlyOnceWith(0, "127.0.0.1", expect.any(Function));
+        expect(listen.mock.contexts[0]).toMatchObject({ listening: false });
+        const messages = screenshot.consoleMessages.map(({ text }) => text);
+        expect(messages).toEqual(
+          expect.arrayContaining([
+            "public loaded",
+            "blocked 127.0.0.1",
+            "blocked 10.1.2.3",
+            "blocked 198.18.0.1",
+            "blocked rebind.preview.test",
+            "blocked private.preview.test",
+            "blocked fake-ip.preview.test",
+            expect.stringContaining("Affected host: fake-ip.preview.test (198.18.0.1)"),
+          ]),
+        );
+        for (const host of [
+          "www.google.com",
+          "rebind.preview.test",
+          "private.preview.test",
+          "fake-ip.preview.test",
+        ]) {
+          expect(NodeDnsPromises.lookup).toHaveBeenCalledWith(host, { all: true, verbatim: true });
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.live("keeps the page off this machine's local network", (ctx) =>
     Effect.gen(function* () {
       const executable = yield* testBrowserExecutable;
@@ -825,6 +1558,7 @@ describe("HtmlRender", () => {
         return yield* htmlRender.preview({
           html: [
             `<img src="${origin}/x.png"><iframe src="${origin}/"></iframe>`,
+            `<img src="${origin.replace("127.0.0.1", "rebind.preview.test")}/rebind.png">`,
             `<script type="speculationrules">{"prefetch":[{"source":"list","urls":["${origin}/prefetch"]}]}</script>`,
             `<script>fetch("${origin}/").catch(() => {}); new WebSocket("ws${origin.slice(4)}/socket");`,
             `try { const peer = new RTCPeerConnection({ iceServers: [{ urls: "${stun}" }] });`,

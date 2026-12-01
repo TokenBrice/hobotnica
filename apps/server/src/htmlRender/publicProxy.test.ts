@@ -161,16 +161,17 @@ describe("publicProxy", () => {
 
   it.effect("closes every connection when its scope closes", () =>
     Effect.gen(function* () {
-      const socket = yield* Effect.scoped(
+      const { port, socket } = yield* Effect.scoped(
         Effect.gen(function* () {
           const { port } = yield* publicProxy;
-          return yield* Effect.callback<NodeNet.Socket>((resume) => {
+          const socket = yield* Effect.callback<NodeNet.Socket>((resume) => {
             const client = NodeNet.connect(port, "127.0.0.1", () => {
               client.write(Buffer.from([5, 1, 0]));
               resume(Effect.succeed(client));
             });
             client.on("error", () => {});
           });
+          return { port, socket };
         }),
       );
       yield* Effect.callback<void>((resume) => {
@@ -178,6 +179,8 @@ describe("publicProxy", () => {
         socket.once("close", () => resume(Effect.void));
       });
       expect(socket.closed).toBe(true);
+      const closed = yield* connectThrough(port, ipv4Target("127.0.0.1", 80));
+      expect(closed.code).toBe(-1);
     }),
   );
 });

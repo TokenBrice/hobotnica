@@ -57,6 +57,19 @@ importing Effect or duplicating server domain logic.
   type and file revision, which are checked before range responses. Segments cache paths with
   their author trust level. React renders the signed media separately from sanitized HTML.
 
+## Server HTML previews
+
+After the first capture, the server can prewarm one blank Chromium spare. On Linux and macOS,
+each browser has a dedicated process group. Retirement terminates the group even if the
+leader has already exited, and holds its allocation until cleanup finishes. Windows launches
+for each capture and uses taskkill for tree cleanup while the leader is still running. The
+spare expires when idle or over its Linux process-tree RSS budget.
+The defaults are 120 seconds and 512 MiB, configurable via
+`HOBOTNICA_HTML_PREVIEW_IDLE_TTL_MS` and `HOBOTNICA_HTML_PREVIEW_IDLE_RSS_MIB`.
+
+Preview measurements are cached by thread, inlined HTML, width, and appearance. Publishing
+without an explicit height uses that thread's 728 px dark measurement when available.
+
 ## ClaudeVille and Hyprland bridge (`apps/server/src/bridge/`)
 
 - **Opt-in loopback telemetry.** Disabled by default (`HOBOTNICA_CLAUDEVILLE_BRIDGE=1` to enable).

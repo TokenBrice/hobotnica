@@ -1,5 +1,7 @@
 import { HTML_RENDER_MAX_FIT_HEIGHT } from "@hobotnica/shared/htmlRender";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import type { ThemeAppearance } from "@hobotnica/shared/themePalettes";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -49,6 +51,7 @@ const MAX_CONSOLE_TEXT_CHARS = 500;
 const VIEWPORT_HEIGHT = 800;
 const CAPTURE_TIMEOUT = "20 seconds";
 const COMMAND_TIMEOUT = "5 seconds";
+const PROXY_BYPASS_LIST = "<-loopback>";
 // Chrome blocks file access; images arrive inlined. Browser-only .localhost permits secure contexts and HTTP resources.
 // publicProxy blocks local networks; intercepting main-frame navigations and forbidding popups keeps captures isolated.
 const PAGE_ORIGIN = "http://hobotnica-page.localhost";
@@ -169,6 +172,72 @@ const Measured = Schema.Struct({ result: Schema.Struct({ value: Schema.Finite })
 // Effect's spawner names the signal that ended a child only in its error message.
 const EXIT_SIGNAL = /signal: '(SIG[A-Z0-9]+)'/;
 
+export function parseLinuxProcStat(
+  stat: string,
+): { readonly state: string; readonly pgrp: number } | undefined {
+  const closeParen = stat.lastIndexOf(")");
+  if (closeParen === -1) return undefined;
+  const fields = stat
+    .slice(closeParen + 1)
+    .trim()
+    .split(/\s+/);
+  const state = fields[0];
+  const pgrp = Number(fields[2]);
+  if (state === undefined || state.length === 0 || !Number.isSafeInteger(pgrp)) return undefined;
+  return { state, pgrp };
+}
+
+export const hasLiveLinuxProcessGroupMember = Effect.fn(
+  "headlessChrome.hasLiveLinuxProcessGroupMember",
+)(function* (pgid: number) {
+  const fs = yield* FileSystem.FileSystem;
+  const entries = yield* fs.readDirectory("/proc").pipe(Effect.option);
+  if (Option.isNone(entries)) return undefined;
+  const states = yield* Effect.forEach(
+    entries.value.filter((entry) => /^\d+$/.test(entry)),
+    (entry) =>
+      fs.readFileString(`/proc/${entry}/stat`).pipe(
+        Effect.map(parseLinuxProcStat),
+        Effect.orElseSucceed(() => undefined),
+      ),
+    { concurrency: 8 },
+  );
+  return states.some(
+    (entry) =>
+      entry !== undefined && entry.pgrp === pgid && entry.state !== "Z" && entry.state !== "X",
+  );
+});
+
+function probeProcessGroup(pid: number): "alive" | "eperm" | "gone" {
+  try {
+    process.kill(-pid, 0);
+    return "alive";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "EPERM" ? "eperm" : "gone";
+  }
+}
+
+const defaultProcessGroupAlive = Effect.fn("headlessChrome.defaultProcessGroupAlive")(function* (
+  pid: number,
+) {
+  const platform = yield* HostProcess.Platform;
+  if (platform === "win32" || pid <= 1) return false;
+  const probe = probeProcessGroup(pid);
+  if (probe === "gone") return false;
+  if (platform === "linux") {
+    const live = yield* hasLiveLinuxProcessGroupMember(pid);
+    if (live !== undefined) return live;
+  }
+  return probe === "alive";
+});
+
+export const ProcessGroupAlive = Context.Reference<
+  (pid: number) => Effect.Effect<boolean, never, FileSystem.FileSystem>
+>("@hobotnica/server/htmlRender/headlessChrome/ProcessGroupAlive", {
+  defaultValue: () => defaultProcessGroupAlive,
+});
+
 interface PageEvents {
   readonly mainFrameId: string;
   body: Uint8Array | undefined;
@@ -178,17 +247,14 @@ interface PageEvents {
 }
 
 // CDP pipe uses fd 3 in, fd 4 out and NUL-delimited JSON.
-const launchBrowser = Effect.fnUntraced(function* (input: {
+export const launchBrowser = Effect.fn("headlessChrome.launchBrowser")(function* (input: {
   readonly executable: string;
   readonly noSandbox: boolean;
-  readonly profileDirectory: string;
 }) {
+  const path = yield* Path.Path;
+  const directory = yield* scratchDirectory;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const proxy = yield* publicProxy.pipe(
-    Effect.mapError(
-      (cause) => new HtmlRenderBrowserError({ reason: "the preview proxy could not start", cause }),
-    ),
-  );
+  const windows = yield* HostProcess.isWindows;
   const outgoing = yield* Queue.unbounded<Uint8Array>();
   const child = yield* spawner
     .spawn(
@@ -199,20 +265,21 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
           "--remote-debugging-pipe",
           ...ANTI_PHONE_HOME_CHROMIUM_ARGS,
           "--no-default-browser-check",
+          "--no-startup-window",
           "--disable-gpu",
           "--hide-scrollbars",
           "--mute-audio",
           "--block-new-web-contents",
-          `--proxy-server=socks5://127.0.0.1:${proxy.port}`,
+          "--proxy-server=socks5://127.0.0.1:0",
           // Loopback would otherwise skip the proxy.
-          "--proxy-bypass-list=<-loopback>",
+          `--proxy-bypass-list=${PROXY_BYPASS_LIST}`,
           // WebRTC would otherwise send UDP, which no proxy carries.
           "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
           ...(input.noSandbox ? ["--no-sandbox"] : []),
-          `--user-data-dir=${input.profileDirectory}`,
-          "about:blank",
+          `--user-data-dir=${path.join(directory, "profile")}`,
         ],
         {
+          detached: !windows,
           stdin: "ignore",
           stdout: "ignore",
           stderr: "pipe",
@@ -238,6 +305,22 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       ),
     );
 
+  // The detached group can survive its leader. Keep the browser scope and pool permit
+  // reserved until POSIX confirms no live non-zombie group members remain.
+  const isProcessGroupAlive = yield* ProcessGroupAlive;
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* () {
+      if (!windows || (yield* child.isRunning.pipe(Effect.orElseSucceed(() => true)))) {
+        yield* child.kill({ forceKillAfter: "100 millis" }).pipe(Effect.ignore);
+      }
+      if (windows) return;
+      while (yield* isProcessGroupAlive(child.pid)) {
+        yield* child.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore);
+        yield* Effect.sleep("50 millis");
+      }
+    }),
+  );
+
   let stderrTail = "";
   const stderrReader = yield* child.stderr.pipe(
     Stream.decodeText(),
@@ -255,6 +338,8 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     { readonly method: string; readonly reply: Deferred.Deferred<unknown, BrowserFailure> }
   >();
   const pages = new Map<string, PageEvents>();
+  const pipeClosed = yield* Deferred.make<void>();
+  let connected = true;
   let disconnected: BrowserFailure | undefined;
   let nextId = 0;
 
@@ -358,8 +443,16 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     return yield* Effect.void;
   });
 
+  const markDisconnected = Effect.suspend(() => {
+    if (!connected) return Effect.void;
+    connected = false;
+    return Deferred.succeed(pipeClosed, undefined);
+  });
+  yield* child.exitCode.pipe(Effect.ignore, Effect.andThen(markDisconnected), Effect.forkScoped);
+
   // Startup aborts close the pipe; let stderr drain to recover the reason.
   const disconnect = Effect.gen(function* () {
+    yield* markDisconnected;
     yield* Fiber.await(stderrReader).pipe(Effect.timeout("1 second"), Effect.ignore);
     const exit = yield* child.exitCode.pipe(
       Effect.map((code): { exitCode?: number; signal?: string; cause?: unknown } => ({
@@ -409,15 +502,17 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
   );
 
   // Signals can miss a confined browser (AppArmor in LXC), so ask it to quit first.
-  // Runs before the spawn's release, which still signals a browser that stays up.
+  // Runs before group termination while the CDP pipe can still carry Browser.close.
   yield* Effect.addFinalizer(() =>
-    disconnected
-      ? Effect.void
-      : post("Browser.close", {}).pipe(
-          Effect.andThen(child.exitCode),
-          Effect.timeout("2 seconds"),
-          Effect.ignore,
-        ),
+    Effect.suspend(() => {
+      return !connected
+        ? Effect.void
+        : post("Browser.close", {}).pipe(
+            Effect.andThen(child.exitCode),
+            Effect.timeout("2 seconds"),
+            Effect.ignore,
+          );
+    }),
   );
 
   const send = Effect.fn("headlessChrome.send")(function* <A>(
@@ -452,14 +547,26 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     );
   });
 
-  // Chrome's default context can stall Fetch interception during navigation.
-  const { browserContextId } = yield* send(
-    "Target.createBrowserContext",
-    {},
-    Schema.Struct({ browserContextId: Schema.String }),
-  );
+  // Start a renderer under the dead proxy before the spare can be claimed.
+  yield* send("Target.createTarget", { url: "about:blank" }, Ignored);
 
   const openPage = Effect.fnUntraced(function* (width: number, appearance: ThemeAppearance) {
+    const proxy = yield* publicProxy.pipe(
+      Effect.mapError(
+        (cause) =>
+          new HtmlRenderBrowserError({ reason: "the preview proxy could not start", cause }),
+      ),
+    );
+    // Chrome's default context can stall Fetch interception during navigation.
+    const { browserContextId } = yield* send(
+      "Target.createBrowserContext",
+      {
+        proxyServer: `socks5://127.0.0.1:${proxy.port}`,
+        proxyBypassList: PROXY_BYPASS_LIST,
+      },
+      Schema.Struct({ browserContextId: Schema.String }),
+    );
+
     const { targetId } = yield* send(
       "Target.createTarget",
       { url: "about:blank", browserContextId },
@@ -470,24 +577,10 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       { targetId, flatten: true },
       Schema.Struct({ sessionId: Schema.String }),
     );
-    const events: PageEvents = {
-      // A page target's id is its main frame's id.
-      mainFrameId: targetId,
-      body: undefined,
-      loaded: undefined,
-      consoleMessages: [],
-      omittedConsoleMessages: 0,
-    };
-    pages.set(sessionId, events);
+
     yield* send("Page.enable", {}, Ignored, sessionId);
     yield* send("Runtime.enable", {}, Ignored, sessionId);
     yield* send("Log.enable", {}, Ignored, sessionId);
-    yield* send(
-      "Emulation.setEmulatedMedia",
-      { features: [{ name: "prefers-color-scheme", value: appearance }] },
-      Ignored,
-      sessionId,
-    );
     // Previews have no use for WebRTC, whose ICE servers can make the browser
     // resolve names outside the proxy. Runs before page scripts in every frame.
     yield* send(
@@ -508,6 +601,22 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
           { urlPattern: "*", resourceType: "Document" },
         ],
       },
+      Ignored,
+      sessionId,
+    );
+
+    const events: PageEvents = {
+      // A page target's id is its main frame's id.
+      mainFrameId: targetId,
+      body: undefined,
+      loaded: undefined,
+      consoleMessages: [],
+      omittedConsoleMessages: 0,
+    };
+    pages.set(sessionId, events);
+    yield* send(
+      "Emulation.setEmulatedMedia",
+      { features: [{ name: "prefers-color-scheme", value: appearance }] },
       Ignored,
       sessionId,
     );
@@ -573,24 +682,23 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
             },
           ];
 
-    const close = send("Target.closeTarget", { targetId }, Ignored).pipe(
-      Effect.ensuring(Effect.sync(() => pages.delete(sessionId))),
-      Effect.ignore,
-    );
+    const fakeIpNote = (): ReadonlyArray<ConsoleMessage> =>
+      [...proxy.fakeIpHosts].map(([host, address]) => ({
+        level: "warning",
+        text: clipConsoleText(
+          `DNS returned blocked 198.18.0.0/15 addresses, which may come from Clash or Mihomo fake-IP DNS. Inline the resource, add its host to fake-ip-filter, or switch DNS to redir-host. Affected host: ${host} (${address})`,
+        ),
+      }));
 
-    return { load, screenshot, consoleMessages, close };
+    return { load, screenshot, consoleMessages, fakeIpNote };
   });
 
-  // Each capture opens one page per browser, so this note belongs to that page alone.
-  const fakeIpNote = (): ReadonlyArray<ConsoleMessage> =>
-    [...proxy.fakeIpHosts].map(([host, address]) => ({
-      level: "warning",
-      text: clipConsoleText(
-        `DNS returned blocked 198.18.0.0/15 addresses, which may come from Clash or Mihomo fake-IP DNS. Inline the resource, add its host to fake-ip-filter, or switch DNS to redir-host. Affected host: ${host} (${address})`,
-      ),
-    }));
-
-  return { openPage, fakeIpNote };
+  return {
+    pid: child.pid,
+    isConnected: () => connected,
+    disconnected: Deferred.await(pipeClosed),
+    openPage,
+  };
 });
 
 const scratchDirectory = Effect.gen(function* () {
@@ -606,41 +714,41 @@ const scratchDirectory = Effect.gen(function* () {
   );
 });
 
-export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreenshot")(
-  function* (input: {
-    readonly executable: string;
-    readonly noSandbox: boolean;
+export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreenshot")(function* (
+  browser: Effect.Success<ReturnType<typeof launchBrowser>>,
+  input: {
     readonly html: string;
     readonly width: number;
     readonly urlFragment: string;
     readonly appearance: ThemeAppearance;
-  }) {
-    const path = yield* Path.Path;
-    const directory = yield* scratchDirectory;
-    const browser = yield* launchBrowser({
-      executable: input.executable,
-      noSandbox: input.noSandbox,
-      profileDirectory: path.join(directory, "profile"),
-    });
-    const page = yield* browser.openPage(input.width, input.appearance);
-    const contentHeight = yield* page.load(pageBody(input.html), input.urlFragment);
-    const capturedHeight = Math.max(1, Math.min(contentHeight, HTML_RENDER_MAX_FIT_HEIGHT));
-    const png = yield* page.screenshot(capturedHeight);
-    return {
-      png,
-      contentHeight,
-      capturedHeight,
-      consoleMessages: [...page.consoleMessages(), ...browser.fakeIpNote()],
-    };
   },
-  Effect.scoped,
-  Effect.timeoutOrElse({
-    duration: CAPTURE_TIMEOUT,
-    orElse: () =>
-      Effect.fail(
-        new HtmlRenderBrowserError({
-          reason: `the page did not finish loading within ${CAPTURE_TIMEOUT}`,
+) {
+  const page = yield* browser.openPage(input.width, input.appearance);
+  const contentHeight = yield* page.load(pageBody(input.html), input.urlFragment);
+  const capturedHeight = Math.max(1, Math.min(contentHeight, HTML_RENDER_MAX_FIT_HEIGHT));
+  const png = yield* page.screenshot(capturedHeight);
+  return {
+    png,
+    contentHeight,
+    capturedHeight,
+    consoleMessages: [...page.consoleMessages(), ...page.fakeIpNote()],
+  };
+}, Effect.scoped);
+
+export const withCaptureTimeout = <A, E, R>(capture: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.forkChild(capture, { uninterruptible: false }),
+    (fiber) =>
+      Fiber.join(fiber).pipe(
+        Effect.timeoutOrElse({
+          duration: CAPTURE_TIMEOUT,
+          orElse: () =>
+            Effect.fail(
+              new HtmlRenderBrowserError({
+                reason: `the page did not finish loading within ${CAPTURE_TIMEOUT}`,
+              }),
+            ),
         }),
       ),
-  }),
-);
+    Fiber.interrupt,
+  );

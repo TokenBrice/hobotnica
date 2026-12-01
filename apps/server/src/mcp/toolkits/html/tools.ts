@@ -2,9 +2,7 @@ import { OrchestratorMcpFailure } from "@hobotnica/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_MAX_FIT_HEIGHT,
-  HTML_RENDER_MAX_HEIGHT,
   HTML_RENDER_MAX_TITLE_LENGTH,
-  HTML_RENDER_MIN_HEIGHT,
   HTML_RENDER_TOOL_NAME,
 } from "@hobotnica/shared/htmlRender";
 import * as Schema from "effect/Schema";
@@ -75,7 +73,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
 
 // This affects only the caller's thread, not its workspace, so read-only sandboxes and plan mode may use it.
 const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
-  description: `Show final HTML above the reply. Fit within ${HTML_RENDER_MAX_FIT_HEIGHT}px. Run html_preview for contentHeight and the layout/theme reference. Use data-hbt-choice="<id>" or window.hobotnicaBoard.setSelection for pick, reject, like, and note choices (optional item note). Skip announcing or restating the HTML.`,
+  description: `Show final HTML above the reply (${HTML_RENDER_MAX_FIT_HEIGHT}px max). See html_preview for contentHeight and layout/theme. Use data-hbt-choice="<id>" or window.hobotnicaBoard.setSelection for pick/reject/like/note (optional item note). Skip announcing or restating the HTML.`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
@@ -85,7 +83,8 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
     ),
     height: Schema.optional(
       Schema.Int.annotate({
-        description: `CSS px ${HTML_RENDER_MIN_HEIGHT}–${HTML_RENDER_MAX_HEIGHT}. Defaults to cached preview height or 360.`,
+        description:
+          "CSS px 80-2000. Defaults to the same thread's 728 px dark preview height, or 360.",
       }),
     ),
   }),
