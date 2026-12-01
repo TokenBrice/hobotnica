@@ -251,19 +251,19 @@ it("readThread preserves caller access errors and prefers activity-run status ov
   await Effect.gen(function* () {
     const service = yield* OrchestratorMcpService.OrchestratorMcpService;
     const result = yield* service.readThread(makeScope(), { threadId: parentThreadId });
-    expect(result.thread.status).toBe("running");
-    expect(result.thread.latestRunId).toBe(cancelledRunId);
-    expect(result.thread.activeRunId).toBe(activeRunId);
-    expect(result.thread.pinned).toBe(true);
-    expect(result.thread.blockedOnThreadWait).toBe(true);
-    expect(result.thread.pendingBackgroundTasks).toEqual([
+    expect(result.thread?.status).toBe("running");
+    expect(result.thread?.latestRunId).toBe(cancelledRunId);
+    expect(result.thread?.activeRunId).toBe(activeRunId);
+    expect(result.thread?.pinned).toBe(true);
+    expect(result.thread?.blockedOnThreadWait).toBe(true);
+    expect(result.thread?.pendingBackgroundTasks).toEqual([
       { taskId: "task-subagent", kind: "subagent", childThreadId },
     ]);
     // Every page read must not repeat each linked PR, and an open PR shows whether it is watched.
     // A thread with many open PRs previews a few, watched first, then newest.
-    const listed = result.thread.pullRequests ?? [];
+    const listed = result.thread?.pullRequests ?? [];
     expect(listed.map((link) => link.number)).toEqual([2, 8, 7, 6, 5]);
-    expect(result.thread.openPullRequestCount).toBe(7);
+    expect(result.thread?.openPullRequestCount).toBe(7);
     expect(listed.find((link) => link.number === 2)).toMatchObject({
       watching: true,
       watchStartedAt: "2026-08-04T11:30:00.000Z",
@@ -272,26 +272,26 @@ it("readThread preserves caller access errors and prefers activity-run status ov
       threadId: parentThreadId,
       afterPosition: 0,
     });
-    expect(laterPage.thread.pullRequests).toBeUndefined();
-    expect(laterPage.thread.pullRequestCount).toBe(8);
+    expect(laterPage.thread?.pullRequests).toBeUndefined();
+    expect(laterPage.thread?.pullRequestCount).toBe(8);
     // A read from past the tail is the newest page, which a linked environment asks for.
     const newestPage = yield* service.readThread(makeScope(), {
       threadId: parentThreadId,
       beforePosition: Number.MAX_SAFE_INTEGER,
     });
-    expect(newestPage.thread.pullRequests?.map((link) => link.number)).toEqual([2, 8, 7, 6, 5]);
+    expect(newestPage.thread?.pullRequests?.map((link) => link.number)).toEqual([2, 8, 7, 6, 5]);
 
     Object.assign(projection, {
       runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],
     });
     const awaiting = yield* service.readThread(makeScope(), { threadId: parentThreadId });
-    expect(awaiting.thread.status).toBe("waiting");
+    expect(awaiting.thread?.status).toBe("waiting");
 
     Object.assign(projection, {
       runs: [makeRun({ id: activeRunId, ordinal: 1, status: "failed" })],
     });
     const failed = yield* service.readThread(makeScope(), { threadId: parentThreadId });
-    expect(failed.thread.status).toBe("failed");
+    expect(failed.thread?.status).toBe("failed");
 
     Object.assign(projection, {
       runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],
@@ -299,7 +299,7 @@ it("readThread preserves caller access errors and prefers activity-run status ov
     // An unawaited command (a dev server) does not hold the thread once its turn ends.
     pendingBackgroundTasks = [{ taskId: "dev-server", kind: "command" }];
     const released = yield* service.readThread(makeScope(), { threadId: parentThreadId });
-    expect(released.thread.status).toBe("completed");
+    expect(released.thread?.status).toBe("completed");
 
     callerUnavailable = true;
     const denied = yield* service
@@ -347,13 +347,31 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
       updatedAt: now,
     },
   };
+  const messageTools = [
+    {
+      toolName: "send_to_user",
+      title: "Tool",
+      output: { sentMessage: "A progress update" },
+      input: { message: "private request" },
+    },
+    {
+      toolName: "html_render",
+      title: "Tool",
+      output: { htmlRender: { attachmentId: "note-html", title: "Quarterly report", height: 360 } },
+      input: { html: "<script>private content</script>" },
+    },
+  ].map((item, index) => ({
+    ...row,
+    position: index,
+    item: { ...row.item, ...item, type: "dynamic_tool" },
+  }));
   const rows = [
     row,
     ...Array.from({ length: 11 }, (_, index) => ({
       ...row,
       position: index + 1,
       sourceItemId: TurnItemId.make(`turn-item-mcp-${index}`),
-      item: { ...row.item, text: "x".repeat(600) },
+      item: { ...row.item, text: "x".repeat(2_600) },
     })),
   ];
 
@@ -362,7 +380,7 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
       Layer.mergeAll(
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getTimelinePage: (_threadId, options) => {
-            const remaining = rows.filter(
+            const remaining = (options.view === "messages" ? messageTools : rows).filter(
               (candidate) =>
                 candidate.position > (options.afterPosition ?? -1) &&
                 (options.itemId === undefined || candidate.sourceItemId === options.itemId),
@@ -420,14 +438,26 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
         });
       }
     }
+    const messagePage = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "messages",
+    });
+    expect(messagePage.items.map(({ text }) => text)).toEqual([
+      "A progress update",
+      "Quarterly report",
+    ]);
+    expect(JSON.stringify(messagePage.items)).not.toMatch(/private content|private request/);
     const first = yield* service.readThread(makeScope(), {
       threadId: parentThreadId,
       view: "activity",
+      omitHeader: true,
     });
+    expect(first.thread).toBeUndefined();
+    expect(first.recentRuns).toBeUndefined();
     expect(first.items[1]).toMatchObject({
-      text: "x".repeat(500),
+      text: "x".repeat(2_500),
       textTruncated: true,
-      nextTextOffset: 500,
+      nextTextOffset: 2_500,
     });
     expect(first.items).toHaveLength(10);
     expect(first).toMatchObject({ nextPosition: 9, hasMore: true });
@@ -1198,8 +1228,8 @@ it("readThread and sendToThread reach threads in other projects", async () => {
   await Effect.gen(function* () {
     const service = yield* OrchestratorMcpService.OrchestratorMcpService;
     const foreign = yield* service.readThread(makeScope(), { threadId: foreignThreadId });
-    expect(foreign.thread.threadId).toBe(foreignThreadId);
-    expect(foreign.thread.projectId).toBe(foreignProjectId);
+    expect(foreign.thread?.threadId).toBe(foreignThreadId);
+    expect(foreign.thread?.projectId).toBe(foreignProjectId);
     expect(foreign.items.map((item) => item.text)).toEqual(["Foreign thread said hello"]);
 
     const sent = yield* service.sendToThread(makeScope(), {

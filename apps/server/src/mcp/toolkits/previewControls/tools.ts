@@ -47,4 +47,5 @@ const PreviewCloseTool = Tool.make("hobotnica_preview_close", {
 })
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutPreview);
-export const PreviewControlsToolkit = Toolkit.make(PreviewListTool, PreviewCloseTool);
+export const PreviewControlsToolkit = Toolkit.make(PreviewCloseTool);
+export const LegacyPreviewControlsToolkit = Toolkit.make(PreviewListTool);

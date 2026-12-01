@@ -198,6 +198,14 @@ revision, and validated MIME type. The server rechecks the link count and revisi
 descriptor before serving a full or ranged response. The Cockpit leaves quoted Markdown,
 user messages, plans, and tool output in the ordinary sanitizer path.
 
+## Local MCP file inputs
+
+Below full access, HTML preview and publishing may read HTML and local images within the
+calling provider's workspace. Attachment sends may copy regular files from the calling
+thread's checkout or its own preview artifact directory. The destination's roots grant no
+source-file access. The server checks canonical containment and rejects multiple links on the
+open descriptor. External clients can still prepare and discard uploads they own.
+
 ## Auditing and proving findings
 
 - State the precondition and actor first (for example, unauthenticated loopback caller vs. delegated subagent vs. untrusted Markdown).

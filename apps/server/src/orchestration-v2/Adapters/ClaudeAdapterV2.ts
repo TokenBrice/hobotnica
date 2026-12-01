@@ -2857,6 +2857,7 @@ export const CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS: ReadonlyArray<string>
   claudeHobotnicaMcpTool("hobotnica_project_read"),
   claudeHobotnicaMcpTool("hobotnica_thread_search"),
   claudeHobotnicaMcpTool("hobotnica_preview_list"),
+  claudeHobotnicaMcpTool("preview_status"),
   claudeHobotnicaMcpTool("html_preview"),
   claudeHobotnicaMcpTool("html_render"),
   claudeHobotnicaMcpTool("send_to_user"),

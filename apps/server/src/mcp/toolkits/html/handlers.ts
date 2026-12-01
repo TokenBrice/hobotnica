@@ -28,8 +28,6 @@ const toFailure = (error: { readonly _tag: string; readonly message: string }) =
     message: error.message,
   });
 
-// The server reads the file for the caller, so only a thread that reads files without asking may
-// pass a path; a supervised thread passes the HTML its provider already let it read.
 const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   readonly html?: string | undefined;
   readonly path?: string | undefined;
@@ -51,38 +49,29 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   const fullAccess =
     limits.runtimeMode === "full-access" &&
     (scope.runtimeModeCeiling ?? "full-access") === "full-access";
-  if (source.html !== undefined) {
-    if (fullAccess) return source satisfies HtmlRender.HtmlRenderSource;
-    // Resolve the active provider's checkout only when the renderer finds local image references.
-    const localImageRoot =
-      caller === undefined
-        ? Effect.succeed(null)
-        : Effect.suspend(() =>
-            threads.getThreadRecords(caller.id, ["providerThreads", "providerSessions"]),
-          ).pipe(
-            Effect.map(({ thread, providerThreads, providerSessions }) => {
-              const active = providerThreads.find(
-                (provider) =>
-                  provider.id === thread.activeProviderThreadId &&
-                  provider.appThreadId === thread.id &&
-                  provider.providerInstanceId === scope.thread?.providerInstanceId,
-              );
-              return (
-                providerSessions.find((session) => session.id === active?.providerSessionId)?.cwd ??
-                null
-              );
-            }),
-            Effect.orElseSucceed(() => null),
-          );
-    return { html: source.html, localImageRoot } satisfies HtmlRender.HtmlRenderSource;
-  }
-  if (!fullAccess) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: "Pass html instead of path: only full-access threads may pass a path.",
-    });
-  }
-  return source satisfies HtmlRender.HtmlRenderSource;
+  if (fullAccess) return source satisfies HtmlRender.HtmlRenderSource;
+  // Resolve the active provider's checkout only when the renderer finds local image references.
+  const localImageRoot =
+    caller === undefined
+      ? Effect.succeed(null)
+      : Effect.suspend(() =>
+          threads.getThreadRecords(caller.id, ["providerThreads", "providerSessions"]),
+        ).pipe(
+          Effect.map(({ thread, providerThreads, providerSessions }) => {
+            const active = providerThreads.find(
+              (provider) =>
+                provider.id === thread.activeProviderThreadId &&
+                provider.appThreadId === thread.id &&
+                provider.providerInstanceId === scope.thread?.providerInstanceId,
+            );
+            return (
+              providerSessions.find((session) => session.id === active?.providerSessionId)?.cwd ??
+              null
+            );
+          }),
+          Effect.orElseSucceed(() => null),
+        );
+  return { ...source, localImageRoot } satisfies HtmlRender.HtmlRenderSource;
 });
 
 const handlers = {
@@ -98,7 +87,7 @@ const handlers = {
         ...preview,
         themeReference:
           `${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE} ` +
-          'Choices: data-hbt-choice="<id>" (optional data-hbt-label) or window.hobotnicaBoard.setSelection({items:[{id,state:"pick"|"reject"}]}).',
+          'Choices: data-hbt-choice="<id>" (optional data-hbt-label) or window.hobotnicaBoard.setSelection({items:[{id,state:"pick"|"reject"|"like"|"note",note?:"text"}]}).',
         screenshot: {
           mimeType: "image/png" as const,
           data: png,

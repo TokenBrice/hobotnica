@@ -7,7 +7,9 @@ import {
   type PreviewAutomationConsoleEntry,
   type PreviewAutomationDragInput,
   type PreviewAutomationEvaluateInput,
+  type PreviewAutomationFillInput,
   type PreviewAutomationHoverInput,
+  type PreviewAutomationSnapshotInput,
   type PreviewAutomationNetworkEntry,
   type PreviewAutomationPressInput,
   type PreviewAutomationScrollInput,
@@ -103,10 +105,13 @@ const TARGET_COUNT_MS = 250;
 const MAX_TARGET_CHARS = 200;
 
 const pageRefs = new WeakMap<Page, { generation: string; refs: Map<string, string> }>();
-// A compact runtime namespace prevents old refs from aliasing after a server restart.
-const refNamespace = NodeCrypto.randomUUID().slice(0, 8);
-let snapshotSequence = 0;
-const nextRefGeneration = () => `${refNamespace}-${(++snapshotSequence).toString(36)}`;
+export const makeRefAllocator = () => {
+  const epoch = NodeCrypto.randomBytes(2).toString("hex");
+  // The randomized starting point also covers collisions in the short display epoch.
+  let sequence = NodeCrypto.randomBytes(4).readUInt32BE();
+  return () => `r${epoch}-${(++sequence).toString(36)}`;
+};
+const nextRefGeneration = makeRefAllocator();
 
 /** A takeover revokes previously issued refs even when the document stays unchanged. */
 export const invalidateRefs = (page: Page) => {
@@ -633,11 +638,12 @@ const shrinkPng = async (cdp: CDPSession, png: string, scale: number) => {
   return result.value as string;
 };
 
-type SnapshotInput = {
+type SnapshotInput = PreviewAutomationSnapshotInput & {
   readonly page: Page;
   readonly cdp: CDPSession;
   /** Headless pages render at the scale the server set; a desktop page at its display's. */
   readonly renderScale: number | "display";
+  readonly exactViewportSize?: boolean;
   readonly fullScreenshot?: boolean | undefined;
   readonly consoleEntries: ReadonlyArray<PreviewAutomationConsoleEntry>;
   readonly networkEntries: ReadonlyArray<PreviewAutomationNetworkEntry>;
@@ -687,12 +693,31 @@ const capture = async (
   // A late metrics reply must not begin a capture after viewers have resumed.
   if (Date.now() >= deadline) throw snapshotTimedOut();
   const scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * renderScale));
+  const target = targetLocator(input.page, input);
   const state = refsFor(input.page);
   invalidateRefs(input.page);
   const generation = state.generation;
   const { readers, read } = await track("frames", () => openReaders(input.page, input.cdp));
   const before = await track("frames", () => read());
+  const includes = (section: NonNullable<SnapshotInput["sections"]>[number]) =>
+    input.sections === undefined || input.sections.includes(section);
+  const scopedText =
+    target && includes("visibleText")
+      ? await track("page state", () =>
+          target.innerText({ timeout: Math.max(1, deadline - Date.now()) }),
+        )
+      : undefined;
   // Bracket the tree with value reads to detect changes; await tree completion before retrying failed captures.
+  const estimatedSize =
+    metadataOnly && input.exactViewportSize && !input.fullPage
+      ? scaledSize(
+          {
+            width: Math.round(viewport.width * renderScale),
+            height: Math.round(viewport.height * renderScale),
+          },
+          scale,
+        )
+      : undefined;
   const pageAndScreenshot = Promise.all([
     track(
       "page state",
@@ -701,32 +726,44 @@ const capture = async (
           Pick<PreviewAutomationSnapshot, "url" | "title" | "loading" | "visibleText">
         >,
     ),
-    // A cheap real frame still sizes the screenshot; computing it from metrics drifted from the PNG.
-    track("screenshot", () =>
-      metadataOnly
-        ? captureViewport(input.cdp, { format: "jpeg", quality: 10 }).then((data) => ({
-            data,
-            full: undefined,
-          }))
-        : captureViewport(input.cdp, { format: "png" }).then(async (full) =>
-            scale < 1
-              ? {
-                  data: await shrinkPng(input.cdp, full, scale),
-                  full: input.fullScreenshot ? full : undefined,
-                }
-              : { data: full, full: undefined },
-          ),
-    ),
+    // Desktop and emulated zooms can drift from the reported CSS viewport.
+    estimatedSize !== undefined
+      ? undefined
+      : track("screenshot", () =>
+          metadataOnly
+            ? captureViewport(input.cdp, { format: "jpeg", quality: 10 }).then((data) => ({
+                data,
+                full: undefined,
+              }))
+            : (input.fullPage
+                ? input.page
+                    .screenshot({ fullPage: true, timeout: SCREENSHOT_TIMEOUT_MS })
+                    .then((bytes) => bytes.toString("base64"))
+                : captureViewport(input.cdp, { format: "png" })
+              ).then(async (full) => {
+                const captureScale = input.fullPage
+                  ? Math.min(1, MAX_SCREENSHOT_WIDTH / pngSize(full).width)
+                  : scale;
+                return captureScale < 1
+                  ? {
+                      data: await shrinkPng(input.cdp, full, captureScale),
+                      full: input.fullScreenshot ? full : undefined,
+                    }
+                  : { data: full, full: undefined };
+              }),
+        ),
   ]);
   void pageAndScreenshot.catch(constVoid);
   // Leaves time for the second read; a frame that never loads holds the tree until then.
-  const tree = await track("accessibility tree", () =>
-    input.page.ariaSnapshot({
-      mode: "ai",
-      boxes: true,
-      timeout: Math.max(1, deadline - Date.now() - 2_000),
-    }),
-  );
+  const tree = !includes("accessibilityTree")
+    ? ""
+    : await track("accessibility tree", () =>
+        (target ?? input.page).ariaSnapshot({
+          mode: "ai",
+          boxes: input.includeBoxes === true,
+          timeout: Math.max(1, deadline - Date.now() - 2_000),
+        }),
+      );
   const after = await track("frames", () => read(before));
   // A value that changed meanwhile may be in the tree under neither reading.
   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
@@ -744,7 +781,8 @@ const capture = async (
     void iframe.dispose().catch(constVoid);
     if (frame && unread.includes(frame)) throw frameUnanswered();
   }
-  const [page, { full, data }] = await pageAndScreenshot;
+  const [page, frame] = await pageAndScreenshot;
+  const full = frame?.full;
   if (state.generation !== generation) throw pageChanged();
   const mask = (text: string) => (dotted ? text.replace(dotted, MASKED_VALUE) : text);
   // Redacted before the cut, so a payload crossing it can't leave its start showing, and before
@@ -753,7 +791,7 @@ const capture = async (
   const accessibilityTree = (dotted ? maskTree(redacted, dotted) : redacted)
     .slice(0, MAX_VISIBLE_TEXT_LENGTH)
     .replace(/\[ref=((?:f\d+)?e\d+)\]/g, (_match, nativeRef: string) => {
-      const ref = `hobotnica-${generation}-${nativeRef}`;
+      const ref = `${generation}-${nativeRef}`;
       state.refs.set(ref, nativeRef);
       return `[ref=${ref}]`;
     });
@@ -761,15 +799,17 @@ const capture = async (
     ...page,
     url: withoutDataPayload(page.url),
     // Mask text before truncating so a value crossing the cut cannot leak its prefix.
-    visibleText: mask(page.visibleText).slice(0, MAX_VISIBLE_TEXT_LENGTH),
+    visibleText: includes("visibleText")
+      ? mask(scopedText ?? page.visibleText).slice(0, MAX_VISIBLE_TEXT_LENGTH)
+      : "",
     accessibilityTree,
-    consoleEntries: [...input.consoleEntries],
-    networkEntries: [...input.networkEntries],
-    actionTimeline: [...input.actionTimeline],
+    consoleEntries: includes("consoleEntries") ? [...input.consoleEntries] : [],
+    networkEntries: includes("networkEntries") ? [...input.networkEntries] : [],
+    actionTimeline: includes("actionTimeline") ? [...input.actionTimeline] : [],
     // Reports the size the PNG path would have shrunk to.
     screenshot: metadataOnly
-      ? scaledSize(jpegSize(data), scale)
-      : { mimeType: "image/png" as const, data, ...pngSize(data) },
+      ? (estimatedSize ?? scaledSize(jpegSize(frame!.data), scale))
+      : { mimeType: "image/png" as const, data: frame!.data, ...pngSize(frame!.data) },
     ...(full !== undefined ? { fullScreenshot: { data: full, ...pngSize(full) } } : {}),
   };
 };
@@ -997,6 +1037,9 @@ const typeKeys = async (page: Page, text: string, timeoutMs: number, deadline: n
     }
   }
 };
+
+export const fill = (page: Page, input: PreviewAutomationFillInput) =>
+  targetLocator(page, input)!.fill(input.text, { timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS });
 
 export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
   // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.

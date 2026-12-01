@@ -35,6 +35,7 @@ export const LEGACY_ALIAS_NAMES: ReadonlySet<string> = new Set([
   "unwatch_pull_request",
   "preview_recording_start",
   "preview_recording_stop",
+  "hobotnica_preview_list",
   "preview_resize",
   "preview_set_appearance",
 ]);
@@ -61,6 +62,7 @@ export const HISTORICAL_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
   "preview_scroll",
   "preview_select",
   "preview_type",
+  "preview_fill",
   "preview_upload",
 ]);
 

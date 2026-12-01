@@ -1,3 +1,4 @@
+import { HTML_RENDER_MAX_FIT_HEIGHT } from "@hobotnica/shared/htmlRender";
 import type { ThemeAppearance } from "@hobotnica/shared/themePalettes";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
@@ -46,7 +47,6 @@ export interface ConsoleMessage {
 const MAX_CONSOLE_MESSAGES = 20;
 const MAX_CONSOLE_TEXT_CHARS = 500;
 const VIEWPORT_HEIGHT = 800;
-const MAX_CAPTURE_HEIGHT = 4_000;
 const CAPTURE_TIMEOUT = "20 seconds";
 const COMMAND_TIMEOUT = "5 seconds";
 // Chrome blocks file access; images arrive inlined. Browser-only .localhost permits secure contexts and HTTP resources.
@@ -54,7 +54,6 @@ const COMMAND_TIMEOUT = "5 seconds";
 const PAGE_ORIGIN = "http://hobotnica-page.localhost";
 const PAGE_URL = `${PAGE_ORIGIN}/page.html`;
 const PAGE_NAME = "page.html";
-const MEASURE_CONCURRENCY = 3;
 
 const textEncoder = new TextEncoder();
 
@@ -625,7 +624,7 @@ export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreen
     });
     const page = yield* browser.openPage(input.width, input.appearance);
     const contentHeight = yield* page.load(pageBody(input.html), input.urlFragment);
-    const capturedHeight = Math.max(1, Math.min(contentHeight, MAX_CAPTURE_HEIGHT));
+    const capturedHeight = Math.max(1, Math.min(contentHeight, HTML_RENDER_MAX_FIT_HEIGHT));
     const png = yield* page.screenshot(capturedHeight);
     return {
       png,
@@ -645,32 +644,3 @@ export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreen
       ),
   }),
 );
-
-/** Fresh load per width, since pages may lay out only at load. */
-export const measureHtmlHeights = Effect.fn("headlessChrome.measureHtmlHeights")(function* (input: {
-  readonly executable: string;
-  readonly noSandbox: boolean;
-  readonly html: string;
-  readonly widths: ReadonlyArray<number>;
-  readonly urlFragment: string;
-}) {
-  const path = yield* Path.Path;
-  const directory = yield* scratchDirectory;
-  const browser = yield* launchBrowser({
-    executable: input.executable,
-    noSandbox: input.noSandbox,
-    profileDirectory: path.join(directory, "profile"),
-  });
-  const body = pageBody(input.html);
-  return yield* Effect.forEach(
-    input.widths,
-    (width) =>
-      browser.openPage(width, "dark").pipe(
-        Effect.flatMap((page) =>
-          page.load(body, input.urlFragment).pipe(Effect.ensuring(page.close)),
-        ),
-        Effect.map((height) => [width, height] as const),
-      ),
-    { concurrency: MEASURE_CONCURRENCY },
-  );
-}, Effect.scoped);

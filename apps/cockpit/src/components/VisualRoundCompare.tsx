@@ -66,6 +66,7 @@ export function VisualRoundCompare({
   const swapVisualReferences = useCockpitStore((state) => state.swapVisualReferences);
   const closeVisualCompare = useCockpitStore((state) => state.closeVisualCompare);
   const routing = useContext(BoardFeedbackRoutingContext);
+  const [sending, setSending] = useState(false);
   const [activeSlot, setActiveSlot] = useState(0);
   const [liveRefKeys, setLiveRefKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [guardExpiredAt, setGuardExpiredAt] = useState(0);
@@ -114,6 +115,20 @@ export function VisualRoundCompare({
     routing.insert(formatVisualReferenceMarkdown(refs, displayedItems));
   };
 
+  const handleSend = async () => {
+    if (guardActive || sending || !routing?.send || refs.length === 0) return;
+    setSending(true);
+    try {
+      await routing.send(formatVisualReferenceMarkdown(refs, displayedItems));
+    } catch (error) {
+      useCockpitStore
+        .getState()
+        .setLastError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSending(false);
+    }
+  };
+
   const renderSlot = (index: number) => {
     const ref = refs[index];
     const slot = SLOT_LABELS[index]!;
@@ -149,6 +164,7 @@ export function VisualRoundCompare({
             <HtmlRenderFrame
               meta={ref.meta}
               producingThreadId={ref.producingThreadId}
+              pinnedToThreadId={threadId}
               showPinToggle={false}
               onOpenImage={onOpenImage}
               onForwardedShortcut={onForwardedShortcut}
@@ -230,6 +246,17 @@ export function VisualRoundCompare({
           >
             Reference both in draft
           </button>
+          {routing?.send ? (
+            <button
+              type="button"
+              onClick={() => void handleSend()}
+              disabled={guardActive || sending || refs.length === 0}
+              title={guardActive ? "Selection just changed; review it before sending" : undefined}
+              className={HEADER_BUTTON_CLASS}
+            >
+              {sending ? "Sending…" : "Send"}
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={closeVisualCompare}

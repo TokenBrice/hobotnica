@@ -82,6 +82,8 @@ const SearchRequest = Schema.Struct({
   projectIds: Schema.NullOr(TokenList),
   /** Threads the caller already lists, left out before the hit limit. */
   excludedThreadIds: TokenList,
+  includeAsyncAnswers: Schema.Boolean,
+  includeArchived: Schema.Boolean,
 });
 const SearchRow = Schema.Struct({
   messageRowid: Schema.Number,
@@ -166,7 +168,10 @@ function accentInsensitiveGlob(token: string): string {
 function buildMessageSearch(
   query: string,
   hasIndex: boolean,
-): Omit<typeof SearchRequest.Type, "projectIds" | "excludedThreadIds"> | null {
+): Omit<
+  typeof SearchRequest.Type,
+  "projectIds" | "excludedThreadIds" | "includeAsyncAnswers" | "includeArchived"
+> | null {
   const { long, short, words, exact } = messageSearchTokens(query);
   if (long.length === 0) return null;
   // Two-character CJK words are too short for trigrams.
@@ -240,6 +245,8 @@ export const messageHitsQuery = (
     hitLimit,
     projectIds,
     excludedThreadIds,
+    includeAsyncAnswers,
+    includeArchived,
   }: typeof SearchRequest.Encoded,
 ) => sql`
     WITH eligible AS MATERIALIZED (
@@ -248,7 +255,7 @@ export const messageHitsQuery = (
       INNER JOIN projection_projects AS projects
         ON projects.project_id = threads.project_id
       WHERE threads.deleted_at IS NULL
-        AND threads.archived_at IS NULL
+        AND (${includeArchived} OR threads.archived_at IS NULL)
         AND projects.deleted_at IS NULL
         AND (${projectIds} IS NULL
           OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
@@ -303,7 +310,7 @@ export const messageHitsQuery = (
     }
       -- Answers to an agent's question show inside its question card, where
       -- neither find nor a jump can reach them.
-      AND messages.message_id NOT LIKE 'async-answer:%'
+      AND (${includeAsyncAnswers} OR messages.message_id NOT LIKE 'async-answer:%')
       -- Nor can they reach a rolled-back turn, or a message of a stopped turn
       -- that no shown item carries, such as a queued prompt that never ran.
       AND NOT EXISTS (
@@ -366,6 +373,8 @@ export interface ThreadSearchHit {
   readonly source: "title" | OrchestrationThreadSearchSource;
   readonly snippet?: string;
   readonly messageCreatedAt?: string | null;
+  readonly messageId?: MessageId;
+  readonly hits: number;
 }
 
 export class ThreadSearch extends Context.Service<
@@ -382,7 +391,11 @@ export class ThreadSearch extends Context.Service<
      * palette ranks them, then message matches for the remaining threads.
      */
     readonly searchThreads: (
-      input: OrchestrationSearchThreadsInput & { readonly projectId?: ProjectId | undefined },
+      input: OrchestrationSearchThreadsInput & {
+        readonly projectId?: ProjectId | undefined;
+        readonly includeArchived?: boolean | undefined;
+        readonly includeAsyncAnswers?: boolean | undefined;
+      },
     ) => Effect.Effect<{ readonly matches: ReadonlyArray<ThreadSearchHit> }, ThreadSearchError>;
     /**
      * The settled threads before `before` that clients omitting older settled threads should
@@ -442,9 +455,12 @@ export const make = Effect.gen(function* () {
   });
 
   const titleCandidates = SqlSchema.findAll({
-    Request: Schema.Struct({ projectId: Schema.NullOr(ProjectId) }),
+    Request: Schema.Struct({
+      projectId: Schema.NullOr(ProjectId),
+      includeArchived: Schema.Boolean,
+    }),
     Result: TitleCandidateRow,
-    execute: ({ projectId }) => sql`
+    execute: ({ projectId, includeArchived }) => sql`
       SELECT
         threads.payload_json AS thread,
         projects.title AS "projectTitle",
@@ -453,7 +469,7 @@ export const make = Effect.gen(function* () {
       INNER JOIN projection_projects AS projects
         ON projects.project_id = threads.project_id
       WHERE threads.deleted_at IS NULL
-        AND threads.archived_at IS NULL
+        AND (${includeArchived} OR threads.archived_at IS NULL)
         AND projects.deleted_at IS NULL
         AND json_extract(threads.payload_json, '$.lineage.relationshipToParent')
           IS NOT 'subagent'
@@ -547,6 +563,8 @@ export const make = Effect.gen(function* () {
       readonly excludedThreadIds?: ReadonlySet<ThreadId>;
       /** Off for an agent's search, which has no use for the user's picks. */
       readonly picks?: boolean;
+      readonly includeArchived?: boolean | undefined;
+      readonly includeAsyncAnswers?: boolean | undefined;
     },
   ) {
     const scopedProjectIds =
@@ -582,6 +600,8 @@ export const make = Effect.gen(function* () {
           ? []
           : yield* searchRows({
               ...messageSearch,
+              includeArchived: input.includeArchived ?? false,
+              includeAsyncAnswers: input.includeAsyncAnswers ?? false,
               projectIds: scopedProjectIds,
               excludedThreadIds: [...(input.excludedThreadIds ?? [])],
             });
@@ -648,7 +668,12 @@ export const make = Effect.gen(function* () {
   });
 
   const search: ThreadSearch["Service"]["search"] = (input) =>
-    searchMessages({ ...input, projectId: null });
+    searchMessages({
+      ...input,
+      projectId: null,
+      includeAsyncAnswers: false,
+      includeArchived: false,
+    });
 
   const searchThreads: ThreadSearch["Service"]["searchThreads"] = Effect.fn(
     "ThreadSearch.searchThreads",
@@ -658,7 +683,12 @@ export const make = Effect.gen(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     // Agents call this rarely, and a project has hundreds of threads, not
     // millions, so ranking every active thread in memory stays cheap.
-    const candidates = yield* read(titleCandidates({ projectId: input.projectId ?? null }));
+    const candidates = yield* read(
+      titleCandidates({
+        projectId: input.projectId ?? null,
+        includeArchived: input.includeArchived ?? false,
+      }),
+    );
     const subjectById = new Map(
       candidates.map((row): [ThreadId, ThreadSearchSubject] => [
         row.thread.id,
@@ -689,10 +719,13 @@ export const make = Effect.gen(function* () {
         projectId: item.thread.projectId,
         title: item.thread.title,
         source: "title",
+        hits: 1,
       }));
     const shown = new Set(titleHits.map((hit) => hit.threadId));
     const { matches } = yield* searchMessages({
       query: input.query,
+      includeArchived: input.includeArchived,
+      includeAsyncAnswers: input.includeAsyncAnswers,
       limit: 50,
       projectId: input.projectId ?? null,
       excludedThreadIds: shown,
@@ -700,7 +733,7 @@ export const make = Effect.gen(function* () {
     });
     const messageHits = matches
       .filter((match) => subjectById.has(match.threadId))
-      .map(({ quality: _quality, hits: _hits, messageId: _messageId, ...match }) => ({
+      .map(({ quality: _quality, ...match }) => ({
         ...match,
         title: subjectById.get(match.threadId)!.title,
       }));

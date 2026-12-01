@@ -1,3 +1,6 @@
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { AttachmentToolkit } from "./attachment/tools.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -353,7 +356,7 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     expect(
       htmlRenderFromToolItem({ toolName: "mcp__hobotnica__html_render", output: result.content }),
     ).toEqual(reference);
-    // Only a full-access thread may have the server read a file for it.
+    // Restricted callers receive a workspace denial before the server looks up the file.
     const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope) =>
       server
         .callTool({
@@ -371,7 +374,7 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
         );
     const fullAccess = { ...scope, thread: { ...scope.thread!, threadId: fullAccessThreadId } };
     for (const name of ["html_preview", "html_render"]) {
-      expect(yield* byPath(name, scope), name).toContain("only full-access threads");
+      expect(yield* byPath(name, scope), name).toContain("workspace");
       expect(yield* byPath(name, fullAccess), name).toContain("not a readable HTML document");
     }
   }).pipe(
@@ -389,6 +392,13 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
         Layer.provide(FetchHttpClient.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadRecords: (id) =>
+              Effect.fail(
+                new OrchestratorProjectionError({
+                  threadId: id,
+                  cause: new Error("No active provider checkout"),
+                }),
+              ),
             getThreadShell: (id) =>
               Effect.succeed({
                 id,
@@ -858,6 +868,7 @@ it.effect("search names the calling thread, so an agent can tell its own match a
                   projectId: ProjectId.make("project:mcp-test"),
                   title: "Release notes",
                   source: "title" as const,
+                  hits: 1,
                   snippet: "",
                   messageCreatedAt: null,
                 })),
@@ -1232,37 +1243,31 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
+    const owner = clientScope("auto");
     const prepared = yield* call(
       "hobotnica_attachment_prepare_upload",
       { upload: { name: "shot.png", mimeType: "image/png", sizeBytes: 4 } },
-      scope,
+      owner,
     );
     const { attachmentId } = prepared.structuredContent as { readonly attachmentId: string };
-    const otherThread = {
-      ...scope,
-      requestNamespace: "other-session",
-      thread: { ...scope.thread!, threadId: ThreadId.make("other-thread") },
-    };
+    const otherClient = { ...owner, requestNamespace: "other-session" };
 
-    const refused = yield* call("hobotnica_attachment_discard", { attachmentId }, otherThread);
+    const refused = yield* call("hobotnica_attachment_discard", { attachmentId }, otherClient);
     expect(declaredFailure(refused)).toMatchObject({ code: "invalid_request" });
 
     yield* TestClock.adjust(24 * 60 * 60 * 1000 + 5 * 60_000);
     yield* call(
       "hobotnica_attachment_prepare_upload",
       { upload: { name: "later.png", mimeType: "image/png", sizeBytes: 4 } },
-      scope,
+      owner,
     );
 
-    const discarded = yield* call(
-      "hobotnica_attachment_discard",
-      { attachmentId },
-      { ...scope, requestNamespace: "mcp-core-session-2" },
-    );
+    const discarded = yield* call("hobotnica_attachment_discard", { attachmentId }, owner);
     expect(discarded.isError).toBe(false);
   }).pipe(
     Effect.provide(
       McpHttpServer.layerAttachmentToolkit.pipe(
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer))),
@@ -1273,6 +1278,71 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
           ),
         ),
         Layer.provide(NodeCrypto.layer),
+      ),
+    ),
+  ),
+);
+
+it.effect("stages only caller-owned local files and enforces the combined attachment cap", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    const root = yield* fs.makeTempDirectoryScoped();
+    const source = path.join(root, "source");
+    const target = path.join(root, "target");
+    const artifactParent = config.browserArtifactsDir;
+    const artifactRoot = path.join(artifactParent, "source-artifacts");
+    const foreignArtifacts = path.join(artifactParent, "target-artifacts");
+    for (const directory of [source, target, artifactRoot, foreignArtifacts]) {
+      yield* fs.makeDirectory(directory, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(directory, "note.txt"),
+        directory === source ? "report" : "private",
+      );
+    }
+    const ids: string[] = [];
+    const stage = (file: string) =>
+      AttachmentHandlers.stageLocalAttachment(file, source, artifactRoot, artifactParent, ids);
+    for (const directory of [target, foreignArtifacts]) {
+      expect(yield* stage(path.join(directory, "note.txt")).pipe(Effect.flip)).toMatchObject({
+        code: "invalid_request",
+      });
+    }
+    yield* fs.link(path.join(target, "note.txt"), path.join(source, "linked.txt"));
+    expect(yield* stage(path.join(source, "linked.txt")).pipe(Effect.flip)).toMatchObject({
+      code: "invalid_request",
+    });
+    expect(yield* stage(path.join(source, "note.txt"))).toMatchObject({
+      type: "file",
+      name: "note.txt",
+      sizeBytes: 6,
+    });
+    expect(yield* stage(path.join(artifactRoot, "note.txt"))).toMatchObject({ name: "note.txt" });
+    expect(ids).toHaveLength(2);
+    const decode = Schema.decodeUnknownEffect(
+      AttachmentToolkit.tools.hobotnica_thread_send_attachments.parametersSchema,
+    );
+    const attachment = {
+      type: "image",
+      id: "pending-image",
+      name: "image.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+    };
+    const localPaths = Array.from({ length: 8 }, (_, index) =>
+      path.join(source, `note-${index}.txt`),
+    );
+    yield* decode({ attachments: [attachment], localPaths: localPaths.slice(1) });
+    expect(
+      (yield* decode({ attachments: [attachment], localPaths }).pipe(Effect.flip)).message,
+    ).toContain("1 to 8");
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "mcp-local-attachment-test-" }).pipe(
+        Layer.provideMerge(DocumentText.layer),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
   ),
@@ -1341,10 +1411,11 @@ it.effect.each([
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         Effect.provideService(McpSchema.McpServerClient, client),
       );
-    expect(declaredFailure(result)).toEqual(reply);
+    expect(declaredFailure(result)).toMatchObject(reply);
   }).pipe(
     Effect.provide(
       McpHttpServer.layerAttachmentToolkit.pipe(
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({

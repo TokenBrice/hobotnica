@@ -559,7 +559,9 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       expect(listed.has("hobotnica_worktree_handoff")).toBe(
         scope.thread !== undefined && !scope.thread.subagent,
       );
-      expect(listed.has("hobotnica_attachment_prepare_upload")).toBe(true);
+      expect(listed.has("hobotnica_attachment_prepare_upload")).toBe(scope.thread === undefined);
+      expect(listed.has("hobotnica_attachment_discard")).toBe(scope.thread === undefined);
+      expect(listed.has("hobotnica_thread_send_attachments")).toBe(true);
       expect(listed.has("hobotnica_verify_gate_list")).toBe(scope.thread !== undefined);
       expect(listed.has("hobotnica_background_wait")).toBe(
         scope.thread !== undefined && scope.capabilities.has("background-wait"),

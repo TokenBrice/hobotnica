@@ -2,16 +2,16 @@ import {
   NonNegativeInt,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
-  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadReadResult as WireThreadReadResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
   ProjectId,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
-  type OrchestratorMcpThreadDetail,
+  OrchestratorMcpThreadDetail,
   type OrchestratorMcpThreadListItem,
-  type OrchestratorMcpThreadRun,
+  OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadStatus,
   type OrchestratorMcpThreadTimelineItem,
 } from "@hobotnica/contracts";
@@ -41,6 +41,13 @@ import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { ownerControlTransport } from "./runningServer.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+
+const OrchestratorMcpThreadReadResult = WireThreadReadResult.mapFields((fields) => ({
+  ...fields,
+  thread: OrchestratorMcpThreadDetail,
+  recentRuns: Schema.Array(OrchestratorMcpThreadRun),
+}));
+type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
 /**
  * Short enough that a run which stops to ask the user something is noticed

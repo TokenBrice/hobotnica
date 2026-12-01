@@ -282,6 +282,46 @@ describe("server browser element refs", () => {
     expect(locator).toBeDefined();
     return locator!;
   };
+  it("rejects refs issued by a previous allocator lifetime", async () => {
+    await page.setContent('<input aria-label="Name" value="before">');
+    const locator = locators((await takeSnapshot()).accessibilityTree).at(-1)!;
+    vi.resetModules();
+    const restarted = await import("./ServerBrowserPage.ts");
+    const fresh = await restarted.snapshot({
+      page,
+      cdp,
+      renderScale: 1,
+      consoleEntries: [],
+      networkEntries: [],
+      actionTimeline: [],
+    });
+    const newLocator = locators(fresh.accessibilityTree).at(-1)!;
+    expect(newLocator).not.toBe(locator);
+    expect(() => restarted.fill(page, { locator, text: "stale" })).toThrow(/stale/);
+    await restarted.fill(page, { locator: newLocator, text: "now" });
+    expect(await page.getByRole("textbox").inputValue()).toBe("now");
+  });
+
+  it("scopes text and ARIA to a selector and opts into boxes", async () => {
+    await page.setContent("<main><h1>Scoped</h1></main><button>Elsewhere</button>");
+    const snapshot = await ServerBrowserPage.snapshot({
+      page,
+      cdp,
+      renderScale: 1,
+      selector: "main",
+      includeBoxes: true,
+      sections: ["visibleText", "accessibilityTree"],
+      consoleEntries: [{ level: "error", text: "omitted", timestamp: "now" }],
+      networkEntries: [],
+      actionTimeline: [],
+    });
+    expect(snapshot.visibleText).toBe("Scoped");
+    expect(snapshot.accessibilityTree).toContain("Scoped");
+    expect(snapshot.accessibilityTree).not.toContain("Elsewhere");
+    expect(snapshot.accessibilityTree).toContain("[box=");
+    expect(snapshot.consoleEntries).toEqual([]);
+  });
+
   const repeatedRows = `<ul>${Array.from({ length: 5 }, (_, i) => `<li>row ${i + 1}<button data-testid="delete-row" onclick="this.parentElement.remove()">delete</button></li>`).join("")}</ul>`;
 
   it("does not report an empty interactiveElements list beside a tree full of controls", async () => {
@@ -524,7 +564,7 @@ describe("server browser element refs", () => {
     expect(tree.match(/\/url: data:text\/plain,…$/gm)).toHaveLength(8);
     expect(tree).toContain("/url: data:,…");
     expect(tree).toContain("/url: https://example.com/data:report,2026");
-    expect(tree).toMatch(/link "data:text\/plain,label" \[ref=hobotnica-/);
+    expect(tree).toMatch(/link "data:text\/plain,label" \[ref=r[0-9a-f]{4}-/);
     expect(tree).not.toMatch(/PAYLOAD|tail|charset|\u2028/);
     expect(tree).toContain('/url: "\\"data:text/plain,relative"');
   });
@@ -690,6 +730,7 @@ describe("server browser snapshot screenshot", () => {
       cdp: await context.newCDPSession(page),
       renderScale: 2,
       fullScreenshot: true,
+      exactViewportSize: true,
       consoleEntries: [],
       networkEntries: [],
       actionTimeline: [],

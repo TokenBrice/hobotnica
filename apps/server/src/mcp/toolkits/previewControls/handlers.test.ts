@@ -21,7 +21,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import * as PreviewControlsHandlers from "./handlers.ts";
-import { PreviewControlsToolkit } from "./tools.ts";
+import { LegacyPreviewControlsToolkit, PreviewControlsToolkit } from "./tools.ts";
 
 it.effect.each([
   { name: "project opt-in", globalAccess: false, projectAccess: true },
@@ -72,9 +72,9 @@ it.effect.each([
         getSettings: Effect.succeed(settings),
       }),
     );
-    const toolkit = yield* PreviewControlsToolkit.pipe(
+    const toolkit = yield* LegacyPreviewControlsToolkit.pipe(
       Effect.provide(
-        McpToolAccess.HandlersLayer.layer(PreviewControlsHandlers.layer).pipe(
+        McpToolAccess.HandlersLayer.layer(PreviewControlsHandlers.layerLegacy).pipe(
           Layer.provide(layerDependencies),
         ),
       ),
@@ -82,7 +82,14 @@ it.effect.each([
     const listed = yield* toolkit
       .handle("hobotnica_preview_list", {})
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
-    const closed = yield* toolkit
+    const closeToolkit = yield* PreviewControlsToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(PreviewControlsHandlers.layer).pipe(
+          Layer.provide(layerDependencies),
+        ),
+      ),
+    );
+    const closed = yield* closeToolkit
       .handle("hobotnica_preview_close", { tabId: tab.tabId })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
     if (projectAccess) {

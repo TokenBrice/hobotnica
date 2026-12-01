@@ -60,7 +60,7 @@ import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
-import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
+import { LegacyPreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 
@@ -233,7 +233,7 @@ const layerRecordingTools = (calls: Array<unknown>) => {
     ProjectToolkit.tools.hobotnica_project_list,
     ProjectToolkit.tools.hobotnica_project_update,
     ThreadToolkit.tools.hobotnica_queue,
-    PreviewControlsToolkit.tools.hobotnica_preview_list,
+    LegacyPreviewControlsToolkit.tools.hobotnica_preview_list,
     ProjectToolkit.tools.hobotnica_thread_launch,
   );
   const record = McpToolAccess.reads((params: unknown) =>
@@ -564,7 +564,7 @@ it.effect("checks each preview_act action against that action's own input", () =
       expect(inputs[0]).toEqual({ locator: "text=Send" });
 
       yield* callTool("preview_act", { action: "type", selector: "#name", text: "Ada" });
-      expect(inputs.at(-2)).toEqual({ selector: "#name", text: "Ada" });
+      expect(inputs.at(-1)).toEqual({ selector: "#name", text: "Ada" });
     }),
   ).pipe(Effect.provide(layerTest)),
 );
@@ -829,6 +829,29 @@ it.effect(
       ]);
     }).pipe(Effect.provide(layerPullRequestsTest)),
 );
+
+it("keeps diagnostics before capping log count or trimming snapshot bytes", () => {
+  const error = { url: "https://example.test/api", status: 500 };
+  const warning = { level: "warning", text: "Failed to hydrate" };
+  const result = McpHttpServer.boundSnapshotMetadata({
+    url: "https://example.test",
+    title: "Page",
+    visibleText: "界".repeat(8_000),
+    accessibilityTree: "control ".repeat(2_500),
+    consoleEntries: [
+      warning,
+      ...Array.from({ length: 40 }, (_, i) => ({ level: "log", text: String(i) })),
+    ],
+    networkEntries: [
+      error,
+      ...Array.from({ length: 40 }, (_, i) => ({ url: String(i), status: 200 })),
+    ],
+    actionTimeline: [],
+  });
+  expect(result.value.consoleEntries).toContainEqual(warning);
+  expect(result.value.networkEntries).toContainEqual(error);
+  expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES);
+});
 
 it.effect("bounds large ARIA trees without dropping every server locator", () =>
   Effect.scoped(
@@ -1713,30 +1736,25 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
   );
 });
 
-it.effect("gives thread callers an upload URL on the origin their request reached", () =>
+it.effect("gives external callers an upload URL on the origin their request reached", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const token = "threadUploadToken";
-      const scope: McpInvocationContext.McpThreadInvocationScope = {
-        environmentId,
-        requestNamespace: token,
-        thread: {
-          threadId: ThreadId.make("thread-upload"),
-          providerSessionId: token,
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
-        client: undefined,
-        capabilities: new Set(["orchestration"]),
-        issuedAt: 1,
-      };
+      const token = "owner-upload-token";
       const serverLayer = McpHttpServer.layerMcpTransport(
-        McpHttpServer.layerAttachmentToolkit,
+        McpHttpServer.layerAttachmentToolkit.pipe(
+          Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        ),
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(LocalAuth.LocalAuth)({
+            verifyOwnerToken: (presented) => Effect.succeed(presented === token),
+          }),
+        ),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            resolve: (presented) => Effect.succeed(presented === token ? scope : undefined),
+            resolve: () => Effect.undefined,
           }),
         ),
         Layer.provide(

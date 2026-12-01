@@ -8,12 +8,15 @@ import {
   ThreadId,
   OrchestrationV2RunStatus,
   OrchestratorMcpFailure,
+  OrchestratorMcpClientRequestId,
 } from "@hobotnica/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import * as Path from "effect/Path";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ServerSecretStore from "../../../security/ServerSecretStore.ts";
+import * as Project from "../../../project/ProjectService.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -40,26 +43,39 @@ const AttachmentUploadTool = Tool.make("hobotnica_attachment_prepare_upload", {
     ...AttachmentCreateUploadUrlResult.fields,
     uploadUrl: Schema.optionalKey(Schema.String),
   }),
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
 const AttachmentDiscardTool = Tool.make("hobotnica_attachment_discard", {
   ...shared,
   description: "Discard a pending upload (not a sent attachment).",
   parameters: AttachmentDeleteInput,
   success: Schema.Struct({}),
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
 const AttachmentSendTool = Tool.make("hobotnica_thread_send_attachments", {
   ...shared,
-  dependencies: [...shared.dependencies, DocumentText.DocumentText],
+  dependencies: [
+    ...shared.dependencies,
+    DocumentText.DocumentText,
+    Path.Path,
+    Project.ProjectService,
+  ],
   description:
-    "Send uploaded attachments as a new message to a thread. No retry key. Target modes cannot exceed yours. Success does not mean the provider read them or finished.",
+    "Send up to 8 uploaded attachments or absolute localPaths from your workspace or preview folder. Reuse clientRequestId to retry. Target modes cannot exceed yours.",
   parameters: Schema.Struct({
     threadId: Schema.optional(ThreadId),
     message: Schema.optional(Schema.String.check(Schema.isMaxLength(120000))),
-    attachments: Schema.Array(McpAttachmentInput).check(
-      Schema.isMinLength(1),
-      Schema.isMaxLength(8),
-    ),
-  }),
+    attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
+    localPaths: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(8))),
+    clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+  }).check(
+    Schema.makeFilter(({ attachments, localPaths }) => {
+      const count = (attachments?.length ?? 0) + (localPaths?.length ?? 0);
+      return (count > 0 && count <= 8) || "Pass 1 to 8 attachments and localPaths combined.";
+    }),
+  ),
   success: Schema.Struct({
     threadId: ThreadId,
     messageId: MessageId,

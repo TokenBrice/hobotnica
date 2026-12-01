@@ -7,6 +7,8 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
 } from "@hobotnica/contracts";
+import * as DateTime from "effect/DateTime";
+import { listedThreadStatus } from "../../OrchestratorMcpService.ts";
 import * as Effect from "effect/Effect";
 import { modelSelectionCommandType } from "@hobotnica/shared/model";
 import { topOfPinnedRunOrderKey } from "@hobotnica/shared/pinOrderKey";
@@ -22,7 +24,7 @@ import {
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
-import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
@@ -42,6 +44,9 @@ function queueEntry(
     queuedRunId: run.id,
     text: characters.slice(0, limit).join(""),
     truncated: characters.length > limit,
+    attachmentCount: message.attachments.length,
+    queueHeld: run.queueHeld ?? false,
+    drainHeld: run.drainHeld ?? false,
   };
 }
 const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
@@ -112,18 +117,38 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   hobotnica_thread_search: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const { caller } = yield* readCaller();
+      const { caller, threads } = yield* readCaller();
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const { matches } = yield* threadSearch
-        .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
+        .searchThreads({
+          ...input,
+          projectId: input.projectId ?? caller?.projectId,
+          includeAsyncAnswers: true,
+        })
         .pipe(Effect.mapError(unavailable));
       return {
         currentThreadId: scope.thread?.threadId ?? null,
-        matches: matches.map((match) => ({
-          ...match,
-          link: McpInvocationContext.threadLinkFor(scope, match.threadId, match.title),
-        })),
+        matches: (yield* Effect.forEach(
+          matches,
+          (match) =>
+            threads.getThreadShell(match.threadId).pipe(
+              Effect.map((shell) =>
+                shell === null || shell.deletedAt !== null
+                  ? null
+                  : {
+                      ...match,
+                      branch: shell.branch,
+                      status: listedThreadStatus(shell),
+                      settled: shell.settledOverride === "settled",
+                      updatedAt: DateTime.formatIso(shell.updatedAt),
+                      link: McpInvocationContext.threadLinkFor(scope, match.threadId, match.title),
+                    },
+              ),
+              Effect.mapError(unavailable),
+            ),
+          { concurrency: 4 },
+        )).filter((match) => match !== null),
       };
     }),
   ),
@@ -231,11 +256,25 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         if (input.action === "list") {
-          const { projection } = yield* readThread(input.threadId, ["runtimeRequests"]);
+          const { projection } = yield* readThread(input.threadId, [
+            "runtimeRequests",
+            ...(input.includeQuestions ? ["turnItems" as const] : []),
+          ]);
+          const requestIds = projection.runtimeRequests
+            .filter((request) => request.kind === "user_input" && request.status === "pending")
+            .map((request) => request.id);
+          const pending = new Set(requestIds);
           return {
-            requestIds: projection.runtimeRequests
-              .filter((request) => request.kind === "user_input" && request.status === "pending")
-              .map((request) => request.id),
+            requestIds,
+            ...(input.includeQuestions
+              ? {
+                  requests: projection.turnItems.flatMap((item) =>
+                    item.type === "user_input_request" && pending.has(item.requestId)
+                      ? [{ requestId: item.requestId, questions: item.questions }]
+                      : [],
+                  ),
+                }
+              : {}),
           };
         }
         const requestId = yield* required(input.requestId, "requestId");
@@ -360,13 +399,21 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             }));
           }
           case "promote_to_steer": {
-            const targetRunId = yield* required(input.targetRunId, "targetRunId");
-            return yield* dispatch(input.threadId, (common) => ({
-              ...common,
-              type: "queued-message.promote-to-steer",
-              queuedRunId: runId,
-              targetRunId,
-            }));
+            const { threads, projection } = yield* readThread(input.threadId, ["runs"]);
+            const targetRunId = yield* required(
+              input.targetRunId ?? ThreadManagement.latestActiveRun(projection)?.id,
+              "targetRunId",
+            );
+            const result = yield* threads
+              .dispatch({
+                commandId: yield* newCommandId(),
+                threadId: projection.thread.id,
+                type: "queued-message.promote-to-steer",
+                queuedRunId: runId,
+                targetRunId,
+              })
+              .pipe(Effect.mapError(dispatchFailure));
+            return { sequence: result.sequence };
           }
           default:
             return yield* dispatch(input.threadId, (common) => ({

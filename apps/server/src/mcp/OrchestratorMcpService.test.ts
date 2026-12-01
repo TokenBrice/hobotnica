@@ -5028,7 +5028,7 @@ describe("OrchestratorMcpService thread lookup", () => {
             return;
           }
           const result = yield* read;
-          assert.equal(result.thread.threadId, expected.id);
+          assert.equal(result.thread?.threadId, expected.id);
           assert.equal(result.items[0]?.text, `Result from ${expected.id}`);
         }).pipe(
           Effect.provide(

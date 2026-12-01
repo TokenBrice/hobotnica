@@ -19,7 +19,7 @@ const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512_0
 });
 
 const HtmlPath = Schema.String.annotate({
-  description: "Absolute .html path.",
+  description: "Absolute .html path within your workspace unless full access.",
 });
 
 const PAGE_RULES = "Inline CSS/JS. Embeds absolute local image paths. Loads remote URLs as-is.";
@@ -75,7 +75,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
 
 // This affects only the caller's thread, not its workspace, so read-only sandboxes and plan mode may use it.
 const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
-  description: `Show final HTML above the reply. Fit within ${HTML_RENDER_MAX_FIT_HEIGHT}px. Run html_preview for contentHeight and the layout/theme reference. Use data-hbt-choice="<id>" or window.hobotnicaBoard.setSelection for user choices. Skip announcing or restating the HTML.`,
+  description: `Show final HTML above the reply. Fit within ${HTML_RENDER_MAX_FIT_HEIGHT}px. Run html_preview for contentHeight and the layout/theme reference. Use data-hbt-choice="<id>" or window.hobotnicaBoard.setSelection for pick, reject, like, and note choices (optional item note). Skip announcing or restating the HTML.`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
@@ -83,9 +83,11 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
       Schema.isMinLength(1),
       Schema.isMaxLength(HTML_RENDER_MAX_TITLE_LENGTH),
     ),
-    height: Schema.Int.annotate({
-      description: `CSS px ${HTML_RENDER_MIN_HEIGHT}–${HTML_RENDER_MAX_HEIGHT}. Use html_preview contentHeight.`,
-    }),
+    height: Schema.optional(
+      Schema.Int.annotate({
+        description: `CSS px ${HTML_RENDER_MIN_HEIGHT}–${HTML_RENDER_MAX_HEIGHT}. Defaults to cached preview height or 360.`,
+      }),
+    ),
   }),
   success: Schema.Struct({
     htmlRender: Schema.Struct({

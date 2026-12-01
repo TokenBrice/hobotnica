@@ -453,6 +453,7 @@ export interface ProjectionTimelinePageOptions {
   readonly itemId?: TurnItemId;
   readonly attachmentId?: string;
   readonly view?: "messages" | "activity";
+  readonly itemTypes?: ReadonlyArray<string>;
   readonly limit: number;
 }
 export interface ProjectionTimelinePage {
@@ -2736,6 +2737,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       OrchestrationV2TurnItem,
       "id" | "threadId" | "runId" | "nodeId" | "parentItemId" | "type" | "status" | "ordinal"
     > & {
+      readonly messageTool?: boolean;
       readonly inputIntent?: Extract<
         OrchestrationV2TurnItem,
         { type: "user_message" }
@@ -8082,6 +8084,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           AND subagent.thread_id = item.thread_id
       ) END AS subagent_bytes`;
 
+    const conversationItem = sql`
+      item.type IN ('user_message', 'assistant_message', 'proposed_plan') OR
+      (item.type = 'dynamic_tool' AND (
+        lower(${displayJsonField("item.payload_json", "$.toolName")}) GLOB '*html_render*' OR
+        lower(${displayJsonField("item.payload_json", "$.toolName")}) GLOB '*send_to_user*' OR
+        (${displayJsonField("item.payload_json", "$.toolName")} = 'execute' AND (
+          instr(item.payload_json, '"htmlRender"') > 0 OR instr(item.payload_json, '"sentMessage"') > 0
+        ))
+      ))`;
+    const isConversationItem = (item: TimelineIndexItem) =>
+      item.messageTool === true ||
+      ["user_message", "assistant_message", "proposed_plan"].includes(item.type);
+
     const readTimelineIndex: (
       threadId: ThreadId,
       seen: ReadonlySet<ThreadId>,
@@ -8100,6 +8115,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           input_intent: NonNullable<TimelineIndexItem["inputIntent"]> | null;
           created_by: "user" | "agent" | "system" | null;
           message_id: unknown;
+          message_tool: number | null;
           status: OrchestrationV2TurnItem["status"];
           ordinal: number;
           attempt_id: string | null;
@@ -8108,6 +8124,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           subagent_bytes: number | null;
         }>`SELECT item.turn_item_id, item.run_id, item.node_id, item.parent_item_id, item.type, item.status, item.ordinal,
           ${timelinePayloadSizes},
+          CASE WHEN item.type = 'dynamic_tool' THEN (${conversationItem}) END AS message_tool,
           ${includeAttempts ? sql`attempt.attempt_id` : sql`NULL`} AS attempt_id,
           ${includeAttempts ? sql`attempt.status` : sql`NULL`} AS attempt_status,
           CASE WHEN item.type = 'user_message' THEN ${displayJsonField("item.payload_json", "$.inputIntent")} END AS input_intent,
@@ -8140,6 +8157,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           attemptId: row.attempt_id,
           attemptStatus: row.attempt_status,
           payloadBytes: row.payload_bytes,
+          ...(row.message_tool === 1 ? { messageTool: true } : {}),
           ...(row.subagent_bytes === null ? {} : { subagentBytes: row.subagent_bytes }),
           ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
           ...(row.created_by === null ? {} : { createdBy: row.created_by }),
@@ -9192,10 +9210,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       totalItems: number,
     ) {
       const threadId = local.records.thread.id;
+      const typeFilter = options.itemTypes?.length
+        ? sql`AND item.type IN ${sql.in(options.itemTypes)}`
+        : sql``;
       if (options.itemId !== undefined) {
-        const found = (yield* local.read(sql`AND item.turn_item_id = ${options.itemId}`)).filter(
-          local.isVisible,
-        );
+        const found = (yield* local.read(
+          sql`AND item.turn_item_id = ${options.itemId} ${typeFilter}`,
+        )).filter(local.isVisible);
         const matching = yield* Effect.forEach(found, (item) =>
           local
             .visibleBefore(item.ordinal, item.id)
@@ -9216,16 +9237,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       const base = yield* local.visibleBefore(start);
       const hiddenAfter = local.hidden.filter((row) => row.ordinal >= start).length;
       const messagesOnly = options.view !== "activity";
+      const filtered = messagesOnly || !!options.itemTypes?.length;
+      const viewFilter = messagesOnly ? sql`AND (${conversationItem})` : sql``;
       const candidates = (yield* local.read(
-        messagesOnly
-          ? sql`AND item.ordinal >= ${start}
-              AND item.type IN ('user_message', 'assistant_message', 'proposed_plan')`
-          : sql`AND item.ordinal >= ${start}`,
+        sql`AND item.ordinal >= ${start} ${viewFilter} ${typeFilter}`,
         sql`LIMIT ${firstPosition - base + Math.min(options.limit, totalItems) + 1 + hiddenAfter}`,
       )).filter(local.isVisible);
       const positions = new Map<string, number>();
       const last = candidates.at(-1);
-      if (messagesOnly && last !== undefined) {
+      if (filtered && last !== undefined) {
         const hiddenIds = new Set(local.hidden.map((row) => row.turn_item_id));
         const span = yield* sql<{ turn_item_id: string }>`
           SELECT turn_item_id FROM orchestration_v2_projection_turn_items
@@ -9238,17 +9258,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       }
       const rows = candidates.map((item, offset) => ({
         ...localTimelineRow(item),
-        position: messagesOnly ? (positions.get(item.id) ?? -1) : base + offset,
+        position: filtered ? (positions.get(item.id) ?? -1) : base + offset,
       }));
       const matching = rows.filter((row) => row.position > afterPosition);
       // At most `hidden.length` of the first matches before the start are hidden.
       const hasEarlier =
         matching.length < rows.length ||
         (base > 0 &&
-          (!messagesOnly ||
+          (!filtered ||
             (yield* local.read(
               sql`AND item.ordinal < ${start}
-                AND item.type IN ('user_message', 'assistant_message', 'proposed_plan')`,
+                ${viewFilter} ${typeFilter}`,
               sql`LIMIT ${local.hidden.length + 1}`,
             )).some(local.isVisible)));
       return { matching, totalItems, hasEarlier };
@@ -9335,13 +9355,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 .map((row, position) => ({ ...row, position }))
                 .filter((row) =>
                   options.itemId === undefined
-                    ? options.view === "activity" ||
-                      ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type)
+                    ? options.view === "activity" || isConversationItem(row.item)
                     : row.sourceItemId === options.itemId,
                 )
                 .filter(
                   (row) =>
-                    attachmentOwners?.has(`${row.sourceThreadId}:${row.sourceItemId}`) ?? true,
+                    (!options.itemTypes?.length || options.itemTypes.includes(row.item.type)) &&
+                    (attachmentOwners?.has(`${row.sourceThreadId}:${row.sourceItemId}`) ?? true),
                 );
               const before = options.beforePosition ?? Number.POSITIVE_INFINITY;
               const matching =

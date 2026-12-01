@@ -1,6 +1,28 @@
+import { isNetworkPath } from "@hobotnica/shared/path";
+import { imageMimeType } from "@hobotnica/shared/image";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Option from "effect/Option";
+import * as Mime from "effect/http/Mime";
+import * as Project from "../../../project/ProjectService.ts";
+import * as ServerConfig from "../../../config.ts";
+import { makeIsServerInternalPath } from "../../../security/serverInternalPaths.ts";
+import { isWithinRoot } from "../../../workspace/KnownWorkspaces.ts";
+import { browserArtifactThreadDirectoryName } from "../../../assets/browserArtifactPaths.ts";
+import {
+  mediaFileRevision,
+  openMediaFile,
+  readMediaFileBytes,
+  statMediaFile,
+} from "../../../assets/MediaFile.ts";
+import { markdownMediaMimeType } from "../../../assets/MarkdownMedia.ts";
+import { attachmentFileExtension, createPendingAttachmentId } from "../../../attachmentStore.ts";
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
   type ChatAttachment,
+  ChatAttachmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   MessageId,
   OrchestratorMcpFailure,
 } from "@hobotnica/contracts";
@@ -12,7 +34,11 @@ import * as Upload from "../../../assets/AttachmentUpload.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { isThreadManagementError, threadManagementFailure } from "../../OrchestratorMcpService.ts";
+import {
+  isThreadManagementError,
+  stableCommandId,
+  threadManagementFailure,
+} from "../../OrchestratorMcpService.ts";
 import { dispatchFailure, newCommandId, readThread, unavailable } from "../../threadAccess.ts";
 import { AttachmentToolkit } from "./tools.ts";
 
@@ -42,6 +68,109 @@ const UPLOAD_OWNER_TTL_MS = 24 * 60 * 60 * 1000 + ATTACHMENT_UPLOAD_URL_TTL_MS;
 const uploadOwner = McpInvocationContext.McpInvocationContext.pipe(
   Effect.map((scope) => scope.thread?.threadId ?? scope.requestNamespace),
 );
+
+export const stageLocalAttachment = Effect.fn("AttachmentToolkit.stageLocal")(function* (
+  requested: string,
+  workspaceRoot: string | null,
+  artifactRoot: string,
+  artifactParent: string,
+  pendingIds: string[],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const internal = yield* makeIsServerInternalPath;
+  const denied = new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message:
+      "Local attachments must be regular, single-link files in the caller's workspace or preview artifact folder.",
+  });
+  if (!path.isAbsolute(requested) || isNetworkPath(requested) || requested.includes("\0"))
+    return yield* denied;
+  const named = path.resolve(requested);
+  const realPath = (value: string) => fs.realPath(value).pipe(Effect.orElseSucceed(() => null));
+  const real = yield* realPath(named);
+  if (real === null || (yield* internal(real))) return yield* denied;
+  const realArtifactParent = yield* realPath(artifactParent);
+  if (
+    isWithinRoot(path, named, artifactParent) ||
+    (realArtifactParent !== null && isWithinRoot(path, real, realArtifactParent))
+  ) {
+    const parent = yield* realPath(path.dirname(artifactParent));
+    const expectedParent =
+      parent === null ? null : path.join(parent, path.basename(artifactParent));
+    const expectedRoot =
+      expectedParent === null ? null : path.join(expectedParent, path.basename(artifactRoot));
+    if (
+      realArtifactParent === null ||
+      realArtifactParent !== expectedParent ||
+      expectedRoot === null ||
+      !isWithinRoot(path, named, artifactRoot) ||
+      !isWithinRoot(path, real, expectedRoot)
+    )
+      return yield* denied;
+  } else {
+    const root = workspaceRoot === null ? null : yield* realPath(workspaceRoot);
+    if (
+      root === null ||
+      !(isWithinRoot(path, named, workspaceRoot!) || isWithinRoot(path, named, root)) ||
+      !isWithinRoot(path, real, root)
+    )
+      return yield* denied;
+  }
+  const file = yield* openMediaFile(real, undefined, true).pipe(Effect.mapError(() => denied));
+  if (file === null) return yield* denied;
+  const name = path.basename(named);
+  const mime = Option.getOrElse(Mime.getType(name), () => "application/octet-stream");
+  const expectedImage = imageMimeType({ name, mimeType: mime });
+  const image =
+    expectedImage === null
+      ? null
+      : yield* markdownMediaMimeType(file, path.extname(name).toLowerCase()).pipe(
+          Effect.mapError(() => denied),
+        );
+  const type = image === null ? "file" : "image";
+  const mimeType = image ?? (expectedImage === null ? mime : "application/octet-stream");
+  const sizeBytes = Number(file.info.size);
+  const max =
+    type === "image" ? PROVIDER_SEND_TURN_MAX_IMAGE_BYTES : PROVIDER_SEND_TURN_MAX_FILE_BYTES;
+  if (name.length > 255 || name.trim() !== name || sizeBytes < 1 || sizeBytes > max)
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "Local attachment name or size exceeds the attachment limits.",
+    });
+  const id = createPendingAttachmentId(type === "file" ? attachmentFileExtension(name) : undefined);
+  const body = yield* readMediaFileBytes(real, file, sizeBytes).pipe(Effect.mapError(() => denied));
+  const after = yield* statMediaFile(real, file).pipe(Effect.mapError(() => denied));
+  if (after.nlink !== 1n || mediaFileRevision(after) !== mediaFileRevision(file.info))
+    return yield* denied;
+  pendingIds.push(id);
+  const staged = yield* Upload.storeAttachmentUpload(
+    {
+      version: 1,
+      kind: "attachment-upload",
+      attachmentId: id,
+      expiresAt: 0,
+      type,
+      name,
+      mimeType,
+      sizeBytes,
+    },
+    body,
+  );
+  if (!staged.ok)
+    return yield* new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: staged.detail,
+      retryable: staged.status >= 500,
+    });
+  return {
+    type,
+    id: ChatAttachmentId.make(id),
+    name,
+    mimeType,
+    sizeBytes,
+  } satisfies ChatAttachment;
+}, Effect.scoped);
 
 export const layer = McpToolAccess.toLayer(
   AttachmentToolkit,
@@ -89,39 +218,90 @@ export const layer = McpToolAccess.toLayer(
         (input) => [input.threadId],
         (input) =>
           Effect.gen(function* () {
-            const { caller, projection } = yield* readThread(input.threadId, ["messages"]);
+            const { caller, projection, scope, threads } = yield* readThread(input.threadId, [
+              "messages",
+            ]);
             if (projection.thread.archivedAt !== null)
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",
                 message: "Unarchive the target thread before sending attachments.",
               });
-            const attachments = yield* resolveAttachmentReferences(
-              input.attachments,
-              projection.messages.flatMap((message) => message.attachments),
-            );
-            const commandId = yield* newCommandId();
+            const commandId =
+              input.clientRequestId === undefined
+                ? yield* newCommandId()
+                : stableCommandId({
+                    scope,
+                    requestKey: input.clientRequestId,
+                    operation: `thread-send-attachments:${projection.thread.id}`,
+                  });
             const messageId = MessageId.make(commandId);
-            const result = yield* ThreadMessageIntake.sendToThread({
+            const send = {
               projectId: projection.thread.projectId,
               threadId: projection.thread.id,
               commandId,
               messageId,
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
               text: input.message ?? "",
-              attachments,
               mode: "auto",
               createdBy: "agent",
               creationSource: "mcp",
+            } as const;
+            const pendingIds: string[] = [];
+            const result = yield* Effect.gen(function* () {
+              if (input.clientRequestId !== undefined && (yield* threads.hasReceipt(commandId)))
+                return yield* threads.sendToThread({ ...send, attachments: [] });
+              const uploaded = yield* resolveAttachmentReferences(
+                input.attachments ?? [],
+                projection.messages.flatMap((message) => message.attachments),
+              );
+              const localPaths = input.localPaths ?? [];
+              if (localPaths.length === 0)
+                return yield* ThreadMessageIntake.sendToThread({ ...send, attachments: uploaded });
+              if (caller === undefined)
+                return yield* new OrchestratorMcpFailure({
+                  code: "thread_credential_required",
+                  message: "Local attachments require a calling thread workspace.",
+                });
+              const config = yield* ServerConfig.ServerConfig;
+              const projects = yield* Project.ProjectService;
+              const path = yield* Path.Path;
+              const workspace =
+                caller.worktreePath ??
+                (yield* projects.getById(caller.projectId).pipe(
+                  Effect.map((project) =>
+                    Option.getOrNull(Option.map(project, (value) => value.workspaceRoot)),
+                  ),
+                  Effect.mapError(unavailable),
+                ));
+              const artifactParent = path.resolve(config.browserArtifactsDir);
+              const artifactRoot = path.join(
+                artifactParent,
+                browserArtifactThreadDirectoryName(caller.id),
+              );
+              const local = yield* Effect.forEach(localPaths, (file) =>
+                stageLocalAttachment(file, workspace, artifactRoot, artifactParent, pendingIds),
+              );
+              return yield* ThreadMessageIntake.sendToThread({
+                ...send,
+                attachments: [...uploaded, ...local],
+              });
             }).pipe(
+              Effect.ensuring(
+                Effect.suspend(() =>
+                  Effect.forEach(pendingIds, Upload.deletePendingAttachment, { discard: true }),
+                ),
+              ),
               Effect.mapError((error) =>
-                error._tag === "AttachmentClaimError"
-                  ? new OrchestratorMcpFailure({
-                      code: "orchestration_error",
-                      message: error.message,
-                    })
-                  : isThreadManagementError(error)
-                    ? threadManagementFailure(error)
-                    : dispatchFailure(error),
+                error._tag === "OrchestratorMcpFailure"
+                  ? error
+                  : error._tag === "AttachmentClaimError"
+                    ? new OrchestratorMcpFailure({
+                        code: "orchestration_error",
+                        message: error.message,
+                      })
+                    : isThreadManagementError(error)
+                      ? threadManagementFailure(error)
+                      : dispatchFailure(error),
               ),
             );
             return {

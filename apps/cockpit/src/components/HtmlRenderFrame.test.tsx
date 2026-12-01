@@ -248,6 +248,12 @@ describe("HtmlRenderFrame interactive boards", () => {
     });
     await size(720);
     expect(iframe.style.height).toBe("720px");
+    await act(async () => vi.advanceTimersByTime(16));
+    await size(3_000);
+    expect(iframe.style.height).toBe("3000px");
+    await act(async () => vi.advanceTimersByTime(16));
+    await size(4_250);
+    expect(iframe.style.height).toBe("4000px");
   });
 
   it("rate-limits open-image and board-selection-changed", async () => {

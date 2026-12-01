@@ -1,3 +1,4 @@
+import { PreviewManager } from "../../preview/Manager.ts";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 // @effect-diagnostics nodeBuiltinImport:off -- The loopback fixture drops responses after the real MCP handler writes.
 import * as NodeHttp from "node:http";
@@ -312,6 +313,7 @@ it.live(
         SecretStore.layer.pipe(
           Layer.provide(ServerConfig.layerTest("/example", { prefix: "worker-mcp-proxy-" })),
           Layer.provideMerge(nodeLayers),
+          Layer.provideMerge(Layer.mock(PreviewManager)({})),
         ),
       ),
     ),

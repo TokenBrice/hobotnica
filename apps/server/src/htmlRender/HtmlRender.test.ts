@@ -1,3 +1,4 @@
+import { htmlRenderFrameHeight } from "@hobotnica/shared/htmlRender";
 // @effect-diagnostics nodeBuiltinImport:off -- Uses local socket fixtures and watches the fake browser's readiness file.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -5,7 +6,6 @@ import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contract
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Base64 from "effect/encoding/Base64";
@@ -494,34 +494,72 @@ describe("HtmlRender", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("removes the page when publishing is interrupted", () =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make("thread-html-cancel");
-      const page = { html: "<p>x</p>", title: "X", height: 200 };
-      const measuring = yield* Deferred.make<void>();
-      yield* Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const config = yield* ServerConfig.ServerConfig;
+  it.effect(
+    "publishes without a browser and correlates an omitted height with the tool result",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-html-fast");
         const htmlRender = yield* HtmlRender.HtmlRender;
         const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-        const storedPages = fileSystem
-          .readDirectory(config.attachmentsDir, { recursive: true })
-          .pipe(Effect.map((names) => names.filter((name) => name.endsWith(".html"))));
+        const page = { html: "<p>x</p>", title: "X" };
+        const reference = yield* htmlRender.publish({ threadId, ...page });
+        expect(reference.height).toBe(360);
+        expect(reference.heights).toBeUndefined();
+        expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(reference);
+      }).pipe(Effect.provide(layerTest)),
+  );
 
-        const publishing = yield* htmlRender.publish({ threadId, ...page }).pipe(Effect.forkChild);
-        yield* Deferred.await(measuring);
-        expect(yield* storedPages).toHaveLength(1);
-        yield* Fiber.interrupt(publishing);
-        expect(yield* storedPages).toEqual([]);
-        expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toBe(undefined);
-      }).pipe(
-        Effect.provide(
-          layerHtmlRender(
-            undefined,
-            Deferred.succeed(measuring, undefined).pipe(Effect.andThen(Effect.never)),
-          ),
-        ),
+  it.effect("confines HTML paths to the workspace and denies multiply linked files", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-html-confined");
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspace = yield* fs.makeTempDirectoryScoped();
+      const outside = yield* fs.makeTempDirectoryScoped();
+      const local = path.join(workspace, "page.html");
+      const foreign = path.join(outside, "page.html");
+      const html =
+        '<!doctype html><style>/* 100vh */p::before{content:"/*"} p{color:red}</style><p>ok</p>';
+      yield* fs.writeFileString(local, html);
+      yield* fs.writeFileString(foreign, html);
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const publish = (path: string) =>
+        htmlRender.publish({
+          threadId,
+          title: "Page",
+          path,
+          localImageRoot: Effect.succeed(workspace),
+        });
+      expect((yield* publish(local)).height).toBe(360);
+      expect(yield* publish(foreign).pipe(Effect.flip)).toBeInstanceOf(
+        HtmlRender.HtmlRenderLocalImageAccessError,
       );
+      yield* fs.link(foreign, path.join(workspace, "linked.html"));
+      expect(yield* publish(path.join(workspace, "linked.html")).pipe(Effect.flip)).toBeInstanceOf(
+        HtmlRender.HtmlRenderFileError,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.live("fits tall previews at live height and crops captures at 4000px", (ctx) =>
+    Effect.gen(function* () {
+      const executable = yield* testBrowserExecutable;
+      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
+      yield* Effect.gen(function* () {
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const threadId = ThreadId.make("thread-tall-html");
+        for (const height of [3_000, 4_250]) {
+          const html = `<style>html,body{margin:0;padding:0}</style><div style="height:${height}px">Report</div>`;
+          const preview = yield* htmlRender.preview({ html });
+          expect(preview.contentHeight).toBe(height);
+          expect(preview.capturedHeight).toBe(Math.min(height, 4_000));
+          const reference = yield* htmlRender.publish({ threadId, title: "Report", html });
+          expect(reference.height).toBe(2_000);
+          expect(htmlRenderFrameHeight(reference, preview.width, height)).toBe(
+            Math.min(height, 4_000),
+          );
+        }
+      }).pipe(Effect.provide(layerHtmlRender(executable)));
     }),
   );
 

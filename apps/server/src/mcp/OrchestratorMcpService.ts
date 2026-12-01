@@ -1,3 +1,4 @@
+import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@hobotnica/shared/toolOutput";
 import {
   advertisedModel,
   invalidOptionSelections,
@@ -172,7 +173,7 @@ const MAX_LISTED_TASKS = 10;
 const DEFAULT_THREAD_LIST_LIMIT = 10;
 const DEFAULT_THREAD_READ_LIMIT = 10;
 const DEFAULT_THREAD_RUN_LIMIT = 10;
-const DEFAULT_THREAD_ITEM_MAX_CHARS = 500;
+const DEFAULT_THREAD_ITEM_MAX_CHARS = 2_500;
 const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
@@ -261,29 +262,38 @@ function failure(code: OrchestratorMcpFailure["code"], message: string): Orchest
 
 export function threadManagementFailure(error: unknown): OrchestratorMcpFailure {
   if (!isThreadManagementError(error)) return failure("orchestration_error", errorMessage(error));
+  const failed = (code: OrchestratorMcpFailure["code"], message: string) =>
+    new OrchestratorMcpFailure({
+      code,
+      message,
+      causeTag: error._tag,
+      retryable:
+        error._tag === "ThreadManagementProjectionLoadError" ||
+        error._tag === "ThreadManagementProjectThreadsListError",
+    });
   switch (error._tag) {
     case "ThreadManagementThreadNotFoundError":
-      return failure("thread_not_found", error.message);
+      return failed("thread_not_found", error.message);
     case "ThreadManagementRunNotFoundError":
-      return failure("run_not_found", error.message);
+      return failed("run_not_found", error.message);
     case "ThreadManagementThreadArchivedError":
     case "ThreadManagementWorktreeRestoreError":
-      return failure("thread_not_sendable", error.message);
+      return failed("thread_not_sendable", error.message);
     case "ThreadManagementNoSteerableRunError":
-      return failure(
+      return failed(
         "thread_not_sendable",
         `${error.message} Send with mode: "auto" or "queue" to start a new turn there.`,
       );
     case "ThreadManagementRunOutputRejectedError":
-      return failure("invalid_request", error.message);
+      return failed("invalid_request", error.message);
     case "ThreadManagementThreadNotInterruptibleError":
-      return failure("thread_not_interruptible", error.message);
+      return failed("thread_not_interruptible", error.message);
     case "ThreadManagementProjectionLoadError":
     case "ThreadManagementProjectThreadsListError":
     case "ThreadManagementDurableRunProjectionError":
-      return failure("orchestration_error", error.message);
+      return failed("orchestration_error", error.message);
     case "ThreadManagementProviderInstanceDisabledError":
-      return failure("invalid_request", error.message);
+      return failed("invalid_request", error.message);
   }
 }
 
@@ -909,7 +919,7 @@ function waveRequestFingerprint(input: OrchestratorMcpDelegateWaveInput) {
   });
 }
 
-function stableCommandId(input: {
+export function stableCommandId(input: {
   readonly scope: McpInvocationScope;
   readonly requestKey: string;
   readonly operation: string;
@@ -1037,7 +1047,7 @@ const LIVE_LISTED_THREAD_STATUSES: ReadonlySet<OrchestratorMcpThreadListItem["st
   "waiting",
 ]);
 
-function listedThreadStatus(shell: OrchestrationV2ThreadShell) {
+export function listedThreadStatus(shell: OrchestrationV2ThreadShell) {
   return threadStatus(shell.activityRunStatus, shell.status, shell.pendingBackgroundTasks);
 }
 
@@ -1259,10 +1269,16 @@ function textPageEnd(text: string | null, offset: number, maxChars: number): num
 function timelineItem(input: {
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
+  readonly messagesOnly: boolean;
   readonly textOffset?: number;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
 }): OrchestratorMcpThreadTimelineItem {
-  const text = turnItemText(input.row.item);
+  const item = input.row.item;
+  const messageTool = input.messagesOnly && item.type === "dynamic_tool";
+  const renderTitle = messageTool ? htmlRenderFromToolItem(item)?.title : undefined;
+  const text = messageTool
+    ? (sentMessageFromToolItem(item) ?? renderTitle ?? null)
+    : turnItemText(item);
   const offset = input.textOffset ?? 0;
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;
@@ -1276,7 +1292,6 @@ function timelineItem(input: {
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
-  const item = input.row.item;
   const verifyGate =
     item.type === "dynamic_tool" && item.completedAt !== null && item.verifyGate !== undefined
       ? {
@@ -1306,7 +1321,7 @@ function timelineItem(input: {
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
     type: input.row.item.type,
     status: input.row.item.status,
-    title: input.row.item.title,
+    title: messageTool ? (renderTitle ?? null) : item.title,
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
     nextTextOffset: textTruncated ? end : null,
@@ -1342,7 +1357,7 @@ function timelineItemWithin(
     const chars = longestFitting(2, input.maxChars - 1, (n) => jsonBytes(withText(n)) <= maxBytes);
     return withText(Math.max(chars, 1));
   };
-  const item = longestText(input.row.item.title);
+  const item = longestText(timelineItem(input).title);
   const title = item.title;
   if (title === null || jsonBytes(item) <= maxBytes) return item;
   // Half the budget for the title keeps `textOffset` pages of the text useful.
@@ -3796,7 +3811,7 @@ const make = Effect.gen(function* () {
       const projectThreads = yield* threadManagement
         .listProjectThreads({
           projectId: projectId ?? undefined,
-          includeSubagents: input.includeSubagents !== false,
+          includeSubagents: input.includeSubagents === true,
         })
         .pipe(Effect.mapError(listFailure));
       const nowMs = yield* Clock.currentTimeMillis;
@@ -3893,6 +3908,7 @@ const make = Effect.gen(function* () {
             : {}),
           limit,
           view,
+          ...(input.itemTypes === undefined ? {} : { itemTypes: input.itemTypes }),
           ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
         })
         .pipe(Effect.mapError(threadManagementFailure));
@@ -3941,11 +3957,17 @@ const make = Effect.gen(function* () {
         ...(target.runLedger === undefined ? {} : { runLedger: target.runLedger }),
         ...(target.waveRunLedgers === undefined ? {} : { waveRunLedgers }),
       };
+      const find =
+        input.query === undefined
+          ? undefined
+          : yield* threadManagement
+              .searchThread({ threadId, query: input.query })
+              .pipe(Effect.mapError(threadManagementFailure));
+      const header = input.omitHeader ? {} : { thread, recentRuns, ...ledger };
       const { items, start } = timelineItemsWithinBudget(
         {
-          thread,
-          recentRuns,
-          ...ledger,
+          ...header,
+          ...(find === undefined ? {} : { find }),
           nextPosition: null,
           hasMore: false,
           earlierPosition: null,
@@ -3953,6 +3975,7 @@ const make = Effect.gen(function* () {
         timeline.items.map((row) => ({
           row,
           maxChars,
+          messagesOnly: view === "messages",
           messagesByThreadId,
           ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
         })),
@@ -4010,9 +4033,8 @@ const make = Effect.gen(function* () {
         }
       }
       return {
-        thread,
-        recentRuns,
-        ...ledger,
+        ...header,
+        ...(find === undefined ? {} : { find }),
         items,
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),

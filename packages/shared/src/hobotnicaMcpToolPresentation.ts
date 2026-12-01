@@ -254,6 +254,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "browser",
     "browser",
   ),
+  preview_fill: tool(["Fill", "Filling", "Filled", "a field in the preview"], "browser", "browser"),
   preview_type: tool(["Type", "Typing", "Typed", "in the preview browser"], "browser", "browser"),
   preview_hover: tool(
     ["Hover", "Hovering", "Hovered", "in the preview browser"],

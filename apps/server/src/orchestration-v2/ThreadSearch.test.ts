@@ -308,7 +308,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       for (const match of ['"needle"', null]) {
         const plan = yield* sql<{
           readonly detail: string;
-        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]" })}`;
+        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]", includeAsyncAnswers: false, includeArchived: false })}`;
         assert.isFalse(
           plan.some((row) => row.detail.includes("TEMP B-TREE")),
           plan.map((row) => row.detail).join("\n"),
@@ -372,7 +372,10 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           streaming: true,
         }),
         message(assistantOnly, "assistant-system", "system", "needle system prompt"),
-        thread(ThreadId.make("thread:archived"), project, { archivedAt: at(1) }),
+        thread(ThreadId.make("thread:archived"), project, {
+          title: "Archived roadmap",
+          archivedAt: at(1),
+        }),
         message(ThreadId.make("thread:archived"), "archived", "user", "needle archived"),
         thread(ThreadId.make("thread:deleted"), project, { deletedAt: at(1) }),
         message(ThreadId.make("thread:deleted"), "deleted", "user", "needle deleted"),
@@ -391,6 +394,18 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           [both, "user", "newer needle question", "both-user-new"],
         ],
       );
+      for (const [query, source] of [
+        ["needle", "user"],
+        ["roadmap", "title"],
+      ] as const) {
+        const normal = yield* search.searchThreads({ query });
+        const withArchived = yield* search.searchThreads({ query, includeArchived: true });
+        assert.isFalse(normal.matches.some((match) => match.threadId === "thread:archived"));
+        assert.equal(
+          withArchived.matches.find((match) => match.threadId === "thread:archived")?.source,
+          source,
+        );
+      }
       assert.lengthOf((yield* search.search({ query: "needle", limit: 1 })).matches, 1);
       assert.deepEqual((yield* search.search({ query: "ne%le" })).matches, []);
     }),
@@ -936,6 +951,11 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
           MessageId.make("recovered-reply"),
           MessageId.make("stopped-prompt"),
         ],
+      );
+      const mcp = yield* search.searchThreads({ query: "albatross", includeAsyncAnswers: true });
+      assert.include(
+        mcp.matches.map((match) => match.messageId),
+        MessageId.make("async-answer:request-1"),
       );
     }),
   );

@@ -190,7 +190,8 @@ const RequestSecretTool = Tool.make("request_secret", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ThreadListTool = Tool.make("hobotnica_thread_list", {
-  description: "List threads newest first by project or `allProjects`. Page with `cursor`.",
+  description:
+    "List threads newest first by project or allProjects. Child threads require includeSubagents. Page with cursor.",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,
@@ -204,7 +205,7 @@ const ThreadListTool = Tool.make("hobotnica_thread_list", {
 
 const ThreadReadTool = Tool.make("hobotnica_thread_read", {
   description:
-    "Read a thread and cite its link verbatim. Default view: messages. Older: beforePosition=earlierPosition. From start: afterPosition=-1, then nextPosition. More text: itemId and textOffset=nextTextOffset. Child result reads mark delivery.",
+    "Read a thread and cite its link verbatim. Default view: messages. Use query to find matching entries, itemTypes to filter, or omitHeader for items only. Older: beforePosition=earlierPosition. From start: afterPosition=-1, then nextPosition. More text: itemId and textOffset=nextTextOffset. Child result reads mark delivery.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadResult,
   failure: OrchestratorMcpFailure,

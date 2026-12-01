@@ -725,6 +725,23 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       if (requestContext.tabId !== undefined) yield* rememberCurrentTab(null, requestContext.tabId);
       return result;
     }
+    if (
+      input.operation === "status" &&
+      typeof result === "object" &&
+      result !== null &&
+      "tabs" in result &&
+      Array.isArray(result.tabs) &&
+      result.tabs.some(
+        (tab: unknown) =>
+          typeof tab === "object" &&
+          tab !== null &&
+          "tabId" in tab &&
+          tab.tabId === readResultTabId(result) &&
+          "runtime" in tab &&
+          tab.runtime === "desktop",
+      )
+    )
+      return result;
     const responseTabId = readResultTabId(result);
     const resultTabId = responseTabId === undefined ? input.tabId : responseTabId;
     if (resultTabId !== undefined) yield* rememberCurrentTab(resultTabId);

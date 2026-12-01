@@ -3,14 +3,14 @@ import * as Preview from "../../../preview/Manager.ts";
 import { requireThreadMcpCapability } from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { unavailable } from "../../threadAccess.ts";
-import { PreviewControlsToolkit } from "./tools.ts";
+import { LegacyPreviewControlsToolkit, PreviewControlsToolkit } from "./tools.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 
 const access = Effect.gen(function* () {
   const scope = yield* requireThreadMcpCapability("preview");
   return { scope, manager: yield* Preview.PreviewManager };
 });
-export const layer = McpToolAccess.toLayer(PreviewControlsToolkit, {
+export const layerLegacy = McpToolAccess.toLayer(LegacyPreviewControlsToolkit, {
   hobotnica_preview_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const { scope, manager } = yield* access;
@@ -24,6 +24,8 @@ export const layer = McpToolAccess.toLayer(PreviewControlsToolkit, {
       };
     }),
   ),
+});
+export const layer = McpToolAccess.toLayer(PreviewControlsToolkit, {
   hobotnica_preview_close: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { scope, manager } = yield* access;

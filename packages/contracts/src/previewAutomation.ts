@@ -51,6 +51,7 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "hover",
   "select",
   "drag",
+  "fill",
 ] as const;
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
 export type PreviewAutomationOperation = typeof PreviewAutomationOperation.Type;
@@ -89,6 +90,7 @@ export const PreviewAutomationStatus = Schema.Struct({
   url: Schema.NullOr(Schema.String),
   title: Schema.NullOr(Schema.String),
   loading: Schema.Boolean,
+  recording: Schema.optional(Schema.Boolean),
   loadError: Schema.optional(PreviewAutomationLoadError),
   control: Schema.optional(
     Schema.Struct({
@@ -128,6 +130,8 @@ export const PreviewAutomationStatus = Schema.Struct({
       Schema.Struct({
         tabId: PreviewTabId,
         url: Schema.NullOr(Schema.String),
+        runtime: Schema.optional(Schema.Literals(["server", "desktop"])),
+        recording: Schema.optional(Schema.Boolean),
         openerTabId: Schema.optional(PreviewTabId),
         owner: Schema.optional(PreviewAutomationTabOwner),
         ownedByCaller: Schema.optional(Schema.Boolean),
@@ -147,38 +151,6 @@ export const PreviewAutomationDialogInput = Schema.Struct({
   promptText: Schema.optional(Schema.String),
 });
 export type PreviewAutomationDialogInput = typeof PreviewAutomationDialogInput.Type;
-
-export const PreviewAutomationOpenInput = Schema.Struct({
-  ...PreviewAutomationTabTargetFields,
-  url: Schema.optional(BoundedUrl).annotate({
-    description: `First page URL. ${URL_GUIDANCE} Omit to open a blank tab.`,
-  }),
-  open: Schema.optional(
-    Schema.Boolean.annotate({
-      description: "Show the preview to the user. Default true. False for background only.",
-    }),
-  ),
-  show: Schema.optional(
-    Schema.Boolean.annotate({
-      description: "Old alias for `open`.",
-    }),
-  ),
-  reuseExistingTab: Schema.optional(
-    Schema.Boolean.annotate({
-      description: "Reuse `tabId`, or your current tab. Default true. False makes a new tab.",
-    }),
-  ),
-  profileId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).annotate({
-    description: PROFILE_GUIDANCE,
-  }),
-}).check(
-  Schema.makeFilter(
-    (input) =>
-      !(input.tabId !== undefined && input.reuseExistingTab === false) ||
-      "tabId cannot be combined with reuseExistingTab=false.",
-  ),
-);
-export type PreviewAutomationOpenInput = typeof PreviewAutomationOpenInput.Type;
 
 export const BrowserNavigationTarget = Schema.Union([
   Schema.Struct({
@@ -205,6 +177,39 @@ export const BrowserNavigationTarget = Schema.Union([
   }),
 ]);
 export type BrowserNavigationTarget = typeof BrowserNavigationTarget.Type;
+
+export const PreviewAutomationOpenInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  url: Schema.optional(BoundedUrl).annotate({
+    description: `First page URL. ${URL_GUIDANCE} Omit to open a blank tab.`,
+  }),
+  target: Schema.optional(BrowserNavigationTarget),
+  open: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Show the preview to the user. Default true. False for background only.",
+    }),
+  ),
+  show: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Old alias for `open`.",
+    }),
+  ),
+  reuseExistingTab: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Reuse `tabId`, or your current tab. Default true. False makes a new tab.",
+    }),
+  ),
+  profileId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).annotate({
+    description: PROFILE_GUIDANCE,
+  }),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      !(input.tabId !== undefined && input.reuseExistingTab === false) ||
+      "tabId cannot be combined with reuseExistingTab=false.",
+  ),
+);
+export type PreviewAutomationOpenInput = typeof PreviewAutomationOpenInput.Type;
 
 export const PreviewAutomationNavigateInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
@@ -425,10 +430,26 @@ export const PreviewAutomationScrollInput = Schema.Struct({
 );
 export type PreviewAutomationScrollInput = typeof PreviewAutomationScrollInput.Type;
 
+export const PreviewAutomationFillInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  text: Schema.String,
+  selector: Schema.optional(LegacySelector),
+  locator: Schema.optional(Locator),
+  timeoutMs: OptionalTimeoutMs,
+}).check(
+  Schema.makeFilter(
+    ({ selector, locator }) =>
+      (selector === undefined) !== (locator === undefined) ||
+      "Pass exactly one selector or locator.",
+  ),
+);
+export type PreviewAutomationFillInput = typeof PreviewAutomationFillInput.Type;
+
 /** Strict input for each `preview_act` action. */
 export const PreviewAutomationActInputs = {
   click: PreviewAutomationClickInput,
   type: PreviewAutomationTypeInput,
+  fill: PreviewAutomationFillInput,
   hover: PreviewAutomationHoverInput,
   select: PreviewAutomationSelectInput,
   drag: PreviewAutomationDragInput,
@@ -443,6 +464,7 @@ export const PreviewAutomationActInput = Schema.Struct({
   action: Schema.Literals([
     "click",
     "type",
+    "fill",
     "hover",
     "select",
     "drag",
@@ -510,6 +532,7 @@ export const PreviewAutomationConsoleEntry = Schema.Struct({
   text: Schema.String,
   timestamp: Schema.String,
   source: Schema.optional(Schema.String),
+  stack: Schema.optional(Schema.String),
 });
 export type PreviewAutomationConsoleEntry = typeof PreviewAutomationConsoleEntry.Type;
 
@@ -519,6 +542,8 @@ export const PreviewAutomationNetworkEntry = Schema.Struct({
   status: Schema.NullOr(Schema.Number),
   failed: Schema.Boolean,
   errorText: Schema.optional(Schema.String),
+  resourceType: Schema.optional(Schema.String),
+  responseSnippet: Schema.optional(Schema.String),
   timestamp: Schema.String,
 });
 export type PreviewAutomationNetworkEntry = typeof PreviewAutomationNetworkEntry.Type;
@@ -559,6 +584,22 @@ export type PreviewAutomationSnapshot = typeof PreviewAutomationSnapshot.Type;
 // pixelsRequired is false when the caller discards the screenshot; hosts that ignore it still return a PNG.
 export const PreviewAutomationSnapshotInput = Schema.Struct({
   fullScreenshot: Schema.optional(Schema.Boolean),
+  includeBoxes: Schema.optional(Schema.Boolean),
+  selector: Schema.optional(LegacySelector),
+  locator: Schema.optional(Locator),
+  sections: Schema.optional(
+    Schema.Array(
+      Schema.Literals([
+        "visibleText",
+        "accessibilityTree",
+        "consoleEntries",
+        "networkEntries",
+        "actionTimeline",
+      ]),
+    ),
+  ),
+  sinceLastSnapshot: Schema.optional(Schema.Boolean),
+  fullPage: Schema.optional(Schema.Boolean),
   pixelsRequired: Schema.optional(Schema.Boolean),
 });
 export type PreviewAutomationSnapshotInput = typeof PreviewAutomationSnapshotInput.Type;

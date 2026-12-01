@@ -26,6 +26,7 @@ describe("VisualRoundCompare", () => {
   let container: HTMLDivElement;
   let root: Root;
   const insert = vi.fn();
+  const send = vi.fn(async (_markdown: string) => {});
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -35,6 +36,7 @@ describe("VisualRoundCompare", () => {
     useCockpitStore.getState().reset();
     localStorage.clear();
     insert.mockReset();
+    send.mockClear();
     useCockpitStore.setState({
       mintAssetUrl: vi.fn().mockResolvedValue({
         relativeUrl: "/api/assets/tok-html/board.html",
@@ -59,7 +61,7 @@ describe("VisualRoundCompare", () => {
   async function mount(stacked = false) {
     await act(async () => {
       root.render(
-        <BoardFeedbackRoutingContext.Provider value={{ threadId: "thread-1", insert }}>
+        <BoardFeedbackRoutingContext.Provider value={{ threadId: "thread-1", insert, send }}>
           <VisualRoundCompare threadId="thread-1" stacked={stacked} onOpenImage={vi.fn()} />
         </BoardFeedbackRoutingContext.Provider>,
       );
@@ -92,6 +94,16 @@ describe("VisualRoundCompare", () => {
       );
     }
     expect(container.querySelector('button[aria-label="Pin as reference"]')).toBeNull();
+  });
+
+  it("sends the displayed pinned references to the coordinator", async () => {
+    await mount();
+    await act(async () => {
+      button("Send")!.click();
+      await flush();
+    });
+    expect(send).toHaveBeenCalledWith(expect.stringContaining("Reference B: Round 2"));
+    expect(insert).not.toHaveBeenCalled();
   });
 
   it("swaps and unpins references", async () => {

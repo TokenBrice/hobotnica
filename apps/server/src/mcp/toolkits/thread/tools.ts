@@ -12,6 +12,7 @@ import {
   ProviderUserInputAnswers,
   IsoDateTime,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadStatus,
   OrchestrationV2DispatchCommandResult,
   ThreadId,
   RunId,
@@ -76,6 +77,9 @@ const queueEntry = Schema.Struct({
   queuedRunId: RunId,
   text: Schema.String,
   truncated: Schema.Boolean,
+  attachmentCount: NonNegativeInt,
+  queueHeld: Schema.Boolean,
+  drainHeld: Schema.Boolean,
 });
 const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("hobotnica_queue", {
@@ -135,9 +139,17 @@ const PendingRequestTool = Tool.make("hobotnica_pending_request", {
     threadId: Schema.optional(ThreadId),
     requestId: Schema.optional(RuntimeRequestId),
     answers: Schema.optional(ProviderUserInputAnswers),
+    includeQuestions: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Union([
-    Schema.Struct({ requestIds: Schema.Array(RuntimeRequestId) }),
+    Schema.Struct({
+      requestIds: Schema.Array(RuntimeRequestId),
+      requests: Schema.optional(
+        Schema.Array(
+          Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
+        ),
+      ),
+    }),
     Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
     OrchestrationV2DispatchCommandResult,
   ]),
@@ -203,6 +215,7 @@ const ThreadSearchTool = Tool.make("hobotnica_thread_search", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,
     projectId: Schema.optional(ProjectId),
+    includeArchived: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Struct({
     currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
@@ -211,6 +224,12 @@ const ThreadSearchTool = Tool.make("hobotnica_thread_search", {
         threadId: OrchestrationThreadSearchMatch.fields.threadId,
         projectId: OrchestrationThreadSearchMatch.fields.projectId,
         title: Schema.String,
+        branch: Schema.NullOr(Schema.String),
+        status: OrchestratorMcpThreadStatus,
+        settled: Schema.Boolean,
+        updatedAt: IsoDateTime,
+        hits: NonNegativeInt,
+        messageId: Schema.optional(OrchestrationThreadSearchMatch.fields.messageId),
         link: Schema.optional(Schema.String),
         source: Schema.Literals(["title", "user", "assistant"]),
         snippet: Schema.optional(OrchestrationThreadSearchMatch.fields.snippet),

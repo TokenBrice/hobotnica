@@ -23,6 +23,8 @@ import {
   type PreviewAutomationConsoleEntry,
   type PreviewAutomationDragInput,
   type PreviewAutomationEvaluateInput,
+  type PreviewAutomationFillInput,
+  type PreviewTabId,
   type PreviewAutomationHoverInput,
   type PreviewAutomationLoadError,
   type PreviewAutomationNavigateInput,
@@ -81,6 +83,7 @@ import type {
   FileChooser,
   Frame,
   Page,
+  Response,
 } from "playwright-core";
 
 import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
@@ -459,6 +462,12 @@ interface ServerTab {
   usedAt: number;
   readonly viewers: Set<ViewerState>;
   viewerAttached: PromiseWithResolvers<void> | null;
+  lastSnapshot: {
+    readonly console: ReadonlySet<PreviewAutomationConsoleEntry>;
+    readonly network: ReadonlySet<PreviewAutomationNetworkEntry>;
+    readonly actions: ReadonlySet<PreviewAutomationActionEvent>;
+  } | null;
+  popup: Promise<PreviewTabId | undefined> | null;
   readonly consoleEntries: Array<PreviewAutomationConsoleEntry>;
   readonly networkEntries: Array<PreviewAutomationNetworkEntry>;
   readonly actionTimeline: Array<PreviewAutomationActionEvent>;
@@ -556,9 +565,36 @@ const pushBounded = <A>(
   buffer: Array<A>,
   entry: A,
   limit = ServerBrowserPage.DIAGNOSTIC_BUFFER_LIMIT,
+  diagnostic?: (entry: A) => boolean,
 ) => {
   buffer.push(entry);
-  if (buffer.length > limit) buffer.splice(0, buffer.length - limit);
+  if (buffer.length > limit) {
+    const ordinary = diagnostic ? buffer.findIndex((candidate) => !diagnostic(candidate)) : 0;
+    buffer.splice(Math.max(0, ordinary), 1);
+  }
+};
+
+const consoleDiagnostic = (entry: PreviewAutomationConsoleEntry) =>
+  ["warn", "warning", "error"].includes(entry.level);
+const networkDiagnostic = (entry: PreviewAutomationNetworkEntry) =>
+  entry.failed || (entry.status ?? 0) >= 400;
+
+const responseSnippet = async (response: Response) => {
+  const headers = response.headers();
+  if (
+    !/^(?:text\/|application\/(?:[\w.+-]*\+)?(?:json|xml)(?:[;\s]|$))/i.test(
+      headers["content-type"] ?? "",
+    )
+  )
+    return undefined;
+  if (headers["content-encoding"] && headers["content-encoding"] !== "identity") return undefined;
+  const size = Number(
+    headers["content-length"] ?? (await response.request().sizes()).responseBodySize,
+  );
+  if (!Number.isFinite(size) || size <= 0 || size > 65_536) return undefined;
+  const bytes = (await response.body()).subarray(0, 500);
+  const snippet = new TextDecoder().decode(bytes, { stream: bytes.length === 500 });
+  return snippet.includes("\0") || snippet.includes("�") ? undefined : snippet;
 };
 
 const viewportSettingsEqual = (left: PreviewViewportSetting, right: PreviewViewportSetting) =>
@@ -1274,6 +1310,8 @@ const make = Effect.gen(function* () {
       usedAt: Date.now(),
       viewers: new Set(),
       viewerAttached: null,
+      lastSnapshot: null,
+      popup: null,
       consoleEntries: [],
       networkEntries: [],
       actionTimeline: [],
@@ -1427,14 +1465,20 @@ const make = Effect.gen(function* () {
     if (adopted) for (const frame of page.frames()) void recordFrameCopies(tab, frame);
     page.on("requestfailed", (request) => {
       const errorText = request.failure()?.errorText ?? "";
-      pushBounded(tab.networkEntries, {
-        url: ServerBrowserPage.withoutDataPayload(request.url()),
-        method: request.method(),
-        status: null,
-        failed: true,
-        errorText,
-        timestamp: new Date().toISOString(),
-      });
+      pushBounded(
+        tab.networkEntries,
+        {
+          url: ServerBrowserPage.withoutDataPayload(request.url()),
+          method: request.method(),
+          resourceType: request.resourceType?.(),
+          status: null,
+          failed: true,
+          errorText,
+          timestamp: new Date().toISOString(),
+        },
+        ServerBrowserPage.DIAGNOSTIC_BUFFER_LIMIT,
+        networkDiagnostic,
+      );
       if (!isMainNavigation(request)) return;
       // Newer navigations own status; untracked initial popup requests yield to any tracked navigation.
       const generation = navigationGenerations.get(request) ?? 0;
@@ -1466,20 +1510,59 @@ const make = Effect.gen(function* () {
       report(tab, { _tag: "LoadFailed", url, title: "", code, description });
     });
     page.on("response", (response) => {
-      pushBounded(tab.networkEntries, {
+      const entry = {
         url: ServerBrowserPage.withoutDataPayload(response.url()),
         method: response.request().method(),
+        resourceType: response.request().resourceType?.(),
         status: response.status(),
         failed: false,
         timestamp: new Date().toISOString(),
-      });
+        responseSnippet: undefined as string | undefined,
+      };
+      pushBounded(
+        tab.networkEntries,
+        entry,
+        ServerBrowserPage.DIAGNOSTIC_BUFFER_LIMIT,
+        networkDiagnostic,
+      );
+      if (entry.status >= 400) {
+        void responseSnippet(response)
+          .then((snippet) => {
+            entry.responseSnippet = snippet;
+          })
+          .catch(constVoid);
+      }
     });
     page.on("console", (message) => {
-      pushBounded(tab.consoleEntries, {
-        level: message.type(),
-        text: ServerBrowserPage.consoleText(message).slice(0, 2_000),
-        timestamp: new Date().toISOString(),
-      });
+      const location = message.location();
+      pushBounded(
+        tab.consoleEntries,
+        {
+          level: message.type(),
+          text: ServerBrowserPage.consoleText(message).slice(0, 2_000),
+          timestamp: new Date().toISOString(),
+          ...(location.url
+            ? {
+                source: `${ServerBrowserPage.withoutDataPayload(location.url)}:${location.lineNumber + 1}:${location.columnNumber + 1}`,
+              }
+            : {}),
+        },
+        ServerBrowserPage.DIAGNOSTIC_BUFFER_LIMIT,
+        consoleDiagnostic,
+      );
+    });
+    page.on("pageerror", (error) => {
+      pushBounded(
+        tab.consoleEntries,
+        {
+          level: "error",
+          text: error.message.slice(0, 2_000),
+          ...(error.stack ? { stack: error.stack.slice(0, 2_000) } : {}),
+          timestamp: new Date().toISOString(),
+        },
+        ServerBrowserPage.DIAGNOSTIC_BUFFER_LIMIT,
+        consoleDiagnostic,
+      );
     });
     page.on("dialog", (dialog) => {
       // Closing is already decided, so an unsaved-changes guard must not keep the page open.
@@ -1493,7 +1576,9 @@ const make = Effect.gen(function* () {
     page.on("download", (download) => void saveDownload(tab, download));
     updateFileChooserInterception(tab);
     // Popups become tabs and keep `window.opener`, so sign-in popups can report back.
-    page.on("popup", (popup) => void adoptPopup(tab, popup));
+    page.on("popup", (popup) => {
+      tab.popup = adoptPopup(tab, popup);
+    });
     const key = tabKey(tab.threadId, tab.tabId);
     if (closedPendingTabs.delete(key)) {
       if (desktop) {
@@ -1844,7 +1929,7 @@ const make = Effect.gen(function* () {
     const controller = [...opener.viewers].find(
       (viewer) => viewer.id === opener.control.controller,
     );
-    await runPromise(
+    return runPromise(
       openTab({
         threadId: opener.threadId,
         ...(/^https?:/i.test(url) ? { url } : {}),
@@ -1863,9 +1948,11 @@ const make = Effect.gen(function* () {
     ).then(
       (tab) => {
         if (opener.control.agentId === null) controller?.push({ _tag: "popup", tabId: tab.tabId });
+        return tab.tabId;
       },
       async () => {
         await popup.close().catch(constVoid);
+        return undefined;
       },
     );
   };
@@ -2227,6 +2314,22 @@ const make = Effect.gen(function* () {
     return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
   };
 
+  const statusTab = (candidate: ServerTab, agentSessionId?: string) => ({
+    tabId: candidate.tabId,
+    url:
+      candidate.page.url() === "about:blank"
+        ? null
+        : (loadErrorOf(candidate)?.url ??
+          ServerBrowserPage.withoutDataPayload(candidate.page.url())),
+    ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
+    runtime: "server" as const,
+    recording: candidate.recording !== null,
+    owner: tabOwner(candidate),
+    ownedByCaller: candidate.control.agentId === agentSessionId,
+    visible: isVisible(candidate),
+    ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
+  });
+
   const statusWithTitle = async (
     tab: ServerTab | undefined,
     agentSessionId?: string,
@@ -2264,6 +2367,7 @@ const make = Effect.gen(function* () {
       url: statusUrl,
       title,
       loading: tab.loading,
+      recording: tab.recording !== null,
       ...(loadError ? { loadError } : {}),
       control: {
         owner: tabOwner(tab),
@@ -2278,19 +2382,7 @@ const make = Effect.gen(function* () {
       ...(viewport ? { viewport } : {}),
       tabs: [...tabs.values()]
         .filter((candidate) => candidate.threadId === tab.threadId)
-        .map((candidate) => ({
-          tabId: candidate.tabId,
-          url:
-            candidate.page.url() === "about:blank"
-              ? null
-              : (loadErrorOf(candidate)?.url ??
-                ServerBrowserPage.withoutDataPayload(candidate.page.url())),
-          ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
-          owner: tabOwner(candidate),
-          ownedByCaller: candidate.control.agentId === agentSessionId,
-          visible: isVisible(candidate),
-          ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
-        })),
+        .map((candidate) => statusTab(candidate, agentSessionId)),
       ...profileStatus(),
       downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
         fileName,
@@ -2302,7 +2394,7 @@ const make = Effect.gen(function* () {
     };
   };
 
-  const resolveNavigationUrl = (input: PreviewAutomationNavigateInput) => {
+  const resolveNavigationUrl = (input: Pick<PreviewAutomationNavigateInput, "url" | "target">) => {
     if (input.url !== undefined) return normalizePreviewUrl(input.url);
     const target = input.target!;
     if (target.kind === "url") return normalizePreviewUrl(target.url);
@@ -2674,20 +2766,62 @@ const make = Effect.gen(function* () {
   ): Promise<unknown> => {
     const input = request.input;
     switch (request.operation) {
-      case "status":
-        return statusWithTitle(
+      case "status": {
+        const tab =
           request.tabId === undefined
             ? latestThreadTab(request.threadId, request.agentSessionId)
-            : tabs.get(tabKey(request.threadId, request.tabId)),
-          request.agentSessionId,
+            : tabs.get(tabKey(request.threadId, request.tabId));
+        const status = await statusWithTitle(tab, request.agentSessionId);
+        const { sessions } = await runPromise(manager.list({ threadId: request.threadId }));
+        const live = new Map(
+          [...tabs.values()]
+            .filter((entry) => entry.threadId === request.threadId)
+            .map((entry) => [entry.tabId, statusTab(entry, request.agentSessionId)] as const),
         );
+        const entries = sessions.map(
+          (session) =>
+            live.get(session.tabId) ?? {
+              tabId: session.tabId,
+              runtime: session.runtime ?? ("desktop" as const),
+              url: "url" in session.navStatus ? session.navStatus.url : null,
+              visible: false,
+              recording: false,
+              ownedByCaller:
+                session.automationOwner !== undefined &&
+                session.automationOwner === request.agentSessionId,
+              ...(session.profileId === undefined ? {} : { profileId: session.profileId }),
+            },
+        );
+        const selected = tab
+          ? undefined
+          : request.tabId === undefined
+            ? sessions.at(-1)
+            : sessions.find((session) => session.tabId === request.tabId);
+        return {
+          ...status,
+          ...(selected
+            ? {
+                available: true,
+                tabId: selected.tabId,
+                url: "url" in selected.navStatus ? selected.navStatus.url : null,
+                title: "title" in selected.navStatus ? selected.navStatus.title : null,
+                loading: selected.navStatus._tag === "Loading",
+              }
+            : {}),
+          recording: status.recording ?? false,
+          tabs: entries,
+        };
+      }
       case "open": {
         if (!request.agentSessionId)
           throw new BrowserControlInterrupted({
             message: "The agent session is missing. Reconnect the provider.",
           });
         const open = input as PreviewAutomationOpenInput;
-        const url = open.url === undefined ? undefined : normalizePreviewUrl(open.url);
+        const url =
+          open.target === undefined && open.url === undefined
+            ? undefined
+            : resolveNavigationUrl(open);
         const reuse = open.reuseExistingTab ?? true;
         if (
           reuse &&
@@ -2908,7 +3042,21 @@ const make = Effect.gen(function* () {
         tab.agentOperating = !READ_OPERATIONS.has(request.operation);
         updateFileChooserInterception(tab);
         try {
-          return await executeTabOperation(tab, request, deadlineMs);
+          const popup = tab.popup;
+          const result = await executeTabOperation(tab, request, deadlineMs);
+          const pageUrl = ServerBrowserPage.withoutDataPayload(tab.page.url());
+          if (
+            request.operation === "evaluate" ||
+            request.operation === "navigate" ||
+            request.operation === "snapshot"
+          )
+            return result;
+          const newPopupTabId = tab.popup !== popup ? await tab.popup : undefined;
+          return {
+            ...(typeof result === "object" && result !== null ? result : {}),
+            pageUrl,
+            ...(newPopupTabId === undefined ? {} : { newPopupTabId }),
+          };
         } finally {
           tab.agentOperating = false;
           updateFileChooserInterception(tab);
@@ -3021,13 +3169,29 @@ const make = Effect.gen(function* () {
         const rendering = {
           ...tab,
           renderScale: tab.desktop ? "display" : RENDER_SCALE,
-          fullScreenshot: snapshotInput?.fullScreenshot,
+          exactViewportSize:
+            !tab.desktop && tab.zoomFactor === 1 && tab.page.viewportSize() !== null,
+          ...snapshotInput,
+          consoleEntries: tab.consoleEntries.filter(
+            (entry) => !snapshotInput?.sinceLastSnapshot || !tab.lastSnapshot?.console.has(entry),
+          ),
+          networkEntries: tab.networkEntries.filter(
+            (entry) => !snapshotInput?.sinceLastSnapshot || !tab.lastSnapshot?.network.has(entry),
+          ),
+          actionTimeline: tab.actionTimeline.filter(
+            (entry) => !snapshotInput?.sinceLastSnapshot || !tab.lastSnapshot?.actions.has(entry),
+          ),
         } as const;
         const snapshot = await withScreencastsPaused(tab, () =>
           snapshotInput?.pixelsRequired === false
             ? ServerBrowserPage.snapshotMetadata(rendering)
             : ServerBrowserPage.snapshot(rendering),
         );
+        tab.lastSnapshot = {
+          console: new Set(tab.consoleEntries),
+          network: new Set(tab.networkEntries),
+          actions: new Set(tab.actionTimeline),
+        };
         const loadError = loadErrorOf(tab);
         return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;
       }
@@ -3058,6 +3222,15 @@ const make = Effect.gen(function* () {
         return recordAction(tab, "upload", () =>
           uploadFiles(tab, input as PreviewAutomationUploadInput),
         );
+      case "fill": {
+        const fillInput = input as PreviewAutomationFillInput;
+        return recordAction(tab, "fill", () =>
+          ServerBrowserPage.fill(tab.page, {
+            ...fillInput,
+            timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
+          }),
+        );
+      }
       case "type": {
         // As for click: typing stops at the broker's deadline instead of running on after the reply.
         const typeInput = {

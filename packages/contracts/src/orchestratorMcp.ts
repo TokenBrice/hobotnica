@@ -47,6 +47,8 @@ import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
+  OrchestrationV2SearchThreadInput,
+  OrchestrationV2SearchThreadResult,
 } from "./orchestrationV2.ts";
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -630,6 +632,9 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   itemId: Schema.optional(TurnItemId),
+  query: Schema.optional(OrchestrationV2SearchThreadInput.fields.query),
+  itemTypes: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(30))),
+  omitHeader: Schema.optional(Schema.Boolean),
   textOffset: Schema.optional(NonNegativeInt),
   view: Schema.optional(Schema.Literals(["messages", "activity"])),
   afterPosition: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
@@ -726,8 +731,9 @@ export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTime
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
   runLedger: Schema.optionalKey(RunLedgerRollup),
   waveRunLedgers: Schema.optionalKey(Schema.Record(Schema.String, RunLedgerRollup)),
-  thread: OrchestratorMcpThreadDetail,
-  recentRuns: Schema.Array(OrchestratorMcpThreadRun),
+  thread: Schema.optional(OrchestratorMcpThreadDetail),
+  recentRuns: Schema.optional(Schema.Array(OrchestratorMcpThreadRun)),
+  find: Schema.optional(OrchestrationV2SearchThreadResult),
   items: Schema.Array(OrchestratorMcpThreadTimelineItem),
   nextPosition: Schema.NullOr(NonNegativeInt),
   hasMore: Schema.Boolean,
@@ -1209,5 +1215,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "target_required",
     ]),
     message: Schema.String,
+    retryable: Schema.optional(Schema.Boolean),
+    causeTag: Schema.optional(Schema.String),
   },
 ) {}

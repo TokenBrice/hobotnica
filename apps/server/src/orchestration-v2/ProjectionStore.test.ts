@@ -12063,6 +12063,59 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ],
       );
 
+      const messageTools = [
+        "mcp__hobotnica__send_to_user",
+        "hobotnica.html_render",
+        "shell",
+      ] as const;
+      for (const [index, toolName] of messageTools.entries()) {
+        const id = TurnItemId.make(`turn-item:message-tool:${index}`);
+        yield* projectionStore.apply({
+          id: EventId.make(`event:message-tool:${index}`),
+          type: "turn-item.updated",
+          threadId: sourceThreadId,
+          runId: sourceRun1Id,
+          occurredAt: now,
+          payload: {
+            id,
+            threadId: sourceThreadId,
+            runId: sourceRun1Id,
+            nodeId: sourceRun1NodeId,
+            type: "dynamic_tool",
+            ordinal: 103 + index,
+            status: "completed",
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            toolName,
+            input: {},
+            output: {},
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        });
+      }
+      const messages = { view: "messages", itemTypes: ["dynamic_tool"], limit: 10 } as const;
+      const sourcePage = yield* projectionStore.getTimelinePage(sourceThreadId, messages);
+      const forkPage = yield* projectionStore.getTimelinePage(targetThreadId, messages);
+      assert.deepEqual(
+        sourcePage.items.map((item) => item.sourceItemId),
+        [TurnItemId.make("turn-item:message-tool:0"), TurnItemId.make("turn-item:message-tool:1")],
+      );
+      assert.deepEqual(
+        forkPage.items.map((item) => item.sourceItemId),
+        sourcePage.items.map((item) => item.sourceItemId),
+      );
+      assert.isTrue(
+        (yield* projectionStore.getTimelinePage(sourceThreadId, {
+          ...messages,
+          afterPosition: sourcePage.items[0]!.position,
+        })).hasEarlier,
+      );
+
       const sourceThread = (yield* projectionStore.getThreadProjection(sourceThreadId)).thread;
       yield* projectionStore.apply({
         id: EventId.make("event:projection-fork-source-rollback:source-deleted"),

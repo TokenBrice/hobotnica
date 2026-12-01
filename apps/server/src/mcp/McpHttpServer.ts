@@ -49,7 +49,10 @@ import { compactHobotnicaMcpToolOutput } from "@hobotnica/shared/toolOutput";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
+import {
+  LegacyPreviewControlsToolkit,
+  PreviewControlsToolkit,
+} from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
@@ -416,18 +419,28 @@ const halveToFloor = (chars: number) =>
     ? Math.max(SNAPSHOT_TEXT_FLOOR_CHARS, Math.floor(chars / 2))
     : Math.floor(chars / 2);
 
-const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
+export const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
   const omitted: Array<string> = [];
   const { accessibilityTree, ...withoutTree } = metadata;
   const ariaTree = typeof accessibilityTree === "string" ? accessibilityTree : undefined;
   if (accessibilityTree !== undefined && ariaTree === undefined) {
     omitted.push("accessibilityTree (use preview_evaluate)");
   }
+  const diagnostic = (entry: unknown) =>
+    typeof entry === "object" &&
+    entry !== null &&
+    (("level" in entry && ["warn", "warning", "error"].includes(String(entry.level))) ||
+      ("failed" in entry && entry.failed === true) ||
+      ("status" in entry && typeof entry.status === "number" && entry.status >= 400));
   const tail = <A>(entries: ReadonlyArray<A>, label: string) => {
     if (entries.length > MAX_SNAPSHOT_LOG_ENTRIES) {
       omitted.push(`${entries.length - MAX_SNAPSHOT_LOG_ENTRIES} older ${label}`);
     }
-    const kept = entries.slice(-MAX_SNAPSHOT_LOG_ENTRIES);
+    const priority = entries.filter(diagnostic).slice(-MAX_SNAPSHOT_LOG_ENTRIES);
+    const room = MAX_SNAPSHOT_LOG_ENTRIES - priority.length;
+    const ordinary = room === 0 ? [] : entries.filter((entry) => !diagnostic(entry)).slice(-room);
+    const selected = new Set([...priority, ...ordinary]);
+    const kept = entries.filter((entry) => selected.has(entry));
     if (kept.some((entry) => hasLongString(entry, MAX_SNAPSHOT_LOG_TEXT_CHARS))) {
       omitted.push(`${label} text after ${MAX_SNAPSHOT_LOG_TEXT_CHARS} characters`);
     }
@@ -470,27 +483,29 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
   });
   let text = encodeJsonText(value());
   while (utf8Length(text) > MAX_SNAPSHOT_TEXT_BYTES) {
-    // Logs shed first, oldest first. Below the floors, the locator-bearing tree goes last.
+    const ordinary = shedOrder.find((candidate) =>
+      lists[candidate].some((entry) => !diagnostic(entry)),
+    );
     const key =
-      shedOrder.find((candidate) => lists[candidate].length > 0) ??
+      ordinary ??
       (visibleTextChars > SNAPSHOT_TEXT_FLOOR_CHARS
         ? "visibleText"
         : ariaTreeChars > SNAPSHOT_TEXT_FLOOR_CHARS
           ? "accessibilityTree"
           : visibleTextChars > 0
             ? "visibleText"
-            : ariaTreeChars > 0
-              ? "accessibilityTree"
-              : undefined);
+            : (shedOrder.find((candidate) => lists[candidate].length > 0) ??
+              (ariaTreeChars > 0 ? "accessibilityTree" : undefined)));
     if (key === undefined) break;
     if (key === "visibleText") {
       visibleTextChars = halveToFloor(visibleTextChars);
     } else if (key === "accessibilityTree") {
       ariaTreeChars = halveToFloor(ariaTreeChars);
     } else {
-      const keep = Math.floor(lists[key].length / 2);
-      dropped[key] += lists[key].length - keep;
-      lists[key] = keep === 0 ? [] : lists[key].slice(-keep);
+      const entries = lists[key];
+      const index = ordinary === undefined ? 0 : entries.findIndex((entry) => !diagnostic(entry));
+      dropped[key] += 1;
+      lists[key] = entries.filter((_entry, offset) => offset !== index);
     }
     text = encodeJsonText(value());
   }
@@ -734,17 +749,6 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                     )
                   : undefined;
               // Providers replay images on later requests, and some reject them; include images only when requested.
-              if (screenshotPath !== undefined && !includeImage) {
-                const saved = {
-                  url: cutText(snapshot.url, MAX_SNAPSHOT_IDENTIFIER_CHARS),
-                  screenshotPath,
-                };
-                return new McpSchema.CallToolResult({
-                  isError: false,
-                  structuredContent: saved,
-                  content: [{ type: "text", text: encodeJsonText(saved) }],
-                });
-              }
               const metadata = {
                 ...page,
                 screenshot: {
@@ -1257,6 +1261,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 /** Every toolkit registered on Hobotnica's MCP server (used to verify KNOWN_HOBOTNICA_TOOLS stays in sync). */
 export const SERVER_MCP_TOOLKITS = [
   LegacyPreviewToolkit,
+  LegacyPreviewControlsToolkit,
   LegacyPullRequestsToolkit,
   AttachmentToolkit,
   HtmlPreviewToolkit,
@@ -1299,6 +1304,7 @@ export const layerTools = Layer.mergeAll(
 );
 
 export const layerLegacyAliases = Layer.mergeAll(
+  toolkitRegistration(LegacyPreviewControlsToolkit, PreviewControlsHandlers.layerLegacy),
   toolkitRegistration(LegacyPreviewToolkit, PreviewHandlers.layerLegacy),
   toolkitRegistration(LegacyPullRequestsToolkit, PullRequestsHandlers.layerLegacy).pipe(
     Layer.provide(PullRequestWatchService.layer),

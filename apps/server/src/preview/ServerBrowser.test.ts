@@ -4430,6 +4430,82 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("lists manager-only tabs without booting a page", () =>
+  Effect.gen(function* () {
+    const manager = yield* Manager.PreviewManager;
+    const broker = yield* Broker.PreviewAutomationBroker;
+    yield* Effect.yieldNow;
+    const desktop = yield* manager.open({
+      threadId: scope.thread.threadId,
+      runtime: "desktop",
+      url: "http://localhost:5173",
+    });
+    const status = yield* broker.invoke<PreviewAutomationStatus>({
+      scope,
+      operation: "status",
+      input: {},
+    });
+    expect(status).toMatchObject({
+      available: true,
+      tabId: desktop.tabId,
+      recording: false,
+      tabs: [{ tabId: desktop.tabId, runtime: "desktop", recording: false }],
+    });
+    expect(contexts).toHaveLength(0);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("reports page errors, console locations and bounded text response bodies", () =>
+  Effect.gen(function* () {
+    const { broker, tabId } = yield* ready;
+    const page = contexts[0]!.page;
+    page.emit("pageerror", new Error("Unexpected widget failure"));
+    page.emit("console", {
+      type: () => "warning",
+      args: () => [1],
+      text: () => "Widget console warning",
+      location: () => ({ url: "https://example.test/widget.js", lineNumber: 2, columnNumber: 8 }),
+    });
+    for (const [status, contentType] of [
+      [404, "application/json"],
+      [502, "image/png"],
+    ] as const) {
+      page.emit("response", {
+        url: () => "https://example.test/api",
+        request: () => ({ method: () => "GET", resourceType: () => "fetch" }),
+        status: () => status,
+        headers: () => ({ "content-type": contentType, "content-length": "650" }),
+        body: async () => Buffer.from("x".repeat(650)),
+      });
+    }
+    const snapshot = () =>
+      broker.invoke<PreviewAutomationSnapshot>({
+        scope,
+        tabId,
+        operation: "snapshot",
+        input: { sinceLastSnapshot: true },
+      });
+    const first = yield* snapshot();
+    expect(first.consoleEntries).toEqual([
+      expect.objectContaining({
+        level: "error",
+        text: "Unexpected widget failure",
+        stack: expect.stringContaining("Unexpected widget failure"),
+      }),
+      expect.objectContaining({ level: "warning", source: "https://example.test/widget.js:3:9" }),
+    ]);
+    expect(first.networkEntries).toEqual([
+      expect.objectContaining({
+        status: 404,
+        resourceType: "fetch",
+        responseSnippet: "x".repeat(500),
+      }),
+      expect.objectContaining({ status: 502, resourceType: "fetch", responseSnippet: undefined }),
+    ]);
+    expect(yield* snapshot()).toMatchObject({ consoleEntries: [], networkEntries: [] });
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 const certificateError = {
   url: "https://device.local/",
   code: -202,

@@ -52,6 +52,7 @@ export const realPathWithoutNativeResolver = (filePath: string) =>
 export const openMediaFile = Effect.fn("openMediaFile")(function* (
   filePath: string,
   identity?: { readonly device: string; readonly inode: string },
+  singleLink = false,
 ) {
   return yield* Effect.acquireRelease(
     Effect.tryPromise({
@@ -75,7 +76,13 @@ export const openMediaFile = Effect.fn("openMediaFile")(function* (
         let accepted = false;
         try {
           const info = await handle.stat({ bigint: true });
-          if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) return null;
+          if (
+            !info.isFile() ||
+            info.dev !== before.dev ||
+            info.ino !== before.ino ||
+            (singleLink && info.nlink !== 1n)
+          )
+            return null;
           if (
             identity &&
             (info.dev.toString() !== identity.device || info.ino.toString() !== identity.inode)

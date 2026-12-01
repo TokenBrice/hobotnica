@@ -17,10 +17,12 @@ import {
   PreviewAutomationSetColorSchemeResult,
   PreviewAutomationSnapshot,
   PreviewAutomationSnapshotMetadata,
+  PreviewAutomationSnapshotInput,
   PreviewAutomationStatus,
   PreviewAutomationTabTargetInput,
   PreviewAutomationWaitForInput,
 } from "@hobotnica/contracts";
+import * as Struct from "effect/Struct";
 import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -40,7 +42,12 @@ const PreviewToolFailure = Schema.Union([PreviewAutomationError, OrchestratorMcp
 
 const presentationFields = { toolIcon: Schema.optional(ToolActivityIcon) };
 
-const PreviewActionResult = Schema.Struct(presentationFields);
+const actionFields = {
+  ...presentationFields,
+  pageUrl: Schema.optional(Schema.String),
+  newPopupTabId: PreviewAutomationTabTargetInput.fields.tabId,
+};
+const PreviewActionResult = Schema.Struct(actionFields);
 
 const browserTool = <T extends Tool.Any>(tool: T): T =>
   tool
@@ -177,9 +184,10 @@ const PreviewSetAppearanceTool = safeBrowserTool(
 export const PreviewSnapshotTool = safeBrowserTool(
   Tool.make("preview_snapshot", {
     description:
-      "Inspect page and diagnostics, including user-driven tabs. Use accessibilityTree refs as locator='aria-ref=<ref>'. Refs expire on navigation, snapshot, or handoff. For requested screenshots use save=true and embed ![alt](screenshotPath).",
+      "Inspect page and diagnostics, including user-driven tabs. Use accessibilityTree refs as locator='aria-ref=<ref>'. Refs expire on navigation, snapshot, or handoff. Select sections or scope to a locator; includeBoxes opts into coordinates. sinceLastSnapshot shows new diagnostics. For requested screenshots use save=true and embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
+      ...Struct.omit(PreviewAutomationSnapshotInput.fields, ["fullScreenshot", "pixelsRequired"]),
       includeImage: Schema.optional(
         Schema.Boolean.annotate({
           description: "True includes PNG.",
@@ -187,10 +195,17 @@ export const PreviewSnapshotTool = safeBrowserTool(
       ),
       save: Schema.optional(
         Schema.Boolean.annotate({
-          description: "Save PNG.",
+          description: "Save PNG; fullPage captures scrolling content.",
         }),
       ),
-    }),
+    }).check(
+      Schema.makeFilter(
+        ({ selector, locator }) =>
+          selector === undefined ||
+          locator === undefined ||
+          "Pass at most one selector or locator.",
+      ),
+    ),
     success: Schema.Union([PreviewAutomationSnapshot, PreviewAutomationSnapshotMetadata]),
     failure: PreviewToolFailure,
     dependencies,
@@ -200,10 +215,10 @@ export const PreviewSnapshotTool = safeBrowserTool(
 const PreviewActTool = browserTool(
   Tool.make("preview_act", {
     description:
-      "Act using snapshot `locator='aria-ref=<ref>'` or paired x/y. Default `timeoutMs=15000`. Click: button, clickCount 1–3. Type literal text; clear=true replaces. Hover for menus/tooltips. Select native options by value/label; click custom dropdown then option. Drag source to target. Upload absolute paths via preview_status picker ([] cancels) or file input locator. Press one key with modifiers; click to focus. Scroll tab/container; +deltaY down, +deltaX right.",
+      "Act using snapshot `locator='aria-ref=<ref>'` or paired x/y. Default `timeoutMs=15000`. Click: button, clickCount 1–3. Fill replaces a control value. Type sends keys; clear=true replaces. Hover for menus/tooltips. Select native options by value/label; click custom dropdown then option. Drag source to target. Upload absolute paths via preview_status picker ([] cancels) or file input locator. Press one key with modifiers; click to focus. Scroll tab/container; +deltaY down, +deltaX right.",
     parameters: PreviewAutomationActInput,
     success: Schema.Union([
-      Schema.Struct({ ...PreviewAutomationSelectResult.fields, ...presentationFields }),
+      Schema.Struct({ ...PreviewAutomationSelectResult.fields, ...actionFields }),
       PreviewActionResult,
     ]),
     failure: PreviewToolFailure,

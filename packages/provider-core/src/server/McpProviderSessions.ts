@@ -26,7 +26,7 @@ const KEPT_HTML_END_LENGTH = 8_000;
 interface KeptHtmlRender {
   readonly path: string | undefined;
   readonly title: string;
-  readonly height: number;
+  readonly height?: number | undefined;
   readonly htmlLength: number;
   readonly htmlHash: string;
   readonly htmlEnd: string;
@@ -79,7 +79,7 @@ export class McpProviderSessions extends Context.Service<
         readonly html: string;
         readonly path?: string | undefined;
         readonly title: string;
-        readonly height: number;
+        readonly height?: number | undefined;
       },
       reference: HtmlRenderReference,
     ) => Effect.Effect<void>;

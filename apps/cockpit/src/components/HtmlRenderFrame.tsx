@@ -247,6 +247,7 @@ function buildSafeHtmlFileName(title: string): string {
 export interface HtmlRenderFrameProps {
   readonly meta: HtmlRenderMetadata;
   readonly producingThreadId?: string | null | undefined;
+  readonly pinnedToThreadId?: string | undefined;
   readonly showPinToggle?: boolean | undefined;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
@@ -259,6 +260,7 @@ export interface HtmlRenderFrameProps {
 export function HtmlRenderFrame({
   meta,
   producingThreadId,
+  pinnedToThreadId,
   showPinToggle = true,
   onOpenImage,
   onForwardedShortcut,
@@ -294,7 +296,7 @@ export function HtmlRenderFrame({
           (ref) => visualRefKey(ref) === pinKey,
         ),
   );
-  const routing = useBoardFeedbackRouting(producingThreadId);
+  const routing = useBoardFeedbackRouting(producingThreadId, pinnedToThreadId);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const mintTokenRef = useRef(0);
