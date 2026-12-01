@@ -1973,6 +1973,8 @@ export interface WireDelegatedTaskPause {
   readonly occurrenceRunId?: string;
   readonly reason: "turn_limit";
   readonly partialSummary: string | null;
+  readonly partialSummaryTruncated?: boolean;
+  readonly partialSummarySourceRunId?: string;
   readonly requiredNativeSessionId: string | null;
   readonly canContinueInSession: boolean;
   readonly remainingContinuations: number;

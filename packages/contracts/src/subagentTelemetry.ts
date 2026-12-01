@@ -21,6 +21,8 @@ export const DelegatedTaskPause = Schema.Struct({
   occurrenceRunId: Schema.optionalKey(RunId),
   reason: Schema.Literal("turn_limit"),
   partialSummary: Schema.NullOr(Schema.String),
+  partialSummaryTruncated: Schema.optionalKey(Schema.Boolean),
+  partialSummarySourceRunId: Schema.optionalKey(RunId),
   requiredNativeSessionId: Schema.NullOr(TrimmedNonEmptyString),
   canContinueInSession: Schema.Boolean,
   remainingContinuations: NonNegativeInt,

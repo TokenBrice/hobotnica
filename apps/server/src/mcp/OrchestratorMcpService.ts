@@ -2159,6 +2159,9 @@ const make = Effect.gen(function* () {
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
+      ...(task.workState === "paused" && task.pause?.partialSummaryTruncated !== undefined
+        ? { summaryTruncated: task.pause.partialSummaryTruncated }
+        : {}),
       ...(waitingForStructuredResult
         ? {}
         : {
@@ -2356,7 +2359,15 @@ const make = Effect.gen(function* () {
         ...(lastTurnActivityAtMs === undefined ? {} : { lastTurnActivityAtMs }),
         planProgress,
         tokenUsage,
-        workingSet: workingSet.slice(0, 8).map(({ path }) => path),
+        workingSet: [
+          ...new Set(
+            workingSet
+              .toReversed()
+              .flatMap(({ path, op }) =>
+                op === "read" || op === "edit" || op === "write" ? [path] : [],
+              ),
+          ),
+        ].slice(0, 8),
         failureClass,
         pendingApproval: result.pendingApproval,
       },
@@ -3565,7 +3576,12 @@ const make = Effect.gen(function* () {
             Effect.catch((error) =>
               Effect.gen(function* () {
                 const refusal = yield* Ref.get(refused);
-                if (refusal === undefined) return yield* threadManagementFailure(error);
+                if (refusal === undefined) {
+                  const message = userFacingDispatchErrorMessage(error);
+                  return yield* message === undefined
+                    ? threadManagementFailure(error)
+                    : failure("orchestration_error", message);
+                }
                 return yield* failure(
                   refusal.mode === "runtime"
                     ? "runtime_mode_escalation_denied"

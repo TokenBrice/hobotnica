@@ -139,7 +139,9 @@ detaches.
 
 An agent can stop its own wave only after the server checks the caller's runtime and interaction
 modes against the affected descendants and the resolved modes of unlaunched seats. Deferred stop
-effects retain that authority limit. A recorded synthesis seat can read its own wave's settled
+effects retain that authority limit and recheck a paused child's modes under its lock before
+committing cancellation. Mode-limited wave stops refuse linked-environment descendants because
+the local server cannot establish authority over their modes. A recorded synthesis seat can read its own wave's settled
 primary results. Batch, wave, and synthesis sibling inspection preserve completion delivery.
 
 ## In-scope vulnerabilities

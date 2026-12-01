@@ -58,6 +58,7 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
@@ -1072,6 +1073,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             sourceRunId: source.id,
             reason: "turn_limit",
             partialSummary: "Partial report",
+            partialSummaryTruncated: false,
             canContinueInSession: true,
             remainingContinuations: paused.pause!.remainingContinuations,
           }),
@@ -2358,6 +2360,196 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }),
   );
 
+  it.effect.each([
+    "preflight remote",
+    "late remote",
+    "elevated pause",
+    "authorized pause",
+    "queued turn",
+  ] as const)("stops only authorized wave work (%s)", (scenario) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const parent = yield* seed(`wave-stop-worker:${scenario}`);
+      const modes = { runtimeMode: "approval-required", interactionMode: "default" } as const;
+      const command = request(parent, "stop-worker", "each", 1);
+      const { wave } = yield* orchestrator.dispatch({
+        ...command,
+        manifest: { ...command.manifest, seats: [{ ...command.manifest.seats[0]!, ...modes }] },
+      });
+      const waveId = wave!.waveId;
+      const child = childId(yield* launch(parent.threadId, waveId, 0));
+      const {
+        runs: [childRun],
+      } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+      const readWave = orchestrator.getWave(parent.threadId, waveId);
+      const taskId = (yield* readWave)!.members[0]!.task_id!;
+      const addRemote = orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make(`command:wave-stop-worker:${scenario}:remote`),
+        parentThreadId: child,
+        parentRunId: childRun!.id,
+        parentNodeId: childRun!.rootNodeId!,
+        task: "Work on a linked environment",
+        driver: ProviderDriverKind.make("codex"),
+        modelSelection,
+        remoteChild: {
+          environmentId: EnvironmentId.make("environment:wave-stop-worker"),
+          threadId: ThreadId.make("thread:wave-stop-worker:remote"),
+          label: "Linked environment",
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make(`command:wave-stop-worker:${scenario}:narrow-parent`),
+        threadId: parent.threadId,
+        runtimeMode: modes.runtimeMode,
+      });
+      const stopId = CommandId.make(`command:wave-stop-worker:${scenario}:stop`);
+      const stop = orchestrator
+        .dispatch({
+          type: "wave.stop",
+          commandId: stopId,
+          threadId: parent.threadId,
+          waveId,
+        })
+        .pipe(Effect.provideService(DispatchModeLimit, modes));
+
+      if (scenario === "preflight remote") {
+        yield* addRemote;
+        const before = yield* readWave;
+        const denied = yield* stop.pipe(Effect.flip);
+        assert.include(userFacingDispatchErrorMessage(denied), "linked environment");
+        assert.deepEqual(yield* readWave, before);
+        return;
+      }
+      if (scenario === "elevated pause" || scenario === "authorized pause")
+        yield* capRun(child, "Partial report");
+      const parentTasks = orchestrator.getThreadRecords(parent.threadId, ["subagents"]);
+      const before = yield* parentTasks;
+      yield* stop;
+
+      if (scenario === "late remote") yield* addRemote;
+      if (scenario === "elevated pause") {
+        yield* orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make(`command:wave-stop-worker:${scenario}:raise-child`),
+          threadId: child,
+          runtimeMode: "full-access",
+        });
+      }
+      if (scenario === "queued turn") {
+        for (const label of ["delegated", "unrelated"]) {
+          const queued = yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`command:wave-stop-worker:${scenario}:${label}`),
+            messageId: MessageId.make(`message:wave-stop-worker:${label}`),
+            threadId: child,
+            text: label,
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: "queue_after_active" },
+          });
+          const recorded = queued.storedEvents.find(({ event }) => event.type === "run.created");
+          assert.equal(
+            recorded?.event.type === "run.created" && recorded.event.payload.status,
+            "queued",
+          );
+          if (recorded?.event.type === "run.created" && label === "delegated") {
+            yield* sink.write({
+              events: [
+                {
+                  ...recorded.event,
+                  type: "run.updated",
+                  id: EventId.make(`event:wave-stop-worker:${scenario}:bind-queued`),
+                  payload: { ...recorded.event.payload, delegatedTaskId: taskId },
+                },
+              ],
+            });
+          }
+        }
+      }
+      const effectId = `effect:${stopId}:delegated-tasks.stop`;
+      const effect = Option.getOrThrow(yield* outbox.get(effectId));
+      const stopRequest = effect.request;
+      if (stopRequest.type !== "delegated-tasks.stop")
+        return assert.fail("Expected a deferred stop");
+      const execute = ThreadManagementService.ThreadManagementService.use((threads) =>
+        threads.stopDelegatedTasks({
+          threadId: effect.threadId,
+          commandId: effect.commandId,
+          waveId: stopRequest.waveId,
+        }),
+      ).pipe(
+        Effect.provide(
+          ThreadManagementService.layer.pipe(Layer.provide(CommandReceiptStore.layer)),
+        ),
+        Effect.provideService(DispatchModeLimit, stopRequest.modeLimit),
+      );
+      if (scenario === "queued turn" || scenario === "authorized pause") yield* execute;
+      else {
+        const denied = yield* execute.pipe(Effect.flip);
+        if (scenario === "late remote")
+          assert.include(userFacingDispatchErrorMessage(denied), "linked environment");
+        else assert.equal(denied._tag, "OrchestratorThreadAboveModeLimitError");
+      }
+      if (scenario === "late remote") {
+        const {
+          subagents: [remote],
+        } = yield* orchestrator.getThreadRecords(child, ["subagents"]);
+        assert.equal(remote?.status, "running");
+        assert.isUndefined(remote?.remoteChild?.stopCount);
+      } else if (scenario === "elevated pause") {
+        const after = yield* parentTasks;
+        assert.equal(after.subagents[0]?.workState, "paused");
+        assert.equal(after.subagents[0]?.status, before.subagents[0]?.status);
+        assert.equal((yield* readWave)?.wave.settled_members, 0);
+      } else if (scenario === "authorized pause") {
+        assert.equal((yield* parentTasks).subagents[0]?.status, "cancelled");
+        assert.equal((yield* readWave)?.members[0]?.status, "cancelled");
+      } else {
+        const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+        assert.equal(runs.find((run) => run.delegatedTaskId === taskId)?.status, "cancelled");
+        const unrelated = runs.find(
+          (run) => run.userMessageId === "message:wave-stop-worker:unrelated",
+        );
+        assert.equal(unrelated?.status, "queued");
+        assert.isTrue(unrelated?.queueHeld);
+      }
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect.each([8_000, 8_001])(
+    "reports paused summary truncation at %i UTF-16 code units",
+    (length) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = yield* seed(`pause-truncation:${length}`);
+        const { wave } = yield* orchestrator.dispatch(request(parent, "excerpt", "each", 1));
+        const waveId = wave!.waveId;
+        const child = childId(yield* launch(parent.threadId, waveId, 0));
+        const output = "a" + "b".repeat(length - 1);
+        const source = yield* capRun(child, output);
+        const taskId = (yield* orchestrator.getWave(parent.threadId, waveId))!.members[0]!.task_id!;
+        const task = yield* OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
+          mcp.taskStatus(mcpScope(parent.threadId), { taskId }),
+        ).pipe(Effect.provide(makeMcpLayer(orchestrator)));
+        const truncated = length > 8_000;
+        assert.equal(task.summary, output.slice(-8_000));
+        assert.equal(task.summaryTruncated, truncated);
+        assert.equal(task.pause?.sourceRunId, source.id);
+        const { messages } = yield* orchestrator.getThreadRecords(parent.threadId, ["messages"]);
+        const wake = messages.find((message) =>
+          message.id.startsWith("message:delegated-task-pause:"),
+        );
+        assert.include(wake?.text, `"sourceRunId":"${source.id}"`);
+        assert.include(wake?.text, `"partialSummaryTruncated":${truncated}`);
+        assert.equal(wake?.text.includes("hobotnica_thread_read"), truncated);
+      }),
+  );
+
   it.effect("reports compact live activity on a task and its wave", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2371,37 +2563,50 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
       const run = runs[0]!;
       const now = yield* DateTime.now;
-      yield* hub.ingestProviderEvent({
-        providerSessionId: ProviderSessionId.make("session:wave-status"),
-        providerInstanceId: instanceId,
-        threadId: child,
-        event: {
-          type: "turn_item.updated",
-          driver: ProviderDriverKind.make("codex"),
-          turnItem: {
-            id: TurnItemId.make("item:wave-status-tool"),
-            threadId: child,
-            runId: run.id,
-            nodeId: run.rootNodeId,
-            providerThreadId: run.providerThreadId,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 1,
-            status: "running",
-            title: "Edit files",
-            startedAt: now,
-            completedAt: null,
-            updatedAt: now,
-            type: "file_change",
-            fileName: "first.ts",
-            changes: Array.from({ length: 10 }, (_, index) => ({
-              path: `file-${index}.ts`,
-              operation: "update",
-            })),
-          },
+      const items = [
+        { type: "command_execution", input: "echo example" },
+        {
+          type: "file_change",
+          fileName: "first.ts",
+          changes: Array.from({ length: 10 }, (_, index) => ({
+            path: `file-${index}.ts`,
+            operation: "update",
+          })),
         },
-      });
+        {
+          type: "file_search",
+          pattern: "search expression",
+          results: [{ fileName: "file-8.ts" }, { fileName: "first.ts" }],
+        },
+      ] as const;
+      for (const [index, item] of items.entries()) {
+        yield* hub.ingestProviderEvent({
+          providerSessionId: ProviderSessionId.make("session:wave-status"),
+          providerInstanceId: instanceId,
+          threadId: child,
+          event: {
+            type: "turn_item.updated",
+            driver: ProviderDriverKind.make("codex"),
+            turnItem: {
+              id: TurnItemId.make(`item:wave-status-tool:${index}`),
+              threadId: child,
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              providerThreadId: run.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: index + 1,
+              status: "running",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              ...item,
+            },
+          },
+        });
+      }
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
         Effect.provide(makeMcpLayer(orchestrator)),
       );
@@ -2410,10 +2615,19 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const task = yield* mcp.taskStatus(scope, { taskId });
       assert.deepInclude(task.telemetry, {
         phase: "tool_running",
-        activeToolName: "file_change",
-        toolCallCount: 1,
+        activeToolName: "file_search",
+        toolCallCount: 3,
       });
-      assert.lengthOf(task.telemetry!.workingSet, 8);
+      assert.deepEqual(task.telemetry!.workingSet, [
+        "first.ts",
+        "file-8.ts",
+        "file-9.ts",
+        "file-7.ts",
+        "file-6.ts",
+        "file-5.ts",
+        "file-4.ts",
+        "file-3.ts",
+      ]);
       const status = yield* mcp.taskStatus(scope, { waveId });
       assert.deepEqual("members" in status && status.members[0]?.task?.telemetry, task.telemetry);
     }),

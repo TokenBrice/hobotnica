@@ -391,7 +391,7 @@ export interface ThreadManagementServiceShape {
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, Orchestrator.OrchestratorV2Error>;
   readonly dispatch: (
-    command: OrchestrationV2ServerCommand,
+    command: Parameters<Orchestrator.OrchestratorV2["Service"]["dispatch"]>[0],
   ) => Effect.Effect<
     Orchestrator.OrchestratorV2DispatchResult,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -521,6 +521,7 @@ export interface ThreadManagementServiceShape {
     readonly commandId: CommandId;
     readonly reason?: string | undefined;
     readonly waveId?: string | undefined;
+    readonly waveSubtree?: true;
     readonly ownerRunIds?: ReadonlyArray<RunId> | undefined;
   }) => Effect.Effect<
     void,
@@ -1754,22 +1755,22 @@ const make = Effect.gen(function* () {
     const failures: Array<
       Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
     > = [];
-    const activeChildThreadIds = new Set(
-      subagents.flatMap((task) =>
-        task.origin === "app_owned" &&
-        task.childThreadId !== null &&
-        isOrchestrationV2WorkActive(task.status)
-          ? [task.childThreadId]
-          : [],
-      ),
-    );
-    const stoppedChildThreadIds = new Set<ThreadId>();
+    const waveStop = input.waveId !== undefined || input.waveSubtree === true;
+    const limit = yield* DispatchModeLimit;
+    const localChildren = new Map<ThreadId, Array<(typeof subagents)[number]>>();
     for (const task of subagents) {
       if (task.origin !== "app_owned") continue;
-      if (task.childThreadId === null) {
-        // A task in a linked environment ends here; its follower then stops it there.
-        // One with its result keeps it, but its thread there may run follow-up work.
-        if (task.remoteChild === undefined) continue;
+      if (task.remoteChild !== undefined) {
+        if (waveStop && limit !== undefined) {
+          failures.push(
+            new Orchestrator.OrchestratorDispatchError({
+              commandId: input.commandId,
+              commandType: "wave.stop",
+              cause: "Cannot verify stop authority over a delegated task in a linked environment.",
+            }),
+          );
+          continue;
+        }
         const commandId = CommandId.make(`${input.commandId}:stop:${task.id}`);
         yield* (input.remoteDispatch ?? dispatch)(
           task.result === null
@@ -1801,29 +1802,14 @@ const make = Effect.gen(function* () {
         );
         continue;
       }
-      if (task.workState === "paused" && task.runId !== null) {
-        yield* (input.remoteDispatch ?? dispatch)({
-          type: "subagent.stop",
-          commandId: CommandId.make(`${input.commandId}:stop:${task.id}`),
-          threadId: input.threadId,
-          runId: task.runId,
-          subagentId: task.id,
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("Unable to cancel a paused delegated task", {
-              parentThreadId: input.threadId,
-              taskId: task.id,
-              error,
-            }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
-          ),
-        );
-      }
-      const threadId = task.childThreadId;
-      // Follow-up tasks reuse a child thread; walk its subtree only once.
-      if (stoppedChildThreadIds.has(threadId)) continue;
-      stoppedChildThreadIds.add(threadId);
+      if (task.childThreadId === null) continue;
+      const tasks = localChildren.get(task.childThreadId);
+      if (tasks === undefined) localChildren.set(task.childThreadId, [task]);
+      else tasks.push(task);
+    }
+    for (const [threadId, tasks] of localChildren) {
       yield* Effect.gen(function* () {
-        let shouldStop = activeChildThreadIds.has(threadId);
+        let shouldStop = tasks.some((task) => isOrchestrationV2WorkActive(task.status));
         let hasAppOwnedChildren = true;
         if (!shouldStop) {
           const child = yield* orchestrator.getThreadRecords(
@@ -1845,11 +1831,27 @@ const make = Effect.gen(function* () {
             commandId: CommandId.make(`${input.commandId}:stop:${threadId}`),
             threadId,
             stopDelegatedTasks: false,
+            ...(waveStop ? { cancelQueuedTaskIds: tasks.map((task) => task.id) } : {}),
             ...(input.reason === undefined ? {} : { reason: input.reason }),
           });
         }
+        for (const task of tasks) {
+          if (task.workState !== "paused" || task.runId === null) continue;
+          yield* (input.remoteDispatch ?? dispatch)({
+            type: "subagent.stop",
+            commandId: CommandId.make(`${input.commandId}:stop:${task.id}`),
+            threadId: input.threadId,
+            runId: task.runId,
+            subagentId: task.id,
+          });
+        }
         if (hasAppOwnedChildren) {
-          yield* stopDelegatedTasks({ threadId, commandId: input.commandId, reason: input.reason });
+          yield* stopDelegatedTasks({
+            threadId,
+            commandId: input.commandId,
+            reason: input.reason,
+            ...(waveStop ? { waveSubtree: true } : {}),
+          });
         }
       }).pipe(
         Effect.catch((error) =>
