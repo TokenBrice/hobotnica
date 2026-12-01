@@ -3,6 +3,8 @@ import {
   CommandId,
   MessageId,
   ModelSelection,
+  RuntimeMode,
+  ProviderInteractionMode,
   NodeId,
   NonNegativeInt,
   ProviderSessionId,
@@ -144,6 +146,9 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated-tasks.stop"),
+    modeLimit: Schema.optionalKey(
+      Schema.Struct({ runtimeMode: RuntimeMode, interactionMode: ProviderInteractionMode }),
+    ),
     ownerRunIds: Schema.optional(Schema.Array(RunId)),
     waveId: Schema.optional(Schema.String),
     reason: Schema.optional(Schema.String),

@@ -702,7 +702,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       assert.deepEqual(message?.delegatedCompletion?.taskIds, [firstTaskId, secondTaskId]);
       assert.include(message?.text ?? "", String(firstTaskId));
       assert.include(message?.text ?? "", String(secondTaskId));
-      assert.include(message?.text ?? "", "task_status");
+      assert.notInclude(message?.text ?? "", "Use task_status with taskId for full results.");
       assert.include(message?.text ?? "", "child finished");
     }),
   );

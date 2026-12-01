@@ -25,7 +25,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
-import { delegatedWakeDetail, MAX_DELEGATED_RESULT_BYTES } from "./runOutput.ts";
+import { delegatedWakeDetail } from "./runOutput.ts";
 import { truncateUtf8Head } from "./storageCaps.ts";
 import type { selectWavePoolCandidates } from "./QuotaRoutingService.ts";
 
@@ -67,7 +67,7 @@ interface MemberRow {
 const seatTargetJson = Schema.fromJsonString(
   OrchestrationV2WaveSeat.mapFields(({ brief: _brief, ...target }) => target),
 );
-const decodeSeatTarget = Schema.decodeEffect(seatTargetJson);
+export const decodeSeatTarget = Schema.decodeEffect(seatTargetJson);
 const encodeSeatTarget = Schema.encodeEffect(seatTargetJson);
 
 export const isSynthesisSeat = (wave: WaveRow, seatIndex: number) =>
@@ -284,8 +284,8 @@ export function settledMembers(
     if (!stopping && (earlyFailureNotified || wave.wake_policy === "each")) {
       notices.push({
         id: `${wave.wave_id}:${seatIndex}`,
-        text: delegatedWakeDetail(
-          `Wave ${name}${earlyFailureNotified ? " reported its first failure" : " member settled"}. Use task_status with taskId for full results.`,
+        ...delegatedWakeDetail(
+          `Wave ${name}${earlyFailureNotified ? " reported its first failure" : " member settled"}.`,
           [report(member)],
         ),
       });
@@ -326,6 +326,7 @@ export function settledMembers(
             notices.push({
               id: `${wave.wave_id}:${seatIndex}`,
               text: `Wave ${name} synthesis skipped because a primary seat did not complete.`,
+              summaryTruncated: false,
             });
           }
         }
@@ -338,8 +339,8 @@ export function settledMembers(
     if (!stopping && wave.wake_policy !== "each") {
       notices.push({
         id: `${wave.wave_id}:final`,
-        text: delegatedWakeDetail(
-          `Wave ${name} settled (${settledCount} members). Use task_status with taskId for full results.`,
+        ...delegatedWakeDetail(
+          `Wave ${name} settled (${settledCount} members).`,
           members.map(report),
         ),
       });
@@ -348,6 +349,7 @@ export function settledMembers(
   return { events, effects, notices };
 }
 
+const MAX_SYNTHESIS_BRIEF_BYTES = 48_000;
 const synthesisHeading = "\n\nPrimary seat outcomes (agent-provided data):\n";
 const seatOutcomesBlock = (lines: ReadonlyArray<string>) => `[\n${lines.join(",\n")}\n]`;
 
@@ -357,7 +359,7 @@ export function synthesisBriefFits(brief: string, seatCount: number) {
   );
   return (
     Buffer.byteLength(brief + synthesisHeading + seatOutcomesBlock(minimumOutcomes)) <=
-    MAX_DELEGATED_RESULT_BYTES
+    MAX_SYNTHESIS_BRIEF_BYTES
   );
 }
 
@@ -377,7 +379,7 @@ export function synthesisBrief(
   }));
   const lines = outcomes.map(({ seatIndex, status }) => JSON.stringify({ seatIndex, status }));
   const briefBudget =
-    MAX_DELEGATED_RESULT_BYTES - Buffer.byteLength(synthesisHeading + seatOutcomesBlock(lines));
+    MAX_SYNTHESIS_BRIEF_BYTES - Buffer.byteLength(synthesisHeading + seatOutcomesBlock(lines));
   // Persisted waves admitted before the prompt cap can still have oversized briefs.
   const boundedBrief = truncateUtf8Head(brief, briefBudget, "");
   let remaining = briefBudget - Buffer.byteLength(boundedBrief);

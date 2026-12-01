@@ -36,7 +36,11 @@ import {
   type OrchestratorMcpRequestSecretResult,
   type OrchestratorMcpTarget,
   type OrchestratorMcpTaskResumeInput,
-  type OrchestratorMcpTaskCancelInput,
+  OrchestratorMcpTaskCancelInput,
+  OrchestratorMcpTaskStatusInput,
+  type OrchestratorMcpTaskStatusResult,
+  type OrchestratorMcpWaveStatusResult,
+  isTerminalDelegatedTaskStatus,
   type OrchestratorMcpTaskCancelResult,
   type ProjectId,
   type OrchestratorMcpThreadDetail,
@@ -92,7 +96,8 @@ import * as Stream from "effect/Stream";
 import { providerQuotaBlockedUntil } from "../orchestration-v2/QuotaRoutingService.ts";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import { synthesisBriefFits } from "../orchestration-v2/WaveCoordinator.ts";
+import { isSynthesisSeat, synthesisBriefFits } from "../orchestration-v2/WaveCoordinator.ts";
+import { SubagentActivityHub } from "../orchestration-v2/SubagentActivityHub.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
@@ -102,6 +107,7 @@ import {
   delegatedTaskReportRuns,
 } from "@hobotnica/provider-core/server/subagentProjection";
 import {
+  checkDelegatedStopModes,
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
@@ -201,10 +207,16 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpTaskResumeInput,
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
-  readonly taskStatus: (
-    scope: McpInvocationScope,
-    taskId: NodeId,
-  ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  readonly taskStatus: {
+    (
+      scope: McpInvocationScope,
+      input: { readonly taskId: NodeId; readonly taskIds?: never; readonly waveId?: never },
+    ): Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+    (
+      scope: McpInvocationScope,
+      input: OrchestratorMcpTaskStatusInput,
+    ): Effect.Effect<OrchestratorMcpTaskStatusResult, OrchestratorMcpFailure>;
+  };
   readonly cancelTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpTaskCancelInput,
@@ -274,6 +286,8 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
       return failure("invalid_request", error.message);
   }
 }
+
+const mapThreadManagementFailure = Effect.mapError(threadManagementFailure);
 
 // Without a reason, a Stop reads as the user's (see RunExecutionService.USER_STOP_REASON).
 function agentStopReason(reason: string | undefined): string {
@@ -602,6 +616,8 @@ function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
 }
 
 const isApprovalRequestKind = Schema.is(ProviderRequestKind);
+const isTaskStatusInput = Schema.is(OrchestratorMcpTaskStatusInput);
+const isTaskCancelInput = Schema.is(OrchestratorMcpTaskCancelInput);
 
 function pendingTaskApproval(
   child: Pick<OrchestrationV2ThreadProjection, "runs" | "nodes" | "runtimeRequests">,
@@ -1374,6 +1390,7 @@ function timelineItemsWithinBudget(
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const activity = yield* SubagentActivityHub;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const projects = yield* ProjectService.ProjectService;
@@ -1930,21 +1947,30 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const isTaskOn = (task: OrchestrationV2Subagent, threadId: ThreadId) =>
+    task.threadId === threadId &&
+    task.origin === "app_owned" &&
+    (task.childThreadId !== null || task.remoteChild !== undefined);
+
   const prepareTaskRead = Effect.fn("OrchestratorMcpService.prepareTaskRead")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
     waitTimedOut = false,
   ) {
     yield* requireCapability(scope);
-    const task = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
-      (candidate) =>
-        candidate.id === taskId &&
-        candidate.origin === "app_owned" &&
-        candidate.threadId === scope.thread.threadId,
+    const threadId = scope.thread.threadId;
+    const task = (yield* loadTasks(threadId, [taskId])).find(
+      (candidate) => candidate.id === taskId && isTaskOn(candidate, threadId),
     );
-    if (task === undefined || (task.childThreadId === null && task.remoteChild === undefined)) {
-      return yield* taskNotFound(scope, taskId);
-    }
+    if (task === undefined) return yield* taskNotFound(scope, taskId);
+    return yield* prepareTaskResult(scope, task, waitTimedOut);
+  });
+
+  const prepareTaskResult = Effect.fn("OrchestratorMcpService.prepareTaskResult")(function* (
+    scope: McpThreadInvocationScope,
+    task: OrchestrationV2Subagent,
+    waitTimedOut = false,
+  ) {
     if (task.childThreadId === null) {
       const response = remoteTaskResult(task, waitTimedOut);
       return {
@@ -1970,7 +1996,7 @@ const make = Effect.gen(function* () {
         // Progress reads only active or undelivered tasks under the child.
         { messageRoles: ["user"], omitSettledLeafNodes: true, omitSettledSubagents: true },
       )
-      .pipe(Effect.mapError(threadManagementFailure));
+      .pipe(mapThreadManagementFailure);
     const childRun = delegatedTaskRun(childControls, task);
     const progress = delegatedTaskProgress(childControls);
     const followupRuns =
@@ -1991,7 +2017,7 @@ const make = Effect.gen(function* () {
       taskWorkState === "result_available" &&
       (yield* threadManagement
         .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
-        .pipe(Effect.mapError(threadManagementFailure)));
+        .pipe(mapThreadManagementFailure));
     const terminalCandidate =
       task.workState === "paused"
         ? undefined
@@ -2019,7 +2045,7 @@ const make = Effect.gen(function* () {
         turnItemRunIds: resultRunIds,
         turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
       })
-      .pipe(Effect.mapError(threadManagementFailure));
+      .pipe(mapThreadManagementFailure);
     // The child's end event commits before the parent's pause. Keep waiting for that pause.
     const heldForPause =
       task.workState !== "paused" &&
@@ -2239,6 +2265,260 @@ const make = Effect.gen(function* () {
     const prepared = yield* prepareTaskRead(scope, taskId, waitTimedOut);
     if (acknowledgeTerminal) yield* prepared.acknowledge(acknowledgementOperation);
     return taskResponse(prepared, true);
+  });
+
+  const getWave = (threadId: ThreadId, waveId: string) =>
+    threadManagement.getWave(threadId, waveId).pipe(Effect.mapError(threadManagementFailure));
+
+  const waveNotFound = (waveId: string) =>
+    failure("task_not_found", `No accessible wave with id ${waveId}.`);
+
+  const synthesisWave = Effect.fn("OrchestratorMcpService.synthesisWave")(function* (
+    scope: McpThreadInvocationScope,
+    requestedWaveId?: string,
+  ) {
+    const child = yield* loadThreadRecords(scope.thread.threadId, []);
+    const { lineage } = child.thread;
+    if (lineage?.relationshipToParent !== "subagent" || lineage.parentThreadId === null)
+      return undefined;
+    const parentId = lineage.parentThreadId;
+    const { subagents } = yield* loadThreadRecords(parentId, ["subagents"], {
+      subagentChildThreadIds: [scope.thread.threadId],
+    });
+    for (const task of subagents) {
+      if (
+        !isTaskOn(task, parentId) ||
+        task.childThreadId !== scope.thread.threadId ||
+        task.waveId === undefined ||
+        (requestedWaveId !== undefined && task.waveId !== requestedWaveId)
+      )
+        continue;
+      const recorded = yield* getWave(parentId, task.waveId);
+      if (recorded === undefined) continue;
+      const { wave, members } = recorded;
+      if (
+        members.some(
+          (member) =>
+            isSynthesisSeat(wave, member.seat_index) &&
+            member.task_id === task.id &&
+            member.thread_id === scope.thread.threadId,
+        )
+      ) {
+        return {
+          wave,
+          members: members.filter(
+            (member) =>
+              !isSynthesisSeat(wave, member.seat_index) &&
+              isTerminalDelegatedTaskStatus(member.status),
+          ),
+        };
+      }
+    }
+    return undefined;
+  });
+
+  const withTelemetry = Effect.fn("OrchestratorMcpService.withTelemetry")(function* (
+    result: OrchestratorMcpDelegateTaskResult,
+    parentId: ThreadId,
+  ) {
+    if (
+      result.childThreadId === null ||
+      (result.status !== "starting" && result.status !== "running")
+    )
+      return result;
+    const overlay = yield* activity.getOverlayForThread(parentId);
+    const live = overlay.get(result.childThreadId);
+    if (
+      live?.origin !== "app_owned" ||
+      live.owningThreadId !== parentId ||
+      live.childThreadId !== result.childThreadId ||
+      live.subagentId !== result.taskId
+    )
+      return result;
+    const {
+      phase,
+      activeToolName,
+      currentActivityLabel,
+      toolCallCount,
+      lastTurnActivityAtMs,
+      planProgress,
+      tokenUsage,
+      workingSet,
+      failureClass,
+    } = live;
+    return {
+      ...result,
+      telemetry: {
+        phase,
+        activeToolName,
+        currentActivityLabel,
+        toolCallCount,
+        ...(lastTurnActivityAtMs === undefined ? {} : { lastTurnActivityAtMs }),
+        planProgress,
+        tokenUsage,
+        workingSet: workingSet.slice(0, 8).map(({ path }) => path),
+        failureClass,
+        pendingApproval: result.pendingApproval,
+      },
+    };
+  });
+
+  const settledSiblingResult = (
+    scope: McpThreadInvocationScope,
+    task: OrchestrationV2Subagent,
+  ): OrchestratorMcpDelegateTaskResult | null => {
+    if (task.childThreadId === null || !isTerminalDelegatedTaskStatus(task.status)) return null;
+    // The parent's recorded result is shared with synthesis, never later turns in the sibling thread.
+    return {
+      taskId: task.id,
+      childThreadId: task.childThreadId,
+      link: formatThreadLink(
+        { environmentId: scope.environmentId, threadId: task.childThreadId },
+        task.title ?? undefined,
+      ),
+      childRunId: null,
+      childNodeId: task.id,
+      status: task.status,
+      workState: "result_available",
+      hasPendingChildRuns: false,
+      providerInstanceId: task.providerInstanceId,
+      model: task.model,
+      executedModel: task.executedModel ?? null,
+      summary: task.result,
+      structuredResult: task.structuredResult ?? { status: "not_requested", sourceRunId: null },
+      resultContextTransferId: null,
+      latestTerminalRunId: null,
+      latestTerminalStatus: task.status,
+      latestTerminalSummary: null,
+      latestTerminalResultContextTransferId: null,
+      hasPendingQuestion: false,
+      pendingApproval: null,
+      waitTimedOut: false,
+    };
+  };
+
+  const inspectTask = Effect.fn("OrchestratorMcpService.inspectTask")(function* (
+    scope: McpThreadInvocationScope,
+    taskId: NodeId,
+    own: ReadonlyArray<OrchestrationV2Subagent>,
+    acknowledge: boolean,
+    siblings?: Effect.Success<ReturnType<typeof synthesisWave>>,
+  ) {
+    const owner = scope.thread.threadId;
+    const ownTask = own.find((task) => task.id === taskId && isTaskOn(task, owner));
+    if (ownTask !== undefined) {
+      const prepared = yield* prepareTaskResult(scope, ownTask);
+      if (acknowledge) yield* prepared.acknowledge();
+      return yield* withTelemetry(taskResponse(prepared, true), owner);
+    }
+    const member = siblings?.members.find((member) => member.task_id === taskId);
+    if (siblings !== undefined && member !== undefined) {
+      const parentId = siblings.wave.thread_id;
+      const sibling = (yield* loadTasks(parentId, [taskId])).find(
+        (task) =>
+          task.id === taskId &&
+          isTaskOn(task, parentId) &&
+          task.waveId === siblings.wave.wave_id &&
+          task.childThreadId === member.thread_id,
+      );
+      const result = sibling === undefined ? null : settledSiblingResult(scope, sibling);
+      if (result !== null) return result;
+    }
+    return yield* taskNotFound(scope, taskId);
+  });
+
+  const inspectWave = Effect.fn("OrchestratorMcpService.inspectWave")(function* (
+    scope: McpThreadInvocationScope,
+    waveId: string,
+  ) {
+    const owned = yield* getWave(scope.thread.threadId, waveId);
+    const recorded = owned ?? (yield* synthesisWave(scope, waveId));
+    if (recorded === undefined) return yield* waveNotFound(waveId);
+    const { wave, members } = recorded;
+    const tasks = yield* loadTasks(
+      wave.thread_id,
+      members.flatMap((member) => member.task_id ?? []),
+    );
+    return {
+      waveId,
+      status: wave.status,
+      members: yield* Effect.forEach(members, (member) =>
+        Effect.gen(function* () {
+          const task = tasks.find(
+            (task) =>
+              task.id === member.task_id &&
+              isTaskOn(task, wave.thread_id) &&
+              task.waveId === waveId &&
+              task.childThreadId === member.thread_id,
+          );
+          return {
+            seatIndex: member.seat_index,
+            label: member.label,
+            synthesis: isSynthesisSeat(wave, member.seat_index),
+            status: member.status,
+            task:
+              task === undefined
+                ? null
+                : owned === undefined
+                  ? settledSiblingResult(scope, task)
+                  : yield* withTelemetry(
+                      (yield* prepareTaskResult(scope, task)).result,
+                      wave.thread_id,
+                    ),
+          };
+        }),
+      ),
+    } satisfies OrchestratorMcpWaveStatusResult;
+  });
+
+  const inspectTasks = Effect.fn("OrchestratorMcpService.inspectTasks")(function* (
+    scope: McpThreadInvocationScope,
+    taskIds: ReadonlyArray<NodeId>,
+    acknowledge: boolean,
+  ) {
+    const owner = scope.thread.threadId;
+    const tasks = yield* loadTasks(owner, taskIds);
+    const missing = taskIds.some(
+      (id) => !tasks.some((task) => task.id === id && isTaskOn(task, owner)),
+    );
+    const siblings = missing ? yield* synthesisWave(scope) : undefined;
+    return yield* Effect.forEach(taskIds, (id) =>
+      inspectTask(scope, id, tasks, acknowledge, siblings),
+    );
+  });
+
+  function taskStatus(
+    scope: McpInvocationScope,
+    input: { readonly taskId: NodeId; readonly taskIds?: never; readonly waveId?: never },
+  ): Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  function taskStatus(
+    scope: McpInvocationScope,
+    input: OrchestratorMcpTaskStatusInput,
+  ): Effect.Effect<OrchestratorMcpTaskStatusResult, OrchestratorMcpFailure>;
+  function taskStatus(
+    callerScope: McpInvocationScope,
+    input: OrchestratorMcpTaskStatusInput,
+  ): Effect.Effect<OrchestratorMcpTaskStatusResult, OrchestratorMcpFailure> {
+    return inspectTaskSelection(callerScope, input);
+  }
+
+  const inspectTaskSelection = Effect.fn("OrchestratorMcpService.taskStatus")(function* (
+    callerScope: McpInvocationScope,
+    input: OrchestratorMcpTaskStatusInput,
+  ) {
+    const scope = yield* requireThreadScope(callerScope, "task_status");
+    yield* requireCapability(scope);
+    if (!isTaskStatusInput(input)) {
+      return yield* failure(
+        "invalid_request",
+        "Pass exactly one of taskId, taskIds (1 to 20), or waveId.",
+      );
+    }
+    if (input.waveId !== undefined) return yield* inspectWave(scope, input.waveId);
+    if (input.taskIds !== undefined) {
+      return { tasks: yield* inspectTasks(scope, input.taskIds, false) };
+    }
+    return (yield* inspectTasks(scope, [input.taskId!], true))[0]!;
   });
 
   /**
@@ -2893,7 +3173,7 @@ const make = Effect.gen(function* () {
       if (input.synthesis !== undefined && !synthesisBriefFits(input.synthesis.task, seatCount)) {
         return yield* failure(
           "invalid_request",
-          "The synthesis brief and primary seat outcomes must fit within 16,000 UTF-8 bytes.",
+          "The synthesis brief and primary seat outcomes must fit within 48,000 UTF-8 bytes.",
         );
       }
       const maxParallel = input.maxParallel ?? roster?.maxParallel ?? seatCount;
@@ -3058,16 +3338,17 @@ const make = Effect.gen(function* () {
       );
       const synthesisSeat = input.synthesis === undefined ? undefined : resolvedSeats.pop();
       const seats = resolvedSeats;
+      const readOnlyWave = tasks.every(({ role }) => role === "research" || role === "review");
       const sharedSeats = seats.flatMap((seat, index) =>
         seat.workspaceStrategy === undefined
           ? [`Seat ${index + 1}${seat.label === undefined ? "" : ` (${seat.label})`}`]
           : [],
       );
       const warnings =
-        sharedSeats.length === 0 && synthesisSeat === undefined
+        readOnlyWave || (sharedSeats.length === 0 && synthesisSeat === undefined)
           ? []
           : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
-      if (maxParallel > 1 && sharedSeats.length > 1) {
+      if (!readOnlyWave && maxParallel > 1 && sharedSeats.length > 1) {
         warnings.push(
           `Wave seats ${sharedSeats.join(", ")} can share this checkout concurrently. Use isolation: "worktree" to avoid concurrent edits.`,
         );
@@ -3247,45 +3528,74 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(threadManagementFailure));
       return yield* readTask(scope, input.taskId);
     }),
-    taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
-      const scope = yield* requireThreadScope(callerScope, "task_status");
-      return yield* readTask(scope, taskId, false, true);
-    }),
+    taskStatus,
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");
-      const current = yield* readTask(scope, input.taskId);
-      const childThreadId = current.childThreadId;
-      if (childThreadId === null) {
-        return yield* taskNotFound(scope, input.taskId);
+      yield* requireCapability(scope);
+      if (!isTaskCancelInput(input)) {
+        return yield* failure("invalid_request", "Pass exactly one of taskId or waveId.");
       }
+      const parentId = scope.thread.threadId;
       const key = yield* requestKey(input.clientRequestId);
-      const parentProjection = yield* loadThreadRecords(scope.thread.threadId, []);
-      // Cancelling stops the child and every task under it, each a write to a
-      // thread its user may have raised above the parent's modes since it was
-      // delegated. All of them are checked before anything is stopped.
-      const assertStoppable = Effect.fn("OrchestratorMcpService.assertStoppable")(function* (
-        threadId: ThreadId,
-      ): Effect.fn.Return<void, OrchestratorMcpFailure> {
-        const shell = yield* threadManagement
-          .getThreadShell(threadId)
-          .pipe(Effect.mapError(threadManagementFailure));
-        if (shell !== null && shell.deletedAt === null) {
-          yield* resolveRuntimeMode(parentProjection.thread.runtimeMode, shell.runtimeMode);
-          yield* resolveInteractionMode(
-            parentProjection.thread.interactionMode,
-            shell.interactionMode,
+      const parentProjection = yield* loadThreadRecords(parentId, []);
+      const modes = {
+        runtimeMode: parentProjection.thread.runtimeMode,
+        interactionMode: parentProjection.thread.interactionMode,
+      };
+      if (input.waveId !== undefined) {
+        const waveId = input.waveId;
+        const recorded = yield* getWave(parentId, waveId);
+        if (recorded === undefined) return yield* waveNotFound(waveId);
+        if (recorded.wave.status === "settled") return { waveId, status: "settled" as const };
+        const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
+        yield* threadManagement
+          .dispatch({
+            type: "wave.stop",
+            commandId: stableCommandId({
+              scope,
+              requestKey: key,
+              operation: `cancel-wave:${waveId}`,
+            }),
+            threadId: parentId,
+            waveId,
+            reason: agentStopReason(input.reason),
+          })
+          .pipe(
+            Effect.provideService(DispatchModeLimit, { ...modes, refused }),
+            Effect.catch((error) =>
+              Effect.gen(function* () {
+                const refusal = yield* Ref.get(refused);
+                if (refusal === undefined) return yield* threadManagementFailure(error);
+                return yield* failure(
+                  refusal.mode === "runtime"
+                    ? "runtime_mode_escalation_denied"
+                    : "interaction_mode_escalation_denied",
+                  `Wave ${waveId} affects work in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
+                );
+              }),
+            ),
           );
-        }
-        const childThreadIds = yield* threadManagement
-          .listAppOwnedChildThreadIds(threadId)
-          .pipe(Effect.mapError(threadManagementFailure));
-        for (const childThreadId of childThreadIds) {
-          yield* assertStoppable(childThreadId);
-        }
-      });
-      yield* assertStoppable(childThreadId);
-      const parentTask = (yield* loadTasks(scope.thread.threadId, [input.taskId])).find(
-        (task) => task.id === input.taskId && task.origin === "app_owned",
+        return { waveId, status: "cancel_requested" as const };
+      }
+      const taskId = input.taskId!;
+      const current = yield* readTask(scope, taskId);
+      const childThreadId = current.childThreadId;
+      if (childThreadId === null) return yield* taskNotFound(scope, taskId);
+      yield* checkDelegatedStopModes(
+        [childThreadId],
+        (id) => threadManagement.getThreadShell(id).pipe(Effect.mapError(threadManagementFailure)),
+        (id) =>
+          threadManagement
+            .listAppOwnedChildThreadIds(id)
+            .pipe(Effect.mapError(threadManagementFailure)),
+        (_id, target) =>
+          Effect.gen(function* () {
+            yield* resolveRuntimeMode(modes.runtimeMode, target.runtimeMode);
+            yield* resolveInteractionMode(modes.interactionMode, target.interactionMode);
+          }),
+      );
+      const parentTask = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
+        (task) => task.id === taskId && task.origin === "app_owned",
       );
       const disposeCompletionDelivery =
         parentTask?.completionDelivery?.state === "disposed"
@@ -3299,14 +3609,14 @@ const make = Effect.gen(function* () {
                   operation: "cancel-task-completion-delivery",
                 }),
                 parentThreadId: scope.thread.threadId,
-                taskId: input.taskId,
+                taskId,
               })
               .pipe(
                 Effect.asVoid,
                 Effect.mapError((error) =>
                   failure(
                     "orchestration_error",
-                    `Unable to dispose delegated task ${input.taskId} completion delivery: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                    `Unable to dispose delegated task ${taskId} completion delivery: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                   ),
                 ),
               );
@@ -3323,7 +3633,7 @@ const make = Effect.gen(function* () {
         yield* threadManagement
           .cancelDelegatedTask({
             parentThreadId: scope.thread.threadId,
-            taskId: input.taskId,
+            taskId,
             command,
             stopDescendants: (remoteDispatch) =>
               threadManagement.stopDelegatedTasks({
@@ -3337,7 +3647,7 @@ const make = Effect.gen(function* () {
             Effect.mapError((error) =>
               failure(
                 "task_not_cancellable",
-                `Unable to stop delegated task ${input.taskId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                `Unable to stop delegated task ${taskId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
               ),
             ),
           );
@@ -3347,7 +3657,7 @@ const make = Effect.gen(function* () {
         for (const run of stopped.runs) {
           if (
             run.status !== "queued" ||
-            (run.delegatedTaskId !== input.taskId && run.id !== current.childRunId)
+            (run.delegatedTaskId !== taskId && run.id !== current.childRunId)
           )
             continue;
           // Stop preserves the queue for Resume. Cancelling a task must also
@@ -3409,9 +3719,9 @@ const make = Effect.gen(function* () {
         const { subagents } = yield* threadManagement.getThreadRecords(
           scope.thread.threadId,
           ["subagents"],
-          { subagentIds: [input.taskId] },
+          { subagentIds: [taskId] },
         );
-        return subagents.some((task) => task.id === input.taskId && task.status === "cancelled");
+        return subagents.some((task) => task.id === taskId && task.status === "cancelled");
       }).pipe(Effect.mapError(threadManagementFailure));
       if (isTerminalTaskStatus(current.status)) {
         // The child can still run work for another turn, so it is stopped either way.
@@ -3419,7 +3729,7 @@ const make = Effect.gen(function* () {
         const cancelled = yield* cancelOrphan;
         yield* disposeCompletionDelivery;
         return {
-          taskId: input.taskId,
+          taskId,
           status: cancelled ? "cancelled" : current.status,
         } satisfies OrchestratorMcpTaskCancelResult;
       }
@@ -3430,26 +3740,26 @@ const make = Effect.gen(function* () {
         !child.runs.some(
           (run) =>
             run.status === "queued" &&
-            (run.delegatedTaskId === input.taskId || run.id === current.childRunId),
+            (run.delegatedTaskId === taskId || run.id === current.childRunId),
         )
       ) {
-        if (yield* cancelOrphan) return { taskId: input.taskId, status: "cancelled" };
+        if (yield* cancelOrphan) return { taskId, status: "cancelled" };
         return yield* failure(
           "task_not_cancellable",
-          `Delegated task ${input.taskId} has no interruptible child run.`,
+          `Delegated task ${taskId} has no interruptible child run.`,
         );
       }
       yield* stopWithinLimit;
       yield* disposeCompletionDelivery.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("orchestrator-mcp.cancel-task.delivery-dispose-failed", {
-            taskId: input.taskId,
+            taskId,
             cause,
           }),
         ),
       );
       return {
-        taskId: input.taskId,
+        taskId,
         status: "cancel_requested",
       };
     }),
@@ -3907,6 +4217,7 @@ export const layer: Layer.Layer<
   OrchestratorMcpService,
   never,
   | SecureRandom.SecureRandom
+  | SubagentActivityHub
   | ThreadManagementService.ThreadManagementService
   | ThreadLaunchService.ThreadLaunchService
   | GitVcsDriver.GitVcsDriver

@@ -1726,14 +1726,22 @@ export interface WireOrchestrationV2DelegatedCompletionDelivery {
   readonly generation: number;
   readonly messageId: string;
   readonly taskIds: ReadonlyArray<string>;
-  readonly waveNotice?: { readonly id: string; readonly text: string };
+  readonly waveNotice?: {
+    readonly id: string;
+    readonly text: string;
+    readonly summaryTruncated?: boolean;
+  };
 }
 
 export interface WireOrchestrationV2DelegatedCompletionCohort {
   readonly disposition: "open" | "stopped" | "disposed";
   readonly reopenedAfterStop?: true;
   readonly nextGeneration: number;
-  readonly pendingWaveNotices?: ReadonlyArray<{ readonly id: string; readonly text: string }>;
+  readonly pendingWaveNotices?: ReadonlyArray<{
+    readonly id: string;
+    readonly text: string;
+    readonly summaryTruncated?: boolean;
+  }>;
   readonly delivery: WireOrchestrationV2DelegatedCompletionDelivery | null;
 }
 
@@ -3746,6 +3754,7 @@ export type WirePublicOrchestrationV2Command =
       readonly commandId: string;
       readonly threadId: string;
       readonly waveId: string;
+      readonly reason?: string;
     }
   | WireQueuedRunStartCommand
   | WireQueuedRunReorderCommand

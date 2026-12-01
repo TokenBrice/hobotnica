@@ -4,6 +4,8 @@ import * as Schema from "effect/Schema";
 import {
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpTaskStatusInput,
+  OrchestratorMcpTaskCancelInput,
   OrchestratorMcpThreadWaitResult,
 } from "./orchestratorMcp.ts";
 
@@ -67,6 +69,24 @@ describe("orchestrator MCP contracts", () => {
         pendingApproval: { ...pendingApproval, kind: "user_input" },
       }),
     ).toThrow();
+  });
+
+  it("requires exactly one selector and bounds the status batch", () => {
+    const status = Schema.decodeUnknownSync(OrchestratorMcpTaskStatusInput);
+    const cancel = Schema.decodeUnknownSync(OrchestratorMcpTaskCancelInput);
+    for (const input of [{ taskId: "task" }, { waveId: "wave" }]) {
+      expect(status(input)).toEqual(input);
+      expect(cancel(input)).toEqual(input);
+    }
+    expect(status({ taskIds: ["task"] })).toEqual({ taskIds: ["task"] });
+    expect(() => status({ taskIds: [] })).toThrow();
+    expect(() => status({ taskIds: Array.from({ length: 21 }, () => "task") })).toThrow();
+    expect(() => status({ taskId: "task", taskIds: ["task"] })).toThrow();
+    expect(() => status({ waveId: "wave", taskIds: ["task"] })).toThrow();
+    for (const input of [{}, { taskId: "task", waveId: "wave" }]) {
+      expect(() => status(input)).toThrow();
+      expect(() => cancel(input)).toThrow();
+    }
   });
 
   it("decodes a running-task next written by another version", () => {

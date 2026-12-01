@@ -13,6 +13,7 @@ import {
   OrchestratorMcpTaskCancelResult,
   OrchestratorMcpTaskResumeInput,
   OrchestratorMcpTaskStatusInput,
+  OrchestratorMcpTaskStatusResult,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListInput,
@@ -103,9 +104,9 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
-    "Read your delegated task. Do not call it on a running task before its completion wakes you. `workState`: working, waiting_for_children, result_available. Live child work keeps it open. Reading final `summary` marks delivery.",
+    "Inspect by taskId, taskIds (1–20), or waveId. Single own-task reads acknowledge final delivery. Other reads preserve wakes. Do not poll.",
   parameters: OrchestratorMcpTaskStatusInput,
-  success: OrchestratorMcpDelegateTaskResult,
+  success: OrchestratorMcpTaskStatusResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
@@ -129,7 +130,7 @@ const TaskResumeTool = Tool.make("task_resume", {
 
 const TaskCancelTool = Tool.make("task_cancel", {
   description:
-    "Cancel by `taskId`, including child thread's current/queued/later runs, delegates, and PR watches. Finished results stay.",
+    "Cancel by taskId or waveId, including active and queued delegates. Finished results stay.",
   parameters: OrchestratorMcpTaskCancelInput,
   success: OrchestratorMcpTaskCancelResult,
   failure: OrchestratorMcpFailure,

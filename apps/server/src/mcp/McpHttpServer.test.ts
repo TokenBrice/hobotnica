@@ -2204,7 +2204,9 @@ it.effect(
         };
         const serverLayer = McpHttpServer.layerMcpTransport(
           Layer.mergeAll(
-            McpHttpServer.layerOrchestratorToolkit,
+            McpHttpServer.layerOrchestratorToolkit.pipe(
+              Layer.provide(McpToolAccessTestkit.layerTestSubagentActivity),
+            ),
             McpHttpServer.layerProjectRegistration,
           ),
         ).pipe(

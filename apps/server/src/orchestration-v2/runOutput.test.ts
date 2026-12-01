@@ -6,6 +6,7 @@ import * as Result from "effect/Result";
 
 import {
   checkOutput,
+  delegatedOutputTooLarge,
   delegatedStructuredResult,
   delegatedWakeDetail,
   outputRequestProblem,
@@ -60,8 +61,10 @@ it("keeps all twenty task handles when multibyte seat labels exceed the wake bud
     label: "界".repeat(512),
     status: "completed",
   }));
-  const formatted = delegatedWakeDetail("Wave settled", seats);
+  const { text: formatted, summaryTruncated } = delegatedWakeDetail("Wave settled", seats);
   assert.isAtMost(Buffer.byteLength(formatted, "utf8"), 16_000);
+  assert.isTrue(summaryTruncated);
+  assert.include(formatted, "Use task_status with taskId for full results.");
   for (const { taskId } of seats) assert.include(formatted, `"taskId":"${taskId}"`);
 });
 
@@ -71,14 +74,42 @@ it("reports overflow when the task handles alone exceed the wake budget", () => 
     childThreadId: null,
     status: "completed",
   }));
-  const formatted = delegatedWakeDetail("Wave settled", seats);
+  const { text: formatted, summaryTruncated } = delegatedWakeDetail("Wave settled", seats);
   const lines = formatted.split("\n");
   assert.isAtMost(Buffer.byteLength(formatted, "utf8"), 16_000);
+  assert.isTrue(summaryTruncated);
+  assert.include(formatted, "Use task_status with taskId for full results.");
   assert.equal(lines.at(-1), `...and ${seats.length - (lines.length - 2)} more seats`);
   assert.deepEqual(
     lines.slice(1, -1).map((line) => JSON.parse(line).taskId),
     seats.slice(0, lines.length - 2).map(({ taskId }) => taskId),
   );
+});
+
+it("only suggests a full status read when a wake omits result detail", () => {
+  const hint = "Use task_status with taskId for full results.";
+  const seat = { taskId: "task", childThreadId: null, status: "completed" };
+  const full = delegatedWakeDetail("Wave settled", [{ ...seat, summary: "Done" }]);
+  assert.isFalse(full.summaryTruncated);
+  assert.notInclude(full.text, hint);
+  const excerpt = delegatedWakeDetail("Wave settled", [{ ...seat, summary: "𠮷".repeat(751) }]);
+  assert.isTrue(excerpt.summaryTruncated);
+  assert.include(excerpt.text, hint);
+  const omitted = delegatedWakeDetail("Wave settled", [
+    {
+      ...seat,
+      structuredResult: {
+        status: "accepted",
+        sourceRunId: RunId.make("run:output"),
+        value: "a".repeat(15_998),
+      },
+    },
+  ]);
+  assert.isTrue(omitted.summaryTruncated);
+  assert.include(omitted.text, hint);
+  assert.include(omitted.text, '"valueOmitted":true');
+  assert.isFalse(delegatedOutputTooLarge("a".repeat(15_998)));
+  assert.isTrue(delegatedOutputTooLarge("a".repeat(15_999)));
 });
 
 it("ignores the output request of a rolled-back delegate run", () => {

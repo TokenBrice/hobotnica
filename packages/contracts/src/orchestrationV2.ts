@@ -804,7 +804,11 @@ export const OrchestrationV2DelegatedCompletionTaskDelivery = Schema.Struct({
 export type OrchestrationV2DelegatedCompletionTaskDelivery =
   typeof OrchestrationV2DelegatedCompletionTaskDelivery.Type;
 
-const WaveNotice = Schema.Struct({ id: Schema.String, text: Schema.String });
+const WaveNotice = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  summaryTruncated: Schema.optionalKey(Schema.Boolean),
+});
 
 export const OrchestrationV2DelegatedCompletionDelivery = Schema.Struct({
   generation: PositiveInt,
@@ -3811,6 +3815,7 @@ const WaveStopCommand = Schema.Struct({
   commandId: CommandId,
   threadId: ThreadId,
   waveId: TrimmedNonEmptyString,
+  reason: Schema.optional(Schema.String),
 });
 
 const SubagentStopCommand = Schema.Struct({

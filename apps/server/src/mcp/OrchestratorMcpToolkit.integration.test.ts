@@ -1,3 +1,4 @@
+import { layerTestSubagentActivity } from "./McpToolAccess.testkit.ts";
 import * as NodeURL from "node:url";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -9,7 +10,6 @@ import {
   MessageId,
   type ModelSelection,
   OrchestratorMcpDelegateTaskResult,
-  OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadReadResult,
   ProjectId,
@@ -52,6 +52,7 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
+  Layer.provide(layerTestSubagentActivity),
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
 );
@@ -79,9 +80,6 @@ const decodeThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadRes
 const longFollowupResult = "Long delegated follow-up line. ".repeat(1_500);
 
 const decodeDelegateTaskResult = Schema.decodeUnknownEffect(OrchestratorMcpDelegateTaskResult);
-const decodeThreadInterruptResult = Schema.decodeUnknownEffect(
-  OrchestratorMcpThreadInterruptResult,
-);
 const decodeThreadSendResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendResult);
 
 const codexSelection = {
@@ -496,12 +494,18 @@ describe("orchestrator MCP toolkit", () => {
           reason: "Allow the queued replay follow-up to run.",
           clientRequestId: "interrupt-delegated-child-replay-1",
         });
-        const interrupt = yield* decodeThreadInterruptResult(interruptCall.structuredContent).pipe(
-          Effect.orDie,
+        expect(interruptCall.isError).toBe(true);
+        expect(interruptCall.content).toContainEqual(
+          expect.objectContaining({
+            text: expect.stringContaining("Cancel a delegated child with task_cancel"),
+          }),
         );
-        expect(interrupt).toMatchObject({
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("command:interrupt-delegated-child-replay"),
+          threadId: localChild(delegated.childThreadId),
           runId: runningFollowup.runId,
-          status: "interrupt_requested",
+          reason: "Allow the queued replay follow-up to run.",
         });
         yield* orchestrator
           .streamStoredEventsFrom({
@@ -538,7 +542,7 @@ describe("orchestrator MCP toolkit", () => {
             (item) => item.runId === runningFollowup.runId && item.type === "run_interrupt_result",
           ),
         ).toMatchObject({
-          message: "Stopped by an agent: Allow the queued replay follow-up to run.",
+          message: "Allow the queued replay follow-up to run.",
         });
         yield* orchestrator
           .streamStoredEventsFrom({
@@ -581,6 +585,18 @@ describe("orchestrator MCP toolkit", () => {
           finishedParent.subagents.find((task) => task.id === followupTasks[1]!.id)
             ?.completionDelivery?.state,
         ).toBe("claimed");
+        const followupId = followupTasks[1]!.id;
+        for (const taskIds of [[followupId], [delegated.taskId, followupId]]) {
+          const batch = yield* invoke("task_status", { taskIds });
+          expect(batch.isError).not.toBe(true);
+          expect(batch.structuredContent).toMatchObject({
+            tasks: taskIds.map((taskId) => ({ taskId, status: "completed" })),
+          });
+        }
+        const afterBatch = yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"], {
+          subagentIds: [followupId],
+        });
+        expect(afterBatch.subagents[0]?.completionDelivery?.state).toBe("claimed");
         const finalStatusCall = yield* invoke("task_status", {
           taskId: delegated.taskId,
         });

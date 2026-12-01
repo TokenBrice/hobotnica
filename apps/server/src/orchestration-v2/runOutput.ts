@@ -69,6 +69,7 @@ export const outputInstructions = (schema: OutputSchema): string =>
     "A program reads the result of this turn, not a person.",
     "When the work is done, call the `hobotnica_submit_output` tool once with `json` set to JSON text matching this JSON Schema:",
     JSON.stringify(schema),
+    "Delegated JSON results are capped at 16,000 UTF-8 bytes.",
     "If you could not finish, still submit, with the fields that say so. A rejected submission names what did not fit: correct it and submit again.",
   ].join("\n");
 
@@ -181,7 +182,14 @@ interface DelegatedWakeResult {
 export function delegatedWakeDetail(
   heading: string,
   results: ReadonlyArray<DelegatedWakeResult>,
-): string {
+): { text: string; summaryTruncated: boolean } {
+  const detail = formatDelegatedWake(heading, results);
+  return detail.summaryTruncated
+    ? formatDelegatedWake(`${heading} Use task_status with taskId for full results.`, results)
+    : detail;
+}
+
+function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWakeResult>) {
   const entries = results.map(({ label, summary, structuredResult, remoteChild, ...result }) => {
     const ref =
       remoteChild ??
@@ -219,10 +227,14 @@ export function delegatedWakeDetail(
     count += 1;
     remaining -= entry.bytes;
   }
+  let summaryTruncated = count < results.length || boundedHeading !== heading;
   const included = entries.slice(0, count).map(({ base, display, line, ...entry }) => {
     const json = JSON.stringify(display);
     const extra = Buffer.byteLength(json) - Buffer.byteLength(line);
-    if (extra > remaining) return { base, line, ...entry };
+    if (extra > remaining) {
+      summaryTruncated = true;
+      return { base, line, ...entry };
+    }
     remaining -= extra;
     return { base: display, line: json, ...entry };
   });
@@ -240,6 +252,8 @@ export function delegatedWakeDetail(
         detail = candidate;
         line = json;
         remaining -= extra;
+      } else {
+        summaryTruncated = true;
       }
     }
     if (summary != null && summary !== "") {
@@ -250,11 +264,16 @@ export function delegatedWakeDetail(
         line = json;
         remaining -= extra;
       }
+      if (line !== json || excerpt !== summary) {
+        summaryTruncated = true;
+      }
     }
     return line;
   });
-  return (
-    [boundedHeading, ...detailLines].join("\n") +
-    (count < results.length ? overflowNotice(results.length - count) : "")
-  );
+  return {
+    text:
+      [boundedHeading, ...detailLines].join("\n") +
+      (count < results.length ? overflowNotice(results.length - count) : ""),
+    summaryTruncated,
+  };
 }

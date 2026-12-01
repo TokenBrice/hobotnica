@@ -6,6 +6,7 @@ import {
   type ThreadId,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
 import type * as Ref from "effect/Ref";
 
 export interface DispatchModes {
@@ -45,6 +46,29 @@ export const exceededDispatchModeLimit = (
     : interactionModeRank[modes.interactionMode] > interactionModeRank[limit.interactionMode]
       ? "interaction"
       : undefined;
+
+export const checkDelegatedStopModes = Effect.fn("checkDelegatedStopModes")(function* <
+  E,
+  CheckError,
+>(
+  roots: ReadonlyArray<ThreadId>,
+  getThread: (
+    id: ThreadId,
+  ) => Effect.Effect<(DispatchModes & { readonly deletedAt: unknown }) | null, E>,
+  listChildren: (id: ThreadId) => Effect.Effect<ReadonlyArray<ThreadId>, E>,
+  check: (id: ThreadId, modes: DispatchModes) => Effect.Effect<void, CheckError>,
+) {
+  const pending = [...roots];
+  const seen = new Set<ThreadId>();
+  while (pending.length > 0) {
+    const id = pending.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const thread = yield* getThread(id);
+    if (thread !== null && thread.deletedAt === null) yield* check(id, thread);
+    pending.push(...(yield* listChildren(id)));
+  }
+});
 
 /** The administrator's `limits.maxRuntimeMode`, which applies to every caller, the user included. */
 export interface RuntimeModeCeiling {

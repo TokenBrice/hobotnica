@@ -26,6 +26,7 @@ import { CheckpointOperations } from "./CheckpointOperations.ts";
 import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
+import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import { isActiveRun } from "./CommandPolicy.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
@@ -852,6 +853,7 @@ export const layerExecutor: Layer.Layer<
                 ownerRunIds: effect.request.ownerRunIds,
               })
               .pipe(
+                Effect.provideService(DispatchModeLimit, effect.request.modeLimit),
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({

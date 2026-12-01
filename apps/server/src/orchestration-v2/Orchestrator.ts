@@ -191,6 +191,8 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
   DispatchModeLimit,
+  checkDelegatedStopModes,
+  type DispatchModes,
   exceededDispatchModeLimit,
   unrecordedContinuationModes,
   narrowToCeiling,
@@ -451,6 +453,12 @@ type ObservedQuotaFailure = Pick<
   "expectedRunId" | "observedSourceSelection" | "recoveryGeneration" | "selectionRevision"
 >;
 
+type WaveCoordinatorService = Effect.Success<typeof WaveCoordinator.make>;
+type WaveLookup = {
+  readonly wave: NonNullable<Effect.Success<ReturnType<WaveCoordinatorService["find"]>>>;
+  readonly members: Effect.Success<ReturnType<WaveCoordinatorService["members"]>>;
+};
+
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly resumeQueuedRun: (threadId: ThreadId) => Effect.Effect<boolean>;
@@ -536,6 +544,10 @@ export interface OrchestratorV2Shape {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, OrchestratorV2Error>;
+  readonly getWave: (
+    threadId: ThreadId,
+    waveId: string,
+  ) => Effect.Effect<WaveLookup | undefined, OrchestratorProjectionError>;
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, OrchestratorV2Error>;
@@ -836,6 +848,7 @@ function delegatedTasksStopEffect(command: {
   readonly threadId: ThreadId;
   readonly reason?: string | undefined;
   readonly waveId?: string;
+  readonly modeLimit?: DispatchModes;
 }): PendingOrchestrationEffectV2 {
   return {
     id: `effect:${command.commandId}:delegated-tasks.stop`,
@@ -844,6 +857,7 @@ function delegatedTasksStopEffect(command: {
     request: {
       type: "delegated-tasks.stop",
       ...(command.waveId === undefined ? {} : { waveId: command.waveId }),
+      ...(command.modeLimit === undefined ? {} : { modeLimit: command.modeLimit }),
       ...(command.reason === undefined ? {} : { reason: command.reason }),
     },
   };
@@ -1039,7 +1053,7 @@ function delegatedCompletionWakeDetail(
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
 ): string {
   return delegatedWakeDetail(
-    "Delegated tasks settled. Use task_status with taskId for full results.",
+    "Delegated tasks settled.",
     taskIds.map((taskId) => {
       const task = tasks.find((candidate) => candidate.id === taskId);
       return {
@@ -1054,7 +1068,7 @@ function delegatedCompletionWakeDetail(
           : { structuredResult: task.structuredResult }),
       };
     }),
-  );
+  ).text;
 }
 
 // Startup recovery settles whatever is still missed after this window.
@@ -11046,7 +11060,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "The synthesis brief and primary seat outcomes must fit within 16,000 UTF-8 bytes.",
+        cause: "The synthesis brief and primary seat outcomes must fit within 48,000 UTF-8 bytes.",
       });
     }
     const quotaRouting = yield* Effect.cached(
@@ -11297,6 +11311,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* Ref.update(effects, (existing) => [...existing, ...plan.effects]);
   });
 
+  const assertQueuedWaveSeatModes = Effect.fn("Orchestrator.assertQueuedWaveSeatModes")(function* (
+    command: OrchestrationV2ServerCommand,
+    threadId: ThreadId,
+    members: WaveLookup["members"],
+  ) {
+    for (const member of members) {
+      if (
+        member.status !== "queued" &&
+        member.status !== "scheduled" &&
+        member.status !== "waiting"
+      )
+        continue;
+      const target = yield* WaveCoordinator.decodeSeatTarget(member.resolved_target_json).pipe(
+        mapDispatchError(command),
+      );
+      yield* refuseAboveDispatchModeLimit(command, threadId, target);
+    }
+  });
+
   const cancelQueuedWaveSeats = Effect.fn("Orchestrator.cancelQueuedWaveSeats")(function* (
     command: Extract<
       OrchestrationV2ServerCommand,
@@ -11312,9 +11345,54 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const emitEvent = emit(events, command);
     for (const wave of waves) {
       if (command.type === "run.interrupt" && wave.parent_run_id !== command.runId) continue;
+      if (command.type === "wave.stop" && wave.wave_id !== command.waveId) continue;
+      const members = yield* mapDispatchError(command)(coordinator.members(wave.wave_id));
+      const limit = narrowToCeiling(yield* DispatchModeLimit, runtimeModeCeiling);
+      if (limit !== undefined) yield* assertQueuedWaveSeatModes(command, command.threadId, members);
       if (command.type === "wave.stop") {
-        if (wave.wave_id !== command.waveId) continue;
-        yield* Ref.update(effects, (pending) => [...pending, delegatedTasksStopEffect(command)]);
+        if (limit !== undefined) {
+          const { subagents } = yield* loadProjectionForCommand(command, ["subagents"], {
+            omitSettledSubagents: true,
+          });
+          const children = subagents.flatMap((task) =>
+            task.origin === "app_owned" &&
+            task.waveId === wave.wave_id &&
+            task.childThreadId !== null &&
+            isOrchestrationV2WorkActive(task.status)
+              ? [task.childThreadId]
+              : [],
+          );
+          yield* checkDelegatedStopModes(
+            children,
+            (id) => projectionStore.getThreadShell(id).pipe(mapDispatchError(command)),
+            (id) => projectionStore.listAppOwnedChildThreadIds(id).pipe(mapDispatchError(command)),
+            (id, modes) =>
+              Effect.gen(function* () {
+                yield* refuseAboveDispatchModeLimit(command, id, modes);
+                const nested = yield* coordinator.active(id).pipe(mapDispatchError(command));
+                for (const wave of nested) {
+                  const members = yield* coordinator
+                    .members(wave.wave_id)
+                    .pipe(mapDispatchError(command));
+                  yield* assertQueuedWaveSeatModes(command, id, members);
+                }
+              }),
+          );
+        }
+        yield* Ref.update(effects, (pending) => [
+          ...pending,
+          delegatedTasksStopEffect({
+            ...command,
+            ...(limit === undefined
+              ? {}
+              : {
+                  modeLimit: {
+                    runtimeMode: limit.runtimeMode,
+                    interactionMode: limit.interactionMode,
+                  },
+                }),
+          }),
+        ]);
         if (wave.status === "stopping") continue;
         yield* emitEvent({
           type: "wave.stopping",
@@ -11325,7 +11403,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         yield* discardWaveNotices(command, events, wave.parent_run_id, now);
       }
-      const members = yield* mapDispatchError(command)(coordinator.members(wave.wave_id));
       const queued = members.flatMap((member) =>
         !WaveCoordinator.isSynthesisSeat(wave, member.seat_index) &&
         (member.status === "queued" || member.status === "scheduled")
@@ -19114,6 +19191,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       },
     ),
+    getWave: Effect.fn("OrchestratorV2.getWave")(function* (threadId, waveId) {
+      const coordinator = eventSink.waves;
+      if (coordinator === undefined) return undefined;
+      return yield* Effect.gen(function* () {
+        const wave = yield* coordinator.find(threadId, { waveId });
+        if (wave === undefined) return undefined;
+        return { wave, members: yield* coordinator.members(waveId) };
+      }).pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    }),
     listAppOwnedChildThreadIds: Effect.fn("OrchestratorV2.listAppOwnedChildThreadIds")(
       function (threadId) {
         return projectionStore

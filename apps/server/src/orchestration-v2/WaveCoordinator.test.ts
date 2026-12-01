@@ -1,3 +1,4 @@
+import { layerTestSubagentActivity } from "../mcp/McpToolAccess.testkit.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -447,6 +448,7 @@ const makeMcpLayer = (orchestrator: Orchestrator.OrchestratorV2["Service"]) =>
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: orchestrator.getThreadRecords,
+          getWave: orchestrator.getWave,
           delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
           dispatch: orchestrator.dispatch,
         }),
@@ -551,6 +553,7 @@ it.effect(
         const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
           Effect.provide(
             OrchestratorMcpService.layer.pipe(
+              Layer.provide(layerTestSubagentActivity),
               Layer.provide(
                 Layer.mergeAll(
                   NodeCrypto.layer,
@@ -1037,7 +1040,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           .pipe(Effect.map(({ subagents }) => subagents[0]!));
         const status = (task: OrchestrationV2Subagent) =>
           OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
-            mcp.taskStatus(mcpScope(parent.threadId), task.id),
+            mcp.taskStatus(mcpScope(parent.threadId), { taskId: task.id }),
           ).pipe(Effect.provide(makeMcpLayer(orchestrator)));
         const inFlight = yield* status(yield* getTask);
         assert.equal(inFlight.status, "running");
@@ -1724,6 +1727,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           },
         ];
         const live = OrchestratorMcpService.layer.pipe(
+          Layer.provide(layerTestSubagentActivity),
           Layer.provide(
             Layer.mergeAll(
               NodeCrypto.layer,
@@ -1811,11 +1815,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             .delegateWave(scope, {
               clientRequestId: "oversized-synthesis",
               tasks: Array.from({ length: 20 }, () => ({ task: "Review" })),
-              synthesis: { task: "会".repeat(5200), startPolicy: "all_settled" },
+              synthesis: { task: "会".repeat(16_000), startPolicy: "all_settled" },
             })
             .pipe(Effect.flip);
           assert.equal(oversized.code, "invalid_request");
-          assert.include(oversized.message, "16,000 UTF-8 bytes");
+          assert.include(oversized.message, "48,000 UTF-8 bytes");
           const unavailable = yield* mcp
             .delegateWave(scope, {
               clientRequestId: "unavailable",
@@ -1839,6 +1843,24 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           assert.lengthOf(shared.warnings ?? [], 1);
           assert.include(shared.warnings?.[0], 'Use isolation: "worktree"');
           assert.notInclude(shared.warnings?.[0], "Delegating parent");
+          for (const role of ["research", "review"] as const) {
+            const result = yield* mcp.delegateWave(scope, {
+              clientRequestId: `read-only-${role}`,
+              tasks: [
+                { task: "Inspect", role },
+                { task: "Review", role },
+              ],
+            });
+            assert.isUndefined(result.warnings);
+          }
+          const mixed = yield* mcp.delegateWave(scope, {
+            clientRequestId: "mixed-roles",
+            tasks: [
+              { task: "Inspect", role: "research" },
+              { task: "Edit", role: "implementation" },
+            ],
+          });
+          assert.include(mixed.warnings?.[0], 'Use isolation: "worktree"');
           archivedBusy = true;
           const checkout = yield* mcp.delegateWave(scope, {
             clientRequestId: "one-shared-seat",
@@ -2144,6 +2166,259 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }),
   );
 
+  it.effect("inspects a wave and settled synthesis siblings without claiming delivery", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("inspect-wave");
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const { wave } = yield* orchestrator.dispatch(
+        synthesisRequest(parent, "each", "all_settled"),
+      );
+      const waveId = wave!.waveId;
+      const first = childId(yield* launch(parent.threadId, waveId, 0));
+      yield* finish(first);
+      const second = childId(yield* launch(parent.threadId, waveId, 1));
+      yield* finish(second);
+      const synthesis = childId(yield* launch(parent.threadId, waveId, 2));
+      const { wave: unrelated } = yield* orchestrator.dispatch(
+        request(parent, "unrelated", "each", 1),
+      );
+      const unrelatedWaveId = unrelated!.waveId;
+      const other = childId(yield* launch(parent.threadId, unrelatedWaveId, 0));
+      yield* finish(other);
+      const lookup = yield* orchestrator.getWave(parent.threadId, waveId);
+      const firstId = lookup!.members[0]!.task_id!;
+      const secondId = lookup!.members[1]!.task_id!;
+      const otherId = (yield* orchestrator.getWave(parent.threadId, unrelatedWaveId))!.members[0]!
+        .task_id!;
+      const records = orchestrator.getThreadRecords(parent.threadId, ["runs", "subagents"]);
+      const before = yield* records;
+      const delivery = before.runs.find(({ id }) => id === parent.runId)?.delegatedCompletion
+        ?.delivery;
+      assert.isDefined(delivery?.waveNotice);
+      assert.isFalse(delivery?.waveNotice?.summaryTruncated);
+      assert.notInclude(
+        delivery?.waveNotice?.text,
+        "Use task_status with taskId for full results.",
+      );
+
+      const one = yield* mcp.taskStatus(scope, { taskIds: [firstId] });
+      const batch = yield* mcp.taskStatus(scope, { taskIds: [secondId, firstId] });
+      assert.deepEqual("tasks" in one && one.tasks.map(({ taskId }) => taskId), [firstId]);
+      assert.deepEqual("tasks" in batch && batch.tasks.map(({ taskId }) => taskId), [
+        secondId,
+        firstId,
+      ]);
+      const waveStatus = yield* mcp.taskStatus(scope, { waveId });
+      assert.deepEqual("members" in waveStatus && waveStatus.members.map(({ status }) => status), [
+        "completed",
+        "completed",
+        "running",
+      ]);
+
+      const synthesisScope = mcpScope(synthesis);
+      assert.equal(
+        (yield* mcp.taskStatus(synthesisScope, { taskId: firstId })).status,
+        "completed",
+      );
+      const siblingBatch = yield* mcp.taskStatus(synthesisScope, { taskIds: [secondId, firstId] });
+      assert.deepEqual(
+        "tasks" in siblingBatch && siblingBatch.tasks.map(({ taskId, status }) => [taskId, status]),
+        [
+          [secondId, "completed"],
+          [firstId, "completed"],
+        ],
+      );
+      const siblings = yield* mcp.taskStatus(synthesisScope, { waveId });
+      assert.deepEqual("members" in siblings && siblings.members.map(({ task }) => task?.taskId), [
+        firstId,
+        secondId,
+      ]);
+      assert.equal(
+        (yield* mcp.taskStatus(synthesisScope, { waveId: unrelatedWaveId }).pipe(Effect.flip)).code,
+        "task_not_found",
+      );
+      assert.equal(
+        (yield* mcp.taskStatus(synthesisScope, { taskIds: [firstId, otherId] }).pipe(Effect.flip))
+          .code,
+        "task_not_found",
+      );
+      assert.equal(
+        (yield* mcp.taskStatus(mcpScope(first), { taskId: secondId }).pipe(Effect.flip)).code,
+        "task_not_found",
+      );
+      assert.deepEqual(yield* records, before);
+    }),
+  );
+
+  it.effect.each(["active", "queued", "nested synthesis"] as const)(
+    "checks all wave stop authority before mutation (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = yield* seed(`wave-cancel-${scenario}`);
+        const command = synthesisRequest(parent, "all_settled", "all_settled");
+        const narrow = { interactionMode: "plan", runtimeMode: "approval-required" } as const;
+        const { wave } = yield* orchestrator.dispatch(
+          scenario === "nested synthesis"
+            ? {
+                ...command,
+                manifest: {
+                  ...command.manifest,
+                  seats: command.manifest.seats.map((seat) => ({ ...seat, ...narrow })),
+                  synthesis: { ...command.manifest.synthesis, ...narrow },
+                },
+              }
+            : command,
+        );
+        const waveId = wave!.waveId;
+        const first = childId(yield* launch(parent.threadId, waveId, 0));
+        if (scenario === "nested synthesis") {
+          yield* finish(first);
+          yield* finish(childId(yield* launch(parent.threadId, waveId, 1)));
+          const synthesis = childId(yield* launch(parent.threadId, waveId, 2));
+          const { runs } = yield* orchestrator.getThreadRecords(synthesis, ["runs"]);
+          yield* orchestrator.dispatch({
+            type: "delegated_task.request",
+            commandId: CommandId.make("command:wave-cancel-nested-task"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            parentThreadId: synthesis,
+            parentRunId: runs[0]!.id,
+            parentNodeId: runs[0]!.rootNodeId!,
+            modelSelection,
+            task: "Nested work",
+            ...narrow,
+          });
+          const { subagents } = yield* orchestrator.getThreadRecords(synthesis, ["subagents"]);
+          yield* orchestrator.dispatch({
+            type: "thread.interaction-mode.set",
+            commandId: CommandId.make("command:wave-cancel-nested-default"),
+            threadId: subagents[0]!.childThreadId!,
+            interactionMode: "default",
+          });
+        } else if (scenario === "queued") {
+          yield* orchestrator.dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make("command:wave-cancel-narrow-active"),
+            threadId: first,
+            runtimeMode: "approval-required",
+          });
+        } else {
+          // Launch the remaining primary before narrowing the caller so only active work needs checking.
+          yield* finish(first);
+          const second = childId(yield* launch(parent.threadId, waveId, 1));
+          yield* finish(second);
+          yield* launch(parent.threadId, waveId, 2);
+        }
+        const change =
+          scenario === "nested synthesis"
+            ? ({ type: "thread.interaction-mode.set", interactionMode: "plan" } as const)
+            : ({ type: "thread.runtime-mode.set", runtimeMode: "approval-required" } as const);
+        yield* orchestrator.dispatch({
+          ...change,
+          commandId: CommandId.make(`command:wave-cancel-${scenario}:narrow-parent`),
+          threadId: parent.threadId,
+        });
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(makeMcpLayer(orchestrator)),
+        );
+        const scope = mcpScope(parent.threadId);
+        const read = orchestrator.getWave(parent.threadId, waveId);
+        const before = yield* read;
+        const denied = yield* mcp.cancelTask(scope, { waveId }).pipe(Effect.flip);
+        assert.equal(
+          denied.code,
+          scenario === "nested synthesis"
+            ? "interaction_mode_escalation_denied"
+            : "runtime_mode_escalation_denied",
+        );
+        assert.deepEqual(yield* read, before);
+        yield* orchestrator.dispatch({
+          ...(scenario === "nested synthesis"
+            ? ({ type: "thread.interaction-mode.set", interactionMode: "default" } as const)
+            : ({ type: "thread.runtime-mode.set", runtimeMode: "full-access" } as const)),
+          commandId: CommandId.make(`command:wave-cancel-${scenario}:restore-parent`),
+          threadId: parent.threadId,
+        });
+        assert.deepEqual(yield* mcp.cancelTask(scope, { waveId }), {
+          waveId,
+          status: "cancel_requested",
+        });
+        const after = yield* read;
+        assert.equal(after?.wave.status, "stopping");
+        if (scenario === "queued")
+          assert.deepEqual(
+            after?.members.map(({ status }) => status),
+            ["running", "cancelled", "skipped"],
+          );
+      }),
+  );
+
+  it.effect("reports compact live activity on a task and its wave", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const hub = yield* SubagentActivityHub.SubagentActivityHub;
+      const parent = yield* seed("wave-telemetry");
+      const { wave } = yield* orchestrator.dispatch(request(parent, "telemetry", "each", 1));
+      const waveId = wave!.waveId;
+      const launched = yield* launch(parent.threadId, waveId, 0);
+      const child = childId(launched);
+      for (const { event } of launched.storedEvents) yield* hub.ingestDomainEvent(event);
+      const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+      const run = runs[0]!;
+      const now = yield* DateTime.now;
+      yield* hub.ingestProviderEvent({
+        providerSessionId: ProviderSessionId.make("session:wave-status"),
+        providerInstanceId: instanceId,
+        threadId: child,
+        event: {
+          type: "turn_item.updated",
+          driver: ProviderDriverKind.make("codex"),
+          turnItem: {
+            id: TurnItemId.make("item:wave-status-tool"),
+            threadId: child,
+            runId: run.id,
+            nodeId: run.rootNodeId,
+            providerThreadId: run.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "running",
+            title: "Edit files",
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "file_change",
+            fileName: "first.ts",
+            changes: Array.from({ length: 10 }, (_, index) => ({
+              path: `file-${index}.ts`,
+              operation: "update",
+            })),
+          },
+        },
+      });
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const taskId = (yield* orchestrator.getWave(parent.threadId, waveId))!.members[0]!.task_id!;
+      const task = yield* mcp.taskStatus(scope, { taskId });
+      assert.deepInclude(task.telemetry, {
+        phase: "tool_running",
+        activeToolName: "file_change",
+        toolCallCount: 1,
+      });
+      assert.lengthOf(task.telemetry!.workingSet, 8);
+      const status = yield* mcp.taskStatus(scope, { waveId });
+      assert.deepEqual("members" in status && status.members[0]?.task?.telemetry, task.telemetry);
+    }),
+  );
+
   it.effect("admits 20 primary seats and keeps the 21st seat behind the barrier", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2220,11 +2495,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           ...command,
           manifest: {
             ...command.manifest,
-            synthesis: { ...command.manifest.synthesis, brief: "会".repeat(5200) },
+            synthesis: { ...command.manifest.synthesis, brief: "会".repeat(16_000) },
           },
         })
         .pipe(Effect.flip);
-      assert.include(userFacingDispatchErrorMessage(error), "16,000 UTF-8 bytes");
+      assert.include(userFacingDispatchErrorMessage(error), "48,000 UTF-8 bytes");
     }),
   );
 
@@ -2247,7 +2522,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         ...request,
         manifest: {
           ...request.manifest,
-          synthesis: { ...request.manifest.synthesis, brief: "合".repeat(4800) },
+          synthesis: { ...request.manifest.synthesis, brief: "合".repeat(10_000) },
         },
       };
       const { wave } = yield* orchestrator.dispatch({
@@ -2328,7 +2603,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         assert.deepEqual(runs[0]?.outputSchema, command.manifest.synthesis.outputSchema);
         const text = messages.find(({ role }) => role === "user")?.text ?? "";
         assert.isTrue(text.startsWith(command.manifest.synthesis.brief));
-        assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+        assert.isAbove(Buffer.byteLength(text, "utf8"), 16_000);
+        assert.isAtMost(Buffer.byteLength(text, "utf8"), 48_000);
         const details = JSON.parse(text.slice(text.indexOf("[\n"))) as Array<{
           seatIndex: number;
           status: string;

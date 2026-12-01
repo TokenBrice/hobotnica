@@ -40,7 +40,7 @@ import {
   type McpInvocationScope,
   type McpThreadInvocationScope,
 } from "../mcp/McpInvocationContext.ts";
-import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { layerTestSubagentActivity, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
@@ -143,6 +143,7 @@ const codexAdditionalContext = () =>
     .join("");
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
+  Layer.provide(layerTestSubagentActivity),
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(toolHandlerServices),
 );
@@ -425,7 +426,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
     using makeExposure = vi.spyOn(McpToolExposure, "make");
     const { http, toolNames } = yield* Effect.gen(function* () {
       const http = yield* HttpRouter.toHttpEffect(
-        McpHttpServer.layer.pipe(Layer.provide(services)),
+        McpHttpServer.layer.pipe(Layer.provide(services), Layer.provide(layerTestSubagentActivity)),
       );
       const server = yield* McpServer.McpServer;
       return { http, toolNames: server.tools.map(({ tool }) => tool.name) };

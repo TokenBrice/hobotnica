@@ -70,7 +70,11 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
-import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
+import {
+  layerTestSubagentActivity,
+  idleThreadProjection,
+  liveThreadShell,
+} from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
@@ -80,6 +84,7 @@ const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 const encodeCapabilities = Schema.encodeEffect(OrchestratorMcpCapabilitiesResult);
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
+  Layer.provide(layerTestSubagentActivity),
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
 );
@@ -231,26 +236,29 @@ describe("OrchestratorMcpService", () => {
 
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const pending = yield* service.taskStatus(scope, taskId);
+        const pending = yield* service.taskStatus(scope, { taskId });
         assert.equal(pending.status, "running");
         assert.equal(pending.workState, "waiting_for_children");
         assert.isNull(pending.summary);
         assert.isNull(pending.resultContextTransferId);
         assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
         hasNestedWork = false;
-        const error = yield* service.taskStatus(scope, taskId).pipe(Effect.flip);
+        const batch = yield* service.taskStatus(scope, { taskIds: [taskId] });
+        assert.equal("tasks" in batch && batch.tasks[0]?.summary, "terminal result");
+        assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
+        const error = yield* service.taskStatus(scope, { taskId }).pipe(Effect.flip);
         assert.equal(error.code, "orchestration_error");
 
         // Completion lands after task selection, before the remaining parent/child reads.
         hasNestedWork = true;
         settleAfterTaskRead = true;
-        const result = yield* service.taskStatus(scope, taskId);
+        const result = yield* service.taskStatus(scope, { taskId });
         assert.equal(result.status, "completed");
         assert.equal(result.summary, "terminal result");
         assert.equal(result.latestTerminalRunId, childRunId);
         assert.equal(result.latestTerminalStatus, "completed");
         assert.equal(result.resultContextTransferId, resultTransferId);
-        const settled = yield* service.taskStatus(scope, taskId);
+        const settled = yield* service.taskStatus(scope, { taskId });
         assert.deepEqual(settled.structuredResult, {
           status: "accepted",
           sourceRunId: childRunId,
@@ -261,7 +269,7 @@ describe("OrchestratorMcpService", () => {
         assert.notEqual(commandIds[0], commandIds[1]);
 
         const missing = yield* service
-          .taskStatus(scope, NodeId.make("node:mcp-ack-missing"))
+          .taskStatus(scope, { taskId: NodeId.make("node:mcp-ack-missing") })
           .pipe(Effect.flip);
         assert.equal(missing.code, "task_not_found");
         assert.include(missing.message, "No delegated task with id node:mcp-ack-missing");
@@ -359,11 +367,11 @@ describe("OrchestratorMcpService", () => {
 
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const failed = yield* service.taskStatus(scope, taskId).pipe(Effect.flip);
+        const failed = yield* service.taskStatus(scope, { taskId }).pipe(Effect.flip);
         assert.equal(failed.code, "orchestration_error");
         assert.equal(yield* Ref.get(dispatched), 0);
         readFails = false;
-        const held = yield* service.taskStatus(scope, taskId);
+        const held = yield* service.taskStatus(scope, { taskId });
         assert.equal(held.status, "running");
         assert.equal(held.workState, "working");
         assert.isNull(held.summary);
@@ -380,7 +388,7 @@ describe("OrchestratorMcpService", () => {
           restartContinuationOfRunId: cutRunId,
         } as unknown as (typeof childRuns)[number];
         childRuns = [...childProjection.runs, continuationRun];
-        const continuing = yield* service.taskStatus(scope, taskId);
+        const continuing = yield* service.taskStatus(scope, { taskId });
         assert.equal(continuing.status, "running");
         assert.isNull(continuing.latestTerminalRunId);
         assert.isNull(continuing.latestTerminalStatus);
@@ -395,7 +403,7 @@ describe("OrchestratorMcpService", () => {
           },
         ];
         awaitsRestart = false;
-        const settled = yield* service.taskStatus(scope, taskId);
+        const settled = yield* service.taskStatus(scope, { taskId });
         assert.equal(settled.status, "cancelled");
         assert.equal(settled.latestTerminalRunId, continuationRunId);
         assert.equal(settled.latestTerminalStatus, "cancelled");
@@ -406,7 +414,7 @@ describe("OrchestratorMcpService", () => {
           ...childProjection.runs,
           { ...continuationRun, status: "cancelled", startedAt: null },
         ];
-        const unstarted = yield* service.taskStatus(scope, taskId);
+        const unstarted = yield* service.taskStatus(scope, { taskId });
         assert.equal(unstarted.latestTerminalRunId, cutRunId);
         assert.equal(unstarted.latestTerminalStatus, "cancelled");
 
@@ -421,7 +429,7 @@ describe("OrchestratorMcpService", () => {
             restartContinuationOfRunId: continuationRunId,
           },
         ];
-        const chained = yield* service.taskStatus(scope, taskId);
+        const chained = yield* service.taskStatus(scope, { taskId });
         assert.isNull(chained.latestTerminalRunId);
         assert.isNull(chained.latestTerminalStatus);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
@@ -503,12 +511,12 @@ describe("OrchestratorMcpService", () => {
 
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const waiting = yield* service.taskStatus(scope, taskId);
+        const waiting = yield* service.taskStatus(scope, { taskId });
         assert.equal(waiting.status, "starting");
         assert.equal(waiting.workState, "working");
         assert.equal(waiting.childRunId, childRunId);
         providerStarted = true;
-        const started = yield* service.taskStatus(scope, taskId);
+        const started = yield* service.taskStatus(scope, { taskId });
         assert.equal(started.status, "running");
         assert.equal(started.workState, "working");
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
@@ -602,19 +610,19 @@ describe("OrchestratorMcpService", () => {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         // Task A reported, then a run queued behind the report ended without text.
         reports = [[1, "REPORT-A"]];
-        const reported = yield* service.taskStatus(scope, taskA);
+        const reported = yield* service.taskStatus(scope, { taskId: taskA });
         assert.equal(reported.status, "completed");
         assert.equal(reported.summary, "REPORT-A");
         assert.equal(reported.latestTerminalRunId, runs[2]!.id);
         assert.equal(reported.latestTerminalSummary, silent);
-        assert.equal((yield* service.taskStatus(scope, taskB)).summary, silent);
+        assert.equal((yield* service.taskStatus(scope, { taskId: taskB })).summary, silent);
 
         // A later task's report is not the result of a task that said nothing.
         reports = [[3, "REPORT-B"]];
-        const quiet = yield* service.taskStatus(scope, taskA);
+        const quiet = yield* service.taskStatus(scope, { taskId: taskA });
         assert.equal(quiet.summary, silent);
         assert.equal(quiet.latestTerminalSummary, "REPORT-B");
-        assert.equal((yield* service.taskStatus(scope, taskB)).summary, "REPORT-B");
+        assert.equal((yield* service.taskStatus(scope, { taskId: taskB })).summary, "REPORT-B");
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );
@@ -718,7 +726,7 @@ describe("OrchestratorMcpService", () => {
 
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const running = yield* service.taskStatus(scope, taskId);
+        const running = yield* service.taskStatus(scope, { taskId });
         assert.equal(running.status, "running");
         assert.equal(running.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
         const waiting = yield* service.waitForThread(scope, { threadId: childThreadId });
@@ -748,7 +756,7 @@ describe("OrchestratorMcpService", () => {
         assert.notProperty(followUp, "next");
         firstRun = false;
 
-        const completed = yield* service.taskStatus(scope, taskId);
+        const completed = yield* service.taskStatus(scope, { taskId });
         assert.equal(completed.status, "completed");
         assert.notProperty(completed, "next");
         const waited = yield* service.waitForThread(scope, { threadId: childThreadId });
@@ -1916,7 +1924,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(acknowledgements, 0);
           assert.deepEqual(upgrades, [undefined]);
           holdAcknowledgement = false;
-          const result = yield* service.taskStatus(scope, taskId);
+          const result = yield* service.taskStatus(scope, { taskId });
           assert.equal(result.summary, "done");
           assert.equal(acknowledgements, 1);
           return;
@@ -3210,6 +3218,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           detail: "fatal: not a git repository (or any of the parent directories): .git",
         });
       const layerService = OrchestratorMcpService.layer.pipe(
+        Layer.provide(layerTestSubagentActivity),
         Layer.provide(
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(true),
@@ -3334,7 +3343,14 @@ describe("OrchestratorMcpService provider resolution", () => {
             "release",
             "the child's workspace names only the parent's commit, so other repositories fall back to their default branch",
           );
-        }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
+        }).pipe(
+          Effect.provide(
+            OrchestratorMcpService.layer.pipe(
+              Layer.provide(layerTestSubagentActivity),
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -3741,6 +3757,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           ServerSettings.layerTest(),
         );
         const layerService = OrchestratorMcpService.layer.pipe(
+          Layer.provide(layerTestSubagentActivity),
           Layer.provide(
             Layer.mock(ThreadLaunchService.ThreadLaunchService)({
               prepareRun: (input) =>
@@ -4304,7 +4321,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             [runSelection, "claude-sonnet-4-6"],
             [threadSelection, null],
           ] as const) {
-            const result = yield* service.taskStatus(scope, taskId);
+            const result = yield* service.taskStatus(scope, { taskId });
             assert.equal(result.providerInstanceId, selection.instanceId);
             assert.equal(result.model, selection.model);
             assert.deepEqual(result.options, selection.options);

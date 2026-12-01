@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
-import { DelegatedTaskPause } from "./subagentTelemetry.ts";
+import { DelegatedTaskPause, SubagentTelemetryEntry } from "./subagentTelemetry.ts";
 import { WaveSynthesisStartPolicy, WaveWakePolicy } from "./settings.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
@@ -299,6 +299,26 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
+const PendingTaskApproval = Schema.Struct({
+  requestId: RuntimeRequestId,
+  kind: ProviderRequestKind,
+  runId: RunId,
+});
+
+const telemetry = SubagentTelemetryEntry.fields;
+const TaskTelemetry = Schema.Struct({
+  phase: telemetry.phase,
+  activeToolName: telemetry.activeToolName,
+  currentActivityLabel: telemetry.currentActivityLabel,
+  toolCallCount: telemetry.toolCallCount,
+  lastTurnActivityAtMs: telemetry.lastTurnActivityAtMs,
+  planProgress: telemetry.planProgress,
+  tokenUsage: telemetry.tokenUsage,
+  workingSet: Schema.Array(Schema.String).check(Schema.isMaxLength(8)),
+  failureClass: telemetry.failureClass,
+  pendingApproval: Schema.NullOr(PendingTaskApproval),
+});
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   structuredResult: Schema.optionalKey(DelegatedStructuredResult),
   warnings: Schema.optional(Schema.Array(Schema.String)),
@@ -333,9 +353,8 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
     description:
       "A question blocks the child and ends a wait. Answer via `hobotnica_pending_request` on `childThreadId`, or the user does.",
   }),
-  pendingApproval: Schema.NullOr(
-    Schema.Struct({ requestId: RuntimeRequestId, kind: ProviderRequestKind, runId: RunId }),
-  ).annotate({
+  telemetry: Schema.optionalKey(TaskTelemetry),
+  pendingApproval: Schema.NullOr(PendingTaskApproval).annotate({
     description: "Oldest pending approval, or null. Ends a wait. Grants no approval rights.",
   }),
   waitTimedOut: Schema.Boolean.annotate({
@@ -353,22 +372,90 @@ export const OrchestratorMcpTaskResumeInput = Schema.Struct({
 });
 export type OrchestratorMcpTaskResumeInput = typeof OrchestratorMcpTaskResumeInput.Type;
 
+const WaveId = TrimmedNonEmptyString;
+const McpWaveStatus = Schema.Literals(["running", "stopping", "settled"]);
+
 export const OrchestratorMcpTaskStatusInput = Schema.Struct({
-  taskId: NodeId,
-});
+  taskId: Schema.optionalKey(NodeId),
+  taskIds: Schema.optionalKey(
+    Schema.Array(NodeId).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  ),
+  waveId: Schema.optionalKey(WaveId),
+}).check(
+  Schema.makeFilter(
+    ({ taskId, taskIds, waveId }) =>
+      [taskId, taskIds, waveId].filter((selector) => selector !== undefined).length === 1 ||
+      "Pass exactly one of taskId, taskIds, or waveId.",
+  ),
+);
 export type OrchestratorMcpTaskStatusInput = typeof OrchestratorMcpTaskStatusInput.Type;
 
+export const OrchestratorMcpTaskBatchStatusResult = Schema.Struct({
+  tasks: Schema.Array(OrchestratorMcpDelegateTaskResult),
+});
+export type OrchestratorMcpTaskBatchStatusResult = typeof OrchestratorMcpTaskBatchStatusResult.Type;
+
+export const OrchestratorMcpWaveStatusResult = Schema.Struct({
+  waveId: WaveId,
+  status: McpWaveStatus,
+  members: Schema.Array(
+    Schema.Struct({
+      seatIndex: NonNegativeInt,
+      label: Schema.NullOr(Schema.String),
+      synthesis: Schema.Boolean,
+      status: Schema.Literals([
+        "queued",
+        "scheduled",
+        "waiting",
+        "skipped",
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted",
+      ]),
+      task: Schema.NullOr(OrchestratorMcpDelegateTaskResult),
+    }),
+  ),
+});
+export type OrchestratorMcpWaveStatusResult = typeof OrchestratorMcpWaveStatusResult.Type;
+
+export const OrchestratorMcpTaskStatusResult = Schema.Union([
+  OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpTaskBatchStatusResult,
+  OrchestratorMcpWaveStatusResult,
+]);
+export type OrchestratorMcpTaskStatusResult = typeof OrchestratorMcpTaskStatusResult.Type;
+
 export const OrchestratorMcpTaskCancelInput = Schema.Struct({
-  taskId: NodeId,
+  taskId: Schema.optionalKey(NodeId),
+  waveId: Schema.optionalKey(WaveId),
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
-});
+}).check(
+  Schema.makeFilter(
+    ({ taskId, waveId }) =>
+      (taskId === undefined) !== (waveId === undefined) || "Pass exactly one of taskId or waveId.",
+  ),
+);
 export type OrchestratorMcpTaskCancelInput = typeof OrchestratorMcpTaskCancelInput.Type;
 
-export const OrchestratorMcpTaskCancelResult = Schema.Struct({
-  taskId: NodeId,
-  status: Schema.Literals(["cancel_requested", "completed", "failed", "cancelled", "interrupted"]),
-});
+export const OrchestratorMcpTaskCancelResult = Schema.Union([
+  Schema.Struct({
+    taskId: NodeId,
+    status: Schema.Literals([
+      "cancel_requested",
+      "completed",
+      "failed",
+      "cancelled",
+      "interrupted",
+    ]),
+  }),
+  Schema.Struct({
+    waveId: WaveId,
+    status: Schema.Literals(["cancel_requested", "settled"]),
+  }),
+]);
 export type OrchestratorMcpTaskCancelResult = typeof OrchestratorMcpTaskCancelResult.Type;
 
 export const OrchestratorMcpCreateThreadRequest = Schema.Struct({

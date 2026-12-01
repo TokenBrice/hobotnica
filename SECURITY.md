@@ -135,6 +135,13 @@ replays across restarts. The proxy discards any incoming invocation header. A wo
 string or finite numeric request ID. Claims are removed after the run settles and its event consumer
 detaches.
 
+## Delegated wave controls
+
+An agent can stop its own wave only after the server checks the caller's runtime and interaction
+modes against the affected descendants and the resolved modes of unlaunched seats. Deferred stop
+effects retain that authority limit. A recorded synthesis seat can read its own wave's settled
+primary results. Batch, wave, and synthesis sibling inspection preserve completion delivery.
+
 ## In-scope vulnerabilities
 
 A real security finding crosses one of these boundaries:
