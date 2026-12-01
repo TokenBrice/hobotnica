@@ -126,8 +126,13 @@ export const resolveNotificationIcon = Effect.fn("WaylandPresence.resolveNotific
       path.join(theme, "scalable/apps/hobotnica.svg"),
       staticDir && path.join(staticDir, "favicon.svg"),
     ]) {
-      if (icon && (yield* fs.stat(icon).pipe(Effect.option)).valueOrUndefined?.type === "File") {
-        return icon;
+      if (!icon) continue;
+      const safeIcon = (yield* assertNotStockT3Home(icon).pipe(Effect.option)).valueOrUndefined;
+      if (
+        safeIcon &&
+        (yield* fs.stat(safeIcon).pipe(Effect.option)).valueOrUndefined?.type === "File"
+      ) {
+        return safeIcon;
       }
     }
     return "hobotnica";

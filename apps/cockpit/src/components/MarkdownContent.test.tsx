@@ -259,6 +259,53 @@ describe("MarkdownContent XSS and link hardening", () => {
     }
   });
 
+  it("preserves a results table with a local screenshot in one cell", async () => {
+    const mintMarkdownMediaUrls = vi.fn(async ({ paths }: WireAssetCreateMarkdownMediaUrlsInput) =>
+      paths.map((path) => ({
+        path,
+        relativeUrl: "/api/assets/results/screenshot.png",
+        expiresAt: Date.now() + 60_000,
+      })),
+    );
+    const previous = useCockpitStore.getState().mintMarkdownMediaUrls;
+    useCockpitStore.setState({ mintMarkdownMediaUrls });
+    try {
+      await loadWordsMarkdown();
+      await act(async () => {
+        root.render(
+          <MarkdownContent
+            markdown={[
+              "| Check | Evidence |",
+              "| --- | ---: |",
+              "| Build | Screenshot ![Build output](/work/screenshot.png) |",
+              "| Tests | Passed |",
+            ].join("\n")}
+            threadId="thread-results"
+            messageId="message-results"
+            allowLocalMedia
+          />,
+        );
+      });
+      const table = container.querySelector(".md-table-scroll > table");
+      expect(
+        [...table!.querySelectorAll("thead > tr > th")].map((cell) => cell.textContent),
+      ).toEqual(["Check", "Evidence"]);
+      expect(
+        [...table!.querySelectorAll("tbody > tr > td")].map((cell) => cell.textContent?.trim()),
+      ).toEqual(["Build", "Screenshot", "Tests", "Passed"]);
+      expect(table!.querySelector("tbody > tr > td > img")?.getAttribute("src")).toBe(
+        "/api/assets/results/screenshot.png",
+      );
+      expect(mintMarkdownMediaUrls).toHaveBeenCalledExactlyOnceWith({
+        threadId: "thread-results",
+        messageId: "message-results",
+        paths: ["/work/screenshot.png"],
+      });
+    } finally {
+      useCockpitStore.setState({ mintMarkdownMediaUrls: previous });
+    }
+  });
+
   it("prevents SPA navigation on ignored query links while allowing in-page fragment anchors", async () => {
     const markdown = "[Query](?foo=1) and [Section](#overview)";
 

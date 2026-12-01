@@ -297,8 +297,15 @@ function replaceUnsafeControlCharacters(value: string): string {
   return sanitized.join("");
 }
 
+export function redactStandaloneProviderSecrets(value: string): string {
+  return value.replace(
+    /\bsk-[A-Za-z0-9_-]{10,}|\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+)\b|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/giu,
+    "[REDACTED]",
+  );
+}
+
 export function redactProviderFailureText(value: string): string {
-  return replaceUnsafeControlCharacters(value)
+  const redacted = replaceUnsafeControlCharacters(value)
     .replace(/\bhttps?:\/\/[^\s<>"']+/giu, redactUrl)
     .replace(/\b(Bearer|Basic)\s+[^\s,;]+/giu, "$1 [REDACTED]")
     .replace(
@@ -309,8 +316,8 @@ export function redactProviderFailureText(value: string): string {
       /((?<![\w-])[\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
       "$1[REDACTED]",
     )
-    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/gu, "[REDACTED]")
     .trim();
+  return redactStandaloneProviderSecrets(redacted);
 }
 
 function boundedText(value: string, maxLength: number): string {

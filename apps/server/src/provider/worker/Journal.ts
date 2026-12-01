@@ -1,3 +1,4 @@
+import { redactStandaloneProviderSecrets } from "@hobotnica/provider-core/server/failure";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -7,8 +8,6 @@ import * as Semaphore from "effect/Semaphore";
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_EVENTS = 5_000;
 const SECRET_KEY = /(?:authorization(?:header)?|apikey|token|password|secret|credential)$/iu;
-const SECRET_TEXT =
-  /\bBearer [A-Za-z0-9._~+/=-]+|\bsk-[A-Za-z0-9_-]{10,}|\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+)\b|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/giu;
 
 export class WorkerJournalError extends Schema.TaggedError<WorkerJournalError>()(
   "WorkerJournalError",
@@ -26,7 +25,9 @@ export const journalJson = (value: unknown, secrets: Iterable<string>) =>
   JSON.stringify(value, (key, value: unknown) => {
     if (SECRET_KEY.test(key.replace(/[^a-z0-9]/giu, ""))) return "[REDACTED]";
     if (typeof value !== "string") return value;
-    let text = value.replace(SECRET_TEXT, "[REDACTED]");
+    let text = redactStandaloneProviderSecrets(
+      value.replace(/\bBearer [A-Za-z0-9._~+/=-]+/giu, "[REDACTED]"),
+    );
     for (const secret of secrets) {
       if (secret.length > 0) text = text.replaceAll(secret, "[REDACTED]");
     }

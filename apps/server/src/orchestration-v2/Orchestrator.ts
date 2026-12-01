@@ -2507,16 +2507,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ]);
   });
 
-  const pauseWakeId = (taskId: NodeId, sourceRunId: RunId) =>
+  const pauseWakeId = (taskId: NodeId, occurrenceRunId: RunId) =>
     MessageId.make(
-      `message:delegated-task-pause:${encodeURIComponent(taskId)}:${encodeURIComponent(sourceRunId)}`,
+      `message:delegated-task-pause:${encodeURIComponent(taskId)}:${encodeURIComponent(occurrenceRunId)}`,
     );
 
   const pauseWakeIsCurrent = Effect.fnUntraced(function* (task: OrchestrationV2Subagent) {
     if (
       task.workState !== "paused" ||
       task.pause === undefined ||
-      task.pause.sourceRunId === task.observedPauseRunId ||
+      (task.pause.occurrenceRunId ?? task.pause.sourceRunId) === task.observedPauseRunId ||
       task.cancelledRunId !== undefined ||
       task.completionDelivery?.state === "disposed"
     )
@@ -2546,7 +2546,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (pauseWake) {
       return (
         task?.pause === undefined ||
-        messageId !== pauseWakeId(task.id, task.pause.sourceRunId) ||
+        messageId !== pauseWakeId(task.id, task.pause.occurrenceRunId ?? task.pause.sourceRunId) ||
         !(yield* pauseWakeIsCurrent(task).pipe(
           Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
         ))
@@ -12082,7 +12082,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? previousObservation === command.observedPauseRunId
             ? undefined
             : previousObservation
-          : task.workState === "paused" && task.pause?.sourceRunId === command.observedPauseRunId
+          : task.workState === "paused" &&
+              (task.pause?.occurrenceRunId ?? task.pause?.sourceRunId) ===
+                command.observedPauseRunId
             ? command.observedPauseRunId
             : previousObservation;
     if (
@@ -12315,6 +12317,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const nodeId = existing?.nodeId ?? command.nodeId;
+      const delivery = existing === undefined ? command.delivery : existing.delivery;
       const now = yield* DateTime.now;
       const unchanged =
         existing !== undefined &&
@@ -12354,7 +12357,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             reason: command.reason,
             ...(command.url === undefined ? {} : { url: command.url }),
             ...(command.placeholder === undefined ? {} : { placeholder: command.placeholder }),
-            ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
+            ...(delivery === undefined ? {} : { delivery }),
             ...(command.fields === undefined ? {} : { fields: command.fields }),
             secretStatus: command.secretStatus,
           };
@@ -16373,7 +16376,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       canContinueInSession,
       remainingContinuations,
     }).pipe(Effect.orDie);
-    const messageId = pauseWakeId(task.id, sourceRunId);
+    const messageId = pauseWakeId(task.id, pause.occurrenceRunId ?? sourceRunId);
     yield* dispatchWithReceiptEffect({
       type: "message.dispatch",
       commandId: CommandId.make(`command:system:${messageId}`),
@@ -16667,7 +16670,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ) === true;
         const pause =
           startupFailed && previous !== undefined && !capped
-            ? { ...previous, remainingContinuations: previous.remainingContinuations + 1 }
+            ? {
+                ...previous,
+                occurrenceRunId: childRun.id,
+                remainingContinuations: previous.remainingContinuations + 1,
+              }
             : {
                 sourceRunId: childRun.id,
                 reason: "turn_limit" as const,
@@ -17921,6 +17928,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (planned) =>
           planned.events.length > 0 ||
           isUnobservedAcknowledgement(command) ||
+          command.type === "delegated_task.wake-policy" ||
           command.type === "thread.quota.switch" ||
           command.type === "thread.background-work.settle" ||
           // A stale visit changes no read state.

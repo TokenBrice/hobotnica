@@ -1962,6 +1962,7 @@ export type WireOrchestrationV2SubagentOrigin = "provider_native" | "app_owned";
 
 export interface WireDelegatedTaskPause {
   readonly sourceRunId: string;
+  readonly occurrenceRunId?: string;
   readonly reason: "turn_limit";
   readonly partialSummary: string | null;
   readonly requiredNativeSessionId: string | null;

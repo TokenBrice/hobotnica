@@ -86,12 +86,31 @@ export function LocalMediaEmbed({
   useEffect(() => {
     if (streaming) return;
     let active = true;
-    const entry = mint(threadId, messageId, path, failure);
-    void entry.promise.then((url) => {
-      if (active && url) setLoaded({ entry, url: url.relativeUrl });
+    const load = () => {
+      const entry = mint(threadId, messageId, path, failure);
+      void entry.promise.then((url) => {
+        if (active && url) setLoaded({ entry, url: url.relativeUrl });
+      });
+      return entry;
+    };
+    let entry = load();
+    const unsubscribe = useCockpitStore.subscribe((state, previous) => {
+      if (state.connectionState !== "connected" || previous.connectionState === "connected") return;
+      const attempt = entry;
+      void attempt.promise.then((url) => {
+        if (
+          active &&
+          !url &&
+          entry === attempt &&
+          useCockpitStore.getState().connectionState === "connected"
+        ) {
+          entry = load();
+        }
+      });
     });
     return () => {
       active = false;
+      unsubscribe();
     };
   }, [threadId, messageId, path, streaming, failure]);
 

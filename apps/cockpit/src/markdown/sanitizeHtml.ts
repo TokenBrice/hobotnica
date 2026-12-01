@@ -217,6 +217,23 @@ function sanitizeInlineStyle(rawStyle: string): string {
 
 function ensureHooks(purifier: DOMPurifyInstance): void {
   if (configuredPurifiers.has(purifier)) return;
+  purifier.addHook("uponSanitizeElement", (node, { tagName }) => {
+    if (tagName !== "q" || !mediaCollectors.has(purifier)) return;
+    // DOMPurify unwraps quotes before it sanitizes their children.
+    for (const image of (node as Element).querySelectorAll("img[src]")) {
+      if (!isSafeCockpitImageSrc(image.getAttribute("src") ?? "")) image.removeAttribute("src");
+    }
+  });
+  purifier.addHook("uponSanitizeAttribute", (node, event) => {
+    if (
+      mediaCollectors.has(purifier) &&
+      node.tagName.toLowerCase() === "img" &&
+      event.attrName === "src" &&
+      /^[a-z]:[/\\]/i.test(event.attrValue)
+    ) {
+      event.attrValue = `file:///${event.attrValue}`;
+    }
+  });
   purifier.addHook("afterSanitizeAttributes", (node) => {
     const tag = node.tagName.toLowerCase();
 

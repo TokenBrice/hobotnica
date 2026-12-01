@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 
 import { linkOriginIsFenced, ProjectId, type ProjectScript, ThreadId } from "@hobotnica/contracts";
+import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { splitsSurrogatePair } from "@hobotnica/shared/assistantCitations";
 import {
@@ -119,13 +120,13 @@ export class WorktreeSetupRunner extends Context.Service<
   }
 >()("hobotnica/project/WorktreeSetupRunner") {}
 
-const OUTPUT_LINE_MAX_LENGTH = 400;
-const PARTIAL_LINE_MAX_LENGTH = 4_096;
+const OUTPUT_LINE_MAX_LENGTH = 4_096;
 const CHUNK_QUEUE_CAPACITY = 256;
 const STDIO_DRAIN_AFTER_EXIT_MS = 100;
 const SIGKILL_GRACE_MS = 500;
 const SIGKILL_SETTLE_MS = 500;
 const KILL_POLL_INTERVAL_MS = 25;
+type OutputStream = "stdout" | "stderr";
 
 const SENSITIVE_ENV_KEY_PATTERN =
   /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|AUTH_?KEY|CLIENT_SECRET|CREDENTIALS?|COOKIE|SESSION_KEY|SIGNING_KEY)(?:$|_)/iu;
@@ -151,12 +152,8 @@ function stripAnsiControl(text: string): string {
 
 function clampLine(line: string): string {
   if (line.length <= OUTPUT_LINE_MAX_LENGTH) return line;
-  return line.slice(
-    0,
-    splitsSurrogatePair(line, OUTPUT_LINE_MAX_LENGTH)
-      ? OUTPUT_LINE_MAX_LENGTH - 1
-      : OUTPUT_LINE_MAX_LENGTH,
-  );
+  const start = line.length - OUTPUT_LINE_MAX_LENGTH;
+  return line.slice(splitsSurrogatePair(line, start) ? start + 1 : start);
 }
 
 function isProcessGroupAlive(pid: number | undefined, platform: NodeJS.Platform): boolean {
@@ -389,7 +386,9 @@ export const make = Effect.gen(function* () {
     const [shell, shellArgs] = resolveShellInvocation(script.command, platform, env);
     const startedAtMs = yield* Clock.currentTimeMillis;
     const done = yield* Deferred.make<WorktreeSetupCompletion>();
-    const chunkQueue = yield* Queue.dropping<string, Cause.Done>(CHUNK_QUEUE_CAPACITY);
+    const chunkQueue = yield* Queue.dropping<{ stream: OutputStream; text: string }, Cause.Done>(
+      CHUNK_QUEUE_CAPACITY,
+    );
     const child = yield* Effect.try({
       try: () =>
         NodeChildProcess.spawn(shell, shellArgs, {
@@ -415,18 +414,24 @@ export const make = Effect.gen(function* () {
     let exitResult: WorktreeSetupCompletion | undefined;
     let stopPromise: Promise<void> | undefined;
 
-    const offerText = (text: string) => {
+    const offerText = (stream: OutputStream, text: string) => {
       if (text.length > 0 && onOutputLine !== undefined) {
-        Queue.offerUnsafe(chunkQueue, text);
+        Queue.offerUnsafe(chunkQueue, { stream, text });
       }
     };
 
     const onStdoutChunk = (chunk: Buffer | string) => {
-      offerText(typeof chunk === "string" ? chunk : stdoutDecoder.decode(chunk, { stream: true }));
+      offerText(
+        "stdout",
+        typeof chunk === "string" ? chunk : stdoutDecoder.decode(chunk, { stream: true }),
+      );
     };
 
     const onStderrChunk = (chunk: Buffer | string) => {
-      offerText(typeof chunk === "string" ? chunk : stderrDecoder.decode(chunk, { stream: true }));
+      offerText(
+        "stderr",
+        typeof chunk === "string" ? chunk : stderrDecoder.decode(chunk, { stream: true }),
+      );
     };
 
     const detachPipes = () => {
@@ -444,8 +449,8 @@ export const make = Effect.gen(function* () {
         drainTimer = undefined;
       }
       detachPipes();
-      offerText(stdoutDecoder.decode());
-      offerText(stderrDecoder.decode());
+      offerText("stdout", stdoutDecoder.decode());
+      offerText("stderr", stderrDecoder.decode());
       if (!shouldStopOnSettle || !isProcessGroupAlive(child.pid, platform)) {
         unregister();
       }
@@ -524,10 +529,15 @@ export const make = Effect.gen(function* () {
     });
 
     yield* Effect.gen(function* () {
-      let lineBuffer = "";
-      const emitLine = (rawLine: string) => {
+      const partial = {
+        stdout: { text: "", clipped: false },
+        stderr: { text: "", clipped: false },
+      };
+      const emitLine = (rawLine: string, clipped: boolean) => {
         if (onOutputLine === undefined) return Effect.void;
-        const cleaned = stripAnsiControl(rawLine).trimEnd();
+        const text = stripAnsiControl(rawLine);
+        // A clipped prefix may start in the middle of a credential.
+        const cleaned = redactProviderFailureText(clipped ? text.replace(/^\S*/u, "") : text);
         return cleaned.length === 0
           ? Effect.void
           : onOutputLine(clampLine(cleaned)).pipe(Effect.ignore);
@@ -535,20 +545,22 @@ export const make = Effect.gen(function* () {
       while (true) {
         const next = yield* Effect.result(Queue.take(chunkQueue));
         if (Result.isFailure(next)) break;
-        if (onOutputLine !== undefined) {
-          lineBuffer += next.success;
-          const lines = lineBuffer.split(/\r\n|\r|\n/);
-          lineBuffer = lines.pop() ?? "";
-          if (lineBuffer.length > PARTIAL_LINE_MAX_LENGTH) {
-            const start = lineBuffer.length - PARTIAL_LINE_MAX_LENGTH;
-            lineBuffer = lineBuffer.slice(
-              splitsSurrogatePair(lineBuffer, start) ? start + 1 : start,
-            );
-          }
-          for (const line of lines) yield* emitLine(line);
+        const { stream, text } = next.success;
+        const buffer = partial[stream];
+        const lines = (buffer.text + text).split(/\r\n|\r|\n/);
+        buffer.text = lines.pop() ?? "";
+        for (const line of lines) {
+          yield* emitLine(line, buffer.clipped);
+          buffer.clipped = false;
+        }
+        if (buffer.text.length > OUTPUT_LINE_MAX_LENGTH) {
+          buffer.clipped = true;
+          buffer.text = clampLine(buffer.text);
         }
       }
-      if (lineBuffer.length > 0) yield* emitLine(lineBuffer);
+      for (const { text, clipped } of Object.values(partial)) {
+        if (text.length > 0) yield* emitLine(text, clipped);
+      }
       yield* Deferred.done(
         done,
         Exit.succeed(

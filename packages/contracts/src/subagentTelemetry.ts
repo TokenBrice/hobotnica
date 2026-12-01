@@ -18,6 +18,7 @@ export const DelegatedTaskContinuationModes = Schema.Struct({
 
 export const DelegatedTaskPause = Schema.Struct({
   sourceRunId: RunId,
+  occurrenceRunId: Schema.optionalKey(RunId),
   reason: Schema.Literal("turn_limit"),
   partialSummary: Schema.NullOr(Schema.String),
   requiredNativeSessionId: Schema.NullOr(TrimmedNonEmptyString),

@@ -5,9 +5,32 @@ import {
   isSafeCockpitHref,
   isSafeCockpitImageSrc,
   sanitizeMarkdownHtml,
+  sanitizeMarkdownMediaHtml,
 } from "./sanitizeHtml.ts";
+import type { LocalMarkdownMedia } from "./sanitizeBridge.ts";
 
 describe("sanitizeHtml", () => {
+  it("keeps drive paths as media metadata and suppresses local media inside quotes", () => {
+    const entries = new WeakMap<Element, LocalMarkdownMedia>();
+    const sanitized = sanitizeMarkdownMediaHtml(
+      '<q><strong><img src="/work/quoted.png" alt="Quoted"></strong></q>' +
+        '<blockquote><img src="C:/work/cited.png" alt="Cited"></blockquote>' +
+        '<img src="C:/work/chart.png" alt="Chart">',
+      entries,
+    );
+    expect(sanitized).toBeInstanceOf(DocumentFragment);
+    if (typeof sanitized === "string") throw new Error("Expected a document fragment");
+    expect(sanitized.querySelector("strong span")?.textContent).toBe("Quoted");
+    expect(sanitized.querySelector("blockquote span")?.textContent).toBe("Cited");
+    const images = [...sanitized.querySelectorAll("img")];
+    expect(images).toHaveLength(1);
+    expect(images[0]?.hasAttribute("src")).toBe(false);
+    expect(entries.get(images[0]!)).toEqual({
+      path: "C:/work/chart.png",
+      mediaKind: "image",
+      alt: "Chart",
+    });
+  });
   it("strips scripts, event handlers, iframes, and dangerous href schemes", () => {
     const dirty = [
       "<p>Hello <strong>world</strong></p>",

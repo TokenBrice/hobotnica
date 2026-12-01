@@ -271,11 +271,13 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
       turnItemId: cardId,
       label: "Booking details",
       reason: "To check the passenger in.",
+      delivery: "file",
       secretStatus: "cancelled" as const,
     });
     const cancelled = yield* readCard(cardId);
     assert.equal(cancelled?.secretStatus, "cancelled");
     assert.equal(cancelled?.status, "cancelled");
+    assert.isUndefined(cancelled?.delivery);
     // Closing through the card's own node keeps the identity it was asked with,
     // even though the run's active attempt has no provider turn of its own.
     assert.equal(cancelled?.nodeId, originalRoot);

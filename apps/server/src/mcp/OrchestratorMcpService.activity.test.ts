@@ -13,6 +13,7 @@ import {
   RunAttemptId,
   RunId,
   SECRET_REQUEST_UNSAVED_NOTE,
+  SecretRef,
   ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
@@ -1387,8 +1388,8 @@ it("requestSecret saves a pasted value to a file without opening a card", async 
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-it("requestSecret returns the unsaved note for a declined, cancelled or timed-out card", async () => {
-  const outcomes = ["declined", "cancelled", "pending"] as const;
+it("requestSecret returns unsaved notes and replays a legacy saved card as a secretRef", async () => {
+  const outcomes = ["declined", "cancelled", "pending", "saved"] as const;
   const results = await Effect.forEach(outcomes, (outcome) => {
     const dispatched: Array<{
       readonly type: string;
@@ -1434,7 +1435,9 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
             getProviders: Effect.succeed([]),
           } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
           Layer.mock(ProjectService.ProjectService)({}),
-          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(SecretRequests.SecretRequests)({
+            savedRef: () => Effect.succeedSome(SecretRef.make("secretref:legacy")),
+          }),
           Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
           NodeCrypto.layer,
         ),
@@ -1446,7 +1449,7 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
         .requestSecret(makeScope(), {
           label: "Staging password",
           reason: "Signs in the QA account.",
-          delivery: "file",
+          ...(outcome === "saved" ? { clientRequestId: "legacy-card" } : { delivery: "file" }),
           timeoutMs: 1_000,
         })
         .pipe(Effect.forkChild({ startImmediately: true }));
@@ -1468,6 +1471,10 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
     {
       result: { status: "timed_out", note: SECRET_REQUEST_UNSAVED_NOTE.timed_out },
       recorded: ["pending", "cancelled"],
+    },
+    {
+      result: { status: "saved", secretRef: "secretref:legacy" },
+      recorded: ["pending"],
     },
   ]);
 });
@@ -1662,7 +1669,14 @@ it("requestSecret delivers a fields card as one file per field", async () => {
       turnItems:
         card === undefined
           ? []
-          : [{ type: "secret_request", id: card.turnItemId, secretStatus: "saved" }],
+          : [
+              {
+                type: "secret_request",
+                id: card.turnItemId,
+                secretStatus: "saved",
+                delivery: "file",
+              },
+            ],
       runtimeRequests: [],
       messages: [],
       contextTransfers: [],

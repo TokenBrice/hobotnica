@@ -776,6 +776,28 @@ describe("t3_worktree_handoff", () => {
     }),
   );
 
+  it.effect.each(["attachment recheck", "bind"] as const)(
+    "reports the retained checkout when completed setup prevents rollback after a failed %s",
+    (phase) =>
+      Effect.gen(function* () {
+        const harness = makeHarness({
+          ...(phase === "bind" ? { dispatchFails: true } : { threadReadFailsAfterSetup: true }),
+          checkoutGit: {
+            execute: () =>
+              Effect.succeed({ stdout: "?? setup-output", stdoutTruncated: false } as never),
+          },
+        });
+        const branch = "feature/retain-setup";
+        const result = yield* runHandoff(harness, { branch }).pipe(Effect.flip);
+        expect(result.code).toBe("operation_failed");
+        expect(result.message).toContain(
+          `Rollback incomplete for worktreePath '/worktrees/project/${branch}' and branch '${branch}': The checkout has working tree changes.`,
+        );
+        expect(harness.cancelSetup).toHaveBeenCalledExactlyOnceWith(threadId);
+        expect(harness.removeWorktree).not.toHaveBeenCalled();
+      }),
+  );
+
   it.effect("cancels timed-out blocking setup and rolls back before binding", () =>
     Effect.gen(function* () {
       const waiting = yield* Deferred.make<void>();
@@ -807,7 +829,7 @@ describe("t3_worktree_handoff", () => {
       Effect.gen(function* () {
         let reads = 0;
         const harness = makeHarness({
-          setupOutput: `${"🎉".repeat(1200)} password=private-value setup failed`,
+          setupOutput: `${"🎉".repeat(1200)} ghp_fixtureToken eyJfixture.eyJpayload.signature password=private-value setup failed`,
           setupCompletion: Effect.succeed({ exitCode: 1, durationMs: 0 }),
           checkoutGit: {
             resolveCommit: () =>
@@ -825,8 +847,8 @@ describe("t3_worktree_handoff", () => {
         expect(result.message).toContain(
           `worktreePath '/worktrees/project/${branch}' and branch '${branch}'`,
         );
-        expect(result.message).toContain("password=[REDACTED] setup failed");
-        expect(result.message).not.toContain("private-value");
+        expect(result.message).toContain("[REDACTED] [REDACTED] password=[REDACTED] setup failed");
+        expect(result.message).not.toMatch(/private-value|ghp_fixtureToken|eyJfixture/);
         expect(
           new TextEncoder().encode(result.message.split("Setup output tail:\n")[1]).length,
         ).toBeLessThanOrEqual(4096);

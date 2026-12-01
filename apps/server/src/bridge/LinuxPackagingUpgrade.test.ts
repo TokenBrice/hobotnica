@@ -225,6 +225,15 @@ if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodeP
     const excludedIconTarget = NodePath.join(home, ".t3/fixture.svg");
     NodeFS.mkdirSync(NodePath.dirname(excludedIconTarget));
     NodeFS.writeFileSync(excludedIconTarget, "untouched");
+    NodeFS.unlinkSync(stagedIcon);
+    NodeFS.symlinkSync(excludedIconTarget, stagedIcon);
+    const rejectedPngSource = installFrom(stagedInstaller)(
+      { HOBOTNICA_HOME: stagedHome, XDG_CONFIG_HOME: stagedConfig, XDG_DATA_HOME: stagedHome },
+      "--staged",
+      "--no-enable",
+    );
+    expect(rejectedPngSource.status).toBe(1);
+    expect(rejectedPngSource.stderr).toContain("refusing ICON_PNG_PATH");
     NodeFS.unlinkSync(icon);
     NodeFS.symlinkSync(excludedIconTarget, icon);
     const rejected = install({}, "--no-enable");

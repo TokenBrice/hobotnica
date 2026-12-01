@@ -100,6 +100,7 @@ it.effect("prefers installed and static icons in order, with a theme-name fallba
     ];
     const resolve = resolveNotificationIcon({ staticDir, devUrl: undefined }).pipe(
       Effect.provideService(HostProcess.Environment, { HOME: home, XDG_DATA_HOME: "" }),
+      Effect.provideService(HostProcess.HomeDirectory, home),
     );
     for (const icon of icons) {
       yield* fs.makeDirectory(path.dirname(icon), { recursive: true });
@@ -111,6 +112,17 @@ it.effect("prefers installed and static icons in order, with a theme-name fallba
       yield* fs.makeDirectory(icon);
     }
     expect(yield* resolve).toBe("hobotnica");
+    const excluded = path.join(home, ".t3/icon.png");
+    yield* fs.makeDirectory(path.dirname(excluded));
+    yield* fs.writeFileString(excluded, "");
+    for (const icon of icons) {
+      yield* fs.remove(icon, { recursive: true });
+      yield* fs.symlink(excluded, icon);
+    }
+    expect(yield* resolve).toBe("hobotnica");
+    yield* fs.remove(icons[3]!);
+    yield* fs.writeFileString(icons[3]!, "");
+    expect(yield* resolve).toBe(icons[3]);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -439,9 +451,9 @@ it.effect("summarizes queued runs and waves while suppressing delegated run toas
       lineage: { ...fork.lineage, sideChat: true },
     };
     const workflowStep = {
-      ...fork,
+      ...shell,
       id: ThreadId.make("workflow-step"),
-      lineage: { ...fork.lineage, workflowStep: true },
+      lineage: { ...shell.lineage, workflowStep: true },
     };
     const { emit } = yield* startPresence(
       () => shell,

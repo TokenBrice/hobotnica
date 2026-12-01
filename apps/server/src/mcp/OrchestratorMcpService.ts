@@ -2325,7 +2325,8 @@ const make = Effect.gen(function* () {
       yield* restore(Effect.void);
       yield* prepared.acknowledge(undefined, restore);
       if (isTerminalTaskStatus(prepared.result.status)) return prepared.result;
-      observedPauseRunId = Option.isSome(waited) ? prepared.result.pause?.sourceRunId : undefined;
+      const pause = Option.isSome(waited) ? prepared.result.pause : undefined;
+      observedPauseRunId = pause?.occurrenceRunId ?? pause?.sourceRunId;
       const wakes = yield* upgradeWake(observedPauseRunId);
       yield* restore(Effect.void);
       return taskResponse(prepared, wakes);
@@ -2601,7 +2602,7 @@ const make = Effect.gen(function* () {
                 );
               const item = projection.turnItems.find((candidate) => candidate.id === turnItemId);
               if (item?.type === "secret_request" && item.secretStatus !== "pending") {
-                return item.secretStatus;
+                return { status: item.secretStatus, delivery: item.delivery };
               }
               const current = projection.runs.find((candidate) => candidate.id === runId);
               if (
@@ -2609,14 +2610,14 @@ const make = Effect.gen(function* () {
                 ThreadManagementService.isTerminalRunStatus(current.status)
               ) {
                 yield* record("cancelled");
-                return "cancelled" as const;
+                return { status: "cancelled" as const };
               }
               // A steering restart replaced the run's root, so this request belonged to
               // the superseded attempt: its card can never be answered into that attempt,
               // and the call must stop blocking the agent's turn.
               if (current.rootNodeId !== nodeId) {
                 yield* record("cancelled");
-                return "cancelled" as const;
+                return { status: "cancelled" as const };
               }
               yield* Effect.sleep(Duration.millis(SECRET_REQUEST_POLL_INTERVAL_MS));
             }
@@ -2632,7 +2633,7 @@ const make = Effect.gen(function* () {
           ),
         (_, exit) => (Exit.isSuccess(exit) && Option.isSome(exit.value) ? Effect.void : closeCard),
       );
-      const status = Option.isSome(answered)
+      const answer = Option.isSome(answered)
         ? answered.value
         : yield* threadManagement
             .getThreadRecords(threadId, ["turnItems"], {
@@ -2644,15 +2645,16 @@ const make = Effect.gen(function* () {
                 const item = records.turnItems.find((candidate) => candidate.id === turnItemId);
                 return item?.type === "secret_request" &&
                   (item.secretStatus === "saved" || item.secretStatus === "declined")
-                  ? item.secretStatus
-                  : ("timed_out" as const);
+                  ? { status: item.secretStatus, delivery: item.delivery }
+                  : { status: "timed_out" as const };
               }),
-              Effect.orElseSucceed(() => "timed_out" as const),
+              Effect.orElseSucceed(() => ({ status: "timed_out" as const })),
             );
+      const { status } = answer;
       yield* Effect.annotateCurrentSpan({ "secret_request.status": status });
       yield* Metrics.increment(Metrics.secretRequestsTotal, { status });
       if (status !== "saved") return { status, note: SECRET_REQUEST_UNSAVED_NOTE[status] };
-      if (delivery === "file") {
+      if (answer.delivery === "file") {
         const saved = yield* secretRequests
           .saveToFile({ threadId, turnItemId })
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));

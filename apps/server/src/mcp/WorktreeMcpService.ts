@@ -20,7 +20,6 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -376,7 +375,7 @@ const make = Effect.gen(function* () {
           if (recheck.thread.archivedAt !== null) {
             return yield* failure(
               "invalid_request",
-              `Thread '${scope.thread.threadId}' was archived while the worktree was being created; the handoff was rolled back.`,
+              `Thread '${scope.thread.threadId}' was archived before the handoff could be recorded.`,
             );
           }
           return recheck.thread;
@@ -495,6 +494,19 @@ const make = Effect.gen(function* () {
         const cancelAndRemove = runSetup
           ? rollBackSetup.pipe(Effect.ignoreCause({ log: true }))
           : removeCreatedWorktree;
+        const rollbackDetail = rollBackSetup.pipe(
+          Effect.matchCause({
+            onSuccess: () => "",
+            onFailure: (cause) =>
+              ` Rollback incomplete for worktreePath '${worktreePath}' and branch '${worktree.refName}': ${redactProviderFailureText(errorMessage(Cause.squash(cause)))}`,
+          }),
+        );
+        const failBeforeBind = Effect.fnUntraced(function* (error: WorktreeMcpFailure) {
+          const remaining = runSetup
+            ? yield* rollbackDetail
+            : yield* removeCreatedWorktree.pipe(Effect.as(""));
+          return yield* remaining === "" ? error : failure(error.code, error.message + remaining);
+        });
         let outputTail = "";
         const encoder = new TextEncoder();
         const decoder = new TextDecoder();
@@ -565,10 +577,7 @@ const make = Effect.gen(function* () {
             );
         }
         if (setupScript.status === "failed") {
-          const rollback = yield* rollBackSetup.pipe(Effect.exit);
-          const remaining = Exit.isFailure(rollback)
-            ? ` Rollback incomplete for worktreePath '${worktreePath}' and branch '${worktree.refName}': ${redactProviderFailureText(errorMessage(Cause.squash(rollback.cause)))}`
-            : "";
+          const remaining = yield* rollbackDetail;
           return yield* failure(
             "operation_failed",
             `${setupScript.detail}${remaining}${outputTail === "" ? "" : `\nSetup output tail:\n${outputTail}`}`,
@@ -577,7 +586,12 @@ const make = Effect.gen(function* () {
         const continuationPrompt = input.continuationPrompt;
 
         const recheckAndBind = Effect.gen(function* () {
-          if (runSetup) yield* recheckAttachment().pipe(Effect.onError(() => cancelAndRemove));
+          if (runSetup) {
+            yield* recheckAttachment().pipe(
+              Effect.onError((cause) => (Cause.hasFails(cause) ? Effect.void : cancelAndRemove)),
+              Effect.catch(failBeforeBind),
+            );
+          }
           return yield* threadManagement
             .dispatch({
               type: "thread.metadata.update",
@@ -599,17 +613,14 @@ const make = Effect.gen(function* () {
             .pipe(
               Effect.catchCause((cause) =>
                 Cause.hasInterruptsOnly(cause)
-                  ? Effect.failCause(cause as Cause.Cause<never>)
-                  : Effect.fail(
+                  ? // An interrupted dispatch may have committed the binding, so keep the checkout.
+                    cancelSetup.pipe(Effect.andThen(Effect.failCause(cause as Cause.Cause<never>)))
+                  : failBeforeBind(
                       failure(
                         "operation_failed",
                         `Unable to re-point the thread at the worktree: ${errorMessage(Cause.squash(cause))}`,
                       ),
                     ),
-              ),
-              // An interrupted dispatch may have committed the binding, so keep the checkout.
-              Effect.onError((cause) =>
-                Cause.hasInterruptsOnly(cause) ? cancelSetup : cancelAndRemove,
               ),
             );
         });

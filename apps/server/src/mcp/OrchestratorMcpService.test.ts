@@ -1685,6 +1685,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       const releasedPauses: RunId[] = [];
       const nestedId = NodeId.make("node:mcp-wait-nested");
       const childRunId = RunId.make("run:mcp-wait-child");
+      const failedContinuationId = RunId.make("run:mcp-wait-failed-continuation");
       const childRootId = NodeId.make("node:mcp-wait-child-root");
       const eventThreadId = parentCompletion || turnCap ? parentThreadId : childThreadId;
       const eventType = turnCap
@@ -1712,6 +1713,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               workState: "paused",
               pause: {
                 sourceRunId: childRunId,
+                ...(interruptedPause ? { occurrenceRunId: failedContinuationId } : {}),
                 reason: "turn_limit",
                 partialSummary: "Partial report",
                 requiredNativeSessionId: null,
@@ -1851,7 +1853,8 @@ describe("OrchestratorMcpService provider resolution", () => {
             yield* Effect.sync(() => waiting.interruptUnsafe());
             yield* Deferred.succeed(releaseUpgrade, undefined);
             assert.isTrue(Exit.isFailure(yield* Fiber.await(waiting)));
-            assert.deepEqual(releasedPauses, [childRunId]);
+            assert.deepEqual(upgrades, [failedContinuationId]);
+            assert.deepEqual(releasedPauses, [failedContinuationId]);
             return;
           }
           const result = yield* Fiber.join(waiting);

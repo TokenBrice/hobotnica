@@ -139,7 +139,7 @@ describe("WorktreeSetupRunner", () => {
             id: "setup-1",
             name: "Consented Setup",
             command:
-              'echo line-one && echo line-two >&2 && echo "ROOT=$HOBOTNICA_PROJECT_ROOT WT=$HOBOTNICA_WORKTREE_PATH LEAK=${T3CODE_AUTH_TOKEN:-}${HOBOTNICA_INTERNAL_SECRET:-}${OPENAI_API_KEY:-} PATH_OK=${PATH:+yes}"',
+              'echo line-one && echo line-two >&2 && echo "ROOT=$HOBOTNICA_PROJECT_ROOT WT=$HOBOTNICA_WORKTREE_PATH LEAK=${T3CODE_AUTH_TOKEN:-}${HOBOTNICA_INTERNAL_SECRET:-}${OPENAI_API_KEY:-} PATH_OK=${PATH:+yes}" && printf "%05000d %s" 0 "ghp_fixtureToken final setup error"',
             icon: "play",
             runOnWorktreeCreate: true,
             async: false,
@@ -186,6 +186,8 @@ describe("WorktreeSetupRunner", () => {
           assert.equal(completion.exitCode, 0);
           assert.include(lines, "line-one");
           assert.include(lines, "line-two");
+          assert.isTrue(lines.some((line) => line.endsWith("[REDACTED] final setup error")));
+          assert.isFalse(lines.some((line) => line.includes("ghp_fixtureToken")));
           assert.isTrue(
             lines.some(
               (line) =>

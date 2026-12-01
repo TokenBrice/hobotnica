@@ -997,14 +997,21 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             ),
           );
         assert.isEmpty(yield* pauseMessages);
-        yield* orchestrator.dispatch({
-          type: "delegated_task.wake-policy",
+        const upgrade = {
+          type: "delegated_task.wake-policy" as const,
           commandId: CommandId.make(`command:blocking-pause-${observed}:upgrade`),
           parentThreadId: parent.threadId,
           taskId: task.id,
-          completionWake: "always",
+          completionWake: "always" as const,
           ...(observed === "observed" ? { observedPauseRunId: source.id } : {}),
-        });
+        };
+        yield* orchestrator.dispatch(upgrade);
+        const repeatedUpgrade = {
+          ...upgrade,
+          commandId: CommandId.make(`command:blocking-pause-${observed}:upgrade-again`),
+        };
+        assert.isEmpty((yield* orchestrator.dispatch(repeatedUpgrade)).storedEvents);
+        assert.isTrue((yield* orchestrator.dispatch(repeatedUpgrade)).replayed);
         yield* orchestrator.recoverDelegatedTasks;
         assert.lengthOf(yield* pauseMessages, observed === "observed" ? 0 : 1);
       }),
@@ -1198,8 +1205,26 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         assert.equal(pendingStartupFailure.status, "running");
         assert.isNull(pendingStartupFailure.latestTerminalRunId);
         yield* orchestrator.recoverDelegatedTask(child, { completedRunId: restarted.id });
-        assert.deepEqual((yield* getTask).pause, paused.pause);
+        assert.deepEqual((yield* getTask).pause, {
+          ...paused.pause!,
+          occurrenceRunId: restarted.id,
+        });
         assert.equal((yield* getTask).workState, "paused");
+        yield* orchestrator.recoverDelegatedTask(child);
+        const afterStartupFailure = (yield* orchestrator.getThreadSnapshot(parent.threadId))
+          .projection;
+        const freshPauseWakes = afterStartupFailure.messages.filter(
+          (message) =>
+            message.id.startsWith("message:delegated-task-pause:") &&
+            message.id !== pauseWakes[0]!.id,
+        );
+        assert.lengthOf(freshPauseWakes, 1);
+        assert.include(freshPauseWakes[0]!.text, `"sourceRunId":"${source.id}"`);
+        assert.equal(
+          afterStartupFailure.runs.find((run) => run.userMessageId === freshPauseWakes[0]!.id)
+            ?.status,
+          "queued",
+        );
         assert.equal((yield* sink.waves!.find(parent.threadId, { waveId }))?.settled_members, 0);
         yield* Effect.gen(function* () {
           const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;

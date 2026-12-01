@@ -9,6 +9,7 @@ import {
   type CSSProperties,
   type MouseEvent,
   type ReactNode,
+  type TdHTMLAttributes,
 } from "react";
 
 import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
@@ -104,6 +105,12 @@ type MarkdownContainerTag =
   | "ol"
   | "li"
   | "blockquote"
+  | "table"
+  | "thead"
+  | "tbody"
+  | "tr"
+  | "th"
+  | "td"
   | "details"
   | "summary"
   | "div"
@@ -141,6 +148,9 @@ export type MarkdownSegment =
       readonly start?: number | undefined;
       readonly open?: boolean | undefined;
       readonly href?: string | undefined;
+      readonly cell?: Pick<TdHTMLAttributes<HTMLTableCellElement>, "colSpan" | "rowSpan"> & {
+        readonly align?: "left" | "center" | "right" | undefined;
+      };
       readonly children: ReadonlyArray<MarkdownSegment>;
     };
 
@@ -153,6 +163,8 @@ const CONTAINER_TAGS = new Set<MarkdownContainerTag>([
   "summary",
   "div",
 ]);
+
+const TABLE_TAGS = new Set<MarkdownContainerTag>(["table", "thead", "tbody", "tr", "th", "td"]);
 
 const INLINE_MEDIA_CONTAINERS = new Set<MarkdownContainerTag>([
   "p",
@@ -239,7 +251,7 @@ function resanitizeSliceForParent(rawHtml: string, parentTag: string): string {
 
 function extractSegmentsFromParent(
   parent: Element,
-  parentTag: string,
+  parentTag: MarkdownContainerTag,
   keyPrefix: string,
   media?: MediaNodes,
 ): ReadonlyArray<MarkdownSegment> {
@@ -250,7 +262,10 @@ function extractSegmentsFromParent(
   const flushHtml = () => {
     if (htmlBuffer.length === 0) return;
     if (
-      (parentTag === "ul" || parentTag === "ol" || parentTag === "details") &&
+      (parentTag === "ul" ||
+        parentTag === "ol" ||
+        parentTag === "details" ||
+        TABLE_TAGS.has(parentTag)) &&
       htmlBuffer.trim().length === 0
     ) {
       htmlBuffer = "";
@@ -357,11 +372,18 @@ function extractSegmentsFromParent(
         continue;
       }
 
-      if (containsMedia || el.querySelector("pre") !== null) {
+      const candidate = tag as MarkdownContainerTag;
+      const tableTag = TABLE_TAGS.has(candidate);
+      if (
+        containsMedia ||
+        el.querySelector("pre") !== null ||
+        (tableTag && TABLE_TAGS.has(parentTag))
+      ) {
         flushHtml();
-        const candidate = tag as MarkdownContainerTag;
         const resolvedTag =
-          CONTAINER_TAGS.has(candidate) || (containsMedia && INLINE_MEDIA_CONTAINERS.has(candidate))
+          tableTag ||
+          CONTAINER_TAGS.has(candidate) ||
+          (containsMedia && INLINE_MEDIA_CONTAINERS.has(candidate))
             ? candidate
             : "div";
         const containerKey = `${keyPrefix}-${resolvedTag}-${segmentIndex++}`;
@@ -371,6 +393,9 @@ function extractSegmentsFromParent(
             ? Number.parseInt(startAttr.trim(), 10)
             : undefined;
         const isOpen = resolvedTag === "details" ? el.hasAttribute("open") : undefined;
+        const cell =
+          resolvedTag === "th" || resolvedTag === "td" ? (el as HTMLTableCellElement) : null;
+        const align = cell?.getAttribute("align");
 
         segments.push({
           key: containerKey,
@@ -379,6 +404,16 @@ function extractSegmentsFromParent(
           ...(parsedStart !== undefined ? { start: parsedStart } : {}),
           ...(isOpen !== undefined ? { open: isOpen } : {}),
           ...(resolvedTag === "a" ? { href: el.getAttribute("href") ?? undefined } : {}),
+          ...(cell
+            ? {
+                cell: {
+                  align:
+                    align === "left" || align === "center" || align === "right" ? align : undefined,
+                  colSpan: cell.hasAttribute("colspan") ? cell.colSpan : undefined,
+                  rowSpan: cell.hasAttribute("rowspan") ? cell.rowSpan : undefined,
+                },
+              }
+            : {}),
           children: extractSegmentsFromParent(el, resolvedTag, containerKey, media),
         });
         continue;
@@ -866,16 +901,24 @@ function renderSegment(
   }
 
   const Tag = segment.tag;
-  const props = { start: segment.start, open: segment.open, href: segment.href };
+  const props = { start: segment.start, open: segment.open, href: segment.href, ...segment.cell };
   const single = segment.children.length === 1 ? segment.children[0] : undefined;
-  return single?.kind === "html" ? (
-    <Tag key={segment.key} {...props} dangerouslySetInnerHTML={{ __html: single.html }} />
+  const element =
+    single?.kind === "html" ? (
+      <Tag key={segment.key} {...props} dangerouslySetInnerHTML={{ __html: single.html }} />
+    ) : (
+      <Tag key={segment.key} {...props}>
+        {segment.children.map((child) =>
+          renderSegment(child, streaming, identity, INLINE_MEDIA_CONTAINERS.has(Tag)),
+        )}
+      </Tag>
+    );
+  return Tag === "table" ? (
+    <div className="md-table-scroll" key={segment.key}>
+      {element}
+    </div>
   ) : (
-    <Tag key={segment.key} {...props}>
-      {segment.children.map((child) =>
-        renderSegment(child, streaming, identity, INLINE_MEDIA_CONTAINERS.has(Tag)),
-      )}
-    </Tag>
+    element
   );
 }
 

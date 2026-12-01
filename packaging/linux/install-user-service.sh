@@ -470,6 +470,7 @@ if [[ ! -f "$ICON_PNG_PATH" ]]; then
   printf 'Error: missing Hobotnica PNG icon at %s.\n' "$ICON_PNG_PATH" >&2
   exit 1
 fi
+reject_t3_path "ICON_PNG_PATH" "$ICON_PNG_PATH"
 
 SERVICE_TEMPLATE="$(<"${SCRIPT_DIR}/hobotnica.service")"
 DESKTOP_TEMPLATE="$(<"${SCRIPT_DIR}/hobotnica.desktop")"
