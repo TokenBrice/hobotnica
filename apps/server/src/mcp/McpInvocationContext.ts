@@ -211,7 +211,6 @@ export const hiddenWithoutPreview = needsThreadCapability("preview");
 
 export const hiddenFromThreads = () => currentScope()?.thread === undefined;
 export const hiddenWithoutForge = () => currentScope()?.forge !== false;
-export const hiddenWithoutIssueTracker = () => currentScope()?.issueTracker !== false;
 export const submitOutputVisible = allEnabled(
   hiddenFromOutsideClients,
   () => currentScope()?.submitOutput !== false,

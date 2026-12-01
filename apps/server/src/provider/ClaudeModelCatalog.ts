@@ -608,8 +608,9 @@ export function resolveClaudeCatalogContextWindowTokens(
   modelSelection: ModelSelection | undefined,
 ): number | undefined {
   const entry = resolveClaudeCatalogModel(catalog, modelSelection?.model);
+  if (entry?.runtime.fixedContextWindowTokens) return entry.runtime.fixedContextWindowTokens;
+  if (modelSelection?.model.trim().toLowerCase().endsWith(CLAUDE_1M_SUFFIX)) return 1_000_000;
   if (!entry) return undefined;
-  if (entry.runtime.fixedContextWindowTokens) return entry.runtime.fixedContextWindowTokens;
   const contextWindow = resolveClaudeCatalogContextWindow(catalog, modelSelection);
   return contextWindow ? entry.runtime.contextWindowTokens?.[contextWindow] : undefined;
 }

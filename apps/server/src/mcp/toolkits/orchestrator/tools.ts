@@ -234,7 +234,7 @@ const ThreadUpdateTool = Tool.make("hobotnica_thread_update", {
 
 const ThreadSendTool = Tool.make("hobotnica_thread_send", {
   description:
-    "Send a message to an existing thread. For another delegated review or run, use delegate_task or task_resume.",
+    "Message a thread. Use delegate_task for new reviews or re-checks, task_resume to continue paused children.",
   parameters: OrchestratorMcpThreadSendInput.mapFields((fields) => ({
     ...fields,
     freshContext: fields.freshContext.annotate({

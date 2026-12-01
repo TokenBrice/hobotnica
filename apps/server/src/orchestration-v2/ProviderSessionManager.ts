@@ -8,6 +8,7 @@ import * as KeyedLock from "@hobotnica/shared/KeyedLock";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import {
   CommandId,
+  isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   ModelSelection,
   type OrchestrationV2AppThread,
@@ -640,8 +641,8 @@ export const layerWithOptions = (
                   capabilities.add("background-wait");
                 }
                 const thread = yield* projectionStore.getThread(threadId).pipe(Effect.option);
-                const subagent =
-                  Option.getOrUndefined(thread)?.lineage.relationshipToParent === "subagent";
+                // A failed projection read must never grant top-level tools.
+                const subagent = Option.isNone(thread) || isDelegatedAppThread(thread.value);
                 const forge =
                   Option.isSome(pullRequests) && Option.isSome(thread)
                     ? yield* pullRequests.value.servesProject(thread.value.projectId)
@@ -669,7 +670,6 @@ export const layerWithOptions = (
                     // A failed capability read cannot tell that the live credential is wrong.
                     (Option.isNone(backgroundWait) ||
                       resolved.capabilities.has("background-wait") === backgroundWait.value) &&
-                    // A credential issued while the lineage read failed is replaced once it works.
                     (resolved.thread.subagent === true) === subagent
                   ) {
                     if (forge !== undefined && forge !== existing.forge) {

@@ -1305,26 +1305,37 @@ export const layerLegacyAliases = Layer.mergeAll(
   ),
 );
 
+const discoverableTool = (
+  name: string,
+  scope: McpInvocationContext.McpInvocationScope | undefined,
+) =>
+  !LEGACY_ALIAS_NAMES.has(name) &&
+  (scope?.issueTracker !== false || !Object.hasOwn(IssuesToolkit.tools, name));
+
 const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     return McpToolExposure.make(
-      () =>
-        server.tools
-          // Search finds only what this caller could list; these predicates read the request's scope.
-          .filter(({ annotations, tool }) => {
-            if (LEGACY_ALIAS_NAMES.has(tool.name)) return false;
-            const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-            return (
-              enabledWhen === undefined || enabledWhen({ protocolVersion: "", capabilities: {} })
-            );
-          })
-          .map(({ tool }) => ({
-            name: tool.name,
-            description: tool.description ?? "",
-            parameters: Object.keys(tool.inputSchema.properties ?? {}),
-          })),
+      () => {
+        const scope = McpInvocationContext.currentScope();
+        return (
+          server.tools
+            // Search finds only what this caller could list; these predicates read the request's scope.
+            .filter(({ annotations, tool }) => {
+              if (!discoverableTool(tool.name, scope)) return false;
+              const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+              return (
+                enabledWhen === undefined || enabledWhen({ protocolVersion: "", capabilities: {} })
+              );
+            })
+            .map(({ tool }) => ({
+              name: tool.name,
+              description: tool.description ?? "",
+              parameters: Object.keys(tool.inputSchema.properties ?? {}),
+            }))
+        );
+      },
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
   }),
@@ -1341,9 +1352,11 @@ const layerDeferredListing = McpServer.visibility(
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
-      if (LEGACY_ALIAS_NAMES.has(target)) return false;
-      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      const scope = Option.getOrUndefined(
+        yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      );
+      if (!discoverableTool(target, scope)) return false;
+      const providerSessionId = scope?.thread?.providerSessionId;
       const requestedExposure = headers[MCP_TOOL_EXPOSURE_HEADER] ?? headers["t3-tool-exposure"];
       if (requestedExposure !== "deferred" || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH;

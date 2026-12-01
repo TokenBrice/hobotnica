@@ -76,6 +76,7 @@ import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
+import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../../provider/CodexDeveloperInstructions.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
@@ -270,6 +271,44 @@ describe("CodexAdapterV2 runtime policy", () => {
         autoAcceptEdits.additionalContext?.["hobotnica_workspace"]?.value,
         "- api (Git repository): /work/api",
       );
+    }),
+  );
+
+  it.effect("keeps every assembled context entry within Codex's UTF-8 budget", () =>
+    Effect.gen(function* () {
+      const cwd = `/x/${"界".repeat(1_323)}`;
+      assert.equal(Buffer.byteLength(cwd, "utf8"), 3_972);
+      const turn = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId: "native-workspace-budget",
+        codexInput: [{ type: "text", text: "test" }],
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd,
+          workspace: {
+            folders: [
+              { name: "api", path: "/work/api", isGitRepository: true },
+              { name: "docs", path: "/work/docs", isGitRepository: false },
+            ],
+            extraRoots: ["/work/api", "/work/docs"],
+          },
+        },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        hasHobotnicaMcp: true,
+        browserToolsAvailable: true,
+      });
+      const context = turn.additionalContext ?? {};
+      const workspace = context["hobotnica_workspace"]?.value;
+      assert.include(workspace, "- Your working directory: /x/");
+      assert.include(workspace, "…\n- Not listed: 2 more\n</workspace_folders>");
+      assert.notInclude(workspace, "�");
+      for (const [key, entry] of Object.entries(context)) {
+        assert.isAtMost(
+          Buffer.byteLength(entry.value, "utf8"),
+          CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+          key,
+        );
+      }
     }),
   );
 

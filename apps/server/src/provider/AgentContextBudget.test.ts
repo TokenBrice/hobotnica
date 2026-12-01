@@ -8,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  type IssueDetail,
   IssueUnavailableError,
   IssueTrackerKind,
   MessageId,
@@ -15,6 +16,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type ThreadIssueLink,
 } from "@hobotnica/contracts";
 import { McpProviderSessions } from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
@@ -277,18 +279,44 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       subagent: threadScope("codex", { subagent: true }),
       deferredFirstList: threadScope("codex", { deferred: true }),
     };
+    const trackerless = budgetScopes.topLevelNoPreviewNoForge;
+    const tracked = threadScope("codex", { forge: false, preview: false });
+    const trackedProject = ProjectId.make(tracked.thread.threadId);
+    const linkedIssue = {
+      projectId: trackedProject,
+      tracker: IssueTrackerKind.make("github"),
+      host: "github.com",
+      scope: "owner/repo",
+      key: "7",
+      displayKey: "#7",
+      title: "Stored issue",
+      url: "https://github.com/owner/repo/issues/7",
+      source: "agent",
+      linkedAt: "2026-01-01T00:00:00.000Z",
+    } satisfies ThreadIssueLink;
     const threadScopes = [
       ...Object.values(budgetScopes),
       ...["codex", "antigravity", "acp"].map((provider) => threadScope(provider)),
-      threadScope("codex", { forge: false, issueTracker: true }),
+      tracked,
       threadScope("codex", { subagent: true, issueTracker: false, outputSchema: true }),
     ];
-    const credentials = new Map(threadScopes.map((scope) => [scope.requestNamespace, scope]));
+    const credentials = new Map(
+      threadScopes.map(
+        ({
+          forge: _forge,
+          issueTracker: _tracker,
+          submitOutput: _output,
+          linkedEnvironments: _linked,
+          ...credential
+        }) => [credential.requestNamespace, credential] as const,
+      ),
+    );
     const shellFor = (threadId: ThreadId) => ({
       ...liveThreadShell(threadId),
       providerInstanceId:
         credentials.get(threadId)?.thread.providerInstanceId ?? ProviderInstanceId.make("codex"),
       projectId: ProjectId.make(threadId),
+      ...(threadId === trackerless.thread.threadId ? { issues: [linkedIssue] } : {}),
     });
     const scopeForProject = (projectId: ProjectId) =>
       threadScopes.find((scope) => String(scope.thread.threadId) === projectId);
@@ -314,7 +342,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
             startedAt: thread.createdAt,
             completedAt: null,
             contextHandoffId: null,
-            ...(credentials.get(threadId)?.submitOutput === true
+            ...(scopeForProject(thread.projectId)?.submitOutput === true
               ? { outputSchema: { type: "object" } }
               : {}),
           } satisfies OrchestrationV2Run);
@@ -331,10 +359,56 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
             ? Effect.fail(new IssueUnavailableError({ reason: "tracker-unsupported" }))
             : Effect.succeed({
                 projectId,
-                tracker: IssueTrackerKind.make("github"),
-                host: "github.com",
-                scope: "owner/repo",
+                tracker: linkedIssue.tracker,
+                host: linkedIssue.host,
+                scope: linkedIssue.scope,
               }),
+        detail: (ref) => {
+          expect(ref).toMatchObject({ projectId: trackedProject, key: linkedIssue.key });
+          return Effect.succeed({
+            ...ref,
+            host: linkedIssue.host,
+            title: linkedIssue.title,
+            displayKey: linkedIssue.displayKey,
+            url: linkedIssue.url,
+            author: null,
+            state: { category: "open", name: "open" },
+            createdAt: linkedIssue.linkedAt,
+            updatedAt: linkedIssue.linkedAt,
+            closedAt: null,
+            assignees: [],
+            labels: [],
+            commentCount: 0,
+            projectTitle: "Tracked project",
+            writable: true,
+            capabilities: {
+              create: true,
+              edit: true,
+              comment: true,
+              labels: true,
+              assignees: true,
+              reactions: false,
+              templates: false,
+              linkedPullRequests: false,
+              events: false,
+              search: true,
+            },
+            viewerPermissions: {
+              setState: true,
+              comment: true,
+              edit: true,
+              labels: true,
+              assignees: true,
+            },
+            states: [],
+            viewer: null,
+            body: "",
+            comments: [],
+            commentsCursor: null,
+            events: [],
+            linkedPullRequests: [],
+          } satisfies IssueDetail);
+        },
       }),
       Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(environmentId) }),
       Layer.mock(LocalAuth)({
@@ -352,7 +426,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       );
       const server = yield* McpServer.McpServer;
       return { http, toolNames: server.tools.map(({ tool }) => tool.name) };
-    }).pipe(Effect.provide(layerAdvertisedTools));
+    }).pipe(Effect.provide(McpServer.McpServer.layer));
     const searchService = makeExposure.mock.results.at(-1);
     if (searchService?.type !== "return") {
       return yield* Effect.die("MCP search service was not installed.");
@@ -503,6 +577,38 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       }
       expect(searched, scope.requestNamespace).toEqual(listed);
     }
+    for (const scope of [tracked, trackerless]) {
+      const response = yield* request(scope, false, "tools/call", {
+        name: "tool_search",
+        arguments: { query: "read_issue" },
+      });
+      const body = yield* Effect.promise(() => HttpServerResponse.toWeb(response).json());
+      expect(body).toMatchObject({ result: { isError: false } });
+      expect(JSON.stringify(body).includes('"name":"read_issue"')).toBe(scope === tracked);
+    }
+    const readIssue = yield* request(trackerless, false, "tools/call", {
+      name: "read_issue",
+      arguments: { projectId: trackedProject, key: linkedIssue.key },
+    });
+    const issueBody = yield* Effect.promise(() => HttpServerResponse.toWeb(readIssue).json());
+    expect(issueBody, JSON.stringify(issueBody)).toMatchObject({
+      result: {
+        isError: false,
+        structuredContent: { projectId: trackedProject, title: linkedIssue.title },
+      },
+    });
+    const listThreadIssues = yield* request(trackerless, false, "tools/call", {
+      name: "list_thread_issues",
+    });
+    const linksBody = yield* Effect.promise(() =>
+      HttpServerResponse.toWeb(listThreadIssues).json(),
+    );
+    expect(linksBody, JSON.stringify(linksBody)).toMatchObject({
+      result: {
+        isError: false,
+        structuredContent: { issues: [{ key: linkedIssue.key, url: linkedIssue.url }] },
+      },
+    });
     const legacyBulk = yield* request(budgetScopes.topLevelFull, false, "tools/call", {
       name: "link_pull_requests",
       arguments: { urls: ["not-a-pr"] },

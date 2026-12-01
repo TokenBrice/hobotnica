@@ -38,6 +38,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
+import { vi } from "vite-plus/test";
 
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -2756,56 +2757,79 @@ it.effect(
 );
 
 it.effect.each([
-  { relationshipToParent: null, subagent: false },
-  { relationshipToParent: "subagent", subagent: true },
-] as const)(
-  "ProviderSessionManagerV2 marks MCP credentials of delegated children ($relationshipToParent)",
-  ({ relationshipToParent, subagent }) =>
-    Effect.gen(function* () {
-      const state = yield* Ref.make(emptyState);
-      const mcpConfigs = yield* Ref.make<
-        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
-      >([]);
-      const effect = Effect.gen(function* () {
-        const eventSink = yield* EventSink.EventSinkV2;
-        const idAllocator = yield* IdAllocator.IdAllocatorV2;
-        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-        const registry = yield* McpSessionRegistry.McpSessionRegistry;
-        const now = yield* DateTime.now;
-        const threadId = ThreadId.make("thread-provider-session-manager-mcp-lineage");
-        const providerSessionId = yield* idAllocator.allocate.providerSession({
-          providerInstanceId: modelSelection.instanceId,
-          threadId,
-        });
-        const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now });
-        const parentThreadId = ThreadId.make("thread-provider-session-manager-mcp-parent");
-        yield* eventSink.write({
-          events: [
-            {
-              ...created,
-              payload: {
-                ...created.payload,
-                lineage:
-                  relationshipToParent === null
-                    ? created.payload.lineage
-                    : { parentThreadId, relationshipToParent, rootThreadId: parentThreadId },
-              },
-            },
-          ],
-        });
-        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
-
-        const token = (yield* Ref.get(mcpConfigs))[0]?.authorizationHeader.replace(
-          /^Bearer\s+/,
-          "",
-        );
-        assert.isDefined(token);
-        assert.equal((yield* registry.resolve(token!))?.thread.subagent, subagent);
-        yield* manager.close(providerSessionId);
+  { kind: "root", subagent: false },
+  { kind: "local child", subagent: true },
+  { kind: "linked child", subagent: true },
+  { kind: "missing metadata", subagent: true },
+  { kind: "failed lookup", subagent: true },
+] as const)("ProviderSessionManagerV2 classifies MCP credentials for $kind", ({ kind, subagent }) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const mcpConfigs = yield* Ref.make<
+      ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+    >([]);
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const registry = yield* McpSessionRegistry.McpSessionRegistry;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-mcp-lineage");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
       });
+      const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now });
+      const parentThreadId = ThreadId.make("thread-provider-session-manager-mcp-parent");
+      yield* eventSink.write({
+        events: [
+          {
+            ...created,
+            payload: {
+              ...created.payload,
+              ...(kind === "local child"
+                ? {
+                    lineage: {
+                      parentThreadId,
+                      relationshipToParent: "subagent",
+                      rootThreadId: parentThreadId,
+                    },
+                  }
+                : {}),
+              ...(kind === "linked child"
+                ? {
+                    delegatedFrom: {
+                      environmentId: EnvironmentId.make("linked"),
+                      threadId: parentThreadId,
+                      title: "Remote parent",
+                    },
+                  }
+                : {}),
+            },
+          },
+        ],
+      });
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      using getThread = vi.spyOn(projections, "getThread");
+      if (kind === "missing metadata") {
+        getThread.mockReturnValueOnce(
+          Effect.fail(new ProjectionStore.ProjectionStoreThreadNotFoundError({ threadId })),
+        );
+      } else if (kind === "failed lookup") {
+        getThread.mockReturnValueOnce(
+          Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId })),
+        );
+      }
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
 
-      yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000, mcpConfigs })));
-    }),
+      const token = (yield* Ref.get(mcpConfigs))[0]?.authorizationHeader.replace(/^Bearer\s+/, "");
+      assert.isDefined(token);
+      assert.equal((yield* registry.resolve(token!))?.thread.subagent, subagent);
+      yield* manager.close(providerSessionId);
+    });
+
+    yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000, mcpConfigs })));
+  }),
 );
 
 it.effect(

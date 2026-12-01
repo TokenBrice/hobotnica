@@ -4094,9 +4094,11 @@ export function claudeEffectiveQueryPolicyKey(
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
+  launch?: { readonly forge: boolean; readonly toolSearchOverride: "true" | undefined },
 ): string {
   return JSON.stringify({
     workspace,
+    launch,
     runtimePolicy: claudeRuntimeQueryPolicyKey({
       ...queryPolicy,
       ...(mcpOverrides.allowedTools === undefined
@@ -13961,11 +13963,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
-          const queryPolicyKey = claudeEffectiveQueryPolicyKey(
-            queryPolicy,
-            mcpOverrides,
-            turnInput.runtimePolicy.workspace,
-          );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
           // Continuations drain existing output without prompting; retain the live process regardless of selection.
@@ -13977,6 +13974,42 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ) {
             return existing;
           }
+          const launchSettings = yield* readClaudeLaunchArgSettings({
+            settings: adapterOptions.settings,
+            cwd: turnInput.runtimePolicy.cwd,
+            fileSystem,
+            path,
+          }).pipe(Effect.result);
+          if (
+            launchSettings._tag === "Failure" &&
+            (existing === null || existing.nativeThreadId !== nativeThreadId || existing.stopping)
+          ) {
+            return yield* launchSettings.failure;
+          }
+          // A live process can still use its parsed settings if the launch file was removed.
+          const launchArgSettings =
+            launchSettings._tag === "Success"
+              ? launchSettings.success
+              : existing?.launchArgSettings;
+          const catalog = yield* routeModelCatalog(
+            modelCatalog,
+            turnInput.runtimePolicy.cwd,
+            launchArgSettings,
+          );
+          const compiledSelection = compileClaudeModelSelection(turnInput.modelSelection, catalog);
+          const toolSearchOverride = yield* resolveToolSearchOverride(
+            turnInput.runtimePolicy.cwd,
+            launchArgSettings,
+            resolveClaudeCatalogContextWindowTokens(catalog, turnInput.modelSelection) ??
+              reportedContextWindows.get(compiledSelection.apiModelId) ??
+              null,
+          );
+          const queryPolicyKey = claudeEffectiveQueryPolicyKey(
+            queryPolicy,
+            mcpOverrides,
+            turnInput.runtimePolicy.workspace,
+            { forge: mcpSession?.forge !== false, toolSearchOverride },
+          );
           let replaceStaleProcess = false;
           if (
             !turnInput.resume &&
@@ -14006,26 +14039,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
             }
           }
-          const reuseLaunchSettings =
-            existing !== null &&
-            existing.nativeThreadId === nativeThreadId &&
-            existing.queryPolicyKey === queryPolicyKey &&
-            !existing.stopping;
-          const readLaunchSettings = readClaudeLaunchArgSettings({
-            settings: adapterOptions.settings,
-            cwd: turnInput.runtimePolicy.cwd,
-            fileSystem,
-            path,
-          });
-          let launchArgSettings = reuseLaunchSettings
-            ? existing.launchArgSettings
-            : yield* readLaunchSettings;
-          let catalog = yield* routeModelCatalog(
-            modelCatalog,
-            turnInput.runtimePolicy.cwd,
-            launchArgSettings,
-          );
-          let compiledSelection = compileClaudeModelSelection(turnInput.modelSelection, catalog);
           // Once an update replaces the running CLI, a model other than the one
           // it started with moves to the new CLI unless background work is active.
           const startsUpdatedProgram =
@@ -14093,35 +14106,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();
           }
 
-          if (reuseLaunchSettings) {
-            launchArgSettings = yield* readLaunchSettings;
-            catalog = yield* routeModelCatalog(
-              modelCatalog,
-              turnInput.runtimePolicy.cwd,
-              launchArgSettings,
-            );
-            compiledSelection = compileClaudeModelSelection(turnInput.modelSelection, catalog);
-          }
-
+          if (launchSettings._tag === "Failure") return yield* launchSettings.failure;
           // Read before closing the live process so a bad path leaves it running.
-          const [appendSystemPromptFileText, toolSearchOverride] = yield* Effect.all(
-            [
-              readClaudeAppendSystemPromptFile({
-                settings: adapterOptions.settings,
-                cwd: turnInput.runtimePolicy.cwd,
-                fileSystem,
-                path,
-              }),
-              resolveToolSearchOverride(
-                turnInput.runtimePolicy.cwd,
-                launchArgSettings,
-                resolveClaudeCatalogContextWindowTokens(catalog, turnInput.modelSelection) ??
-                  reportedContextWindows.get(compiledSelection.apiModelId) ??
-                  null,
-              ),
-            ],
-            { concurrency: "unbounded" },
-          );
+          const appendSystemPromptFileText = yield* readClaudeAppendSystemPromptFile({
+            settings: adapterOptions.settings,
+            cwd: turnInput.runtimePolicy.cwd,
+            fileSystem,
+            path,
+          });
           const closedExistingNativeThreadId = existing !== null ? existing.nativeThreadId : null;
           clearedNativeSessions.delete(nativeThreadId);
           if (existing !== null) {

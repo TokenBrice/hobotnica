@@ -5804,7 +5804,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             cwd = CLAUDE_TEST_RUNTIME_POLICY.cwd,
             environment?: NodeJS.ProcessEnv,
             launchArgs = "",
-            useLongContext = false,
+            model?: string,
           ) =>
             Effect.scoped(
               Effect.gen(function* () {
@@ -5821,11 +5821,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                     now: yield* DateTime.now,
                     attemptId: RunAttemptId.make("attempt-tool-search"),
                     text: "Run git status.",
-                    ...(useLongContext
+                    ...(model !== undefined
                       ? {
                           modelSelection: {
                             instanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
-                            model: "test-long-context",
+                            model,
                           },
                         }
                       : {}),
@@ -5845,15 +5845,29 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.isUndefined(yield* openedToolSearch("{}"));
           const cwd = CLAUDE_TEST_RUNTIME_POLICY.cwd;
           const gateway = '{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.test"}}';
-          assert.equal(yield* openedToolSearch("{}", cwd, undefined, "", true), "true");
-          assert.isUndefined(yield* openedToolSearch(gateway, cwd, undefined, "", true));
+          const explicit1m = "claude-opus-4-6[1m]";
+          assert.equal(yield* openedToolSearch("{}", cwd, undefined, "", explicit1m), "true");
+          assert.isUndefined(yield* openedToolSearch(gateway, cwd, undefined, "", explicit1m));
+          assert.isUndefined(
+            yield* openedToolSearch(
+              '{"env":{"ENABLE_TOOL_SEARCH":"false"}}',
+              cwd,
+              undefined,
+              "",
+              explicit1m,
+            ),
+          );
+          assert.equal(
+            yield* openedToolSearch("{}", cwd, undefined, "", "test-long-context"),
+            "true",
+          );
           assert.equal(
             yield* openedToolSearch(
               gateway,
               cwd,
               undefined,
               `--settings '{"env":{"ANTHROPIC_BASE_URL":""}}'`,
-              true,
+              "test-long-context",
             ),
             "true",
           );
@@ -5936,6 +5950,86 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
     );
   });
+
+  it.effect("reopens Claude when the incoming context window or forge availability changes", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-reuse-" });
+      const harness = yield* makeWakeHarnessWithOptions({
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: cwd },
+        freshQueueOnReopen: true,
+      });
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      for (const [index, [contextWindow, forge]] of (
+        [
+          ["200k", true],
+          ["1m", true],
+          ["200k", true],
+          ["200k", false],
+          ["200k", true],
+        ] as const
+      ).entries()) {
+        yield* sessions.set({
+          threadId: harness.threadId,
+          environmentId: EnvironmentId.make("environment-claude-query-reuse"),
+          providerSessionId: "claude-query-reuse",
+          providerInstanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer claude-query-reuse-fixture",
+          browserToolsAvailable: false,
+          forge,
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`attempt-reuse-${index}`),
+            providerTurnOrdinal: index + 1,
+            text: "Continue.",
+            attachments: [],
+            modelSelection: {
+              instanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
+              model: "claude-opus-4-6",
+              options: [{ id: "contextWindow", value: contextWindow }],
+            },
+            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              ...CLAUDE_TEST_RUNTIME_POLICY,
+              cwd,
+            }),
+          }),
+        );
+        assert.lengthOf(harness.processQueues, index + 1);
+        const options = harness.getOpenedOptions();
+        const settings = options?.settings;
+        assert.equal(
+          typeof settings === "object" ? settings.env?.ENABLE_TOOL_SEARCH : undefined,
+          contextWindow === "1m" ? "true" : undefined,
+        );
+        const prompt = options?.systemPrompt;
+        assert.equal(
+          typeof prompt === "object" &&
+            "append" in prompt &&
+            prompt.append?.includes("<pull_request_linking>"),
+          forge,
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: `reuse-result-${index}`, result: "Done." }),
+        );
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      }
+      assert.deepEqual(harness.liveSelectionChanges, []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
 
   describe("Plan-mode tool approval", () => {
     const openPlanTurn = Effect.fn("openPlanTurn")(function* (
@@ -8742,7 +8836,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     "applies model, effort and Fast changes to a process running a background shell, but not thinking or a cleared effort",
     () =>
       Effect.gen(function* () {
-        const harness = yield* makeWakeHarness;
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment: { ENABLE_TOOL_SEARCH: "auto" },
+        });
         const now = yield* DateTime.now;
         const normal = {
           instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
@@ -8944,6 +9040,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         let failFlags = true;
         const applying = yield* Deferred.make<void>();
         const harness = yield* makeWakeHarnessWithOptions({
+          environment: { ENABLE_TOOL_SEARCH: "auto" },
           applyFlagSettings: () =>
             Effect.suspend(() => {
               if (!failFlags) return Effect.void;
@@ -9304,6 +9401,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           const install = yield* makeInstall;
           const harness = yield* makeWakeHarnessWithOptions({
             settings: install.settings,
+            environment: { ENABLE_TOOL_SEARCH: "auto" },
             close: (messages) => Queue.shutdown(messages),
             freshQueueOnReopen: true,
           });
@@ -19770,6 +19868,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         });
       // As the CLI does, answer setModel with its echo before the next turn attaches.
       const harness = yield* makeWakeHarnessWithOptions({
+        environment: { ENABLE_TOOL_SEARCH: "auto" },
         setModel: (model, offerAndWait) =>
           offerAndWait(
             idleUserFrame(

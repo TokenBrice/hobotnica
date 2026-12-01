@@ -66,7 +66,7 @@ function toSingleLine(value: string): string {
 }
 
 // Codex truncates context entries over 4,000 bytes, and this block is sent as its own entry.
-const WORKSPACE_INSTRUCTIONS_MAX_BYTES = 3_600;
+const WORKSPACE_INSTRUCTIONS_MAX_BYTES = 4_000;
 const FOLDER_NAME_MAX_LENGTH = 64;
 // Control characters and Unicode line separators would let a name or path add lines.
 const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
@@ -94,20 +94,31 @@ export function buildWorkspaceInstructions(
 ): string {
   const workspace = runtimePolicy.workspace;
   if (workspace === undefined || workspace.folders.length === 0) return "";
+  const cwdPrefix = "- Your working directory: ";
   const head = [
     "<workspace_folders>",
     "This project spans several folders. Each Git repository has its own history and branches: run Git commands inside the repository you change, and commit each one separately.",
-    ...(runtimePolicy.cwd === null
-      ? []
-      : [`- Your working directory: ${folderPath(runtimePolicy.cwd)}`]),
   ];
   const tail = ["</workspace_folders>"];
+  const omitted = (count: number) => `- Not listed: ${count} more`;
+  let budget =
+    WORKSPACE_INSTRUCTIONS_MAX_BYTES -
+    byteLength([...head, omitted(workspace.folders.length), ...tail].join("\n"));
+  if (runtimePolicy.cwd !== null) {
+    const cwd = folderPath(runtimePolicy.cwd);
+    const bytes = textEncoder.encode(cwd);
+    const limit = budget - byteLength(cwdPrefix) - 1;
+    const path =
+      bytes.length <= limit
+        ? cwd
+        : `${new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, limit - byteLength("…")), { stream: true })}…`;
+    head.push(cwdPrefix + path);
+    budget -= byteLength(cwdPrefix + path) + 1;
+  }
   const entries = workspace.folders.map(
     (folder) =>
       `- ${folderLabel(folder.name)} (${folder.isGitRepository ? "Git repository" : "folder"}): ${folderPath(folder.path)}`,
   );
-  // Reserve room for the line that counts folders left out.
-  let budget = WORKSPACE_INSTRUCTIONS_MAX_BYTES - byteLength([...head, ...tail].join("\n")) - 32;
   const shown: Array<string> = [];
   for (const entry of entries) {
     budget -= byteLength(entry) + 1;
@@ -115,7 +126,5 @@ export function buildWorkspaceInstructions(
     shown.push(entry);
   }
   const hidden = entries.length - shown.length;
-  return [...head, ...shown, ...(hidden > 0 ? [`- Not listed: ${hidden} more`] : []), ...tail].join(
-    "\n",
-  );
+  return [...head, ...shown, ...(hidden > 0 ? [omitted(hidden)] : []), ...tail].join("\n");
 }
