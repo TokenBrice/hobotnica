@@ -48,6 +48,15 @@ export class PullRequestUrlInvalidError extends Schema.TaggedError<PullRequestUr
   }
 }
 
+export class PullRequestBranchHasNoneError extends Schema.TaggedError<PullRequestBranchHasNoneError>()(
+  "PullRequestBranchHasNoneError",
+  {},
+) {
+  override get message(): string {
+    return "This thread's branch has no known PR. Pass number, or open one with pull_request_create.";
+  }
+}
+
 export class PullRequestTargetIncompleteError extends Schema.TaggedError<PullRequestTargetIncompleteError>()(
   "PullRequestTargetIncompleteError",
   {},
@@ -87,6 +96,7 @@ export class PullRequestRepositoryInvalidError extends Schema.TaggedError<PullRe
 export type PullRequestTargetError =
   | PullRequestUrlInvalidError
   | PullRequestTargetIncompleteError
+  | PullRequestBranchHasNoneError
   | PullRequestHostRequiredError
   | PullRequestUrlUnavailableError
   | PullRequestRepositoryInvalidError;
@@ -169,4 +179,27 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
     ...normalizeThreadPullRequestKey({ host, repository, number: input.number, url }),
     url,
   } satisfies ResolvedTarget;
+});
+
+export const resolveBranchTarget = Effect.fn("PullRequestsToolkit.resolveBranchTarget")(function* <
+  A extends { readonly headBranch: string },
+  E,
+>(
+  thread: OrchestrationV2ThreadShell,
+  project: OrchestrationProjectShell | undefined,
+  read: (target: ResolvedTarget) => Effect.Effect<A, E>,
+) {
+  const branch = thread.branchPullRequest;
+  if (branch != null) return { target: yield* resolveTarget({ url: branch.url }, project) };
+  const opened = threadPullRequestsOf(thread).findLast(
+    (link) =>
+      link.source === "created" &&
+      (link.snapshot === null || link.snapshot.headBranch === thread.branch),
+  );
+  if (opened === undefined) return yield* new PullRequestBranchHasNoneError();
+  const target = yield* resolveTarget({ url: opened.url }, project);
+  if (opened.snapshot !== null) return { target };
+  const summary = yield* read(target);
+  if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
+  return { target, summary };
 });

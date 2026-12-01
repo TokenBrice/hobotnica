@@ -8169,30 +8169,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           AND subagent.thread_id = item.thread_id
       ) END AS subagent_bytes`;
 
-    const messageToolIds = Effect.fn("ProjectionStore.messageToolIds")(function* (
+    const messageToolCandidate = sql`item.type = 'dynamic_tool' AND item.status = 'completed'
+      AND (instr(item.payload_json, 'sentMessage') > 0 OR instr(item.payload_json, 'htmlRender') > 0)`;
+    const readMessageTool = Effect.fn("ProjectionStore.readMessageTool")(function* (
       threadId: ThreadId,
+      itemId: TurnItemId,
     ) {
-      const rows = yield* sql<{ turn_item_id: string; payload_json: string }>`
-        SELECT item.turn_item_id, item.payload_json
-        FROM orchestration_v2_projection_turn_items AS item
-        WHERE item.thread_id = ${threadId} AND item.type = 'dynamic_tool' AND item.status = 'completed'
-          AND (instr(item.payload_json, 'sentMessage') > 0 OR instr(item.payload_json, 'htmlRender') > 0)
-      `;
-      const ids: string[] = [];
-      for (const row of rows) {
-        const item = yield* isolateDisplayRow(decodeTurnItemPayload(row.payload_json), {
-          threadId,
-          itemId: row.turn_item_id,
-          record: "timeline message tool",
-        });
-        if (item?.type === "dynamic_tool" && conversationToolContent(item) !== undefined)
-          ids.push(row.turn_item_id);
-      }
-      return ids;
+      const rows = yield* sql<PayloadRow>`
+        SELECT payload_json FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = ${itemId} AND thread_id = ${threadId}
+      `.pipe(Effect.mapError(controlReadError(threadId)));
+      if (rows[0] === undefined) return false;
+      const item = yield* isolateDisplayRow(decodeTurnItemPayload(rows[0].payload_json), {
+        threadId,
+        itemId,
+        record: "timeline message tool",
+      });
+      return item?.type === "dynamic_tool" && conversationToolContent(item) !== undefined;
     });
-    const isConversationItem = (item: TimelineIndexItem) =>
-      item.messageTool === true ||
-      ["user_message", "assistant_message", "proposed_plan"].includes(item.type);
 
     const readTimelineIndex: (
       threadId: ThreadId,
@@ -8203,7 +8197,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     )(
       function* (threadId: ThreadId, seen: ReadonlySet<ThreadId>, includeAttempts = false) {
         const records = yield* getThreadRecords(threadId, ["runs", "attempts"]);
-        const messageTools = new Set(yield* messageToolIds(threadId));
         const rows = yield* sql<{
           turn_item_id: string;
           run_id: string | null;
@@ -8217,10 +8210,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ordinal: number;
           attempt_id: string | null;
           attempt_status: string | null;
+          message_tool_candidate: number;
           payload_bytes: number;
           subagent_bytes: number | null;
         }>`SELECT item.turn_item_id, item.run_id, item.node_id, item.parent_item_id, item.type, item.status, item.ordinal,
           ${timelinePayloadSizes},
+          CASE WHEN ${messageToolCandidate} THEN 1 ELSE 0 END AS message_tool_candidate,
           ${includeAttempts ? sql`attempt.attempt_id` : sql`NULL`} AS attempt_id,
           ${includeAttempts ? sql`attempt.status` : sql`NULL`} AS attempt_status,
           CASE WHEN item.type = 'user_message' THEN ${displayJsonField("item.payload_json", "$.inputIntent")} END AS input_intent,
@@ -8253,7 +8248,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           attemptId: row.attempt_id,
           attemptStatus: row.attempt_status,
           payloadBytes: row.payload_bytes,
-          ...(messageTools.has(row.turn_item_id) ? { messageTool: true } : {}),
+          ...(row.message_tool_candidate === 1 ? { messageTool: true } : {}),
           ...(row.subagent_bytes === null ? {} : { subagentBytes: row.subagent_bytes }),
           ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
           ...(row.created_by === null ? {} : { createdBy: row.created_by }),
@@ -8401,7 +8396,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     );
 
     const { searchThread, searchThreadStream } = yield* makeThreadFind((threadId) =>
-      readTimelineIndex(threadId, new Set()).pipe(Effect.map((index) => index.visible)),
+      Effect.gen(function* () {
+        const { visible } = yield* readTimelineIndex(threadId, new Set());
+        return yield* Effect.forEach(visible, (row) =>
+          row.item.messageTool === true
+            ? readMessageTool(row.sourceThreadId, row.sourceItemId).pipe(
+                Effect.map((messageTool) => ({ ...row, item: { ...row.item, messageTool } })),
+              )
+            : Effect.succeed(row),
+        );
+      }),
     );
 
     /**
@@ -9304,7 +9308,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       local: LocalTimeline,
       options: ProjectionTimelinePageOptions,
       totalItems: number,
-      viewFilter: Statement.Fragment,
     ) {
       const threadId = local.records.thread.id;
       const typeFilter = options.itemTypes?.length
@@ -9333,10 +9336,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       if (start === undefined) return { matching: [], totalItems, hasEarlier: false };
       const base = yield* local.visibleBefore(start);
       const hiddenAfter = local.hidden.filter((row) => row.ordinal >= start).length;
-      const messagesOnly = options.view !== "activity";
-      const filtered = messagesOnly || !!options.itemTypes?.length;
+      const filtered = !!options.itemTypes?.length;
       const candidates = (yield* local.read(
-        sql`AND item.ordinal >= ${start} ${viewFilter} ${typeFilter}`,
+        sql`AND item.ordinal >= ${start} ${typeFilter}`,
         sql`LIMIT ${firstPosition - base + Math.min(options.limit, totalItems) + 1 + hiddenAfter}`,
       )).filter(local.isVisible);
       const positions = new Map<string, number>();
@@ -9364,11 +9366,119 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           (!filtered ||
             (yield* local.read(
               sql`AND item.ordinal < ${start}
-                ${viewFilter} ${typeFilter}`,
+                ${typeFilter}`,
               sql`LIMIT ${local.hidden.length + 1}`,
             )).some(local.isVisible)));
       return { matching, totalItems, hasEarlier };
     });
+
+    type PositionedTimelineRow = Pick<
+      TimelineIndexRow,
+      "sourceThreadId" | "sourceItemId" | "visibility" | "synthetic"
+    > & { readonly position: number };
+    const pageMessageTimeline = Effect.fn("ProjectionStore.pageMessageTimeline")(function* <E>(
+      options: ProjectionTimelinePageOptions,
+      totalItems: number,
+      scan: (
+        from: number,
+        to: number,
+        backwards: boolean,
+        count: number,
+      ) => Effect.Effect<PositionedTimelineRow[], E>,
+    ) {
+      const from = Math.min(totalItems, Math.max(0, (options.afterPosition ?? -1) + 1));
+      const to = Math.min(totalItems, options.beforePosition ?? totalItems);
+      const backwards = options.beforePosition !== undefined;
+      const matches = yield* scan(from, to, backwards, options.limit + 1);
+      const page = matches.slice(0, options.limit);
+      if (backwards) page.reverse();
+      const hasEarlier =
+        (backwards && page.length > 0 && matches.length > page.length) ||
+        (yield* scan(0, from, true, 1)).length > 0;
+      const hasMore = backwards
+        ? (yield* scan(Math.max(0, to), totalItems, false, 1)).length > 0
+        : matches.length > page.length;
+      return { page, totalItems, hasEarlier, hasMore };
+    });
+
+    const scanLocalMessages = (
+      local: LocalTimeline,
+      totalItems: number,
+      types: ProjectionTimelinePageOptions["itemTypes"],
+    ) => {
+      const threadId = local.records.thread.id;
+      const hidden =
+        local.hidden.length === 0
+          ? sql``
+          : sql`AND item.turn_item_id NOT IN (
+            SELECT value FROM json_each(${encodeIdList(local.hidden.map((row) => row.turn_item_id))})
+          )`;
+      const typeFilter = types?.length ? sql`AND item.type IN ${sql.in(types)}` : sql``;
+      type Key = { ordinal: number; turn_item_id: TurnItemId };
+      const keyAt = (position: number) =>
+        sql<Key>`
+        SELECT item.ordinal, item.turn_item_id
+        FROM orchestration_v2_projection_turn_items AS item
+        WHERE item.thread_id = ${threadId} ${hidden}
+        ORDER BY item.ordinal, item.turn_item_id LIMIT 1 OFFSET ${position}
+      `.pipe(Effect.map((rows) => rows[0]));
+      return Effect.fn("ProjectionStore.scanLocalMessages")(function* (
+        from: number,
+        to: number,
+        backwards: boolean,
+        count: number,
+      ) {
+        const matches: PositionedTimelineRow[] = [];
+        if (from >= to) return matches;
+        const lower = from === 0 ? undefined : yield* keyAt(from);
+        const upper = to === totalItems ? undefined : yield* keyAt(to);
+        const lowerBound =
+          lower === undefined
+            ? sql``
+            : sql`AND (item.ordinal, item.turn_item_id) >= (${lower.ordinal}, ${lower.turn_item_id})`;
+        const upperBound =
+          upper === undefined
+            ? sql``
+            : sql`AND (item.ordinal, item.turn_item_id) < (${upper.ordinal}, ${upper.turn_item_id})`;
+        const order = backwards
+          ? sql`item.ordinal DESC, item.turn_item_id DESC`
+          : sql`item.ordinal ASC, item.turn_item_id ASC`;
+        const batchSize = 64;
+        let last: Key | undefined;
+        while (matches.length < count) {
+          const resume =
+            last === undefined
+              ? sql``
+              : backwards
+                ? sql`AND (item.ordinal, item.turn_item_id) < (${last.ordinal}, ${last.turn_item_id})`
+                : sql`AND (item.ordinal, item.turn_item_id) > (${last.ordinal}, ${last.turn_item_id})`;
+          const batch = yield* sql<Key & { type: OrchestrationV2TurnItem["type"] }>`
+            SELECT item.ordinal, item.turn_item_id, item.type
+            FROM orchestration_v2_projection_turn_items AS item
+            WHERE item.thread_id = ${threadId} ${lowerBound} ${upperBound} ${resume} ${typeFilter} ${hidden}
+              AND (item.type IN ('user_message', 'assistant_message', 'proposed_plan') OR (${messageToolCandidate}))
+            ORDER BY ${order} LIMIT ${batchSize}
+          `;
+          for (const row of batch) {
+            if (
+              row.type === "dynamic_tool" &&
+              !(yield* readMessageTool(threadId, row.turn_item_id))
+            )
+              continue;
+            matches.push({
+              sourceThreadId: threadId,
+              sourceItemId: row.turn_item_id,
+              visibility: "local",
+              position: yield* local.visibleBefore(row.ordinal, row.turn_item_id),
+            });
+            if (matches.length === count) return matches;
+          }
+          if (batch.length < batchSize) break;
+          last = batch.at(-1);
+        }
+        return matches;
+      });
+    };
 
     /**
      * A `getTimelinePage` page from `matchLocalTimelineRows`. A backward page reads forward from
@@ -9382,20 +9492,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
         WHERE thread_id = ${local.records.thread.id}`;
       const totalItems = (totals[0]?.count ?? 0) - local.hidden.length;
-      const viewFilter =
-        options.view === "activity" || options.itemId !== undefined
-          ? sql``
-          : sql`AND (item.type IN ('user_message', 'assistant_message', 'proposed_plan')
-            OR item.turn_item_id IN (SELECT value FROM json_each(
-              ${encodeIdList(yield* messageToolIds(local.records.thread.id))}
-            )))`;
-      if (options.beforePosition === undefined || options.itemId !== undefined) {
-        const { matching, hasEarlier } = yield* matchLocalTimelineRows(
-          local,
+      if (options.view !== "activity" && options.itemId === undefined)
+        return yield* pageMessageTimeline(
           options,
           totalItems,
-          viewFilter,
+          scanLocalMessages(local, totalItems, options.itemTypes),
         );
+      if (options.beforePosition === undefined || options.itemId !== undefined) {
+        const { matching, hasEarlier } = yield* matchLocalTimelineRows(local, options, totalItems);
         return {
           page: matching.slice(0, options.limit),
           totalItems,
@@ -9414,7 +9518,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           local,
           { ...options, afterPosition: from, limit: span },
           totalItems,
-          viewFilter,
         );
         const before = read.matching.filter((row) => row.position < end);
         if (before.length >= options.limit || from === afterPosition) {
@@ -9460,17 +9563,41 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                         (row) => `${row.thread_id}:${row.turn_item_id}`,
                       ),
                     );
+              const matchesFilters = (row: TimelineIndexRow) =>
+                (!options.itemTypes?.length || options.itemTypes.includes(row.item.type)) &&
+                (attachmentOwners?.has(`${row.sourceThreadId}:${row.sourceItemId}`) ?? true);
+              if (options.view !== "activity" && options.itemId === undefined)
+                return yield* pageMessageTimeline(
+                  options,
+                  index.visible.length,
+                  Effect.fnUntraced(function* (from, to, backwards, count) {
+                    const matches: PositionedTimelineRow[] = [];
+                    for (
+                      let i = backwards ? to - 1 : from;
+                      i >= from && i < to;
+                      i += backwards ? -1 : 1
+                    ) {
+                      const row = index.visible[i]!;
+                      if (!matchesFilters(row)) continue;
+                      const matchesView =
+                        ["user_message", "assistant_message", "proposed_plan"].includes(
+                          row.item.type,
+                        ) ||
+                        (row.item.messageTool === true &&
+                          (yield* readMessageTool(row.sourceThreadId, row.sourceItemId)));
+                      if (!matchesView) continue;
+                      matches.push({ ...row, position: i });
+                      if (matches.length === count) break;
+                    }
+                    return matches;
+                  }),
+                );
               const inView = index.visible
                 .map((row, position) => ({ ...row, position }))
-                .filter((row) =>
-                  options.itemId === undefined
-                    ? options.view === "activity" || isConversationItem(row.item)
-                    : row.sourceItemId === options.itemId,
-                )
                 .filter(
                   (row) =>
-                    (!options.itemTypes?.length || options.itemTypes.includes(row.item.type)) &&
-                    (attachmentOwners?.has(`${row.sourceThreadId}:${row.sourceItemId}`) ?? true),
+                    (options.itemId === undefined || row.sourceItemId === options.itemId) &&
+                    matchesFilters(row),
                 );
               const before = options.beforePosition ?? Number.POSITIVE_INFINITY;
               const matching =

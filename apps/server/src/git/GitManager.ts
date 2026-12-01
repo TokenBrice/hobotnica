@@ -120,6 +120,7 @@ export interface GitRunStackedActionOptions {
 export interface GitLocalStatusOptions {
   /** Defaults to true. The branch-wide totals cost about half of a local status read. */
   readonly includeBranchChanges?: boolean;
+  readonly fresh?: boolean;
 }
 
 export interface GitRemoteStatusOptions extends GitVcsDriver.GitRemoteStatusOptions {
@@ -3412,6 +3413,8 @@ export const make = Effect.gen(function* () {
   const localStatus: GitManager["Service"]["localStatus"] = Effect.fn("localStatus")(
     function* (input, options) {
       const cacheKey = yield* normalizeStatusCacheKey(input.cwd);
+      if (options?.fresh)
+        return yield* readLocalStatus(cacheKey, options.includeBranchChanges !== false);
       return yield* Cache.get(
         options?.includeBranchChanges === false
           ? localStatusWithoutBranchChangesCache

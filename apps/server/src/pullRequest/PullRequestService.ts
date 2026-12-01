@@ -4052,7 +4052,8 @@ export const make = Effect.gen(function* () {
     bumpRefEpoch({ ...ref, repository });
     listingsEpoch = ++epochCounter;
     yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
-    if (input.action === "merge") {
+    let reply = summary;
+    if (input.action === "merge" || input.action === "enable-auto-merge") {
       // A successful merge action can merely enqueue the PR or enable auto-merge.
       const merged = summary?.state === "merged" ? summary : null;
       const confirmed =
@@ -4067,6 +4068,7 @@ export const make = Effect.gen(function* () {
               ),
             );
       if (confirmed?.state === "merged") {
+        reply = confirmed;
         yield* PubSub.publish(mergedPullRequests, {
           projectId: input.projectId,
           repository,
@@ -4075,7 +4077,7 @@ export const make = Effect.gen(function* () {
         });
       }
     }
-    return input.replyWithSummary === true ? summary : undefined;
+    return input.replyWithSummary === true ? reply : undefined;
   });
 
   const credentialCached =

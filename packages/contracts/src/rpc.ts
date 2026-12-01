@@ -285,7 +285,7 @@ const WsPullRequestsChecksRpc = Rpc.make(WS_METHODS.pullRequestsChecks, {
 
 const WsPullRequestsRunActionRpc = Rpc.make(WS_METHODS.pullRequestsRunAction, {
   payload: PullRequestActionInput,
-  // Undefined unless asked for with replyWithSummary, or when the host's reply lacked it.
+  // Undefined unless replyWithSummary was requested and a summary is available.
   success: Schema.UndefinedOr(PullRequestSummary),
   error: PullRequestRpcError,
 });

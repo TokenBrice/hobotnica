@@ -187,8 +187,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       yield* Ref.update(commands, (recorded) => [...recorded, command]);
       return { sequence: 1, storedEvents: [] };
     });
-  const layerDependencies = Layer.mergeAll(
-    Layer.mock(PullRequestWatchService.PullRequestWatchService)(options.watches ?? {}),
+  const layerServices = Layer.mergeAll(
     Layer.mock(ProjectService.ProjectService)({
       getShell: () => Effect.succeed(Option.fromNullishOr(project)),
       listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
@@ -207,6 +206,11 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     ServerSettings.layerTest({}, options.managedPolicy),
     McpToolAccessTestkit.liveThreadsLayer,
   );
+  const layerDependencies = (
+    options.watches === undefined
+      ? PullRequestWatchService.layer
+      : Layer.mock(PullRequestWatchService.PullRequestWatchService)(options.watches)
+  ).pipe(Layer.provideMerge(layerServices));
   const toolkit = yield* PullRequestsToolkit.pipe(
     Effect.provide(
       McpToolAccess.HandlersLayer.layer(PullRequestsHandlers.layer).pipe(
@@ -887,6 +891,42 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect("reconstructs host diff pages and rejects a retarget at the page boundary", () =>
+    Effect.gen(function* () {
+      let baseBranch = "main";
+      const patches = ["first page", "second page", "third page"];
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () => Effect.sync(() => ({ ...detail, baseBranch })),
+          diff: ({ cursor }) => {
+            const page = Number(cursor ?? 0);
+            return Effect.succeed({
+              patch: patches[page]!,
+              truncated: false,
+              nextCursor: page + 1 < patches.length ? String(page + 1) : null,
+              sourceKind: page === 0 ? "whole" : "filesPage",
+            });
+          },
+        },
+      });
+      const first = (yield* harness.call("pull_request_read", { include: ["diff"] })).diff!;
+      let rebuilt = first.patch;
+      let cursor = first.diffCursor;
+      while (cursor !== null) {
+        const { diff } = yield* harness.call("pull_request_read", { diffCursor: cursor });
+        rebuilt += diff!.patch;
+        cursor = diff!.diffCursor;
+      }
+      expect(rebuilt).toBe(patches.join(""));
+      baseBranch = "release";
+      const error = yield* harness
+        .call("pull_request_read", { diffCursor: first.diffCursor! })
+        .pipe(Effect.flip);
+      expect(error._tag).toBe("PullRequestCursorInvalidError");
+    }),
+  );
+
   it.effect("asks for a number when the thread's branch has no PR", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
@@ -910,11 +950,18 @@ describe("source control tools", () => {
       const harness = yield* opened("tools");
       yield* harness.call("pull_request_read", {});
       expect(asked).toMatchObject([{ number: 43 }]);
+      expect(yield* harness.call("watch_pull_request", {})).toMatchObject({ number: 43 });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.watch", number: 43, watching: true },
+      ]);
 
       // Before sync, the host says which branch it came from; another branch's is not this one.
       const moved = yield* opened("old");
       const unsynced = yield* moved.call("pull_request_read", {}).pipe(Effect.flip);
       expect(unsynced._tag).toBe("PullRequestBranchHasNoneError");
+      const watch = yield* moved.call("watch_pull_request", {}).pipe(Effect.flip);
+      expect(watch._tag).toBe("PullRequestBranchHasNoneError");
+      expect(yield* Ref.get(moved.commands)).toEqual([]);
 
       // After a switch to another branch, the PR opened from the old one is not the branch's.
       const switched = yield* makeHarness({
@@ -1008,7 +1055,7 @@ describe("source control tools", () => {
           ),
         );
         const mutation = yield* harness
-          .call("pull_request_merge", { expectedHeadSha: "abc123" })
+          .call("pull_request_merge", { expectedHeadSha: "abc123", auto: outcome === "queued" })
           .pipe(Effect.result, Effect.forkChild);
         yield* Deferred.await(started);
         yield* reactor.sweep;

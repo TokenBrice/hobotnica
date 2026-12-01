@@ -1,3 +1,4 @@
+import { characterEntities } from "character-entities";
 import type { ThreadId } from "@hobotnica/contracts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -122,9 +123,26 @@ const CSS_SOURCE =
 const VIEWPORT_HEIGHT_UNIT =
   /(?<![\w.+/]|[\w-]-)(?:\d+(?:\.\d+)?|\.\d+)[sld]?v(?:h|b|max)(?![\w-])/i;
 
+const decodeStyleAttribute = (value: string) =>
+  value.replace(
+    /&(?:#(?:x([\da-f]+)|(\d+));?|([a-z][\da-z]*);|(quot)(?![\w=]))/gi,
+    (reference: string, hex?: string, decimal?: string, named?: string, bareQuote?: string) => {
+      if (hex !== undefined || decimal !== undefined) {
+        const point = hex !== undefined ? Number.parseInt(hex, 16) : Number(decimal);
+        return point > 0 && point <= 0x10ffff && (point < 0xd800 || point > 0xdfff)
+          ? String.fromCodePoint(point)
+          : "\uFFFD";
+      }
+      const name = named ?? bareQuote ?? "";
+      return Object.hasOwn(characterEntities, name)
+        ? ((characterEntities as Readonly<Record<string, string>>)[name] ?? reference)
+        : reference;
+    },
+  );
+
 const rejectViewportHeight = (html: string) => {
   for (const [, sheet, doubleQuoted, singleQuoted, unquoted] of html.matchAll(CSS_SOURCE)) {
-    const css = sheet ?? doubleQuoted ?? singleQuoted ?? unquoted ?? "";
+    const css = sheet ?? decodeStyleAttribute(doubleQuoted ?? singleQuoted ?? unquoted ?? "");
     const found = VIEWPORT_HEIGHT_UNIT.exec(
       css.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\/\*[\s\S]*?(?:\*\/|$)/g, " "),
     )?.[0];

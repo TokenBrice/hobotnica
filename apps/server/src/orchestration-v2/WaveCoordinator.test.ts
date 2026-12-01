@@ -2889,6 +2889,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
     "settled preflight remote",
     "late remote",
     "settled late remote",
+    "settled follow-up",
     "elevated pause",
     "authorized pause",
     "queued turn",
@@ -2970,6 +2971,37 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           waveId,
         })
         .pipe(Effect.provideService(DispatchModeLimit, modes));
+
+      let nested: ThreadId | undefined;
+      if (scenario === "settled follow-up") {
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("command:wave-stop-worker:nested"),
+          createdBy: "agent",
+          creationSource: "mcp",
+          parentThreadId: child,
+          parentRunId: childRun!.id,
+          parentNodeId: childRun!.rootNodeId!,
+          modelSelection,
+          task: "Nested work from the wave seat",
+          ...modes,
+        });
+        const { subagents } = yield* orchestrator.getThreadRecords(child, ["subagents"]);
+        nested = subagents[0]!.childThreadId!;
+        yield* settleSeat;
+        assert.equal((yield* readWave)?.members[0]?.status, "completed");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:wave-stop-worker:follow-up"),
+          messageId: MessageId.make("message:wave-stop-worker:follow-up"),
+          threadId: child,
+          text: "Unrelated follow-up",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "start_immediately" },
+        });
+      }
 
       if (scenario.endsWith("preflight remote")) {
         yield* addRemote;
@@ -3055,6 +3087,18 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         ),
         Effect.provideService(DispatchModeLimit, stopRequest.modeLimit),
       );
+      if (scenario === "settled follow-up") {
+        const childRuns = orchestrator.getThreadRecords(child, ["runs"]);
+        const before = (yield* childRuns).runs.at(-1);
+        assert.equal(before?.userMessageId, "message:wave-stop-worker:follow-up");
+        const nestedRuns = orchestrator.getThreadRecords(nested!, ["runs"]);
+        const nestedBefore = (yield* nestedRuns).runs.at(-1);
+        yield* execute;
+        assert.deepEqual((yield* childRuns).runs.at(-1), before);
+        assert.isDefined(nestedBefore);
+        assert.equal((yield* nestedRuns).runs.at(-1)?.status, "interrupted");
+        return;
+      }
       if (scenario === "queued turn" || scenario === "authorized pause") yield* execute;
       else {
         const denied = yield* execute.pipe(Effect.flip);

@@ -19,10 +19,19 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as GitManager from "../git/GitManager.ts";
+import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
+import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
+import { PullRequestService } from "../pullRequest/PullRequestService.ts";
+import { SourceControlProviderRegistry } from "../sourceControl/SourceControlProviderRegistry.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ServerConfig from "../config.ts";
@@ -102,6 +111,7 @@ interface HarnessOptions {
   readonly currentBranch?: string | null;
   readonly notARepo?: boolean;
   readonly dirty?: boolean;
+  readonly workspaceRoot?: string;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly projectNewWorktreesStartFromOrigin?: boolean;
   readonly setupScript?: "started" | "no-script" | "fails" | "dies";
@@ -200,7 +210,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
       ? (Effect.fail("simulated project read failure") as never)
       : Effect.succeed(
           id === projectId && options.projectMissing !== true
-            ? Option.some(project)
+            ? Option.some({ ...project, workspaceRoot: options.workspaceRoot ?? workspaceRoot })
             : Option.none(),
         ),
   );
@@ -444,6 +454,67 @@ describe("t3_worktree_handoff", () => {
       );
     }),
   );
+  it.effect("rereads local status after a clean result was cached", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const manager = yield* GitManager.GitManager;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const git = (...args: ReadonlyArray<string>) =>
+        driver.execute({ operation: "worktree-test", cwd, args });
+      yield* git("init", "-q");
+      const file = path.join(cwd, "tracked");
+      yield* fs.writeFileString(file, "clean\n");
+      yield* git("add", "tracked");
+      yield* git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "commit",
+        "-qm",
+        "initial",
+      );
+      const status = manager.localStatus({ cwd }, { includeBranchChanges: false });
+      expect((yield* status).hasWorkingTreeChanges).toBe(false);
+      yield* fs.writeFileString(file, "changed\n");
+      expect((yield* status).hasWorkingTreeChanges).toBe(false);
+      const harness = makeHarness({
+        workspaceRoot: cwd,
+        git: { localStatus: manager.localStatus },
+      });
+      expectTypedFailure(
+        yield* Effect.exit(
+          runHandoff(harness, { branch: "feature/dirty-cache", runSetupScript: false }),
+        ),
+        { code: "invalid_request", message: expect.stringContaining("allowDirtyRoot") },
+      );
+      expect(harness.createWorktree).not.toHaveBeenCalled();
+    }).pipe(
+      Effect.provide(
+        GitManager.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(ProjectStoreV2)({}),
+              Layer.mock(ProjectionStoreV2)({}),
+              Layer.mock(ProviderRegistry)({}),
+              Layer.mock(PullRequestService)({}),
+              Layer.mock(SourceControlProviderRegistry)({ resolveLink: () => undefined }),
+              Layer.mock(TextGeneration)({}),
+              Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({}),
+              ServerSettings.layerTest(),
+            ),
+          ),
+          Layer.provideMerge(GitVcsDriver.layer),
+          Layer.provide(VcsProcess.layer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "worktree-dirty-test-" })),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+  );
+
   // regression: #22971 a separate send let the detach settle the run before its follow-up existed
   it.effect("commits the continuation with the thread binding", () => {
     const harness = makeHarness();

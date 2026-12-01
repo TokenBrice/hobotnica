@@ -1804,7 +1804,7 @@ const make = Effect.gen(function* () {
       yield* Effect.gen(function* () {
         let shouldStop = tasks.some((task) => isOrchestrationV2WorkActive(task.status));
         let hasAppOwnedChildren = true;
-        if (!shouldStop) {
+        if (!shouldStop && !waveStop) {
           const child = yield* orchestrator.getThreadRecords(
             threadId,
             ["runs", "providerThreads", "turnItems", "subagents"],

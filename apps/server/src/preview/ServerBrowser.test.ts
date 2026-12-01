@@ -45,6 +45,7 @@ import * as DesktopChannel from "./DesktopBrowserChannel.ts";
 import * as Manager from "./Manager.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
+import { SessionControl } from "./SessionControl.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 
 vi.mock("./ServerBrowserContexts.ts", () => ({
@@ -4473,6 +4474,7 @@ it.effect("reports page errors, console locations and bounded text response bodi
       [404, "application/json"],
       [502, "image/png"],
       [503, "application/json"],
+      [401, "application/xml"],
     ] as const) {
       page.emit("response", {
         url: () => "https://example.test/api",
@@ -4489,7 +4491,9 @@ it.effect("reports page errors, console locations and bounded text response bodi
                   hint: "Bearer signed-credential",
                   debug: "sk-abcd1234efgh5678",
                 })
-              : "x".repeat(650),
+              : status === 401
+                ? "<password>fixture-private-value</password>"
+                : "x".repeat(650),
           ),
       });
     }
@@ -4520,6 +4524,7 @@ it.effect("reports page errors, console locations and bounded text response bodi
         status: 503,
         responseSnippet: expect.stringContaining("[REDACTED]"),
       }),
+      expect.objectContaining({ status: 401, resourceType: "fetch", responseSnippet: undefined }),
     ]);
     expect(first.networkEntries[2]?.responseSnippet).not.toMatch(
       /plain-password|secret-suffix|opaque-value|owner@example.test|signed-credential|abcd1234efgh5678/,
@@ -4583,6 +4588,76 @@ it.effect("keeps diagnostics that arrive during capture or were excluded from a 
       networkEntries: [{ status: 500, responseSnippet: "late snippet" }],
     });
     expect(yield* snapshot()).toMatchObject({ consoleEntries: [], networkEntries: [] });
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("commits overlapping incremental snapshots for each diagnostic section", () =>
+  Effect.gen(function* () {
+    const { broker, tabId } = yield* ready;
+    const { page, sessions } = contexts[0]!;
+    const cdp = sessions[0]!;
+    const capturing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const observing = Promise.withResolvers<void>();
+    const send = cdp.send.getMockImplementation()!;
+    cdp.send.mockImplementation(async (method, input) => {
+      if (method === "Page.captureScreenshot") {
+        capturing.resolve();
+        await release.promise;
+      }
+      return send(method, input);
+    });
+    const observe = SessionControl.prototype.observe;
+    const observer = vi.spyOn(SessionControl.prototype, "observe").mockImplementation(function <A>(
+      this: SessionControl,
+      run: () => Promise<A>,
+    ) {
+      const result = observe.call(this, run) as Promise<A>;
+      observing.resolve();
+      return result;
+    });
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        release.resolve();
+        observer.mockRestore();
+      }),
+    );
+    const snapshot = (
+      session: typeof scope,
+      sections: PreviewAutomationSnapshotInput["sections"],
+    ) =>
+      broker.invoke<PreviewAutomationSnapshot>({
+        scope: session,
+        tabId,
+        operation: "snapshot",
+        input: { sinceLastSnapshot: true, sections },
+      });
+    page.emit("pageerror", new Error("Console diagnostic"));
+    page.emit("response", {
+      url: () => "https://example.test/network",
+      request: () => ({ method: () => "GET" }),
+      status: () => 500,
+      headers: () => ({ "content-type": "application/xml" }),
+    });
+    const first = yield* snapshot(scope, ["consoleEntries"]).pipe(Effect.forkScoped);
+    yield* Effect.promise(() => capturing.promise);
+    const second = yield* snapshot(asSession("agent-observer"), ["networkEntries"]).pipe(
+      Effect.forkScoped,
+    );
+    yield* Effect.promise(() => observing.promise);
+    release.resolve();
+    expect(yield* Fiber.join(first)).toMatchObject({
+      consoleEntries: [{ text: "Console diagnostic" }],
+      networkEntries: [],
+    });
+    expect(yield* Fiber.join(second)).toMatchObject({
+      consoleEntries: [],
+      networkEntries: [{ status: 500 }],
+    });
+    expect(yield* snapshot(scope, ["consoleEntries", "networkEntries"])).toMatchObject({
+      consoleEntries: [],
+      networkEntries: [],
+    });
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 

@@ -312,13 +312,13 @@ export function redactStandaloneProviderSecrets(value: string): string {
 export function redactProviderFailureText(value: string): string {
   const redacted = replaceUnsafeControlCharacters(value)
     .replace(
-      /(["'][\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)["']\s*:\s*)(["'])(?:\\[\s\S]|(?!\2)[^\\])*\2/giu,
+      /(["'][\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)["']\s*:\s*)(["'])(?:\\(?:[\s\S]|$)|(?!\2)[^\\])*(?:\2|$)/giu,
       "$1$2[REDACTED]$2",
     )
     .replace(/\bhttps?:\/\/[^\s<>"']+/giu, redactUrl)
     .replace(/\b(Bearer|Basic)\s+[^\s,;"']+/giu, "$1 [REDACTED]")
     .replace(
-      /((?<![\w-])[\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
+      /((?<![\w-])[\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)\b\s*[:=]\s*)(?:"(?:\\(?:[\s\S]|$)|[^"\\])*(?:"|$)|'(?:\\(?:[\s\S]|$)|[^'\\])*(?:'|$)|[^\s,;]+)/giu,
       "$1[REDACTED]",
     )
     .trim();

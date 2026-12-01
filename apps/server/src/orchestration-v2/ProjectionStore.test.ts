@@ -12139,6 +12139,39 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.isFalse(second.hasMore);
       }
 
+      // Only the next matching tool should be read for lookahead or a pagination flag.
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, run_id, node_id, ordinal, type, status, updated_at, payload_json
+        )
+        SELECT 'turn-item:message-tool:extra:' || wanted.value, ${sourceThreadId}, seed.run_id, seed.node_id,
+          200 + wanted.value, 'dynamic_tool', 'completed', ${nowIso},
+          json_set(seed.payload_json, '$.id', 'turn-item:message-tool:extra:' || wanted.value,
+            '$.ordinal', 200 + wanted.value, '$.toolName',
+            CASE WHEN wanted.value = 0 THEN 'send_to_user' ELSE 'shell' END)
+        FROM json_each(${encodeUnknownJsonString(Array.from({ length: 201 }, (_, i) => i))}) wanted
+        CROSS JOIN orchestration_v2_projection_turn_items seed
+        WHERE seed.turn_item_id = 'turn-item:message-tool:1'
+      `;
+      {
+        const { statements, tracer } = traceSqlStatements();
+        const read = (options: ProjectionStore.ProjectionTimelinePageOptions) =>
+          projectionStore.getTimelinePage(sourceThreadId, options).pipe(Effect.withTracer(tracer));
+        const first = yield* read(messages);
+        const second = yield* read({ ...messages, afterPosition: first.items[0]!.position });
+        const back = yield* read({ ...messages, beforePosition: second.items[0]!.position + 1 });
+        assert.deepEqual(back.items, second.items);
+        assert.isTrue(back.hasEarlier);
+        assert.isTrue(back.hasMore);
+        const payloadReads = statements.filter(
+          (query) =>
+            query.includes("SELECT payload_json FROM orchestration_v2_projection_turn_items") &&
+            query.includes("WHERE turn_item_id"),
+        );
+        assert.isAbove(payloadReads.length, 0);
+        assert.isBelow(payloadReads.length, 32);
+      }
+
       const sourceThread = (yield* projectionStore.getThreadProjection(sourceThreadId)).thread;
       yield* projectionStore.apply({
         id: EventId.make("event:projection-fork-source-rollback:source-deleted"),

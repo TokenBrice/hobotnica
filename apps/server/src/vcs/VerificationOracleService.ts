@@ -791,7 +791,6 @@ const make = Effect.gen(function* () {
           let before: VerificationGit.WorkspaceSnapshot | undefined;
           let sourcePath: string | undefined;
           let exitCode: number | null = null;
-          let bytes = Buffer.alloc(0);
           const logBytes = Buffer.alloc(logLimit);
           let logSize = 0;
           let logTruncated = false;
@@ -860,10 +859,6 @@ const make = Effect.gen(function* () {
                     logBytes.set(chunk.subarray(0, count), logSize);
                     logSize += count;
                     logTruncated ||= count < chunk.byteLength;
-                    bytes = Buffer.concat([
-                      bytes,
-                      Buffer.from(chunk.subarray(-tailBytes)),
-                    ]).subarray(-tailBytes);
                   },
                 });
                 exitCode = output.code;
@@ -935,18 +930,8 @@ const make = Effect.gen(function* () {
                 })
                 .pipe(Effect.ignore);
             }
-            const cleanTail = !logTruncated
-              ? cleanLog.toString("utf8")
-              : scrub(
-                  bytes
-                    .subarray(
-                      Math.max(
-                        0,
-                        bytes.findIndex((byte) => (byte & 0xc0) !== 0x80),
-                      ),
-                    )
-                    .toString("utf8"),
-                );
+            // Only the captured prefix has the context to redact a clipped credential.
+            const cleanTail = cleanLog.toString("utf8");
             const lastLines = cleanTail
               .replace(/\n$/, "")
               .split(/\r\n|\r|\n/)
@@ -1067,8 +1052,13 @@ const make = Effect.gen(function* () {
 
   const status = Effect.fn("VerificationOracleService.status")(function* (id: ThreadId) {
     const thread = yield* readThread(id);
-    const approvals = yield* approvalsFor(thread.projectId);
-    if (approvals.length === 0) return yield* evaluate(thread, approvals, undefined, undefined);
+    const saved = yield* approvalsFor(thread.projectId);
+    const proposedGates = yield* proposedFor(thread, saved);
+    const approvals = saved.filter(
+      (approval) => approval.definitionHash === verifyGateDefinitionHash(approval),
+    );
+    if (approvals.length === 0)
+      return yield* evaluate(thread, approvals, undefined, undefined, proposedGates);
     const cwd = yield* workspace(thread).pipe(Effect.orElseSucceed(() => undefined));
     const refusal =
       cwd === undefined
@@ -1076,7 +1066,7 @@ const make = Effect.gen(function* () {
         : (yield* busyCheckout(cwd))
           ? "Wait for provider and background work to finish."
           : undefined;
-    return yield* evaluate(thread, approvals, cwd, refusal);
+    return yield* evaluate(thread, approvals, cwd, refusal, proposedGates);
   });
 
   const requirePolicy = Effect.fn("VerificationOracleService.requirePolicy")(function* (input: {

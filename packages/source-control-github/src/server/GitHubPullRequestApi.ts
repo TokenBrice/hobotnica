@@ -918,14 +918,14 @@ function failedGitHubLogSteps(text: string): string {
   let hasError = false;
   for (const line of text.split("\n")) {
     if (/##\[group\](?:Run |Run$)/u.test(line)) {
-      if (hasError) failed.push(...lines);
+      if (hasError) failed.push(lines.join("\n"));
       lines = [];
       hasError = false;
     }
     lines.push(line);
     hasError ||= /##\[error\]|Process completed with exit code [1-9]/iu.test(line);
   }
-  if (hasError) failed.push(...lines);
+  if (hasError) failed.push(lines.join("\n"));
   return failed.join("\n");
 }
 

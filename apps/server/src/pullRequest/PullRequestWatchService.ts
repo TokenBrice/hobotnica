@@ -16,7 +16,7 @@ import * as Schema from "effect/Schema";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import {
-  defaultPullRequestTarget,
+  resolveBranchTarget,
   resolveTarget,
   type PullRequestTarget,
   type PullRequestTargetError,
@@ -109,14 +109,30 @@ const make = Effect.gen(function* () {
     const project = yield* pullRequests
       .addressedProject(thread.projectId)
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
-    const target = yield* resolveTarget(defaultPullRequestTarget(input.target, thread), project);
+    if (watching && thread.lineage.relationshipToParent === "subagent") {
+      return yield* new PullRequestWatchFromSubagentError();
+    }
+    const readCurrent = ({ host, repository, number }: ResolvedTarget) =>
+      pullRequests.summary(
+        { projectId: thread.projectId, host, repository, number, allowStale: false },
+        { recoverTransientFailure: false, bypassCache: true },
+      );
+    const named = input.target;
+    const { target, summary } =
+      named.url === undefined &&
+      named.number === undefined &&
+      named.repository === undefined &&
+      named.host === undefined
+        ? yield* resolveBranchTarget(thread, project, (target) =>
+            readCurrent(target).pipe(
+              Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })),
+            ),
+          )
+        : { target: yield* resolveTarget(named, project), summary: undefined };
     const watchedLink = (shell: OrchestrationV2ThreadShell) =>
       threadPullRequestsOf(shell).find(
         (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
       );
-    if (watching && thread.lineage.relationshipToParent === "subagent") {
-      return yield* new PullRequestWatchFromSubagentError();
-    }
     const before = watchedLink(thread);
     const wasWatching = before?.watch !== undefined;
     // A watch on an ended PR could only report that it ended, so report it now instead.
@@ -132,24 +148,14 @@ const make = Effect.gen(function* () {
     let checksPendingAtStart: boolean | undefined;
     let checksStateAtStart: PullRequestChecksState | undefined;
     if (watching && !wasWatching) {
-      const read = yield* pullRequests
-        .summary(
-          {
-            projectId: thread.projectId,
-            host: target.host,
-            repository: target.repository,
-            number: target.number,
-            allowStale: false,
-          },
-          { recoverTransientFailure: false, bypassCache: true },
-        )
-        .pipe(
+      const read =
+        summary ??
+        (yield* readCurrent(target).pipe(
           Effect.catchTags({
-            // Host and transport errors can recover while the watch is active.
-            // A failed read leaves the seed to the link's last sync.
+            // A transient failure leaves the seed to the link's next sync.
             PullRequestOperationError: () => Effect.undefined,
           }),
-        );
+        ));
       if (read?.state === "merged" || read?.state === "closed") return alreadyEnded(read.state);
       checksPendingAtStart = read === undefined ? undefined : read.checksState === "pending";
       checksStateAtStart = read?.checksState ?? undefined;

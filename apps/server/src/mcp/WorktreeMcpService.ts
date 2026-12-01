@@ -211,7 +211,7 @@ const make = Effect.gen(function* () {
       .pipe(asOperationFailed("Unable to read the project's repositories"));
     const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
     const localStatus = yield* gitWorkflow
-      .localStatus({ cwd: projectCwd })
+      .localStatus({ cwd: projectCwd }, { fresh: true, includeBranchChanges: false })
       .pipe(asOperationFailed("Unable to read git status"));
     if (projectIsRepository && !localStatus.isRepo) {
       return yield* failure(

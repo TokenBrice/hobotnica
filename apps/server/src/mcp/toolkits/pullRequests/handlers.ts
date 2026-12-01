@@ -31,6 +31,7 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import {
   defaultPullRequestTarget,
+  resolveBranchTarget,
   resolveTarget,
   type ResolvedTarget,
 } from "../../../pullRequest/pullRequestTarget.ts";
@@ -53,7 +54,6 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { threadNotFound } from "../../threadAccess.ts";
 import {
   type ListThreadPullRequestsResult,
-  PullRequestBranchHasNoneError,
   PullRequestCursorInvalidError,
   PullRequestForgeError,
   PullRequestNothingToDoError,
@@ -86,6 +86,7 @@ const DiffCursor = Schema.Struct({
   byteOffset: NonNegativeInt,
   sliceFingerprint: Schema.NullOr(Schema.String),
   headSha: Schema.NullOr(Schema.String),
+  baseBranch: Schema.String,
   diffPath: Schema.NullOr(Schema.String),
 });
 const fingerprintDiff = (
@@ -540,49 +541,34 @@ const make = Effect.gen(function* () {
     if (project === undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
     }
-    // Status sync sets branchPullRequest later, so a PR this thread just opened counts too,
-    // unless it is another branch's.
-    const opened =
-      thread.branchPullRequest === null || thread.branchPullRequest === undefined
-        ? threadPullRequestsOf(thread).findLast(
-            (link) =>
-              link.source === "created" &&
-              (link.snapshot === null || link.snapshot.headBranch === thread.branch),
-          )
-        : undefined;
-    const branchPullRequest = thread.branchPullRequest ?? opened ?? null;
     const branchRepository =
       project.repositoryIdentity == null
         ? undefined
         : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
     if (input.url !== undefined && (input.number !== undefined || input.repository !== undefined))
       return yield* new PullRequestNothingToDoError({ detail: "Pass exactly one target form." });
-    const named =
-      input.url !== undefined
-        ? { url: input.url }
-        : input.number !== undefined
-          ? { number: input.number, repository: input.repository ?? branchRepository }
-          : branchPullRequest === null
-            ? null
-            : { number: branchPullRequest.number, repository: branchPullRequest.repository };
-    if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, project);
+    const target =
+      input.url === undefined && input.number === undefined
+        ? (yield* resolveBranchTarget(thread, project, ({ host, repository, number }) =>
+            pullRequests
+              .summary(
+                { projectId: project.id, host, repository, number, allowStale: false },
+                { bypassCache: true },
+              )
+              .pipe(Effect.mapError(forgeFailure)),
+          )).target
+        : yield* resolveTarget(
+            input.url !== undefined
+              ? { url: input.url }
+              : { number: input.number, repository: input.repository ?? branchRepository },
+            project,
+          );
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
       repository: target.repository,
       number: target.number,
     };
-    if (
-      input.url === undefined &&
-      input.number === undefined &&
-      opened !== undefined &&
-      opened.snapshot === null
-    ) {
-      // Not synced yet, so only the host knows which branch it was opened from.
-      const summary = yield* pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure));
-      if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
-    }
     return { thread, project, target, ref };
   });
 
@@ -738,6 +724,7 @@ const make = Effect.gen(function* () {
       if (
         diffCursor !== undefined &&
         (diffCursor.headSha !== headSha ||
+          diffCursor.baseBranch !== detail.baseBranch ||
           diffCursor.diffPath !== path ||
           offset > bytes.length ||
           (offset < bytes.length && (bytes[offset]! & 0xc0) === 0x80) ||
@@ -755,6 +742,7 @@ const make = Effect.gen(function* () {
       const cursorScope = {
         targetKey,
         headSha,
+        baseBranch: detail.baseBranch,
         diffPath: path,
         includeDiff: wants("diff"),
         includeFiles: wants("files"),

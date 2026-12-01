@@ -1645,6 +1645,68 @@ it.effect("returns the host's merged reply as a summary and trusts it without an
   }),
 );
 
+it.effect.each(["merge", "stack merge", "enable-auto-merge"] as const)(
+  "returns the confirmed state for %s without a provider summary",
+  (scenario) =>
+    Effect.gen(function* () {
+      const mergedAt = "2026-09-03T02:00:00.000Z";
+      const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+      const action = scenario === "stack merge" ? "merge" : scenario;
+      const stack =
+        scenario === "stack merge"
+          ? { stackNumber: 2, expectedStackHeads: [{ number: 1, headSha: "abc123" }] }
+          : {};
+      let state: "open" | "merged" = "open";
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            capabilities: {
+              diff: true,
+              comment: true,
+              actions: [action],
+              mergeMethods: ["merge"],
+              search: true,
+              reactions: true,
+              review: FULL_REVIEW,
+              reviewers: FULL_REVIEWERS,
+              stackActions: true,
+            },
+            getViewerPermissions: () =>
+              Effect.succeed({
+                actions: [action],
+                comment: true,
+                resolve: true,
+                verdicts: ["comment"],
+                requestReviewers: false,
+              }),
+            runAction: () => Effect.undefined,
+            getChangeRequestSummary: () =>
+              Effect.sync(() => ({
+                ...changeRequest(1, mergedAt),
+                state,
+                mergedAt: state === "merged" ? mergedAt : null,
+              })),
+          }),
+        ],
+      });
+      const input = { ...reference, ...stack, action, replyWithSummary: true } as const;
+      assert.isUndefined(yield* service.runAction(input));
+      const merges = yield* service.subscribeMerges;
+      const observed = yield* Stream.runHead(merges).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      state = "merged";
+      assert.equal((yield* service.runAction(input))?.state, "merged");
+      assert.deepStrictEqual(Option.getOrThrow(yield* Fiber.join(observed)), {
+        ...reference,
+        mergedAt,
+      });
+    }),
+);
+
 it.effect("refreshes every reader before a queued merge confirmation finishes", () =>
   Effect.gen(function* () {
     const confirmationStarted = yield* Deferred.make<void>();

@@ -37,6 +37,7 @@ import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchS
 import {
   PullRequestUrlInvalidError,
   PullRequestTargetIncompleteError,
+  PullRequestBranchHasNoneError,
   PullRequestHostRequiredError,
   PullRequestUrlUnavailableError,
   PullRequestRepositoryInvalidError,
@@ -140,15 +141,6 @@ export class PullRequestForgeError extends Schema.TaggedError<PullRequestForgeEr
 ) {
   override get message(): string {
     return this.detail ?? "Could not read this thread's project.";
-  }
-}
-
-export class PullRequestBranchHasNoneError extends Schema.TaggedError<PullRequestBranchHasNoneError>()(
-  "PullRequestBranchHasNoneError",
-  {},
-) {
-  override get message(): string {
-    return "This thread's branch has no known PR. Pass number, or open one with pull_request_create.";
   }
 }
 

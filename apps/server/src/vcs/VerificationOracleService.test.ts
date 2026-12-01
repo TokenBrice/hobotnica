@@ -965,7 +965,7 @@ it.effect.skipIf(!posix)(
   "reports proposals before approvals and keeps unchecked results coherent",
   () =>
     Effect.gen(function* () {
-      const { fs, path, root, setGates, run, list } = yield* setup({ gates: [] });
+      const { fs, path, root, setGates, run, list, service } = yield* setup({ gates: [] });
       yield* fs.writeFileString(
         path.join(root, HOBOTNICA_PROJECT_FILE_NAME),
         '{"verifyGates":[{"name":"lint","command":"true"}]}',
@@ -975,6 +975,7 @@ it.effect.skipIf(!posix)(
       if (initial === undefined || !("proposedGates" in initial))
         return assert.fail("missing proposals");
       assert.deepInclude(initial.proposedGates[0], { name: "lint", approvalStatus: "unapproved" });
+      assert.deepEqual((yield* service.status(threadId)).proposedGates, initial.proposedGates);
       yield* setGates([approve({ name: "lint", command: "true" })]);
       const green = yield* run("lint");
       yield* fs.writeFileString(path.join(root, "tracked"), "drift");
@@ -1002,6 +1003,45 @@ it.effect.skipIf(!posix)(
         return assert.fail("missing checked result");
       assert.equal(checked.gates[0]?.status, "stale");
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!posix)("redacts a multiline quoted value across the log capture boundary", () =>
+  Effect.gen(function* () {
+    const { fs, path, root, run, service, projections } = yield* setup({
+      gates: [approve({ name: "test", command: "cat tracked; false" })],
+    });
+    const marker = "fixture-private-value";
+    const output = `start
+${"x".repeat(500 * 1024)}
+{"password":"${(marker + "\r\n").repeat(1500)}"}
+end`;
+    assert.isAbove(Buffer.byteLength(output), 512 * 1024);
+    yield* fs.writeFileString(path.join(root, "tracked"), output);
+    const result = yield* run("test");
+    const item = yield* projections.getTurnItem(result.receipt);
+    if (item?.type !== "dynamic_tool") return assert.fail("missing verification receipt");
+    assert.include(item.verifyGate?.tailOutput, "[REDACTED]");
+    assert.notInclude(item.verifyGate?.tailOutput, marker);
+    const caller = yield* projections.getThreadShell(threadId);
+    if (caller === null) return assert.fail("missing thread");
+    let offset = 0;
+    let paged = "";
+    while (true) {
+      const { log } = yield* service.list(caller, Effect.succeed(caller), {
+        checkFreshness: false,
+        gate: "test",
+        receipt: result.receipt,
+        logOffset: offset,
+      });
+      if (log == null) return assert.fail("missing log page");
+      assert.isTrue(log.truncated);
+      paged += log.output;
+      if (log.nextOffset === null) break;
+      offset = log.nextOffset;
+    }
+    assert.include(paged, '"password":"[REDACTED]"');
+    assert.notInclude(paged, marker);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect.skipIf(!posix)("pages scrubbed UTF-8 logs by receipt across reruns and restart", () =>

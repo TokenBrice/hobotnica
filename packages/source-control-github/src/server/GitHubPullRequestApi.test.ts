@@ -844,7 +844,9 @@ layer("GitHubPullRequestApi.layer", (it) => {
         if (log?.[1] === "17")
           return Effect.succeed(
             output(
-              "##[group]Run setup\nsetup ok\n##[group]Run tests\nstarting test\n##[error]Tests failed\n##[group]Run cleanup\ncleanup ok",
+              "##[group]Run setup\nsetup ok\n##[group]Run tests\n" +
+                "x\n".repeat(210_000) +
+                "##[error]Tests failed\n##[group]Run cleanup\ncleanup ok",
             ),
           );
         if (log?.[1] === "13") return Effect.succeed(output("one long line", true));

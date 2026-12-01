@@ -584,7 +584,7 @@ const networkDiagnostic = (entry: PreviewAutomationNetworkEntry) =>
 const responseSnippet = async (response: Response) => {
   const headers = response.headers();
   if (
-    !/^(?:text\/|application\/(?:[\w.+-]*\+)?(?:json|xml)(?:[;\s]|$))/i.test(
+    !/^(?:text\/plain|application\/json|[\w.+-]+\/[\w.+-]+\+json)(?:[;\s]|$)/i.test(
       headers["content-type"] ?? "",
     )
   )
@@ -3177,45 +3177,45 @@ const make = Effect.gen(function* () {
       }
       case "snapshot": {
         const snapshotInput = input as PreviewAutomationSnapshotInput | undefined;
-        const previous = tab.lastSnapshot;
-        const console = new Set(tab.consoleEntries);
-        const network = new Map(
-          tab.networkEntries.map((entry) => [entry, tab.snippetRevisions.get(entry) ?? 0]),
-        );
-        const actions = new Set(tab.actionTimeline);
-        const rendering = {
-          ...tab,
-          renderScale: tab.desktop ? "display" : RENDER_SCALE,
-          exactViewportSize:
-            !tab.desktop && tab.zoomFactor === 1 && tab.page.viewportSize() !== null,
-          ...snapshotInput,
-          consoleEntries: [...console].filter(
-            (entry) => !snapshotInput?.sinceLastSnapshot || !previous?.console.has(entry),
-          ),
-          networkEntries: [...network].flatMap(([entry, revision]) =>
-            !snapshotInput?.sinceLastSnapshot || previous?.network.get(entry) !== revision
-              ? [{ ...entry }]
-              : [],
-          ),
-          actionTimeline: [...actions].filter(
-            (entry) => !snapshotInput?.sinceLastSnapshot || !previous?.actions.has(entry),
-          ),
-        } as const;
-        const snapshot = await withScreencastsPaused(tab, () =>
-          snapshotInput?.pixelsRequired === false
+        return withScreencastsPaused(tab, async () => {
+          const previous = tab.lastSnapshot;
+          const console = new Set(tab.consoleEntries);
+          const network = new Map(
+            tab.networkEntries.map((entry) => [entry, tab.snippetRevisions.get(entry) ?? 0]),
+          );
+          const actions = new Set(tab.actionTimeline);
+          const rendering = {
+            ...tab,
+            renderScale: tab.desktop ? "display" : RENDER_SCALE,
+            exactViewportSize:
+              !tab.desktop && tab.zoomFactor === 1 && tab.page.viewportSize() !== null,
+            ...snapshotInput,
+            consoleEntries: [...console].filter(
+              (entry) => !snapshotInput?.sinceLastSnapshot || !previous?.console.has(entry),
+            ),
+            networkEntries: [...network].flatMap(([entry, revision]) =>
+              !snapshotInput?.sinceLastSnapshot || previous?.network.get(entry) !== revision
+                ? [{ ...entry }]
+                : [],
+            ),
+            actionTimeline: [...actions].filter(
+              (entry) => !snapshotInput?.sinceLastSnapshot || !previous?.actions.has(entry),
+            ),
+          } as const;
+          const snapshot = await (snapshotInput?.pixelsRequired === false
             ? ServerBrowserPage.snapshotMetadata(rendering)
-            : ServerBrowserPage.snapshot(rendering),
-        );
-        const includes = (
-          section: NonNullable<PreviewAutomationSnapshotInput["sections"]>[number],
-        ) => snapshotInput?.sections === undefined || snapshotInput.sections.includes(section);
-        tab.lastSnapshot = {
-          console: includes("consoleEntries") ? console : (previous?.console ?? new Set()),
-          network: includes("networkEntries") ? network : (previous?.network ?? new Map()),
-          actions: includes("actionTimeline") ? actions : (previous?.actions ?? new Set()),
-        };
-        const loadError = loadErrorOf(tab);
-        return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;
+            : ServerBrowserPage.snapshot(rendering));
+          const includes = (
+            section: NonNullable<PreviewAutomationSnapshotInput["sections"]>[number],
+          ) => snapshotInput?.sections === undefined || snapshotInput.sections.includes(section);
+          tab.lastSnapshot = {
+            console: includes("consoleEntries") ? console : (previous?.console ?? new Set()),
+            network: includes("networkEntries") ? network : (previous?.network ?? new Map()),
+            actions: includes("actionTimeline") ? actions : (previous?.actions ?? new Set()),
+          };
+          const loadError = loadErrorOf(tab);
+          return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;
+        });
       }
       case "click": {
         // Time spent queued behind other work on this tab counts against the broker's deadline.

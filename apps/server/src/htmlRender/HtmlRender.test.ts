@@ -164,6 +164,8 @@ describe("HtmlRender", () => {
         "<style media=screen>main{height: calc(100dvh - 2rem)}",
         "<div style='top:.5svh'></div>",
         "<div style=height:100vh></div>",
+        '<div style="height: 100vh"></div>',
+        '<div style="height: 100&#118;h"></div>',
         "<style>main{min-height:100vmax}</style>",
         "<div style='height:calc(100dvmax - 1rem)'></div>",
         "<style>main{block-size:100vb}</style>",
@@ -171,6 +173,9 @@ describe("HtmlRender", () => {
       ]) {
         const error = yield* htmlRender.prepare(page).pipe(Effect.flip);
         expect(error).toBeInstanceOf(HtmlRender.HtmlRenderViewportHeightError);
+      }
+      for (const quote of ["&quot;", "&#34;", "&#x22;", "&apos;", "&#39;", "&#x27;"]) {
+        yield* htmlRender.prepare(`<div style="--label: ${quote}100vh${quote}"></div>`);
       }
       yield* htmlRender.prepare(
         '<style>main{width:100vw;height:320px}</style><img src="data:image/png;base64,AB1vh+2vh/3vhC">',
