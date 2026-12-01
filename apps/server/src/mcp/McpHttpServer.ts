@@ -44,15 +44,12 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import { HTML_RENDER_TOOL_NAME } from "@hobotnica/shared/htmlRender";
-import { LEGACY_ALIAS_NAMES, MCP_SERVER_DISPLAY_NAME } from "@hobotnica/shared/mcpIdentity";
+import { MCP_SERVER_DISPLAY_NAME } from "@hobotnica/shared/mcpIdentity";
 import { compactHobotnicaMcpToolOutput } from "@hobotnica/shared/toolOutput";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import {
-  LegacyPreviewControlsToolkit,
-  PreviewControlsToolkit,
-} from "./toolkits/previewControls/tools.ts";
+import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
@@ -70,7 +67,6 @@ import {
   PreviewSnapshotTool,
   PreviewSnapshotToolkit,
   PreviewStandardToolkit,
-  LegacyPreviewToolkit,
 } from "./toolkits/preview/tools.ts";
 import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
@@ -78,7 +74,7 @@ import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
-import { LegacyPullRequestsToolkit, PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
+import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
@@ -1260,9 +1256,6 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 
 /** Every toolkit registered on Hobotnica's MCP server (used to verify KNOWN_HOBOTNICA_TOOLS stays in sync). */
 export const SERVER_MCP_TOOLKITS = [
-  LegacyPreviewToolkit,
-  LegacyPreviewControlsToolkit,
-  LegacyPullRequestsToolkit,
   AttachmentToolkit,
   HtmlPreviewToolkit,
   HtmlRenderToolkit,
@@ -1303,20 +1296,10 @@ export const layerTools = Layer.mergeAll(
   layerMessageToolkit,
 );
 
-export const layerLegacyAliases = Layer.mergeAll(
-  toolkitRegistration(LegacyPreviewControlsToolkit, PreviewControlsHandlers.layerLegacy),
-  toolkitRegistration(LegacyPreviewToolkit, PreviewHandlers.layerLegacy),
-  toolkitRegistration(LegacyPullRequestsToolkit, PullRequestsHandlers.layerLegacy).pipe(
-    Layer.provide(PullRequestWatchService.layer),
-  ),
-);
-
 const discoverableTool = (
   name: string,
   scope: McpInvocationContext.McpInvocationScope | undefined,
-) =>
-  !LEGACY_ALIAS_NAMES.has(name) &&
-  (scope?.issueTracker !== false || !Object.hasOwn(IssuesToolkit.tools, name));
+) => scope?.issueTracker !== false || !Object.hasOwn(IssuesToolkit.tools, name);
 
 const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
@@ -1379,6 +1362,4 @@ export const layerToolSearch = Layer.mergeAll(
   layerDeferredListing,
 ).pipe(Layer.provide(layerToolExposure));
 
-export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerLegacyAliases, layerToolSearch),
-);
+export const layer = layerMcpTransport(Layer.merge(layerTools, layerToolSearch));

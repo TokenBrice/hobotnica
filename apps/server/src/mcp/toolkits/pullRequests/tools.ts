@@ -314,23 +314,6 @@ const LinkPullRequestTool = Tool.make("link_pull_request", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false);
 
-const LinkPullRequestsTool = Tool.make("link_pull_requests", {
-  description: "Link PRs to a thread in bulk. Non-PR URLs appear in `invalidUrls`.",
-  parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
-    threadId: Schema.optional(ThreadId.annotate({ description: "Default: current thread." })),
-    urls: Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1)),
-  }),
-  success: LinkPullRequestsResult,
-  failure: PullRequestToolError,
-  dependencies,
-})
-  .annotate(Tool.Title, "Link pull requests to thread")
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false);
-
 const UnlinkPullRequestTool = Tool.make("unlink_pull_request", {
   description:
     "Unlink PRs by url, repository/number, urls, or last known states. Unknown states stay linked in state-based batches.",
@@ -348,23 +331,6 @@ const UnlinkPullRequestTool = Tool.make("unlink_pull_request", {
   dependencies,
 })
   .annotate(Tool.Title, "Unlink pull request from thread")
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, true)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false);
-
-const UnlinkPullRequestsTool = Tool.make("unlink_pull_requests", {
-  description: "Bulk-unlink a thread's PRs by last known `states`. Unknown states stay linked.",
-  parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
-    threadId: Schema.optional(ThreadId.annotate({ description: "Default: current thread." })),
-    states: Schema.Array(PullRequestState).check(Schema.isMinLength(1)),
-  }),
-  success: UnlinkPullRequestsResult,
-  failure: PullRequestToolError,
-  dependencies,
-})
-  .annotate(Tool.Title, "Unlink pull requests by state")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true)
@@ -408,20 +374,6 @@ const WatchPullRequestTool = Tool.make("watch_pull_request", {
   dependencies: watchDependencies,
 })
   .annotate(Tool.Title, "Watch pull request")
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
-
-const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
-  description: "Stop watching a PR. Keep its link.",
-  parameters: PullRequestTargetInput,
-  success: WatchPullRequestResult,
-  failure: PullRequestToolError,
-  dependencies: watchDependencies,
-})
-  .annotate(Tool.Title, "Stop watching pull request")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
@@ -848,10 +800,4 @@ export const PullRequestsToolkit = Toolkit.make(
   MergePullRequestTool,
   CheckLogsTool,
   RerunChecksTool,
-);
-
-export const LegacyPullRequestsToolkit = Toolkit.make(
-  LinkPullRequestsTool,
-  UnlinkPullRequestsTool,
-  UnwatchPullRequestTool,
 );

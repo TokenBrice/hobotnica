@@ -1,4 +1,3 @@
-import { LEGACY_ALIAS_NAMES } from "@hobotnica/shared/mcpIdentity";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 import { ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS } from "./acp/AntigravityAcpSupport.ts";
 import { hobotnicaAcpPromptWithInstructions } from "@hobotnica/provider-core/server/orchestrationInstructions";
@@ -196,7 +195,6 @@ it.effect("agent context stays within the committed budget", () =>
     const mcp = yield* McpServer.McpServer;
     // The model sees these fields. outputSchema and annotations are protocol metadata.
     const advertisedTools = mcp.tools.map(({ tool }) => tool);
-    expect(advertisedTools.some(({ name }) => LEGACY_ALIAS_NAMES.has(name))).toBe(false);
     const measured = {
       claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
       codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
@@ -496,16 +494,6 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         HttpServerResponse.toWeb(response).json(),
       ).pipe(Effect.flatMap(decodeList));
       const listed = new Set(result.tools.map(({ name }) => name));
-      for (const alias of LEGACY_ALIAS_NAMES) {
-        expect(listed.has(alias), alias).toBe(false);
-        const results = yield* exposure
-          .search(scope.requestNamespace, alias)
-          .pipe(Effect.provideService(McpInvocationContext, scope));
-        expect(
-          results.some(({ name }) => name === alias),
-          alias,
-        ).toBe(false);
-      }
       for (const [name, budgetScope] of Object.entries(budgetScopes)) {
         if (scope === budgetScope) {
           const measured = toolListBytes(result.tools);
@@ -526,15 +514,6 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
           "task_status",
           "tool_search",
         ]);
-        for (const alias of LEGACY_ALIAS_NAMES) {
-          const reply = yield* request(scope, true, "tools/call", {
-            name: "tool_search",
-            arguments: { query: alias },
-          });
-          const body = yield* Effect.promise(() => HttpServerResponse.toWeb(reply).json());
-          expect(body).toMatchObject({ result: { isError: false } });
-          expect(JSON.stringify(body)).not.toContain(`"name":"${alias}"`);
-        }
         continue;
       }
       expect(listed.has("watch_pull_request")).toBe(scope.thread?.subagent !== true);
@@ -620,21 +599,38 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         structuredContent: { issues: [{ key: linkedIssue.key, url: linkedIssue.url }] },
       },
     });
-    const legacyBulk = yield* request(budgetScopes.topLevelFull, false, "tools/call", {
-      name: "link_pull_requests",
+    for (const name of [
+      "link_pull_requests",
+      "unlink_pull_requests",
+      "unwatch_pull_request",
+      "preview_resize",
+      "preview_set_appearance",
+      "preview_recording_start",
+      "preview_recording_stop",
+      "hobotnica_preview_list",
+    ]) {
+      const response = yield* request(budgetScopes.topLevelFull, false, "tools/call", {
+        name,
+        arguments: {},
+      });
+      const body = yield* Effect.promise(() => HttpServerResponse.toWeb(response).json());
+      expect(body).toMatchObject({ error: { code: -32602, message: `Tool '${name}' not found` } });
+    }
+    const batchLink = yield* request(budgetScopes.topLevelFull, false, "tools/call", {
+      name: "link_pull_request",
       arguments: { urls: ["not-a-pr"] },
     });
-    const legacyResult = yield* Effect.promise(() => HttpServerResponse.toWeb(legacyBulk).json());
-    expect(legacyResult, JSON.stringify(legacyResult)).toMatchObject({
+    const batchResult = yield* Effect.promise(() => HttpServerResponse.toWeb(batchLink).json());
+    expect(batchResult, JSON.stringify(batchResult)).toMatchObject({
       result: { isError: false, structuredContent: { invalidUrls: ["not-a-pr"], linkedCount: 0 } },
     });
     const deniedWatch = yield* request(budgetScopes.subagent, false, "tools/call", {
-      name: "unwatch_pull_request",
-      arguments: { url: "https://github.com/owner/repo/pull/1" },
+      name: "watch_pull_request",
+      arguments: { action: "unwatch", url: "https://github.com/owner/repo/pull/1" },
     });
     expect(yield* Effect.promise(() => HttpServerResponse.toWeb(deniedWatch).json())).toMatchObject(
       {
-        error: { message: expect.stringContaining("unwatch_pull_request") },
+        error: { message: "Tool 'watch_pull_request' not found" },
       },
     );
   }),

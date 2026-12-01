@@ -70,7 +70,6 @@ import {
   PullRequestThreadRequiredError,
   PullRequestProjectNotFoundError,
   PullRequestsToolkit,
-  LegacyPullRequestsToolkit,
   type ThreadPullRequestEntry,
   alreadyEndedWatchNext,
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
@@ -969,12 +968,15 @@ const make = Effect.gen(function* () {
     return { ...target, alreadyLinked, ...next };
   });
   const linkMany = Effect.fn("PullRequestsToolkit.linkMany")(function* (
-    input: typeof LegacyPullRequestsToolkit.tools.link_pull_requests.parametersSchema.Type,
+    threadId: PullRequestTargetInput["threadId"],
+    urls: NonNullable<
+      (typeof PullRequestsToolkit.tools.link_pull_request.parametersSchema.Type)["urls"]
+    >,
   ) {
-    const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
+    const thread = yield* requireThread(PullRequestLinkFailedError, threadId);
     const targets: Array<ResolvedTarget> = [];
     const invalidUrls: Array<string> = [];
-    for (const url of input.urls) {
+    for (const url of urls) {
       const target = yield* resolveTarget({ url }, undefined).pipe(Effect.option);
       if (Option.isNone(target)) invalidUrls.push(url);
       else if (!targets.some((seen) => threadPullRequestKeysEqual(seen, target.value)))
@@ -1063,13 +1065,16 @@ const make = Effect.gen(function* () {
     return yield* unlinkTarget(thread, threadPullRequestsOf(thread), target);
   });
   const unlinkByState = Effect.fn("PullRequestsToolkit.unlinkByState")(function* (
-    input: typeof LegacyPullRequestsToolkit.tools.unlink_pull_requests.parametersSchema.Type,
+    threadId: PullRequestTargetInput["threadId"],
+    states: NonNullable<
+      (typeof PullRequestsToolkit.tools.unlink_pull_request.parametersSchema.Type)["states"]
+    >,
   ) {
-    const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
+    const thread = yield* requireThread(PullRequestUnlinkFailedError, threadId);
     const visible = visibleThreadPullRequests(threadPullRequestsOf(thread));
     const matching = visible.flatMap((link) => {
       const state = link.snapshot?.state;
-      return state !== undefined && input.states.includes(state)
+      return state !== undefined && states.includes(state)
         ? [{ ...normalizeThreadPullRequestKey(link), state }]
         : [];
     });
@@ -1113,7 +1118,7 @@ const make = Effect.gen(function* () {
           input.host !== undefined
         )
           return yield* ambiguousTarget();
-        return yield* linkMany({ ...input, urls: input.urls });
+        return yield* linkMany(input.threadId, input.urls);
       }),
     ),
     unlink_pull_request: writesThread((input) =>
@@ -1128,7 +1133,7 @@ const make = Effect.gen(function* () {
           target.host !== undefined
         )
           return yield* ambiguousTarget();
-        if (states !== undefined) return yield* unlinkByState({ ...target, states });
+        if (states !== undefined) return yield* unlinkByState(target.threadId, states);
         const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
         const targets = yield* Effect.forEach(urls ?? [], (url) =>
           resolveTarget({ url }, undefined),
@@ -1621,26 +1626,7 @@ const make = Effect.gen(function* () {
         return { ...identityOf(target), checks };
       }),
     ),
-    link_pull_requests: writesThread(linkMany),
-    unlink_pull_requests: writesThread(unlinkByState),
-    unwatch_pull_request: writesThread((input) => setWatching(input, false)),
-  } satisfies McpToolAccess.Handlers<
-    typeof PullRequestsToolkit.tools & typeof LegacyPullRequestsToolkit.tools
-  >;
+  } satisfies McpToolAccess.Handlers<typeof PullRequestsToolkit.tools>;
 });
 
-const splitHandlers = make.pipe(
-  Effect.map(({ link_pull_requests, unlink_pull_requests, unwatch_pull_request, ...current }) => ({
-    current,
-    aliases: { link_pull_requests, unlink_pull_requests, unwatch_pull_request },
-  })),
-);
-
-export const layer = McpToolAccess.toLayer(
-  PullRequestsToolkit,
-  Effect.map(splitHandlers, (handlers) => handlers.current),
-);
-export const layerLegacy = McpToolAccess.toLayer(
-  LegacyPullRequestsToolkit,
-  Effect.map(splitHandlers, (handlers) => handlers.aliases),
-);
+export const layer = McpToolAccess.toLayer(PullRequestsToolkit, make);

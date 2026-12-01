@@ -29,7 +29,7 @@ export const ACP_MCP_NODE_ENV = hobotnicaAcpMcpEnvVar("NODE");
 export const ACP_MCP_ENTRYPOINT_ENV = hobotnicaAcpMcpEnvVar("ENTRYPOINT");
 export const ACP_MCP_CALL_ENV = hobotnicaAcpMcpEnvVar("CALL");
 
-export const LEGACY_ALIAS_NAMES: ReadonlySet<string> = new Set([
+export const HISTORICAL_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
   "link_pull_requests",
   "unlink_pull_requests",
   "unwatch_pull_request",
@@ -38,9 +38,6 @@ export const LEGACY_ALIAS_NAMES: ReadonlySet<string> = new Set([
   "hobotnica_preview_list",
   "preview_resize",
   "preview_set_appearance",
-]);
-
-export const HISTORICAL_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
   "create_threads",
   "hobotnica_pending_request_list",
   "hobotnica_pending_request_read",
@@ -71,7 +68,6 @@ export const HISTORICAL_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
  * `mcpIdentityGate.test.ts` verifies this set matches the live toolkit inventory.
  */
 export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
-  ...LEGACY_ALIAS_NAMES,
   // attachment
   "hobotnica_attachment_prepare_upload",
   "hobotnica_attachment_discard",
@@ -117,7 +113,6 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "preview_evaluate",
   "preview_wait_for",
   // previewControls
-  "hobotnica_preview_list",
   "hobotnica_preview_close",
   // project
   "hobotnica_thread_launch",

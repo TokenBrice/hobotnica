@@ -1,4 +1,3 @@
-import { PreviewManager } from "../../preview/Manager.ts";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 // @effect-diagnostics nodeBuiltinImport:off -- The loopback fixture drops responses after the real MCP handler writes.
 import * as NodeHttp from "node:http";
@@ -21,7 +20,6 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
-import { PreviewAutomationBroker } from "../../mcp/PreviewAutomationBroker.ts";
 import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
 import * as GitManager from "../../git/GitManager.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -109,15 +107,11 @@ it.live(
               }),
           ),
       );
-      const registrations = Layer.merge(
-        McpHttpServer.layerPullRequestsToolkit,
-        McpHttpServer.layerLegacyAliases,
-      ).pipe(
+      const registrations = McpHttpServer.layerPullRequestsToolkit.pipe(
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(ProjectService.ProjectService)({}),
-            Layer.mock(PreviewAutomationBroker)({}),
-            ServerConfig.layerTest("/example", { prefix: "worker-mcp-alias-" }),
+            ServerConfig.layerTest("/example", { prefix: "worker-mcp-registrations-" }),
             Layer.mock(GitManager.GitManager)({}),
             Layer.mock(Orchestrator.OrchestratorV2)({
               getThreadShell: () => Effect.succeed(shell),
@@ -293,13 +287,13 @@ it.live(
             invocationHeaders.slice(beforeRead),
             Array(2).fill(hashWorkerInvocationId(7)),
           );
-          const beforeAlias = invocationHeaders.length;
-          dropTool = "link_pull_requests";
-          const alias = yield* call(creds.active, "link_pull_requests", { urls: ["not-a-pr"] });
-          assert.equal(alias.status, 200);
-          assert.include(alias.result, "invalidUrls");
+          const beforeBatchLink = invocationHeaders.length;
+          dropTool = "link_pull_request";
+          const batchLink = yield* call(creds.active, "link_pull_request", { urls: ["not-a-pr"] });
+          assert.equal(batchLink.status, 200);
+          assert.include(batchLink.result, "invalidUrls");
           assert.deepEqual(
-            invocationHeaders.slice(beforeAlias),
+            invocationHeaders.slice(beforeBatchLink),
             Array(2).fill(hashWorkerInvocationId(7)),
           );
           const denied = yield* call(creds.revoked, "pull_request_respond", input);
@@ -313,7 +307,6 @@ it.live(
         SecretStore.layer.pipe(
           Layer.provide(ServerConfig.layerTest("/example", { prefix: "worker-mcp-proxy-" })),
           Layer.provideMerge(nodeLayers),
-          Layer.provideMerge(Layer.mock(PreviewManager)({})),
         ),
       ),
     ),

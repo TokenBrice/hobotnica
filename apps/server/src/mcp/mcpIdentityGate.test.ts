@@ -10,7 +10,6 @@ import { resolveHobotnicaMcpToolId } from "@hobotnica/shared/hobotnicaMcpToolPre
 import {
   HISTORICAL_MCP_TOOL_NAMES,
   KNOWN_HOBOTNICA_TOOLS,
-  LEGACY_ALIAS_NAMES,
   MCP_SERVER_ID,
 } from "@hobotnica/shared/mcpIdentity";
 import type * as EffectAcpSchema from "effect-acp/compat";
@@ -107,10 +106,21 @@ describe("Stage 1c-3 MCP identity gate", () => {
     const staleInKnown = [...KNOWN_HOBOTNICA_TOOLS].filter((tool) => !registered.has(tool));
     expect(missingFromKnown).toEqual([]);
     expect(staleInKnown).toEqual([]);
-    for (const alias of LEGACY_ALIAS_NAMES) expect(registered.has(alias)).toBe(true);
     for (const historical of HISTORICAL_MCP_TOOL_NAMES) {
       expect(registered.has(historical)).toBe(false);
       expect(resolveHobotnicaMcpToolId(historical)).toBe(historical);
+      const title = `Run mcp_hobotnica_${historical}?`;
+      expect(extractMcpToolCallIdentity(makeToolCallState(title))).toBeUndefined();
+      expect(
+        antigravityPermissionDisposition(
+          { runtimeMode: "auto", cwd: "/workspace" },
+          {
+            sessionId: "session-1",
+            toolCall: { toolCallId: "call-1", title, kind: "execute" },
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          },
+        ),
+      ).toBe("ask");
     }
   });
 

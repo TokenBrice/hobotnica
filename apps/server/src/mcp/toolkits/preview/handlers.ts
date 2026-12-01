@@ -37,12 +37,7 @@ import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import {
-  LegacyPreviewToolkit,
-  PreviewSnapshotToolkit,
-  PreviewStandardToolkit,
-  PreviewToolkit,
-} from "./tools.ts";
+import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
 
 /** Whether a preview the agent
  * said nothing about surfaces is the user's `browserAutoShowFloatingPreview`
@@ -182,7 +177,7 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
 });
 
 const stopRecording = Effect.fn("PreviewToolkit.stopRecording")(function* (
-  input: typeof LegacyPreviewToolkit.tools.preview_recording_stop.parametersSchema.Type,
+  input: Omit<typeof PreviewToolkit.tools.preview_recording.parametersSchema.Type, "action">,
 ) {
   const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
   const { tabId, ...operationInput } = input;
@@ -296,17 +291,4 @@ export const layerStandard = McpToolAccess.toLayer(PreviewStandardToolkit, stand
 
 export const layerSnapshot = McpToolAccess.toLayer(PreviewSnapshotToolkit, {
   preview_snapshot,
-});
-
-export const layerLegacy = McpToolAccess.toLayer(LegacyPreviewToolkit, {
-  preview_resize: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
-  ),
-  preview_set_appearance: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", input),
-  ),
-  preview_recording_start: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationRecordingStatus>("recordingStart", input ?? {}),
-  ),
-  preview_recording_stop: McpToolAccess.actsAsCaller(stopRecording),
 });

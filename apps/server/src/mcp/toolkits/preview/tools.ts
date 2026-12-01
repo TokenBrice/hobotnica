@@ -152,34 +152,6 @@ const PreviewNavigateTool = safeBrowserTool(
   }).annotate(Tool.Title, "Navigate browser preview"),
 );
 
-const PreviewResizeTool = safeBrowserTool(
-  Tool.make("preview_resize", {
-    description:
-      "Set tab CSS size (user agent unchanged): fill, freeform (width/height), or preset (preset/orientation).",
-    parameters: PreviewAutomationResizeInput,
-    success: Schema.Struct({ ...PreviewAutomationResizeResult.fields, ...presentationFields }),
-    failure: PreviewToolFailure,
-    dependencies,
-  })
-    .annotate(Tool.Title, "Resize browser viewport")
-    .annotate(Tool.Idempotent, true),
-);
-
-const PreviewSetAppearanceTool = safeBrowserTool(
-  Tool.make("preview_set_appearance", {
-    description: "Set tab `prefers-color-scheme`: dark, light, or system (clear override).",
-    parameters: PreviewAutomationSetColorSchemeInput,
-    success: Schema.Struct({
-      ...PreviewAutomationSetColorSchemeResult.fields,
-      ...presentationFields,
-    }),
-    failure: PreviewToolFailure,
-    dependencies,
-  })
-    .annotate(Tool.Title, "Set preview appearance")
-    .annotate(Tool.Idempotent, true),
-);
-
 // Not read-only: save=true writes the screenshot to disk.
 export const PreviewSnapshotTool = safeBrowserTool(
   Tool.make("preview_snapshot", {
@@ -255,26 +227,6 @@ const PreviewWaitForTool = readonlyBrowserTool(
   }).annotate(Tool.Title, "Wait for preview page condition"),
 );
 
-const PreviewRecordingStartTool = safeBrowserTool(
-  Tool.make("preview_recording_start", {
-    description: "Start recording a tab.",
-    parameters: PreviewAutomationTabTargetInput,
-    success: Schema.Struct({ ...PreviewAutomationRecordingStatus.fields, ...presentationFields }),
-    failure: PreviewToolFailure,
-    dependencies,
-  }).annotate(Tool.Title, "Start browser recording"),
-);
-
-const PreviewRecordingStopTool = safeBrowserTool(
-  Tool.make("preview_recording_stop", {
-    description: "Stop tab recording. Returns its local path (max 50 MiB).",
-    parameters: PreviewAutomationTabTargetInput,
-    success: Schema.Struct({ ...PreviewAutomationRecordingArtifact.fields, ...presentationFields }),
-    failure: PreviewToolFailure,
-    dependencies: [...dependencies, FileSystem.FileSystem, ServerConfig.ServerConfig],
-  }).annotate(Tool.Title, "Stop browser recording"),
-);
-
 const PreviewConfigureTool = safeBrowserTool(
   Tool.make("preview_configure", {
     description:
@@ -286,8 +238,8 @@ const PreviewConfigureTool = safeBrowserTool(
       colorScheme: Schema.optional(PreviewAutomationSetColorSchemeInput.fields.colorScheme),
     }),
     success: Schema.Union([
-      PreviewResizeTool.successSchema,
-      PreviewSetAppearanceTool.successSchema,
+      Schema.Struct({ ...PreviewAutomationResizeResult.fields, ...presentationFields }),
+      Schema.Struct({ ...PreviewAutomationSetColorSchemeResult.fields, ...presentationFields }),
     ]),
     failure: PreviewToolFailure,
     dependencies,
@@ -304,8 +256,8 @@ const PreviewRecordingTool = safeBrowserTool(
       action: Schema.Literals(["start", "stop"]),
     }),
     success: Schema.Union([
-      PreviewRecordingStartTool.successSchema,
-      PreviewRecordingStopTool.successSchema,
+      Schema.Struct({ ...PreviewAutomationRecordingStatus.fields, ...presentationFields }),
+      Schema.Struct({ ...PreviewAutomationRecordingArtifact.fields, ...presentationFields }),
     ]),
     failure: PreviewToolFailure,
     dependencies: [...dependencies, FileSystem.FileSystem, ServerConfig.ServerConfig],
@@ -338,19 +290,3 @@ export const PreviewStandardToolkit = Toolkit.make(
 );
 
 export const PreviewSnapshotToolkit = Toolkit.make(PreviewSnapshotTool);
-
-export const LegacyPreviewToolkit = Toolkit.make(
-  PreviewResizeTool.annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
-  PreviewSetAppearanceTool.annotate(
-    McpSchema.EnabledWhen,
-    McpInvocationContext.hiddenFromOutsideClients,
-  ),
-  PreviewRecordingStartTool.annotate(
-    McpSchema.EnabledWhen,
-    McpInvocationContext.hiddenFromOutsideClients,
-  ),
-  PreviewRecordingStopTool.annotate(
-    McpSchema.EnabledWhen,
-    McpInvocationContext.hiddenFromOutsideClients,
-  ),
-);

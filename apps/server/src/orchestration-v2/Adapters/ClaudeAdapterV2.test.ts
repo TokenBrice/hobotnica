@@ -92,7 +92,6 @@ import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.
 import * as ServerConfig from "../../config.ts";
 import * as McpProviderSession from "@hobotnica/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
-import { LegacyPreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
 import { PreviewStandardToolkit } from "../../mcp/toolkits/preview/tools.ts";
 import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
 import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
@@ -832,7 +831,6 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       ...Object.values(ThreadToolkit.tools),
       ...Object.values(WorktreeToolkit.tools),
       ...Object.values(ProjectToolkit.tools),
-      LegacyPreviewControlsToolkit.tools.hobotnica_preview_list,
       PreviewStandardToolkit.tools.preview_status,
       ...Object.values(HtmlToolkit.tools),
       ...Object.values(MessageToolkit.tools),

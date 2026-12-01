@@ -55,8 +55,6 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
 - Every MCP tool statically declares its access level in
   [`McpToolAccess.ts`](../../apps/server/src/mcp/McpToolAccess.ts), and thread-only tools still
   refuse outside callers in handlers—hiding from tool listings is only discovery.
-- Compatibility aliases keep their original access rules. The server omits them from both
-  discovery methods while accepting direct calls during the compatibility window.
 
 ## Worktree layout and Git push-hook approvals
 

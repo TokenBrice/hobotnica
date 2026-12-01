@@ -13,6 +13,7 @@ import {
   RunId,
   ThreadId,
 } from "@hobotnica/contracts";
+import { resolveHobotnicaMcpToolDefinition } from "@hobotnica/shared/hobotnicaMcpToolPresentation";
 import { resolveSelfInvocation } from "@hobotnica/shared/nodeRuntime";
 import {
   compactDynamicToolOutput,
@@ -1228,14 +1229,14 @@ describe("AntigravityAdapterV2 html_render pages", () => {
                     yield* updateTool("send-bare-fail", "failed");
                     yield* updateTool("send-bare-fail-sibling", "completed");
 
-                    // preview_recording_stop recovers its recording id.
-                    yield* startTool("recording-stop", "preview_recording_stop", {
+                    yield* startTool("recording-stop", "preview_recording", {
+                      action: "stop",
                       toolSummary: "Stop preview recording",
                     });
                     yield* mcpSessions.recordToolResult(
                       threadId,
-                      "preview_recording_stop",
-                      {},
+                      "preview_recording",
+                      { action: "stop" },
                       { id: `${threadId}-rec-1` },
                     );
                     yield* updateTool("recording-stop", "completed");
@@ -1349,9 +1350,18 @@ describe("AntigravityAdapterV2 html_render pages", () => {
           sentMessageFromToolItem(toolIn(turn2Events, "turn2-leaked-check")!),
           undefined,
         );
+        const recording = tool("recording-stop")!;
+        assert.strictEqual(recording.toolName, "hobotnica.preview_recording");
+        assert.strictEqual(previewRecordingIdFromToolItem(recording), `${threadId}-rec-1`);
+
+        const historical = {
+          toolName: "hobotnica.preview_recording_stop",
+          output: { id: `${threadId}-rec-1` },
+        };
+        assert.strictEqual(previewRecordingIdFromToolItem(historical), `${threadId}-rec-1`);
         assert.strictEqual(
-          previewRecordingIdFromToolItem(tool("recording-stop")!),
-          `${threadId}-rec-1`,
+          resolveHobotnicaMcpToolDefinition(historical.toolName)?.labels[2],
+          "Stopped",
         );
       }).pipe(Effect.provide(layerSession)),
   );

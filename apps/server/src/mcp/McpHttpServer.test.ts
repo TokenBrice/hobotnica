@@ -42,7 +42,6 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as LocalAuth from "../security/LocalAuth.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as PreviewManager from "../preview/Manager.ts";
 
 import * as GitManager from "../git/GitManager.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -60,7 +59,6 @@ import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
-import { LegacyPreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 
@@ -233,7 +231,6 @@ const layerRecordingTools = (calls: Array<unknown>) => {
     ProjectToolkit.tools.hobotnica_project_list,
     ProjectToolkit.tools.hobotnica_project_update,
     ThreadToolkit.tools.hobotnica_queue,
-    LegacyPreviewControlsToolkit.tools.hobotnica_preview_list,
     ProjectToolkit.tools.hobotnica_thread_launch,
   );
   const record = McpToolAccess.reads((params: unknown) =>
@@ -254,7 +251,6 @@ const layerRecordingTools = (calls: Array<unknown>) => {
       hobotnica_project_list: record,
       hobotnica_project_update: record,
       hobotnica_queue: record,
-      hobotnica_preview_list: record,
       hobotnica_thread_launch: record,
     }),
   ).pipe(
@@ -264,8 +260,6 @@ const layerRecordingTools = (calls: Array<unknown>) => {
         McpToolAccessTestkit.liveThreadsLayer,
         Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({}),
         Layer.mock(ProjectService.ProjectService)({}),
-        Layer.mock(PreviewManager.PreviewManager)({}),
-        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
           namedProjectsRoot: process.cwd(),
@@ -777,7 +771,6 @@ const clampedListLimits = [
   { tool: "hobotnica_thread_list", input: { allProjects: true }, maximum: 100 },
   { tool: "hobotnica_project_list", input: {}, maximum: 100 },
   { tool: "hobotnica_queue", input: { action: "list" }, maximum: 100 },
-  { tool: "hobotnica_preview_list", input: {}, maximum: 50 },
 ];
 
 it.effect.each(clampedListLimits)(
