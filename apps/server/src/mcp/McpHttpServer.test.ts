@@ -1606,6 +1606,7 @@ it.effect(
         expect(callRes.status).toBe(200);
         expect(seen).toHaveLength(1);
         expect(seen[0]?.thread).toBeUndefined();
+        expect(seen[0]?.verifiedOwner).toBe(true);
         expect(seen[0]?.client).toEqual({
           sessionId: "local-owner-cli",
           label: "Hobotnica CLI",

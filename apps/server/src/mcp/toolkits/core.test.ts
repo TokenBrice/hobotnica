@@ -833,9 +833,15 @@ it.effect("an MCP pin lands above every existing pin, as a client pin does", () 
 it.effect("search names the calling thread, so an agent can tell its own match apart", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const search = (invocation: McpInvocationContext.McpInvocationScope) =>
+    const search = (
+      invocation: McpInvocationContext.McpInvocationScope,
+      options: { scope?: string; environmentId?: string } = {},
+    ) =>
       server
-        .callTool({ name: "hobotnica_thread_search", arguments: { query: "release notes" } })
+        .callTool({
+          name: "hobotnica_thread_search",
+          arguments: { query: "release notes", ...options },
+        })
         .pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.provideService(McpSchema.McpServerClient, client),
@@ -850,6 +856,31 @@ it.effect("search names the calling thread, so an agent can tell its own match a
     const fromClient = yield* search(clientScope("auto"));
     expect(fromClient.structuredContent).toMatchObject({ currentThreadId: null });
 
+    expect(fromThread.structuredContent).not.toHaveProperty("backfillIncomplete");
+    expect((yield* search(scope, { scope: "messages" })).structuredContent).toEqual(
+      fromThread.structuredContent,
+    );
+    expect(
+      declaredFailure(yield* search(clientScope("full-access"), { scope: "all" })),
+    ).toMatchObject({
+      code: "capability_denied",
+    });
+    expect((yield* search(scope, { scope: "activity", environmentId: "foreign" })).isError).toBe(
+      true,
+    );
+    expect((yield* search(scope, { scope: "activity" })).structuredContent).toMatchObject({
+      currentThreadId: threadId,
+      backfillIncomplete: true,
+      matches: [
+        { source: "activity", threadId, turnItemId: "search-item", activityKind: "command" },
+      ],
+    });
+    const owner = { ...clientScope("full-access"), verifiedOwner: true } as const;
+    expect((yield* search(owner, { scope: "activity" })).structuredContent).toMatchObject({
+      currentThreadId: null,
+      matches: [{ source: "activity", threadId: "earlier-thread" }],
+    });
+
     // A linked environment on an older version answers without the field.
     const fromOlderPeer = yield* decodeThreadSearchResult({ matches: [] });
     expect(fromOlderPeer).toEqual({ matches: [] });
@@ -862,6 +893,21 @@ it.effect("search names the calling thread, so an agent can tell its own match a
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(
           Layer.mock(ThreadSearch.ThreadSearch)({
+            searchExtended: ({ callerThreadId }) =>
+              Effect.succeed({
+                backfillIncomplete: true,
+                matches: [
+                  {
+                    source: "activity",
+                    threadId: callerThreadId ?? ThreadId.make("earlier-thread"),
+                    projectId: ProjectId.make("project:mcp-test"),
+                    title: "Release notes",
+                    turnItemId: TurnItemId.make("search-item"),
+                    snippet: "Command completed",
+                    activityKind: "command",
+                  },
+                ],
+              }),
             searchThreads: () =>
               Effect.succeed({
                 matches: [threadId, ThreadId.make("earlier-thread")].map((id) => ({

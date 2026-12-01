@@ -95,6 +95,18 @@ The event log retains only a bounded replay window, so projections cannot be reb
 from the log. Retained events must remain decodable across upgrades: schema changes affect stored
 history at startup, not just live RPC traffic.
 
+## Full-history search
+
+MCP extended search uses separate FTS5 indexes for settled activity and subagent messages.
+A shared default-deny extractor materializes bounded search text within projection writes and
+resumable backfill transactions. A scoped server fiber backfills historical rows in pages. Offline
+compaction marks the indexes dirty before SQLite can renumber rowids and rebuilds them afterward.
+Extended reads report incomplete history during backfill and suppress dirty indexes.
+
+Thread credentials are scoped to their own thread and live locally attributed descendants.
+Only a verified owner credential can search across a project. Visibility follows the canonical
+source rows, so inherited fork history is searchable once and retained deleted sources stay hidden.
+
 ## Turn completion and checkpoints
 
 A provider turn ending and follow-up work settling (checkpoints, diffs, PR sync) are separate

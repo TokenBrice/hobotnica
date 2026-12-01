@@ -65,6 +65,55 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("upgrades seeded migration 010 rows without indexing them at startup", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 10 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        VALUES ('historic', 'thread', 1, 'file_change', 'completed', '2026-01-01',
+          '{"type":"file_change","status":"completed","fileName":"historic.txt"}')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('historic', 'thread', 'user', 0, '2026-01-01', '2026-01-01', '{"text":"legacy"}')
+      `;
+      assert.deepEqual(yield* runMigrations(), [[11, "ExtendedSearchIndex"]]);
+      assert.deepEqual(
+        yield* sql`
+        SELECT cursor_rowid, high_water_rowid, needs_reset
+        FROM orchestration_v2_extended_search_backfill ORDER BY source
+      `,
+        [
+          { cursor_rowid: 0, high_water_rowid: null, needs_reset: 0 },
+          { cursor_rowid: 0, high_water_rowid: null, needs_reset: 0 },
+        ],
+      );
+      assert.deepEqual(
+        yield* sql`
+        SELECT extended_search_text FROM orchestration_v2_projection_turn_items
+      `,
+        [{ extended_search_text: null }],
+      );
+      assert.deepEqual(
+        yield* sql`
+        SELECT subagent_search_text FROM orchestration_v2_projection_messages
+      `,
+        [{ subagent_search_text: null }],
+      );
+      assert.deepEqual(
+        yield* sql`
+        SELECT rowid FROM orchestration_v2_message_search WHERE orchestration_v2_message_search MATCH 'legacy'
+      `,
+        [{ rowid: 1 }],
+      );
+      yield* sql`PRAGMA query_only = ON`;
+      assert.deepEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("upgrades a migration 007 database with a nullable rollback timestamp", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -79,6 +128,7 @@ describe("runMigrations", () => {
         [8, "TurnCheckpoints"],
         [9, "VerificationLogs"],
         [10, "TaskFolderReservations"],
+        [11, "ExtendedSearchIndex"],
       ]);
       assert.deepEqual(
         yield* sql`
@@ -137,6 +187,7 @@ describe("runMigrations", () => {
         [8, "TurnCheckpoints"],
         [9, "VerificationLogs"],
         [10, "TaskFolderReservations"],
+        [11, "ExtendedSearchIndex"],
       ]);
       assert.deepEqual(
         yield* sql`
@@ -183,6 +234,7 @@ describe("runMigrations", () => {
         [8, "TurnCheckpoints"],
         [9, "VerificationLogs"],
         [10, "TaskFolderReservations"],
+        [11, "ExtendedSearchIndex"],
       ]);
       assert.deepEqual(
         yield* sql`

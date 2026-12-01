@@ -117,22 +117,40 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   hobotnica_thread_search: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const { caller, threads } = yield* readCaller();
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const threadSearch = yield* ThreadSearch.ThreadSearch;
-      const { matches } = yield* threadSearch
-        .searchThreads({
-          ...input,
-          projectId: input.projectId ?? caller?.projectId,
-          includeAsyncAnswers: true,
-        })
-        .pipe(Effect.mapError(unavailable));
+      const { caller, scope, threads } = yield* readCaller();
+      const search = yield* ThreadSearch.ThreadSearch;
+      const extended = input.scope !== undefined && input.scope !== "messages";
+      if (extended && scope.thread === undefined && scope.verifiedOwner !== true) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Extended search requires a thread or owner credential.",
+        });
+      }
+      const options = {
+        ...input,
+        projectId: input.projectId ?? caller?.projectId,
+        includeAsyncAnswers: true,
+      };
+      const result = yield* (
+        input.scope === undefined || input.scope === "messages"
+          ? search.searchThreads(options)
+          : search.searchExtended({
+              ...options,
+              scope: input.scope,
+              callerThreadId: scope.thread?.threadId ?? null,
+              environmentId: scope.environmentId,
+            })
+      ).pipe(Effect.mapError(unavailable));
       return {
         currentThreadId: scope.thread?.threadId ?? null,
+        ...("backfillIncomplete" in result
+          ? { backfillIncomplete: result.backfillIncomplete }
+          : {}),
         matches: (yield* Effect.forEach(
-          matches,
-          (match) =>
-            threads.getThreadShell(match.threadId).pipe(
+          result.matches,
+          Effect.fnUntraced(function* (match) {
+            if (match.source === "activity" || match.source === "subagent") return match;
+            return yield* threads.getThreadShell(match.threadId).pipe(
               Effect.map((shell) =>
                 shell === null || shell.deletedAt !== null
                   ? null
@@ -146,7 +164,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                     },
               ),
               Effect.mapError(unavailable),
-            ),
+            );
+          }),
           { concurrency: 4 },
         )).filter((match) => match !== null),
       };

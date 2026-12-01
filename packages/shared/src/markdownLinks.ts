@@ -597,30 +597,67 @@ function markdownLinkDestinationScanner(markdown: string) {
 
 // Labels may nest balanced brackets (`[the [docs] guide](...)`), and the composer escapes them
 // (`[\[id\].tsx](...)`), so `\[` and `\]` never count. A blank line ends the paragraph and its labels.
-export function extractMarkdownLinkHrefs(markdown: string): string[] {
-  const hrefs: string[] = [];
+function* markdownInlineLinks(markdown: string) {
   const scanDestination = markdownLinkDestinationScanner(markdown);
   const bracket = /!\[|[[\]\\]|\n[ \t\r]*\n/g;
-  const openers: boolean[] = [];
+  const openers: Array<{ start: number; image: boolean }> = [];
   for (let match = bracket.exec(markdown); match; match = bracket.exec(markdown)) {
     if (match[0] === "\\") {
       bracket.lastIndex = match.index + 2;
     } else if (match[0].startsWith("\n")) {
       openers.length = 0;
     } else if (match[0].endsWith("[")) {
-      openers.push(match[0] === "![");
+      openers.push({ start: match.index, image: match[0] === "![" });
     } else if (openers.length > 0) {
-      const image = openers.pop();
+      const opener = openers.pop()!;
       const destination = scanDestination(match.index + 1);
       if (!destination) continue;
       // A link cannot contain a link, but it can contain an image.
-      if (!image) openers.length = 0;
+      if (!opener.image) openers.length = 0;
       bracket.lastIndex = destination.end;
-      const href = markdown.slice(destination.hrefStart, destination.hrefEnd).trim();
-      if (href) hrefs.push(href);
+      yield { ...opener, labelEnd: match.index, ...destination };
     }
   }
+}
+
+export function extractMarkdownLinkHrefs(markdown: string): string[] {
+  const hrefs: string[] = [];
+  for (const { hrefStart, hrefEnd } of markdownInlineLinks(markdown)) {
+    const href = markdown.slice(hrefStart, hrefEnd).trim();
+    if (href) hrefs.push(href);
+  }
   return hrefs;
+}
+
+export function stripMarkdownLinkTargets(
+  markdown: string,
+  decodeLabel?: (label: string) => string,
+): string {
+  const removed = new Map<number, number>();
+  const labelSpans: Array<{ readonly start: number; readonly end: number }> = [];
+  for (const { start, image, labelEnd, end } of markdownInlineLinks(markdown)) {
+    const labelStart = start + (image ? 2 : 1);
+    removed.set(start, labelStart);
+    removed.set(labelEnd, end);
+    if (decodeLabel) labelSpans.push({ start: labelStart, end: labelEnd });
+  }
+  if (removed.size === 0) return markdown;
+  const decodeSlice = (start: number, end: number) => {
+    const slice = markdown.slice(start, end);
+    return decodeLabel !== undefined &&
+      start < end &&
+      labelSpans.some((span) => start >= span.start && end <= span.end)
+      ? decodeLabel(slice)
+      : slice;
+  };
+  const parts: string[] = [];
+  let offset = 0;
+  for (const [start, end] of [...removed].sort(([left], [right]) => left - right)) {
+    parts.push(decodeSlice(offset, start));
+    offset = end;
+  }
+  parts.push(decodeSlice(offset, markdown.length));
+  return parts.join("");
 }
 
 export function resolveMarkdownFileLinkTarget(

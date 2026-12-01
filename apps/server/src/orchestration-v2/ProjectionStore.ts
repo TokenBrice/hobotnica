@@ -126,6 +126,13 @@ import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
+import {
+  extractActivitySearchText,
+  extractSubagentSearchText,
+  isSearchSubagent,
+  readSearchSubagent,
+  reconcileSubagentSearch,
+} from "./extendedSearchIndex.ts";
 import { readableSearchText } from "./messageSearchIndex.ts";
 import {
   isFoldableWorkItem,
@@ -2901,6 +2908,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             case "thread.model-selection-updated":
             case "thread.provider-switched":
             case "thread.guest-share-updated": {
+              const wasSubagent = yield* readSearchSubagent(sql, event.payload.id);
+              const subagent = isSearchSubagent(event.payload);
               const payloadJson = yield* encodeThreadPayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
               yield* sql`
@@ -2954,6 +2963,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     orchestration_v2_projection_threads.payload_json -> '$.checkpointOperation')
                 END
             `;
+              if (wasSubagent !== subagent) {
+                yield* reconcileSubagentSearch(sql, event.payload.id, subagent);
+              }
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
                 const fork = event.payload.forkedFrom;
@@ -3500,6 +3512,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               break;
             }
             case "message.updated": {
+              const subagent =
+                !event.payload.streaming &&
+                (yield* readSearchSubagent(sql, event.payload.threadId));
               const payloadJson = yield* encodeMessagePayload(event.payload);
               const createdAt = yield* encodePayloadTimestamp(event.payload.createdAt);
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
@@ -3514,7 +3529,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 created_at,
                 updated_at,
                 payload_json,
-                search_text
+                search_text,
+                subagent_search_text
               )
               VALUES (
                 ${event.payload.id},
@@ -3526,7 +3542,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ${createdAt},
                 ${updatedAt},
                 ${payloadJson},
-                ${readableSearchText(event.payload.text)}
+                ${readableSearchText(event.payload.text)},
+                ${extractSubagentSearchText(event.payload, subagent)}
               )
               ON CONFLICT(message_id)
               DO UPDATE SET
@@ -3538,7 +3555,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json,
-                search_text = excluded.search_text
+                search_text = excluded.search_text,
+                subagent_search_text = excluded.subagent_search_text
             `;
               break;
             }
@@ -3591,7 +3609,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 status,
                 updated_at,
                 payload_json,
-                inline_work_output
+                inline_work_output,
+                extended_search_text
               )
               VALUES (
                 ${event.payload.id},
@@ -3606,7 +3625,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ${event.payload.status},
                 ${updatedAt},
                 ${payloadJson},
-                ${event.payload.type === "dynamic_tool" && isInlineWorkOutput(payloadJson) ? 1 : 0}
+                ${event.payload.type === "dynamic_tool" && isInlineWorkOutput(payloadJson) ? 1 : 0},
+                ${extractActivitySearchText(event.payload)}
               )
               ON CONFLICT(turn_item_id)
               DO UPDATE SET
@@ -3621,7 +3641,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 status = excluded.status,
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json,
-                inline_work_output = excluded.inline_work_output
+                inline_work_output = excluded.inline_work_output,
+                extended_search_text = excluded.extended_search_text
             `;
               break;
             }

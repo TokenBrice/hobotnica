@@ -4202,7 +4202,18 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       assert.isFalse(broken.valid);
       assert.deepEqual(broken.unreadableThreadIds, [threadId]);
 
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET extended_search_text = 'stale index payload'
+        WHERE turn_item_id = ${items[75]!.id}
+      `;
+      const staleIndex = sql`
+        SELECT rowid FROM orchestration_v2_turn_item_search
+        WHERE orchestration_v2_turn_item_search MATCH '"stale index payload"'
+      `;
+      assert.lengthOf(yield* staleIndex, 1);
       const rebuilt = yield* maintenance.rebuild;
+      assert.deepEqual(yield* staleIndex, []);
       assert.isTrue(rebuilt.valid);
       assert.lengthOf((yield* projectionStore.getThreadProjection(threadId)).turnItems, 151);
       assert.equal((yield* projectionStore.getThreadShell(threadId))?.itemCount, 151);

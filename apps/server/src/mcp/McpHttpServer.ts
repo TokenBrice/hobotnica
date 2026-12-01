@@ -252,6 +252,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         invocation = {
           environmentId,
           requestNamespace: "local-owner-cli",
+          verifiedOwner: true,
           thread: undefined,
           client: {
             sessionId: "local-owner-cli",

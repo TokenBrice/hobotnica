@@ -91,6 +91,12 @@ const EXPECTED_TRIGGERS = [
   "orchestration_v2_message_search_delete",
   "orchestration_v2_message_search_insert",
   "orchestration_v2_message_search_update",
+  "orchestration_v2_turn_item_search_delete",
+  "orchestration_v2_turn_item_search_insert",
+  "orchestration_v2_turn_item_search_update",
+  "orchestration_v2_subagent_message_search_delete",
+  "orchestration_v2_subagent_message_search_insert",
+  "orchestration_v2_subagent_message_search_update",
   "orchestration_v2_turn_item_counts_delete",
   "orchestration_v2_turn_item_counts_insert",
   "orchestration_v2_turn_item_counts_update",
@@ -790,7 +796,7 @@ describe("GoldenSchema", () => {
     },
   );
 
-  it.effect("verifies SQLite >= 3.45, FTS5 trigram boot, and all 11 schema triggers", () =>
+  it.effect("verifies SQLite >= 3.45, FTS5 trigram boot, and all 17 schema triggers", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
 

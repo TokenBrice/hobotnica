@@ -54,6 +54,44 @@ import {
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
+export const OrchestratorMcpThreadSearchScope = Schema.Literals([
+  "messages",
+  "activity",
+  "subagents",
+  "all",
+]);
+
+export const OrchestratorMcpActivityKind = Schema.Literals([
+  "proposed_plan",
+  "todo_list",
+  "file_change",
+  "error",
+  "command",
+]);
+
+const extendedSearchHitFields = {
+  threadId: ThreadId,
+  projectId: ProjectId,
+  title: Schema.String,
+  snippet: Schema.String.check(Schema.isMaxLength(240)),
+};
+
+export const OrchestratorMcpActivitySearchHit = Schema.Struct({
+  ...extendedSearchHitFields,
+  source: Schema.Literal("activity"),
+  turnItemId: TurnItemId,
+  activityKind: OrchestratorMcpActivityKind,
+});
+
+export const OrchestratorMcpSubagentSearchHit = Schema.Struct({
+  ...extendedSearchHitFields,
+  source: Schema.Literal("subagent"),
+  childThreadId: ThreadId,
+  parentThreadId: ThreadId,
+  messageId: MessageId,
+  role: Schema.Literals(["user", "assistant"]),
+});
+
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
 const OrchestratorMcpTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
 export const OrchestratorMcpClientRequestId = TrimmedNonEmptyString.check(Schema.isMaxLength(256))

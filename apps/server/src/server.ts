@@ -55,6 +55,7 @@ import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
 import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
+import { runExtendedSearchBackfill } from "./orchestration-v2/extendedSearchIndex.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
@@ -696,6 +697,11 @@ const layerMakeServer = Layer.unwrap(
     );
     const layerRuntimeState = Layer.effectDiscard(
       Effect.gen(function* () {
+        yield* awaitActivation.pipe(
+          Effect.andThen(runExtendedSearchBackfill()),
+          Effect.catch((cause) => Effect.logWarning("Extended search backfill stopped", { cause })),
+          Effect.forkScoped,
+        );
         yield* Deferred.succeed(runtimeStateParked, undefined).pipe(Effect.orDie);
         yield* awaitActivation;
         const server = yield* HttpServer.HttpServer;

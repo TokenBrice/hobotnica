@@ -149,6 +149,18 @@ committing cancellation. Mode-limited wave stops refuse linked-environment desce
 the local server cannot establish authority over their modes. A recorded synthesis seat can read its own wave's settled
 primary results. Batch, wave, and synthesis sibling inspection preserve completion delivery.
 
+## Full-history MCP search
+
+The extended activity index uses a default-deny field allowlist. It stores bounded settled
+plans, todo steps, file paths, recognized failure codes and classes, and generated command status
+and exit-code text. Raw command input and output, provider diagnostics, reasoning, tool payloads,
+question cards, and attachment data stay outside the index. The subagent index holds finalized
+assistant and user-authored messages from locally attributed child threads.
+
+Extended search filters authorized live threads and runs before selecting hits. A thread credential
+can search its own thread and local descendants. Project-wide extended search requires a verified
+local owner bearer. Dirty indexes are suppressed until reset after interrupted compaction.
+
 ## In-scope vulnerabilities
 
 A real security finding crosses one of these boundaries:

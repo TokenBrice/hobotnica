@@ -1,5 +1,10 @@
 import {
+  type EnvironmentId,
   IsoDateTime,
+  type OrchestratorMcpActivitySearchHit,
+  type OrchestratorMcpSubagentSearchHit,
+  type OrchestratorMcpThreadSearchScope,
+  type TurnItemId,
   MessageId,
   OrchestrationThreadSearchSource,
   OrchestrationV2AppThreadJson,
@@ -39,7 +44,9 @@ import {
   indexedMessageCondition,
   messageSearchText,
   nonPlaceholderMessageCondition,
+  stripSearchLinkTargets,
 } from "./messageSearchIndex.ts";
+import { activityKind, extendedSearchSources } from "./extendedSearchIndex.ts";
 import { loadOlderSettledThreadsPage } from "./ShellStream.ts";
 
 // When the user last wrote in the thread aliased `threads`, as the clients
@@ -68,6 +75,7 @@ export class ThreadSearchError extends Schema.TaggedError<ThreadSearchError>()(
 
 // Token lists bind as JSON arrays, so any number of them is one parameter.
 const TokenList = Schema.fromJsonString(Schema.Array(Schema.String));
+const encodeTokenList = Schema.encodeEffect(TokenList);
 const SearchRequest = Schema.Struct({
   /** The FTS5 query, or null to scan messages instead. */
   match: Schema.NullOr(Schema.String),
@@ -82,6 +90,7 @@ const SearchRequest = Schema.Struct({
   projectIds: Schema.NullOr(TokenList),
   /** Threads the caller already lists, left out before the hit limit. */
   excludedThreadIds: TokenList,
+  allowedThreadIds: Schema.optionalKey(TokenList),
   includeAsyncAnswers: Schema.Boolean,
   includeArchived: Schema.Boolean,
 });
@@ -170,7 +179,11 @@ function buildMessageSearch(
   hasIndex: boolean,
 ): Omit<
   typeof SearchRequest.Type,
-  "projectIds" | "excludedThreadIds" | "includeAsyncAnswers" | "includeArchived"
+  | "projectIds"
+  | "excludedThreadIds"
+  | "includeAsyncAnswers"
+  | "includeArchived"
+  | "allowedThreadIds"
 > | null {
   const { long, short, words, exact } = messageSearchTokens(query);
   if (long.length === 0) return null;
@@ -196,10 +209,6 @@ function buildMessageSearch(
     shortSpellings: short.filter((token) => NON_ASCII.test(token)).map(shortTokenSpellings),
   };
 }
-
-// A thread shows a link as its text, so in-thread find cannot reach a match
-// in the address; messages are matched as they read.
-const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\([^)\s]*\)/g;
 
 // Result rows show one line, so the match must sit near the start to be seen.
 const SNIPPET_LEAD = 24;
@@ -245,6 +254,7 @@ export const messageHitsQuery = (
     hitLimit,
     projectIds,
     excludedThreadIds,
+    allowedThreadIds,
     includeAsyncAnswers,
     includeArchived,
   }: typeof SearchRequest.Encoded,
@@ -260,11 +270,16 @@ export const messageHitsQuery = (
         AND (${projectIds} IS NULL
           OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
         AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
+        ${allowedThreadIds === undefined ? sql`` : sql`AND threads.thread_id IN (SELECT value FROM json_each(${allowedThreadIds}))`}
         AND json_extract(threads.payload_json, '$.lineage.relationshipToParent')
           IS NOT 'subagent'
         AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
         AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
-        AND json_type(threads.payload_json, '$.delegatedFrom') IS NULL
+        AND ${
+          allowedThreadIds === undefined
+            ? sql`json_type(threads.payload_json, '$.delegatedFrom') IS NULL`
+            : sql`threads.payload_json ->> '$.delegatedFrom' IS NULL`
+        }
     )
     ${
       match === null
@@ -281,9 +296,13 @@ export const messageHitsQuery = (
           INNER JOIN eligible ON eligible.thread_id = messages.thread_id
           WHERE ${indexedMessageCondition(sql)}
             -- A scan reads every message it passes, so it stops at the newest ones.
-            AND messages.rowid > (
+            ${
+              allowedThreadIds === undefined
+                ? sql`AND messages.rowid > (
               SELECT coalesce(max(rowid), 0) FROM orchestration_v2_projection_messages
-            ) - ${MESSAGE_SCAN_LIMIT}
+            ) - ${MESSAGE_SCAN_LIMIT}`
+                : sql``
+            }
         `
         : sql`
           SELECT
@@ -299,12 +318,16 @@ export const messageHitsQuery = (
             ON messages.rowid = orchestration_v2_message_search.rowid
           INNER JOIN eligible ON eligible.thread_id = messages.thread_id
           WHERE orchestration_v2_message_search MATCH ${match}
-            AND orchestration_v2_message_search.rowid >= coalesce((
+            ${
+              allowedThreadIds === undefined
+                ? sql`AND orchestration_v2_message_search.rowid >= coalesce((
               SELECT orchestration_v2_message_search.rowid FROM orchestration_v2_message_search
               WHERE orchestration_v2_message_search MATCH ${match}
               ORDER BY orchestration_v2_message_search.rowid DESC
               LIMIT 1 OFFSET ${MESSAGE_CANDIDATE_LIMIT - 1}
-            ), 0)
+            ), 0)`
+                : sql``
+            }
             AND ${nonPlaceholderMessageCondition(sql)}
         `
     }
@@ -318,23 +341,8 @@ export const messageHitsQuery = (
         WHERE runs.run_id = messages.run_id
           AND (
             runs.status = 'rolled_back'
-            OR (
-              runs.status = 'cancelled'
-              AND NOT EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_turn_items AS items
-                -- Seeks migration 94's message index rather than reading every item of
-                -- the run; + drops the column's affinity, which would stop the seek.
-                WHERE items.thread_id = messages.thread_id
-                  AND items.type IN ('user_message', 'assistant_message')
-                  AND json_valid(items.payload_json)
-                  AND json_extract(items.payload_json, '$.messageId') = +messages.message_id
-                  AND items.run_id = runs.run_id
-                  AND (
-                    json_extract(items.payload_json, '$.inputIntent') IS NOT 'queued_turn'
-                    OR json_extract(runs.payload_json, '$.startedAt') IS NOT NULL
-                  )
-              )
-            )
+            ${allowedThreadIds === undefined ? sql`` : sql`OR ${hiddenSearchRun(sql)}`}
+            OR ${undeliveredCancelledSearchMessage(sql, "messages")}
           )
       )
       AND NOT EXISTS (
@@ -359,6 +367,42 @@ export const messageHitsQuery = (
     ORDER BY "messageRowid" DESC
     LIMIT ${hitLimit}
   `;
+
+const undeliveredCancelledSearchMessage = (
+  sql: SqlClient.SqlClient,
+  message: "messages" | "hits",
+) => sql`(
+  runs.status = 'cancelled'
+  AND NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_turn_items AS items
+    -- Seeks migration 94's message index. Unary + drops the column affinity.
+    WHERE items.thread_id = ${sql(message)}.thread_id
+      AND items.type IN ('user_message', 'assistant_message')
+      AND json_valid(items.payload_json)
+      AND json_extract(items.payload_json, '$.messageId') = +${sql(message)}.message_id
+      AND items.run_id = runs.run_id
+      AND (
+        json_extract(items.payload_json, '$.inputIntent') IS NOT 'queued_turn'
+        OR json_extract(runs.payload_json, '$.startedAt') IS NOT NULL
+      )
+  )
+)`;
+
+const hiddenSearchRun = (sql: SqlClient.SqlClient) => sql`(
+  runs.status IN ('rolled_back', 'queued')
+  OR (runs.status = 'cancelled' AND runs.payload_json ->> '$.startedAt' IS NULL)
+)`;
+
+type ExtendedHit =
+  | typeof OrchestratorMcpActivitySearchHit.Type
+  | typeof OrchestratorMcpSubagentSearchHit.Type;
+type ExtendedSearchInput = OrchestrationSearchThreadsInput & {
+  readonly scope: Exclude<typeof OrchestratorMcpThreadSearchScope.Type, "messages">;
+  readonly callerThreadId: ThreadId | null;
+  readonly environmentId: EnvironmentId;
+  readonly projectId?: ProjectId | undefined;
+  readonly includeArchived?: boolean | undefined;
+};
 
 const TitleCandidateRow = Schema.Struct({
   thread: Schema.fromJsonString(OrchestrationV2AppThreadJson),
@@ -386,6 +430,13 @@ export class ThreadSearch extends Context.Service<
         readonly projectIds?: ReadonlyArray<ProjectId> | undefined;
       },
     ) => Effect.Effect<OrchestrationSearchThreadsResult, ThreadSearchError>;
+    readonly searchExtended: (input: ExtendedSearchInput) => Effect.Effect<
+      {
+        readonly matches: ReadonlyArray<ThreadSearchHit | ExtendedHit>;
+        readonly backfillIncomplete?: true;
+      },
+      ThreadSearchError
+    >;
     /**
      * Title, branch, pull request, and project matches ranked as the command
      * palette ranks them, then message matches for the remaining threads.
@@ -458,11 +509,14 @@ export const make = Effect.gen(function* () {
     Request: Schema.Struct({
       projectId: Schema.NullOr(ProjectId),
       includeArchived: Schema.Boolean,
+      allowedThreadIds: Schema.optionalKey(TokenList),
     }),
     Result: TitleCandidateRow,
-    execute: ({ projectId, includeArchived }) => sql`
+    execute: ({ projectId, includeArchived, allowedThreadIds }) => sql`
       SELECT
-        threads.payload_json AS thread,
+        CASE WHEN json_type(threads.payload_json, '$.delegatedFrom') = 'null'
+          THEN json_remove(threads.payload_json, '$.delegatedFrom')
+          ELSE threads.payload_json END AS thread,
         projects.title AS "projectTitle",
         ${latestUserMessageAt(sql)} AS "latestUserMessageAt"
       FROM orchestration_v2_projection_threads AS threads
@@ -475,8 +529,13 @@ export const make = Effect.gen(function* () {
           IS NOT 'subagent'
         AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
         AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
-        AND json_type(threads.payload_json, '$.delegatedFrom') IS NULL
+        AND ${
+          allowedThreadIds === undefined
+            ? sql`json_type(threads.payload_json, '$.delegatedFrom') IS NULL`
+            : sql`threads.payload_json ->> '$.delegatedFrom' IS NULL`
+        }
         AND (${projectId} IS NULL OR threads.project_id = ${projectId})
+        ${allowedThreadIds === undefined ? sql`` : sql`AND threads.thread_id IN (SELECT value FROM json_each(${allowedThreadIds}))`}
     `,
   });
 
@@ -541,9 +600,8 @@ export const make = Effect.gen(function* () {
     `,
   });
 
-  const read = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    sql.withTransaction(effect).pipe(
-      NodeSqliteClient.readOnly,
+  const read = <A, E, R>(effect: Effect.Effect<A, E, R>, alreadyReading = false) =>
+    (alreadyReading ? effect : sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly)).pipe(
       Effect.mapError(
         (cause) =>
           new ThreadSearchError({
@@ -561,6 +619,8 @@ export const make = Effect.gen(function* () {
       readonly projectIds?: ReadonlyArray<ProjectId> | undefined;
       /** Threads the caller already lists, which must not use up the limit. */
       readonly excludedThreadIds?: ReadonlySet<ThreadId>;
+      readonly allowedThreadIds?: ReadonlyArray<ThreadId> | undefined;
+      readonly avoidMessageIndex?: boolean;
       /** Off for an agent's search, which has no use for the user's picks. */
       readonly picks?: boolean;
       readonly includeArchived?: boolean | undefined;
@@ -595,7 +655,10 @@ export const make = Effect.gen(function* () {
         const index = yield* sql`
           SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search'
         `;
-        const messageSearch = buildMessageSearch(input.query, index.length > 0);
+        const messageSearch = buildMessageSearch(
+          input.query,
+          !input.avoidMessageIndex && index.length > 0,
+        );
         return messageSearch === null
           ? []
           : yield* searchRows({
@@ -604,8 +667,12 @@ export const make = Effect.gen(function* () {
               includeAsyncAnswers: input.includeAsyncAnswers ?? false,
               projectIds: scopedProjectIds,
               excludedThreadIds: [...(input.excludedThreadIds ?? [])],
+              ...(input.allowedThreadIds === undefined
+                ? {}
+                : { allowedThreadIds: input.allowedThreadIds }),
             });
       }),
+      input.allowedThreadIds !== undefined,
     );
     const best = new Map<ThreadId, Hit>();
     // Matching messages per thread at its best quality: a thread that keeps
@@ -615,7 +682,7 @@ export const make = Effect.gen(function* () {
     const hitCount = (threadId: ThreadId) => hitCounts.get(threadId) ?? 1;
     const matchMessage = messageMatcher(input.query);
     for (const row of rows) {
-      const text = row.text.replace(MARKDOWN_LINK, "$1");
+      const text = stripSearchLinkTargets(row.text);
       const match = matchMessage(text);
       if (match === null) continue;
       const hit = { row, text, ...match };
@@ -675,9 +742,12 @@ export const make = Effect.gen(function* () {
       includeArchived: false,
     });
 
-  const searchThreads: ThreadSearch["Service"]["searchThreads"] = Effect.fn(
-    "ThreadSearch.searchThreads",
-  )(function* (input) {
+  const searchThreads = Effect.fn("ThreadSearch.searchThreads")(function* (
+    input: Parameters<ThreadSearch["Service"]["searchThreads"]>[0] & {
+      readonly allowedThreadIds?: ReadonlyArray<ThreadId>;
+      readonly avoidMessageIndex?: boolean;
+    },
+  ) {
     const limit = input.limit ?? 50;
     const normalizedQuery = foldSearchQuery(input.query);
     const now = DateTime.toEpochMillis(yield* DateTime.now);
@@ -687,7 +757,11 @@ export const make = Effect.gen(function* () {
       titleCandidates({
         projectId: input.projectId ?? null,
         includeArchived: input.includeArchived ?? false,
+        ...(input.allowedThreadIds === undefined
+          ? {}
+          : { allowedThreadIds: input.allowedThreadIds }),
       }),
+      input.allowedThreadIds !== undefined,
     );
     const subjectById = new Map(
       candidates.map((row): [ThreadId, ThreadSearchSubject] => [
@@ -729,6 +803,8 @@ export const make = Effect.gen(function* () {
       limit: 50,
       projectId: input.projectId ?? null,
       excludedThreadIds: shown,
+      allowedThreadIds: input.allowedThreadIds,
+      avoidMessageIndex: input.avoidMessageIndex ?? false,
       picks: false,
     });
     const messageHits = matches
@@ -744,6 +820,192 @@ export const make = Effect.gen(function* () {
       matches: [...titleHits.slice(0, limit - messageSlots), ...messageHits].slice(0, limit),
     };
   });
+
+  const searchExtended: ThreadSearch["Service"]["searchExtended"] = Effect.fn(
+    "ThreadSearch.searchExtended",
+  )((input) =>
+    read(
+      Effect.gen(function* () {
+        const state = yield* sql<{ needs_reset: number; incomplete: number }>`
+        SELECT needs_reset, high_water_rowid IS NULL OR cursor_rowid < high_water_rowid AS incomplete
+        FROM orchestration_v2_extended_search_backfill
+      `;
+        const dirty = state.some((row) => row.needs_reset === 1);
+        const backfillIncomplete = dirty || state.some((row) => row.incomplete === 1);
+
+        // Traverse only live local child edges. Fork history is indexed at its physical source.
+        const eligible = yield* sql<{ thread_id: ThreadId; parent_id: ThreadId | null }>`
+        WITH RECURSIVE classified AS MATERIALIZED (
+          SELECT threads.thread_id, threads.project_id,
+            CASE
+              WHEN threads.payload_json ->> '$.delegatedFrom.environmentId' = ${input.environmentId}
+                THEN threads.payload_json ->> '$.delegatedFrom.threadId'
+              WHEN threads.payload_json ->> '$.lineage.relationshipToParent' = 'subagent'
+                THEN threads.payload_json ->> '$.lineage.parentThreadId'
+            END AS parent_id,
+            (threads.payload_json ->> '$.lineage.relationshipToParent' IS 'subagent'
+              OR threads.payload_json ->> '$.delegatedFrom' IS NOT NULL) AS child
+          FROM orchestration_v2_projection_threads AS threads
+          JOIN projection_projects AS projects USING (project_id)
+          WHERE threads.deleted_at IS NULL AND projects.deleted_at IS NULL
+            AND (${input.includeArchived ?? false} OR threads.archived_at IS NULL)
+            AND json_valid(threads.payload_json)
+            AND (threads.payload_json ->> '$.delegatedFrom' IS NULL
+              OR threads.payload_json ->> '$.delegatedFrom.environmentId' = ${input.environmentId})
+        ),
+        live AS (
+          SELECT * FROM classified WHERE child = 0
+          UNION ALL
+          SELECT child.* FROM classified AS child
+          JOIN live AS parent ON parent.thread_id = child.parent_id
+          WHERE NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_subagents AS origin
+            LEFT JOIN orchestration_v2_projection_runs AS runs
+              ON runs.run_id = origin.run_id AND runs.thread_id = parent.thread_id
+            WHERE origin.child_thread_id = child.thread_id AND origin.thread_id = parent.thread_id
+              AND (origin.status = 'rolled_back'
+                OR (origin.run_id IS NOT NULL AND runs.run_id IS NULL)
+                OR ${hiddenSearchRun(sql)})
+          )
+        ),
+        authorized AS (
+          SELECT * FROM live WHERE thread_id = ${input.callerThreadId}
+          UNION ALL
+          SELECT child.* FROM live AS child
+          JOIN authorized AS parent ON parent.thread_id = child.parent_id
+        )
+        SELECT thread_id, parent_id
+        FROM ${input.callerThreadId === null ? sql`live` : sql`authorized`}
+        WHERE (${input.projectId ?? null} IS NULL OR project_id = ${input.projectId ?? null})
+      `;
+        const parents = new Map(eligible.map((row) => [row.thread_id, row.parent_id]));
+        const allowedThreadIds = [...parents.keys()];
+        const limit = input.limit ?? 50;
+        const corpora: ReadonlyArray<ThreadSearchHit | ExtendedHit>[] = [];
+        if (input.scope === "all") {
+          const { matches } = yield* searchThreads({
+            ...input,
+            allowedThreadIds,
+            avoidMessageIndex: dirty,
+            includeAsyncAnswers: true,
+          });
+          corpora.push(matches);
+        }
+
+        const { words } = messageSearchTokens(input.query);
+        const long = words.filter((word) => Array.from(word).length >= 3);
+        const short = words.filter((word) => Array.from(word).length < 3);
+        const match = long.map((word) => `"${word.replaceAll('"', '""')}"`).join(" ");
+        const snippetMatch = messageMatcher(input.query);
+        if (!dirty && allowedThreadIds.length > 0 && words.length > 0) {
+          for (const { source, table, column, index } of extendedSearchSources) {
+            const activity = source === "turn_items";
+            if (input.scope !== "all" && input.scope !== (activity ? "activity" : "subagents")) {
+              continue;
+            }
+            const text = sql`hits.${sql(column)}`;
+            const threadIds = yield* encodeTokenList(
+              activity
+                ? allowedThreadIds
+                : allowedThreadIds.filter((id) => parents.get(id) != null),
+            );
+            const hits: ExtendedHit[] = [];
+            const idColumn = activity ? sql`hits.turn_item_id` : sql`hits.message_id`;
+            const shortConditions = short.reduce(
+              (
+                conditions,
+                token,
+              ) => sql`${conditions} AND (${text} GLOB ${accentInsensitiveGlob(token)}
+                  OR EXISTS (SELECT 1 FROM json_each(${JSON.stringify(shortTokenSpellings(token))})
+                    WHERE instr(${text}, value) > 0))`,
+              sql``,
+            );
+            let cursor: { updatedAt: string; id: TurnItemId | MessageId } | undefined;
+            const pageSize = Math.max(32, limit);
+            while (hits.length < limit) {
+              const rows = yield* sql<{
+                threadId: ThreadId;
+                projectId: ProjectId;
+                title: string;
+                id: TurnItemId | MessageId;
+                kind: string;
+                updatedAt: string;
+                text: string;
+              }>`
+              SELECT hits.thread_id AS threadId, threads.project_id AS projectId, threads.title,
+                ${idColumn} AS id, hits.updated_at AS updatedAt,
+                ${activity ? sql`hits.type` : sql`hits.role`} AS kind, ${text} AS text
+              FROM ${sql(table)} AS hits
+              ${match.length === 0 ? sql`` : sql`JOIN ${sql(index)} ON ${sql(index)}.rowid = hits.rowid`}
+              JOIN orchestration_v2_projection_threads AS threads USING (thread_id)
+              LEFT JOIN orchestration_v2_projection_runs AS runs ON runs.run_id = hits.run_id
+              WHERE hits.thread_id IN (SELECT value FROM json_each(${threadIds}))
+                AND ${text} <> ''
+                AND (hits.run_id IS NULL OR (runs.run_id IS NOT NULL AND NOT ${hiddenSearchRun(sql)}))
+                ${activity ? sql`` : sql`AND ${undeliveredCancelledSearchMessage(sql, "hits")} IS NOT TRUE`}
+                ${match.length === 0 ? sql`` : sql`AND ${sql(index)} MATCH ${match}`}${shortConditions}
+                ${
+                  cursor === undefined
+                    ? sql``
+                    : sql`
+                  AND (hits.updated_at < ${cursor.updatedAt}
+                    OR (hits.updated_at = ${cursor.updatedAt} AND ${idColumn} > ${cursor.id}))
+                `
+                }
+              ORDER BY hits.updated_at DESC, id ASC
+              LIMIT ${pageSize}
+            `;
+              cursor = rows.at(-1);
+              for (const { threadId, projectId, title, id, kind, text } of rows) {
+                const accepted = snippetMatch(text);
+                if (accepted === null) continue;
+                const common = {
+                  threadId,
+                  projectId,
+                  title,
+                  snippet: buildSearchSnippet(text, accepted.offset),
+                };
+                const parentThreadId = parents.get(threadId);
+                if (activity) {
+                  const type = activityKind(kind);
+                  if (type !== null)
+                    hits.push({
+                      ...common,
+                      source: "activity",
+                      activityKind: type,
+                      turnItemId: id as TurnItemId,
+                    });
+                } else if (parentThreadId != null && (kind === "user" || kind === "assistant")) {
+                  hits.push({
+                    ...common,
+                    source: "subagent",
+                    childThreadId: threadId,
+                    parentThreadId,
+                    messageId: id as MessageId,
+                    role: kind,
+                  });
+                }
+                if (hits.length === limit) break;
+              }
+              if (rows.length < pageSize) break;
+            }
+            corpora.push(hits);
+          }
+        }
+
+        // Equal turns per corpus, with unused slots filled from the others.
+        const matches: Array<ThreadSearchHit | ExtendedHit> = [];
+        for (let index = 0; index < limit && matches.length < limit; index++) {
+          for (const corpus of corpora) {
+            const hit = corpus[index];
+            if (hit !== undefined) matches.push(hit);
+            if (matches.length === limit) break;
+          }
+        }
+        return { matches, ...(backfillIncomplete ? { backfillIncomplete: true as const } : {}) };
+      }),
+    ),
+  );
 
   const searchOlderSettled: ThreadSearch["Service"]["searchOlderSettled"] = Effect.fn(
     "ThreadSearch.searchOlderSettled",
@@ -794,7 +1056,7 @@ export const make = Effect.gen(function* () {
     ];
   });
 
-  return ThreadSearch.of({ search, searchThreads, searchOlderSettled });
+  return ThreadSearch.of({ search, searchThreads, searchExtended, searchOlderSettled });
 });
 
 export const layer = Layer.effect(ThreadSearch, make);

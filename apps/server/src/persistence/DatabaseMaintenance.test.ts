@@ -4,11 +4,17 @@ import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { EnvironmentId, MessageId, TurnItemId } from "@hobotnica/contracts";
+import { runExtendedSearchBackfill } from "../orchestration-v2/extendedSearchIndex.ts";
+import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
+import { runMigrations } from "./Migrations.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import * as Sqlite from "./Sqlite.ts";
 
@@ -99,6 +105,133 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
         assert.isAtLeast(shortfall?.neededBytes ?? 0, huge);
         assert.isBelow(shortfall?.freeBytes ?? Infinity, huge);
       }),
+    );
+
+    it.effect("compacts a pre-011 database without creating extended search tables", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
+        const db = path.join(yield* fs.makeTempDirectoryScoped(), "statev2.sqlite");
+        const storage = NodeSqliteClient.layer({ filename: db });
+        yield* runMigrations({ toMigrationInclusive: 10 }).pipe(Effect.provide(storage));
+        yield* maintenance.compact(db);
+        const tables = yield* Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+          SELECT name FROM sqlite_schema WHERE name = 'orchestration_v2_extended_search_backfill'
+        `,
+        ).pipe(Effect.provide(storage));
+        assert.deepEqual(tables, []);
+      }),
+    );
+
+    it.effect(
+      "suppresses stale search rowids after interrupted compaction and repairs them at startup",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
+          const db = path.join(yield* fs.makeTempDirectoryScoped(), "statev2.sqlite");
+          const storage = NodeSqliteClient.layer({ filename: db });
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* runMigrations();
+            yield* sql`
+            INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+            VALUES ('project', 'Project', '/work/project', '[]', '2026-09-01', '2026-09-01')
+          `;
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+            VALUES ('thread', 'project', 'Thread', 'codex', 'full-access', 'default',
+              '2026-09-01', '2026-09-01',
+              '{"id":"thread","projectId":"project","title":"Thread","createdBy":"user",
+                "creationSource":"web","providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"gpt-5"},
+                "runtimeMode":"full-access","interactionMode":"default","branch":null,
+                "worktreePath":null,"activeProviderThreadId":null,
+                "lineage":{"parentThreadId":null,"relationshipToParent":null,"rootThreadId":"thread"},
+                "forkedFrom":null,"createdAt":"2026-09-01T00:00:00.000Z",
+                "updatedAt":"2026-09-01T00:00:00.000Z","archivedAt":null,"deletedAt":null}')
+          `;
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_turn_items
+              (rowid, turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json, extended_search_text)
+            VALUES (50, 'item', 'thread', 1, 'file_change', 'completed', '2026-09-01',
+              '{"type":"file_change","status":"completed","fileName":"artifact.ts"}', 'artifact.ts')
+          `;
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_messages
+                (rowid, message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+              VALUES (60, 'ordinary-message', 'thread', 'user', 0,
+                '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z', '{"text":"ordinary message"}')
+            `;
+            yield* sql`UPDATE orchestration_v2_projection_messages SET rowid = 1 WHERE rowid = 60`;
+            // Model rowid renumbering even when SQLite preserves this table's rowids during VACUUM.
+            yield* sql`UPDATE orchestration_v2_projection_turn_items SET rowid = 1 WHERE rowid = 50`;
+          }).pipe(Effect.provide(storage));
+
+          const interrupted = yield* maintenance
+            .compact(db, (step) => (step === "rebuild-search" ? Effect.interrupt : Effect.void))
+            .pipe(Effect.forkChild, Effect.flatMap(Fiber.await));
+          assert.isTrue(Exit.isFailure(interrupted));
+
+          const verify = (repair: boolean) =>
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              const search = yield* ThreadSearch.ThreadSearch;
+              const query = (term: string, scope: "activity" | "all" = "activity") =>
+                search.searchExtended({
+                  query: term,
+                  scope,
+                  callerThreadId: null,
+                  environmentId: EnvironmentId.make("local"),
+                });
+              const rowids = sql`
+            SELECT rowid FROM orchestration_v2_turn_item_search WHERE orchestration_v2_turn_item_search MATCH 'artifact'
+          `;
+              if (repair) {
+                assert.deepEqual(yield* rowids, [{ rowid: 50 }]);
+                assert.deepEqual(yield* query("artifact"), {
+                  matches: [],
+                  backfillIncomplete: true,
+                });
+                assert.deepEqual(yield* query("ar"), { matches: [], backfillIncomplete: true });
+                const fallback = yield* query("ordinary", "all");
+                assert.isTrue(fallback.backfillIncomplete);
+                assert.deepEqual(
+                  fallback.matches.map((hit) => hit.source === "user" && hit.messageId),
+                  [MessageId.make("ordinary-message")],
+                );
+                yield* runExtendedSearchBackfill();
+              }
+              assert.deepEqual(yield* rowids, [{ rowid: 1 }]);
+              const ordinary = yield* query("ordinary", "all");
+              assert.isUndefined(ordinary.backfillIncomplete);
+              assert.deepEqual(
+                ordinary.matches.map((hit) => hit.source === "user" && hit.messageId),
+                [MessageId.make("ordinary-message")],
+              );
+              const result = yield* query("artifact");
+              assert.isUndefined(result.backfillIncomplete);
+              assert.deepEqual(
+                result.matches.map((hit) => hit.source === "activity" && hit.turnItemId),
+                [TurnItemId.make("item")],
+              );
+              assert.deepEqual(
+                yield* sql`
+            SELECT cursor_rowid, high_water_rowid, needs_reset FROM orchestration_v2_extended_search_backfill
+            WHERE source = 'turn_items'
+          `,
+                [{ cursor_rowid: 1, high_water_rowid: 1, needs_reset: 0 }],
+              );
+            }).pipe(Effect.provide(ThreadSearch.layer.pipe(Layer.provideMerge(storage))));
+
+          yield* verify(true);
+          yield* maintenance.compact(db);
+          yield* verify(false);
+        }),
     );
 
     it.effect("compacts an existing database offline only once its server has stopped", () =>

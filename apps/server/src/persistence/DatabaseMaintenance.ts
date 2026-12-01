@@ -15,6 +15,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { isSqlError } from "effect/sql/SqlError";
 
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
+import {
+  markExtendedSearchDirty,
+  rebuildExtendedSearch,
+} from "../orchestration-v2/extendedSearchIndex.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
 
 export class DatabaseMissingError extends Schema.TaggedError<DatabaseMissingError>()(
@@ -197,9 +201,11 @@ const make = Effect.gen(function* () {
         yield* onStep("vacuum");
         // VACUUM is required to enable incremental auto_vacuum on existing databases.
         yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
+        yield* markExtendedSearchDirty(sql);
         yield* sql`VACUUM`;
         yield* onStep("rebuild-search");
         yield* rebuildMessageSearch(sql);
+        yield* rebuildExtendedSearch(sql);
         yield* onStep("checkpoint");
         yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
         return summary;

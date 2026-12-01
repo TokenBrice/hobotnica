@@ -4,8 +4,11 @@ import {
   EventId,
   MessageId,
   NodeId,
+  PlanId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -27,6 +30,7 @@ import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@hobotnica/shared/composerCont
 import { EXACT_PHRASE_GAP } from "@hobotnica/shared/paletteSearch";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { runExtendedSearchBackfill } from "./extendedSearchIndex.ts";
 import { rebuildMessageSearch } from "./messageSearchIndex.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -77,6 +81,7 @@ const thread = (
     readonly workflowStep?: boolean;
     readonly delegated?: boolean;
     readonly title?: string;
+    readonly forkRun?: { threadId: ThreadId; runId: RunId };
     readonly settledAt?: DateTime.Utc;
     readonly linkedPullRequest?: ThreadLinkedPullRequest;
     readonly branchPullRequest?: ThreadLinkedPullRequest;
@@ -130,7 +135,7 @@ const thread = (
           },
         }
       : {}),
-    forkedFrom: null,
+    forkedFrom: overrides.forkRun === undefined ? null : { type: "run", ...overrides.forkRun },
     createdAt: at(0),
     updatedAt: at(0),
     archivedAt: overrides.archivedAt ?? null,
@@ -1769,3 +1774,443 @@ it.effect("searches on the reader worker while the writer is busy", () =>
     }).pipe(Effect.provide(layerFile));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.layer(layerTest)("MCP extended history search", (it) => {
+  it.effect(
+    "filters local lineage and visibility before FTS and short scans, then merges corpora",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const search = yield* ThreadSearch.ThreadSearch;
+        const project = ProjectId.make("extended-project");
+        const environmentId = EnvironmentId.make("local");
+        const id = (name: string) => ThreadId.make(`extended-${name}`);
+        const parent = id("parent");
+        const child = id("child");
+        const grandchild = id("grandchild");
+        const sibling = id("sibling");
+        const unrelated = id("unrelated");
+        const archived = id("archived");
+        const foreign = id("foreign");
+        const fork = id("fork");
+        const run = RunId.make("origin-run");
+        const stem = "保留 needle";
+        const args = { projectId: project, environmentId, callerThreadId: child };
+        const activity = (threadId: ThreadId, item: string, runId: RunId | null = null) =>
+          projections.apply({
+            id: EventId.make(item),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: at(2),
+            payload: {
+              id: TurnItemId.make(item),
+              threadId,
+              runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: "private title",
+              startedAt: at(1),
+              completedAt: at(2),
+              updatedAt: at(2),
+              type: "file_change",
+              fileName: `${stem} ${item}.ts`,
+              diffStr: "private diff",
+            },
+          });
+        yield* createProject(project);
+        for (const event of [
+          thread(parent, project),
+          thread(child, project, { subagentOf: parent }),
+          thread(grandchild, project, { subagentOf: child }),
+          thread(sibling, project, { subagentOf: parent }),
+          thread(unrelated, project, { title: stem }),
+          thread(archived, project, { subagentOf: child, archivedAt: at(2) }),
+          thread(foreign, project, { subagentOf: child, delegated: true }),
+          thread(fork, project, { forkRun: { threadId: parent, runId: run } }),
+        ])
+          yield* projections.apply(event);
+
+        yield* sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES (${run}, ${parent}, 1, 'codex', 'completed', '2026-09-27', '{}'),
+          ('rolled', ${child}, 1, 'codex', 'rolled_back', '2026-09-27', '{}'),
+          ('queued', ${child}, 2, 'codex', 'queued', '2026-09-27', '{}'),
+          ('cancelled', ${child}, 3, 'codex', 'cancelled', '2026-09-27', '{"startedAt":null}')
+      `;
+        yield* sql`
+        INSERT INTO orchestration_v2_projection_subagents
+          (subagent_id, thread_id, run_id, parent_node_id, provider, child_thread_id, origin, status, updated_at, payload_json)
+        VALUES ('origin', ${parent}, ${run}, 'node', 'codex', ${child}, 'app_owned', 'completed', '2026-09-27', '{}')
+      `;
+        for (const event of [
+          message(parent, "legacy", "user", `${stem} legacy`, { runId: run }),
+          message(child, "child", "assistant", `${stem} child`),
+          message(grandchild, "async-answer:grandchild", "user", `${stem} grandchild`),
+          message(sibling, "sibling", "assistant", `${stem} sibling`, { minute: 5 }),
+          message(archived, "archived", "assistant", `${stem} archived`),
+          message(foreign, "foreign", "assistant", `${stem} foreign`, { minute: 5 }),
+          message(unrelated, "unrelated", "user", `${stem} unrelated`, { minute: 5 }),
+          message(child, "rolled", "assistant", stem, { runId: RunId.make("rolled"), minute: 5 }),
+          message(child, "queued", "user", stem, { runId: RunId.make("queued"), minute: 5 }),
+          message(child, "cancelled", "user", stem, { runId: RunId.make("cancelled"), minute: 5 }),
+        ])
+          yield* projections.apply(event);
+        yield* activity(child, "child-file");
+        yield* activity(sibling, "a-sibling-file");
+        yield* activity(parent, "parent-file", run);
+        yield* activity(child, "a-rolled-file", RunId.make("rolled"));
+
+        for (const query of ["needle", "保留"]) {
+          const result = yield* search.searchExtended({
+            ...args,
+            query,
+            scope: "subagents",
+            limit: 2,
+          });
+          assert.equal(result.backfillIncomplete, true);
+          assert.deepEqual(
+            result.matches.map((match) => match.threadId),
+            [grandchild, child],
+          );
+          assert.deepEqual(
+            (yield* search.searchExtended({ ...args, query, scope: "activity", limit: 1 })).matches,
+            [
+              {
+                source: "activity",
+                activityKind: "file_change",
+                threadId: child,
+                projectId: project,
+                title: child,
+                snippet: `${stem} child-file.ts`,
+                turnItemId: TurnItemId.make("child-file"),
+              },
+            ],
+          );
+          const all = yield* search.searchExtended({ ...args, query, scope: "all" });
+          assert.isTrue(
+            all.matches.every((match) => match.threadId === child || match.threadId === grandchild),
+          );
+        }
+        yield* runExtendedSearchBackfill();
+        const owner = {
+          ...args,
+          callerThreadId: null,
+          scope: "activity" as const,
+          query: "parent-file",
+        };
+        // /clear rotates the provider's native conversation without deleting app-thread history.
+        const providerThreadId = ProviderThreadId.make("provider:clear");
+        const driver = ProviderDriverKind.make("claudeAgent");
+        for (const nativeId of ["before-clear", "after-clear"]) {
+          yield* projections.apply({
+            id: EventId.make(nativeId),
+            type: "provider-thread.updated",
+            threadId: parent,
+            providerInstanceId,
+            occurredAt: at(3),
+            payload: {
+              id: providerThreadId,
+              driver,
+              providerInstanceId,
+              providerSessionId: null,
+              appThreadId: parent,
+              ownerNodeId: null,
+              nativeThreadRef: { driver, nativeId, strength: "strong" },
+              nativeConversationHeadRef: null,
+              status: "active",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: at(1),
+              updatedAt: at(3),
+            },
+          });
+        }
+        const canonical = yield* search.searchExtended(owner);
+        assert.isUndefined(canonical.backfillIncomplete);
+        assert.deepEqual(
+          canonical.matches.map((match) => match.threadId),
+          [parent],
+        );
+        const all = yield* search.searchExtended({
+          ...args,
+          callerThreadId: parent,
+          query: "needle",
+          scope: "all",
+          limit: 3,
+        });
+        assert.deepEqual(
+          all.matches.map((match) => match.source),
+          ["user", "activity", "subagent"],
+        );
+        const shortAll = yield* search.searchExtended({
+          ...args,
+          callerThreadId: parent,
+          query: "保留",
+          scope: "all",
+          limit: 3,
+        });
+        assert.deepEqual(
+          shortAll.matches.map((match) => match.source),
+          ["user", "activity", "subagent"],
+        );
+        yield* sql`UPDATE orchestration_v2_extended_search_backfill SET needs_reset = 1`;
+        const fallback = yield* search.searchExtended({
+          ...args,
+          callerThreadId: parent,
+          query: "needle",
+          scope: "all",
+          limit: 3,
+        });
+        assert.equal(fallback.backfillIncomplete, true);
+        assert.deepEqual(
+          fallback.matches.map((match) => match.threadId),
+          [parent],
+        );
+        yield* runExtendedSearchBackfill();
+        const archivedMatches = yield* search.searchExtended({
+          ...args,
+          query: "needle",
+          scope: "subagents",
+          includeArchived: true,
+        });
+        assert.include(
+          archivedMatches.matches.map((match) => match.threadId),
+          archived,
+        );
+
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'rolled_back' WHERE run_id = ${run}`;
+        assert.deepEqual(
+          (yield* search.searchExtended({ ...args, query: "needle", scope: "subagents" })).matches,
+          [],
+        );
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = ${run}`;
+        yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-09-27' WHERE thread_id = ${parent}`;
+        assert.deepEqual((yield* search.searchExtended(owner)).matches, []);
+        assert.deepEqual(
+          (yield* search.searchExtended({ ...args, query: "needle", scope: "subagents" })).matches,
+          [],
+        );
+      }),
+  );
+
+  it.effect("checks cancelled-run message delivery before limiting subagent results", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("cancelled-delivery");
+      const parent = ThreadId.make("delivery-parent");
+      const child = ThreadId.make("delivery-child");
+      const runId = RunId.make("started-then-cancelled");
+      yield* createProject(project);
+      yield* projections.apply(thread(parent, project));
+      yield* projections.apply(thread(child, project, { subagentOf: parent }));
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES (${runId}, ${child}, 1, 'codex', 'cancelled', ${DateTime.formatIso(at(1))},
+          json_object('startedAt', ${DateTime.formatIso(at(1))}))
+      `;
+      yield* projections.apply(
+        message(child, "delivered", "assistant", "recovery details", { runId }),
+      );
+      yield* projections.apply(
+        message(child, "undelivered", "assistant", "recovery details", { runId, minute: 2 }),
+      );
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+        VALUES ('delivery-item', ${child}, ${runId}, 1, 'assistant_message', 'completed',
+          ${DateTime.formatIso(at(1))}, '{"messageId":"delivered"}')
+      `;
+      for (const limit of [1, 2]) {
+        const result = yield* search.searchExtended({
+          environmentId: EnvironmentId.make("local"),
+          callerThreadId: child,
+          projectId: project,
+          scope: "subagents",
+          query: "recovery",
+          limit,
+        });
+        assert.deepEqual(
+          result.matches.map((hit) => hit.source === "subagent" && hit.messageId),
+          [MessageId.make("delivered")],
+        );
+      }
+    }),
+  );
+
+  it.effect("searches root titles with absent and explicitly null delegation", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("root-candidates");
+      const absent = ThreadId.make("absent-delegation");
+      const explicitNull = ThreadId.make("null-delegation");
+      yield* createProject(project);
+      yield* projections.apply(thread(absent, project, { title: "Root Audit Alpha" }));
+      yield* projections.apply(thread(explicitNull, project, { title: "Root Audit Beta" }));
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.delegatedFrom', NULL)
+        WHERE thread_id = ${explicitNull}
+      `;
+      const result = yield* search.searchExtended({
+        environmentId: EnvironmentId.make("local"),
+        callerThreadId: null,
+        projectId: project,
+        scope: "all",
+        query: "root audit",
+      });
+      assert.sameMembers(
+        result.matches.map((hit) => hit.threadId),
+        [absent, explicitNull],
+      );
+      assert.isTrue(result.matches.every((hit) => hit.source === "title"));
+    }),
+  );
+
+  it.effect("pages through non-phrase and tied candidates and uses the exact match offset", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("phrase-page");
+      const parent = ThreadId.make("phrase-parent");
+      const child = ThreadId.make("phrase-child");
+      const lead = "Long introduction. ".repeat(32);
+      const text = `${lead}release notes`;
+      yield* createProject(project);
+      yield* projections.apply(thread(parent, project));
+      yield* projections.apply(thread(child, project, { subagentOf: parent }));
+      yield* projections.apply(message(child, "older-phrase", "assistant", text));
+      yield* projections.apply(
+        message(child, "newer-reordered", "assistant", "notes before release", { minute: 2 }),
+      );
+      for (let index = 0; index < 32; index++) {
+        yield* projections.apply(
+          message(child, `newer-separated-${index}`, "assistant", "release before notes", {
+            minute: 2,
+          }),
+        );
+      }
+      const result = yield* search.searchExtended({
+        environmentId: EnvironmentId.make("local"),
+        callerThreadId: child,
+        projectId: project,
+        scope: "subagents",
+        query: '"release notes"',
+        limit: 1,
+      });
+      assert.deepInclude(result.matches[0], {
+        messageId: MessageId.make("older-phrase"),
+        snippet: ThreadSearch.buildSearchSnippet(text, lead.length),
+      });
+      assert.lengthOf(result.matches, 1);
+    }),
+  );
+
+  it.effect("searches only Markdown labels in extended FTS and snippets", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("extended-markdown");
+      const parent = ThreadId.make("markdown-parent");
+      const child = ThreadId.make("markdown-child");
+      const markdown = `[Plainlabel](https://example.test/plaindestination/${"x".repeat(1200)}) [Titledlabel](https://example.test/titleddestination "hidden title") [file\\_name](https://example.test/(v1)/privatepath) ![Imagelabel](pic.png)`;
+      yield* createProject(project);
+      yield* projections.apply(thread(parent, project));
+      yield* projections.apply(thread(child, project, { subagentOf: parent }));
+      yield* projections.apply(message(child, "markdown-message", "assistant", markdown));
+      yield* projections.apply({
+        id: EventId.make("markdown-plan"),
+        type: "turn-item.updated",
+        threadId: child,
+        occurredAt: at(1),
+        payload: {
+          id: TurnItemId.make("markdown-plan"),
+          threadId: child,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          startedAt: at(1),
+          completedAt: at(1),
+          updatedAt: at(1),
+          type: "proposed_plan",
+          planId: PlanId.make("markdown-plan"),
+          markdown,
+          streaming: false,
+        },
+      });
+      const query = (term: string, scope: "activity" | "subagents") =>
+        search.searchExtended({
+          environmentId: EnvironmentId.make("local"),
+          callerThreadId: child,
+          projectId: project,
+          scope,
+          query: term,
+        });
+      for (const scope of ["activity", "subagents"] as const) {
+        for (const [label, expectedSnippet] of [
+          ["plainlabel", "Plainlabel Titledlabel file_name Imagelabel"],
+          ["titledlabel", "Plainlabel Titledlabel file_name Imagelabel"],
+          ["file_name", "Plainlabel Titledlabel file_name Imagelabel"],
+          ["imagelabel", "…Titledlabel file_name Imagelabel"],
+        ] as const) {
+          const result = yield* query(label, scope);
+          assert.deepEqual(
+            result.matches.map((hit) => hit.snippet),
+            [expectedSnippet],
+            `${scope} ${label}`,
+          );
+        }
+        for (const destination of [
+          "plaindestination",
+          "titleddestination",
+          "hidden title",
+          "privatepath",
+        ]) {
+          assert.deepEqual((yield* query(destination, scope)).matches, []);
+        }
+      }
+    }),
+  );
+
+  it.effect("reconciles existing message rows when thread classification changes", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const project = ProjectId.make("extended-reconcile");
+      const parent = ThreadId.make("reconcile-parent");
+      const child = ThreadId.make("reconcile-child");
+      yield* createProject(project);
+      yield* sql.withTransaction(projections.apply(thread(parent, project)));
+      yield* sql.withTransaction(projections.apply(thread(child, project)));
+      yield* sql.withTransaction(
+        projections.apply(message(child, "reconcile", "assistant", "needle\0safe")),
+      );
+      const hits = sql`SELECT rowid FROM orchestration_v2_subagent_message_search
+        WHERE orchestration_v2_subagent_message_search MATCH '"needle safe"'`;
+      assert.lengthOf(yield* hits, 0);
+      yield* sql.withTransaction(projections.apply(thread(child, project, { subagentOf: parent })));
+      assert.lengthOf(yield* hits, 1);
+      yield* sql.withTransaction(projections.apply(thread(child, project)));
+      assert.lengthOf(yield* hits, 0);
+    }),
+  );
+});

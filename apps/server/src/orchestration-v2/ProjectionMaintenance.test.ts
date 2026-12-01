@@ -493,12 +493,21 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     yield* writeThread(live, now);
     const liveProjection = yield* projections.getThreadProjection(live.id);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 1);
+    const sink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sink.write({ events: [itemEvent(deleted.id, now, itemSpecs[3], 69)] });
+    const indexed = sql`
+      SELECT rowid FROM orchestration_v2_turn_item_search
+      WHERE orchestration_v2_turn_item_search MATCH '"Command completed"'
+    `;
+    assert.lengthOf(yield* indexed, 1);
 
     yield* deleteThread(deleted, now);
     assert.isAbove(yield* maintenance.purgeDeletedThread(deleted.id), 0);
 
     assert.equal(yield* contentRowCount(deleted.id), 0);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 0);
+    assert.deepEqual(yield* indexed, []);
     assert.deepEqual(yield* remainingEventIds(deleted.id), [
       "event:purge:thread:purge-deleted",
       "event:purge:thread:purge-deleted:deleted",
@@ -1113,6 +1122,18 @@ it.effect(
       assert.equal((yield* maintenance.pruneEventStore()).compactedRowCount, 0);
       yield* TestClock.adjust("2 seconds");
       const firstPass = yield* maintenance.pruneEventStore();
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(
+        yield* sql`
+        SELECT items.extended_search_text
+        FROM orchestration_v2_turn_item_search
+        JOIN orchestration_v2_projection_turn_items AS items
+          ON items.rowid = orchestration_v2_turn_item_search.rowid
+        WHERE orchestration_v2_turn_item_search MATCH '"command completed"'
+          AND items.turn_item_id = 'item:old:cmd'
+      `,
+        [{ extended_search_text: "Command completed" }],
+      );
       assert.equal(firstPass.compactedRowCount, 4); // cmd + tool + reasoning on old child + old subagent prompt
 
       // Old settled subagent: tool outputs & reasoning <= 8 KiB, final answer 100% preserved.
